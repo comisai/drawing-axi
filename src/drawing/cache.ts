@@ -40,8 +40,8 @@ import type {
   Stroke,
 } from './model.ts';
 
-/** Raised when the layout of an entry changes. */
-const FORMAT = 2;
+/** Raised when the layout of an entry, or what a sheet holds once read, changes. */
+const FORMAT = 3;
 const MAGIC = 0x53584144; // "DAXS" read little-endian.
 const HEADER = 48;
 /** All entries together stay under this many bytes by default. */

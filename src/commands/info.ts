@@ -8,8 +8,11 @@ import { sizeLabels } from '../drawing/sizes.ts';
 import { AxiError } from '../errors.ts';
 import { type Row, recordOutput } from '../output/views.ts';
 import {
+  areaOf,
+  bandsOf,
   inkOf,
   inkText,
+  legendOf,
   openSheet,
   PICTURED,
   percent,
@@ -19,6 +22,7 @@ import {
   scaleOf,
   sheetSize,
   str,
+  swatchNames,
 } from './common.ts';
 
 /** How the scale was found, in words. */
@@ -83,6 +87,16 @@ export function info(input: CommandInput): string {
     notes.push(`No line on this page is on a layer. ${apart}`);
   if (!pictured && sheet.strokes.length && !sheet.layers.length)
     notes.push(`The file keeps no layers. ${apart}`);
+  // Pipes drawn as filled bands are read as lines along their middle.
+  const bands = bandsOf(sheet.strokes);
+  if (!pictured && bands.length) {
+    const colors = new Set(bands.map((b) => b.color));
+    const named = swatchNames(legendOf(sheet, sheet.labels, areaOf({})));
+    const swatches = [...named.keys()].filter((c) => colors.has(c));
+    notes.push(
+      `${bands.length} pipe${bands.length === 1 ? ' is' : 's are'} drawn as filled bands, in ${colors.size} colour${colors.size === 1 ? '' : 's'}: each is read as a line along its middle, as wide as the band, with the style word band.${swatches.length ? ` The legend's filled swatches name ${swatches.length} of these colours.` : ''} List them by colour and width with \`drawing-axi layers <file.pdf> --by fill\`.`,
+    );
+  }
   if (sheet.strokes.length && !sheet.labels.length)
     notes.push(
       'The file keeps no text. Sizes and names must come from looking at the sheet: `drawing-axi render`.',
@@ -99,7 +113,7 @@ export function info(input: CommandInput): string {
       .join(' / '),
     scale,
     layers: `${used} with ink on this page, ${sheet.layers.length} in the file${hidden ? ` (${hidden} switched off)` : ''}`,
-    geometry: `${sheet.strokes.length} strokes, ${sheet.fills.length} fills, ${sheet.images} images`,
+    geometry: `${sheet.strokes.length} strokes${bands.length ? ` (${bands.length} read from filled bands)` : ''}, ${sheet.fills.length} fills, ${sheet.images} images`,
     ...(sheet.strokes.length ? { ink: inkText(ink) } : {}),
     ...(sheet.images
       ? {

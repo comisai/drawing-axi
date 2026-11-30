@@ -7,7 +7,7 @@
 // Pipes of different systems run side by side and cross. A line that passes
 // straight through a label's text is not that label's pipe, so it is refused.
 
-import type { Label } from './model.ts';
+import { BAND, type Label, type Stroke } from './model.ts';
 import { drawnWithin, type Run, runsTouch } from './runs.ts';
 
 export interface SizeLabel {
@@ -28,6 +28,11 @@ export interface SizeLabel {
   vertical: boolean;
   /** One character: its direction cannot be told from its box. */
   short: boolean;
+  /**
+   * Placed at the far end of a leader line drawn from the label to its pipe:
+   * its box is that point, and it sizes the run the point lies on.
+   */
+  leader?: boolean;
 }
 
 const METRIC = /\u00d8\s*(\d{1,4}(?:\.\d+)?)(?!\s*["\d.])/;
@@ -91,6 +96,11 @@ export function sizeLabels(labels: readonly Label[]): SizeLabel[] {
 export interface GroupedRun extends Run {
   /** Runs share sizes only within one group. */
   group: number;
+  /**
+   * How far the pipe's edge is from the run's line, in points: half its
+   * width for a pipe drawn as a filled band, none for a line.
+   */
+  edge?: number;
 }
 
 export interface SizedRun extends GroupedRun {
@@ -287,7 +297,7 @@ function fit(
   label: SizeLabel,
   cx: number,
   cy: number,
-  run: Run,
+  run: GroupedRun,
   options: SizeOptions,
 ): number {
   const length = run.length;
@@ -297,12 +307,17 @@ function fit(
   const along = (cx - run.x0) * ux + (cy - run.y0) * uy;
   if (along < -6 || along > length + 6) return Infinity;
   const off = Math.abs((cx - run.x0) * uy - (cy - run.y0) * ux);
+  // A label beside a wide pipe sits beside its edge, not its middle.
+  const edge = run.edge ?? 0;
+  // The end of a leader line: on the pipe, or within reach of its edge.
+  if (label.leader)
+    return off - edge <= options.reach ? 3 + Math.max(0, off - edge) : Infinity;
   const width = label.x1 - label.x0;
   const height = label.y1 - label.y0;
   if (Math.abs(ux) > 0.2 && Math.abs(uy) > 0.2) {
     // A sloping run: the label's box says little about its text line.
     const half = Math.min(width, height) / 2;
-    return off <= half + options.reach ? 2 + off : Infinity;
+    return off <= half + edge + options.reach ? 2 + off - edge : Infinity;
   }
   const runVertical = Math.abs(uy) > Math.abs(ux);
   // A label is written along its pipe.
@@ -316,7 +331,116 @@ function fit(
     const inked = drawnWithin(run, along - span * 0.8, along + span * 0.8);
     return inked <= span * 0.2 ? off / 100 : Infinity;
   }
-  return off - half <= options.reach
-    ? 1 + Math.abs(off - half * 0.8)
+  return off - edge - half <= options.reach
+    ? 1 + Math.abs(off - edge - half * 0.8)
     : Infinity;
+}
+
+export interface LeaderOptions {
+  /** A leader ends this close to its label's box, in points. */
+  near: number;
+  /** A leader is at most this long, in points. */
+  longest: number;
+  /** Its far end lies this close to a run's edge, in points. */
+  reach: number;
+}
+
+/**
+ * Size labels written away from their pipe, with a short line drawn from the
+ * label to the pipe: for each, the label moved to the far end of the leader
+ * that ends nearest a run. Labels with no such leader are left out.
+ */
+export function followLeaders(
+  labels: readonly SizeLabel[],
+  strokes: readonly Stroke[],
+  runs: readonly GroupedRun[],
+  options: LeaderOptions,
+): SizeLabel[] {
+  if (!labels.length || !runs.length) return [];
+  const cell = 64;
+  const near = options.near;
+  const boxes = new Map<number, number[]>();
+  const keyOf = (gx: number, gy: number) => gx * 1_000_003 + gy;
+  labels.forEach((l, i) => {
+    for (
+      let gx = Math.floor((l.x0 - near) / cell);
+      gx <= Math.floor((l.x1 + near) / cell);
+      gx++
+    )
+      for (
+        let gy = Math.floor((l.y0 - near) / cell);
+        gy <= Math.floor((l.y1 + near) / cell);
+        gy++
+      ) {
+        const list = boxes.get(keyOf(gx, gy));
+        if (list) list.push(i);
+        else boxes.set(keyOf(gx, gy), [i]);
+      }
+  });
+  const inside = (l: SizeLabel, x: number, y: number, pad: number) =>
+    x >= l.x0 - pad && x <= l.x1 + pad && y >= l.y0 - pad && y <= l.y1 + pad;
+  /** How far a point is from the nearest run's edge, in points. */
+  const clearance = (x: number, y: number): number => {
+    let best = Infinity;
+    for (const run of runs) {
+      if (!run.length) continue;
+      const ux = (run.x1 - run.x0) / run.length;
+      const uy = (run.y1 - run.y0) / run.length;
+      const along = (x - run.x0) * ux + (y - run.y0) * uy;
+      if (along < -near || along > run.length + near) continue;
+      const off = Math.abs((x - run.x0) * uy - (y - run.y0) * ux);
+      const d = Math.max(0, off - (run.edge ?? 0));
+      if (d < best) best = d;
+    }
+    return best;
+  };
+  const found = new Map<number, { x: number; y: number; d: number }>();
+  for (const stroke of strokes) {
+    if (stroke.dash === BAND) continue;
+    const p = stroke.pts;
+    for (let k = 0; k + 3 < p.length; k += 2) {
+      const x0 = p[k] as number;
+      const y0 = p[k + 1] as number;
+      const x1 = p[k + 2] as number;
+      const y1 = p[k + 3] as number;
+      const length = Math.hypot(x1 - x0, y1 - y0);
+      if (length < near || length > options.longest) continue;
+      const ends: Array<[number, number, number, number]> = [
+        [x0, y0, x1, y1],
+        [x1, y1, x0, y0],
+      ];
+      for (const [ax, ay, bx, by] of ends as [
+        number,
+        number,
+        number,
+        number,
+      ][]) {
+        for (const i of boxes.get(
+          keyOf(Math.floor(ax / cell), Math.floor(ay / cell)),
+        ) ?? []) {
+          const label = labels[i] as SizeLabel;
+          if (!inside(label, ax, ay, near) || inside(label, bx, by, near))
+            continue;
+          const d = clearance(bx, by);
+          if (d > options.reach) continue;
+          const had = found.get(i);
+          if (!had || d < had.d) found.set(i, { x: bx, y: by, d });
+        }
+      }
+    }
+  }
+  const out: SizeLabel[] = [];
+  for (const [i, at] of found) {
+    const label = labels[i] as SizeLabel;
+    out.push({
+      ...label,
+      x0: at.x - 0.5,
+      y0: at.y - 0.5,
+      x1: at.x + 0.5,
+      y1: at.y + 0.5,
+      short: true,
+      leader: true,
+    });
+  }
+  return out;
 }

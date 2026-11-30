@@ -17,9 +17,12 @@ import {
   DrawingTooLarge,
   readSheet,
 } from '../drawing/extract.ts';
+import { type LegendEntry, readLegend } from '../drawing/legend.ts';
 import {
+  BAND,
   type Fill,
   isGrey,
+  type Label,
   MM_PER_PT,
   parseColor,
   type Sheet,
@@ -393,15 +396,16 @@ export interface LayerPick {
   width: number | null;
   /**
    * Only strokes with this dash: '' for solid, 'dashed' for any pattern, a
-   * pattern such as '6-3' for that one, or null for every line.
+   * pattern such as '6-3' for that one, `BAND` for lines read from filled
+   * bands, or null for every line.
    */
   dash: string | null;
 }
 
-/** The line style named at the end of a selector: ` w0.70`, ` solid`, ` dashed`, ` dash6-3`. */
+/** The line style named at the end of a selector: ` w0.70`, ` solid`, ` dashed`, ` dash6-3`, ` band`. */
 const WIDTH_PART = /\s+w(\d{1,6}(?:\.\d{1,3})?)$/i;
 const DASH_PART =
-  /\s+(solid|dashed|dash(\d{1,6}(?:\.\d)?(?:-\d{1,6}(?:\.\d)?){0,7}))$/i;
+  /\s+(solid|dashed|band|dash(\d{1,6}(?:\.\d)?(?:-\d{1,6}(?:\.\d)?){0,7}))$/i;
 
 /** Take a line style off the end of a selector: `NAME@#666666 w0.70 solid`. */
 function splitStyle(spec: string): {
@@ -418,7 +422,11 @@ function splitStyle(spec: string): {
     if (d) {
       const word: string = (d[1] as string).toLowerCase();
       dash =
-        word === 'solid' ? '' : word === 'dashed' ? 'dashed' : (d[2] ?? '');
+        word === 'solid'
+          ? ''
+          : word === 'dashed' || word === BAND
+            ? word
+            : (d[2] ?? '');
       rest = rest.slice(0, d.index);
       continue;
     }
@@ -559,7 +567,9 @@ export function strokesOf(sheet: Sheet, pick: LayerPick): Stroke[] {
       (pick.color === null || s.color === pick.color) &&
       (pick.width === null || widthKey(s.width) === pick.width) &&
       (pick.dash === null ||
-        (pick.dash === 'dashed' ? s.dash !== '' : s.dash === pick.dash)),
+        (pick.dash === 'dashed'
+          ? s.dash !== '' && s.dash !== BAND
+          : s.dash === pick.dash)),
   );
 }
 
@@ -658,3 +668,61 @@ export function binPath(argv1: string | undefined): string {
   const home = homedir();
   return argv1.startsWith(`${home}/`) ? `~${argv1.slice(home.length)}` : argv1;
 }
+
+/**
+ * The legend in the area: each caption paired with the sample line or the
+ * filled swatch on its row. Over the whole sheet, only the column of samples
+ * that shows the most systems counts.
+ */
+export function legendOf(
+  sheet: Sheet,
+  labels: readonly Label[],
+  area: Area,
+): LegendEntry[] {
+  return readLegend(
+    clipStrokes(sheet.strokes, area),
+    labels,
+    {
+      gap: paperMm(8),
+      minSample: paperMm(4),
+      maxSample: paperMm(60),
+      reach: paperMm(110),
+      // Inside a box the caller drew round the legend, every row counts.
+      aligned: wholeSheet(area),
+      maxSwatch: paperMm(15),
+    },
+    sheet.fills.filter((f) =>
+      inArea(area, (f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2),
+    ),
+  );
+}
+
+/** A code such as SAN, DR-B or CW: what a legend names a system by. */
+const CODE = /^[A-Z][A-Z0-9]{0,5}(?:-[A-Z0-9]{1,5})?$/;
+
+/** A legend of swatches shows at least this many colours. */
+const SWATCH_LEGEND = 3;
+
+/**
+ * What the legend's swatches call each colour: the code beside the swatch
+ * when there is one, else its caption. None unless the legend shows a few
+ * colours by swatch: one or two filled boxes beside text are symbols.
+ */
+export function swatchNames(
+  entries: readonly LegendEntry[],
+): Map<number, string> {
+  const names = new Map<number, string>();
+  const colours = new Set(entries.filter((e) => e.swatch).map((e) => e.color));
+  if (colours.size < SWATCH_LEGEND) return names;
+  for (const e of entries) {
+    if (!e.swatch) continue;
+    const had = names.get(e.color);
+    if (had === undefined || (!CODE.test(had) && CODE.test(e.text)))
+      names.set(e.color, e.text);
+  }
+  return names;
+}
+
+/** Band lines: pipes drawn as filled bands, read along their middle. */
+export const bandsOf = (strokes: readonly Stroke[]): Stroke[] =>
+  strokes.filter((s) => s.dash === BAND);

@@ -377,3 +377,247 @@ export function greyDrawing(hatching = 2000): Buffer {
   c.text('SCALE 1:100', 4600, 2300, 14);
   return buildPdf([{ width, height, content: c }], { compress: true });
 }
+
+/** What the band sheet holds, at its stated 1:100. */
+export const BANDS = {
+  /** Four orange runs of 25 m, each a filled band 2.2 points wide. */
+  sewer: {
+    color: '#ff7f00',
+    runs: 4,
+    metres: 100,
+    style: '(no layer)@#ff7f00 w2.20 band',
+  },
+  /**
+   * One blue run of 30 m along a slope, drawn as two bands 1.46 and 1.54
+   * points wide that meet end to end: both widths round to one style.
+   */
+  water: {
+    color: '#0066ff',
+    runs: 1,
+    metres: 30,
+    style: '(no layer)@#0066ff w1.50 band',
+  },
+};
+
+/** A filled band from one point to another, `width` points across. */
+function band(
+  c: Content,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+  paint: 'f' | 'b' = 'f',
+): void {
+  const length = Math.hypot(x1 - x0, y1 - y0);
+  const nx = (-(y1 - y0) / length) * (width / 2);
+  const ny = ((x1 - x0) / length) * (width / 2);
+  // Five corners, with one in the middle of a long side, as programs export.
+  c.polyline(
+    [
+      [x0 + nx, y0 + ny],
+      [(x0 + x1) / 2 + nx, (y0 + y1) / 2 + ny],
+      [x1 + nx, y1 + ny],
+      [x1 - nx, y1 - ny],
+      [x0 - nx, y0 - ny],
+    ],
+    paint,
+  );
+}
+
+/**
+ * A sheet with no layers whose pipes are thin filled bands, not lines, as
+ * some programs export them: orange and blue pipes, grey walls drawn as bands
+ * too, a grey scale bar of filled cells, coloured symbols that are not bands,
+ * and a legend whose samples are bands. 1:100, no plot factor.
+ */
+export function bandDrawing(): Buffer {
+  const c = new Content();
+  const width = 3370;
+  const height = 2384;
+  const metre = (72 / 25.4) * 10;
+  // Grey background lines, and walls drawn as grey filled bands.
+  c.grey(0.4, 0.3);
+  for (let k = 0; k < 20; k++) c.line(200, 300 + k * 60, 3000, 300 + k * 60);
+  c.ops.push({ kind: 'raw', text: '0.5 g' });
+  for (let k = 0; k < 6; k++)
+    band(c, 200 + k * 400, 2000, 200 + k * 400 + 10 * metre, 2000, 4);
+  c.ops.push({ kind: 'raw', text: '0 g' });
+  // A scale bar of black filled cells: no pipe.
+  for (let k = 0; k < 5; k += 2)
+    band(c, 2600 + k * metre, 2250, 2600 + (k + 1) * metre, 2250, 3);
+  // The orange sewer: four 25 m bands.
+  c.pen(0xff7f00, 0.1);
+  for (let k = 0; k < BANDS.sewer.runs; k++)
+    band(c, 400, 500 + k * 300, 400 + 25 * metre, 500 + k * 300, 2.2);
+  // Orange symbols that are fills but not bands: a square and a triangle.
+  c.polyline(
+    [
+      [3100, 400],
+      [3110, 400],
+      [3110, 410],
+      [3100, 410],
+    ],
+    'f',
+  );
+  c.polyline(
+    [
+      [3100, 500],
+      [3140, 503],
+      [3100, 506],
+    ],
+    'f',
+  );
+  // The blue water main: 30 m along a slope, in two bands that meet.
+  c.pen(0x0066ff, 0.1);
+  const ux = Math.cos(Math.PI / 6) * metre;
+  const uy = Math.sin(Math.PI / 6) * metre;
+  band(c, 1500, 600, 1500 + 12 * ux, 600 + 12 * uy, 1.46);
+  band(c, 1500 + 12 * ux, 600 + 12 * uy, 1500 + 30 * ux, 600 + 30 * uy, 1.54);
+  c.text('SCALE 1:100', 2900, 2300, 14);
+  for (let k = 0; k < BANDS.sewer.runs; k++)
+    c.text('D160 - 1%', 700, 490 + k * 300, 8);
+  return buildPdf([{ width, height, content: c }], { compress: true });
+}
+
+/** A legend whose samples are filled bands, beside a band of each colour. */
+export function bandLegend(): Buffer {
+  const c = new Content();
+  c.pen(0xff7f00, 0.1);
+  band(c, 100, 100, 160, 100, 2);
+  band(c, 100, 400, 700, 400, 2);
+  c.pen(0x0066ff, 0.1);
+  band(c, 100, 130, 160, 130, 2);
+  band(c, 100, 450, 700, 450, 2);
+  c.pen(0xffbf00, 0.1);
+  band(c, 100, 160, 160, 160, 2);
+  band(c, 100, 500, 700, 500, 2);
+  c.pen(0x000000, 0.1);
+  c.text('SEWER', 180, 103, 8);
+  c.text('WATER', 180, 133, 8);
+  c.text('VENT', 180, 163, 8);
+  c.text('SCALE 1:100', 700, 550, 10);
+  return buildPdf([{ width: 800, height: 600, content: c }]);
+}
+
+/** What the swatch sheet holds, at its stated 1:50. */
+export const SWATCH = {
+  /** 40 m of orange Ø160 in two runs, 20 m of it labelled beside the pipe. */
+  san: {
+    color: '#ff7f00',
+    code: 'SAN',
+    metres: 40,
+    labelled: 20,
+    style: '(no layer)@#ff7f00 w9.10 band',
+  },
+  /** 15 m of purple Ø110, labelled away from the pipe with a leader line. */
+  dr: {
+    color: '#8000ff',
+    code: 'DR',
+    metres: 15,
+    style: '(no layer)@#8000ff w6.20 band',
+  },
+};
+
+/**
+ * A sheet with no layers at 1:50 whose pipes are each two filled half bands
+ * outlined in thin black, as some programs export them, and whose legend
+ * pairs a filled square swatch with a code and a caption on each row. A size
+ * label sits beside one pipe's edge, clear of its middle line.
+ */
+export function swatchDrawing(): Buffer {
+  const c = new Content();
+  const comments: Comment[] = [];
+  const width = 1800;
+  const height = 1200;
+  const metre = ((72 / 25.4) * 1000) / 50;
+  /** A pipe from x0 to x1 on y, `size` mm wide, as two halves and an outline. */
+  const pipe = (
+    color: number,
+    x0: number,
+    x1: number,
+    y: number,
+    size: number,
+  ) => {
+    const w = (size / 1000) * metre;
+    c.pen(color, 0.1);
+    c.polyline(
+      [
+        [x0, y - w / 2],
+        [x1, y - w / 2],
+        [x1, y],
+        [x0, y],
+      ],
+      'f',
+    );
+    c.polyline(
+      [
+        [x0, y],
+        [x1, y],
+        [x1, y + w / 2],
+        [x0, y + w / 2],
+      ],
+      'f',
+    );
+    c.ops.push({ kind: 'raw', text: '0 0 0 RG 0.28 w' });
+    c.polyline(
+      [
+        [x0, y - w / 2],
+        [x1, y - w / 2],
+        [x1, y + w / 2],
+        [x0, y + w / 2],
+      ],
+      's',
+    );
+  };
+  // Grey walls.
+  c.grey(0.4, 0.5);
+  for (let k = 0; k < 8; k++) c.line(300, 150 + k * 120, 1700, 150 + k * 120);
+  pipe(0xff7f00, 400, 400 + 20 * metre, 300, 160);
+  pipe(0xff7f00, 400, 400 + 20 * metre, 600, 160);
+  pipe(0x8000ff, 400, 400 + 15 * metre, 900, 110);
+  // The size label of the first run, its box 2 points clear of the pipe's
+  // edge: 6.5 points from the middle line, beyond 1.5 mm of it.
+  comments.push({
+    text: '%%C160-1%',
+    x0: 700,
+    y0: 300 - 4.5 - 2 - 10,
+    x1: 750,
+    y1: 300 - 4.5 - 2,
+  });
+  // The rain pipe's size label sits 12 points above its edge, with a leader
+  // line drawn from the pipe to it.
+  const dr = (110 / 1000) * metre;
+  comments.push({
+    text: '%%C110-1%',
+    x0: 700,
+    y0: 900 - dr / 2 - 22,
+    x1: 750,
+    y1: 900 - dr / 2 - 12,
+  });
+  c.ops.push({ kind: 'raw', text: '0 0 0 RG 0.25 w' });
+  c.line(720, 900 - dr / 2, 720, 900 - dr / 2 - 12);
+  // The legend: swatch, code, caption.
+  const row = (y: number, color: number, code: string, caption: string) => {
+    c.pen(color, 0.1);
+    c.polyline(
+      [
+        [50, y],
+        [71.3, y],
+        [71.3, y + 21.3],
+        [50, y + 21.3],
+      ],
+      'f',
+    );
+    c.pen(0, 0.1);
+    c.text(code, 80, y + 14, 8);
+    c.text(caption, 130, y + 14, 8);
+  };
+  row(300, 0xff7f00, 'SAN', 'SEWER PIPE');
+  row(335, 0x8000ff, 'DR', 'RAIN PIPE');
+  row(370, 0xffbf00, 'VENT', 'VENT PIPE');
+  c.text('SCALE 1:50', 1600, 1150, 12);
+  return buildPdf([{ width, height, content: c, comments }], {
+    compress: true,
+  });
+}
