@@ -18,17 +18,17 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'The ink key is present when the ink is all or almost all greys and the split is not by style.',
   ],
   legend: [
-    '{file: string, box: string | null, legend: {text: string, layer: string, color: string, at: string}[]}',
+    `{${labelPage}, box: string | null, legend: {text: string, layer: string, color: string, at: string}[]}`,
   ],
   labels: [
     `Default: {${labelPage}, labels: {text: string, count: number, at: string}[]}`,
     `--each: {${labelPage}, labels: {text: string, ${xy}, source: 'shx' | 'text' | 'note', stored?: string | null}[]}`,
     `--sizes (takes precedence over --each): {${labelPage}, sizes: {code: string, size: string, slope: string, labels: number}[]}`,
-    'The stored key is present with --each --full. The text_status key is present when font text could not be decoded.',
+    'The stored key is present with --each --full. It is the stored text where decoding changed it, or unreliable when the font map cannot be trusted. The text_status key is present when font text could not be decoded or comes from a broken character map.',
   ],
   tags: [
-    `Default: {file: string, tags: {series: string, size: string, count: number, tags: string}[], places: ${tag}[]}`,
-    `--each: {file: string, tags: ${tag}[]}`,
+    `Default: {${labelPage}, tags: {series: string, size: string, count: number, tags: string}[], places: ${tag}[]}`,
+    `--each: {${labelPage}, tags: ${tag}[]}`,
   ],
   runs: [
     `{file: string, scale: {${scale}}, runs: {group: string, length_m: number, from: string, to: string, pieces: number}[]}`,

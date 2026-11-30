@@ -18,6 +18,11 @@ export interface Font {
   fallback: (code: number) => string | null;
   /** Advance of a code in thousandths of the font size. */
   width: (code: number) => number;
+  /**
+   * The Unicode map and the encoding recovery name different Hebrew letters,
+   * so text from this font is not safe to use as a name.
+   */
+  unreliable: boolean;
 }
 
 const hex = (s: PdfString): number => {
@@ -94,6 +99,31 @@ const WIN_ANSI = byteValues('windows-1252');
 const HEBREW = byteValues('windows-1255');
 const MAC_ROMAN = byteValues('macintosh');
 const UNREADABLE = /[\p{Cc}\p{Cs}\ufffd]/u;
+
+function hebrewLetters(text: string): boolean {
+  if (!text) return false;
+  for (const c of text) if (c < '\u05d0' || c > '\u05ea') return false;
+  return true;
+}
+
+/**
+ * The encoding recovery is the check for a font whose Unicode map is missing
+ * or unusable. When that recovery names a different Hebrew letter from the
+ * map, the map failed the check.
+ */
+function brokenHebrewMap(
+  toUnicode: Map<number, string> | null,
+  fallback: Font['fallback'],
+): boolean {
+  if (!toUnicode) return false;
+  for (const [code, mapped] of toUnicode) {
+    if (!mapped || UNREADABLE.test(mapped) || !hebrewLetters(mapped)) continue;
+    const via = fallback(code);
+    if (!via || UNREADABLE.test(via) || !hebrewLetters(via)) continue;
+    if (via !== mapped) return true;
+  }
+  return false;
+}
 
 function simpleEncoding(
   doc: PdfDocument,
@@ -188,21 +218,25 @@ export function readFont(doc: PdfDocument, dict: Dict): Font {
         i += 3;
       }
     }
+    const fallbackEncoding = () => null;
     return {
       bytes: 2,
       toUnicode,
-      fallback: () => null,
+      fallback: fallbackEncoding,
       width: (code) => widths.get(code) ?? fallback,
+      unreliable: brokenHebrewMap(toUnicode, fallbackEncoding),
     };
   }
   const firstChar = doc.resolve(dict.get('FirstChar') ?? null);
   const widths = doc.numbers(dict.get('Widths'));
   const first = typeof firstChar === 'number' ? firstChar : 0;
+  const fallback = simpleEncoding(doc, dict, toUnicode !== null);
   return {
     bytes: 1,
     toUnicode,
-    fallback: simpleEncoding(doc, dict, toUnicode !== null),
+    fallback,
     width: (code) => widths[code - first] || 500,
+    unreliable: brokenHebrewMap(toUnicode, fallback),
   };
 }
 

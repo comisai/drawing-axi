@@ -41,7 +41,7 @@ import type {
 } from './model.ts';
 
 /** Raised when the layout of an entry, or what a sheet holds once read, changes. */
-const FORMAT = 3;
+const FORMAT = 4;
 const MAGIC = 0x53584144; // "DAXS" read little-endian.
 const HEADER = 48;
 /** All entries together stay under this many bytes by default. */
@@ -252,7 +252,9 @@ const SOURCES: LabelSource[] = ['shx', 'text', 'note'];
 
 interface Text {
   layers: Layer[];
-  labels: Array<[string, string, LabelSource]>;
+  labels: Array<
+    [string, string, LabelSource] | [string, string, LabelSource, true]
+  >;
   skipped: string[];
   /** Each dash pattern once; a stroke keeps the index of its own. */
   dashes: string[];
@@ -415,7 +417,11 @@ function writeSheet(sheet: Sheet, w: Writer): void {
   }
   const text: Text = {
     layers: sheet.layers,
-    labels: sheet.labels.map((l) => [l.text, l.raw, l.source]),
+    labels: sheet.labels.map((l) =>
+      l.unreliable
+        ? [l.text, l.raw, l.source, true]
+        : [l.text, l.raw, l.source],
+    ),
     skipped: sheet.skipped,
     dashes: [...dashes.keys()],
   };
@@ -570,7 +576,11 @@ function readPayload(r: Reader): Sheet | null {
   const where = r.f64(labelCount * 4);
   const labels: Label[] = new Array(labelCount);
   for (let i = 0; i < labelCount; i++) {
-    const [said, raw, source] = text.labels[i] as [string, string, LabelSource];
+    const item = text.labels[i];
+    if (!Array.isArray(item)) return null;
+    const said = item[0];
+    const raw = item[1];
+    const source = item[2];
     if (
       typeof said !== 'string' ||
       typeof raw !== 'string' ||
@@ -587,6 +597,7 @@ function readPayload(r: Reader): Sheet | null {
       x1: where[i * 4 + 2] as number,
       y1: where[i * 4 + 3] as number,
       vertical: vertical[i] === 1,
+      ...(item[3] === true ? { unreliable: true } : {}),
     };
   }
   const pictureCount = Math.floor(r.peek() / 4);

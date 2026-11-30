@@ -153,6 +153,8 @@ export function readLegend(
   }
   const pairs: Array<{ label: Label; sample: Sample }> = [];
   for (const label of labels) {
+    // A broken font map spells the wrong letters. Do not name a row from it.
+    if (label.unreliable) continue;
     const text = label.text.trim();
     // A caption is words, not a number or a single mark. Beside a swatch a
     // code of two letters, such as DR or CW, names the system too.

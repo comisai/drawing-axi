@@ -165,7 +165,8 @@ export const COMMANDS: readonly CommandSpec[] = [
       full: FULL_FLAG,
       save: SAVE_FLAG,
     },
-    summary: 'Read the sheet’s labels and report any unreadable font text',
+    summary:
+      'Read the sheet’s labels and report font text that is missing or unreliable',
     run: labels,
   },
   {

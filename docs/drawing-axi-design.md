@@ -177,6 +177,10 @@ On a sheet with stroke-font labels, font text is hidden by default and counted i
 
 Font text uses usable `ToUnicode` entries first and falls back to the font’s encoding for missing or unusable entries. Some Type 1 fonts name their glyphs after the original byte values. The reader uses those values with Windows-1255 when the glyph set indicates Hebrew. It skips a font label if any of its glyphs remain undecodable. `labels` reports the omission in the selected page’s `text_status`.
 
+Runs on one baseline whose gap is at most 0.3 em are joined, in the order they sit on the sheet, before right-to-left text is put into reading order. A word split across runs, such as a Hebrew abbreviation whose quote mark is its own run, stays one label.
+
+When `ToUnicode` and that encoding recovery name different Hebrew letters, the font’s map failed the check. Every label from the font is marked unreliable. `labels --each --full` shows `stored` as `unreliable`. `tags` and `legend` do not name a series from those labels. `text_status` asks for a PDF re-exported with selectable text.
+
 ### 7.3 Scale
 
 1. The ratio is the most likely `1:N` on the sheet: the one beside a "scale" caption in any of several languages, else the most frequent.
@@ -225,9 +229,9 @@ Measure every system in one command. Labels then go to the right system's run an
 
 ### 7.6 Tags, symbols, legend, picture
 
-- **`tags`** pairs a short identifier with a size written within about a text line above or below it (F14), and counts by series and size. It reads stroke-font and font text together, since a size may be in either, and the saved file holds every tag's place.
+- **`tags`** pairs a short identifier with a size written within about a text line above or below it (F14), and counts by series and size. It reads stroke-font and font text together, since a size may be in either, and the saved file holds every tag's place. It does not name a series from a label whose font map is unreliable.
 - **`symbols`** groups strokes and fills of one layer that are within `--join` (1.5 mm on paper) of each other, leaves out pieces over `--max-piece` (30 mm), and counts groups of the same shape, size and number of parts. The shape names the outline (a circle, square, rectangle or triangle) and a mark inside it (a cross, hatching, a bar, a dot or a fill). A quarter turn keeps the same shape. Layers are grouped one at a time, and the saved file holds every symbol's place and shape. It does not know what a symbol means; `render` shows one.
-- **`legend`** pairs each caption with a short horizontal line on its row (F13). The column is found to a point or so, as a plotter rounds sample lines, and the legend runs on row by row while rows are close. A caption that lines up with the others belongs even when its sample is indented. A caption ending in a Latin code in brackets, such as (O), keeps the code in Latin. Layers that hold mostly lettering are left out. Without `--region` it takes the column of samples drawn in the most different layers, which a table of notes is not. The samples of a legend start together and are one length; a line of the background that crosses a caption's row is neither, and is left out. It prints the box round the captions and samples, which a takeoff passes to `--exclude`.
+- **`legend`** pairs each caption with a short horizontal line on its row (F13). A caption whose font map is unreliable is not a row. The column is found to a point or so, as a plotter rounds sample lines, and the legend runs on row by row while rows are close. A caption that lines up with the others belongs even when its sample is indented. A caption ending in a Latin code in brackets, such as (O), keeps the code in Latin. Layers that hold mostly lettering are left out. Without `--region` it takes the column of samples drawn in the most different layers, which a table of notes is not. The samples of a legend start together and are one length; a line of the background that crosses a caption's row is neither, and is left out. It prints the box round the captions and samples, which a takeoff passes to `--exclude`.
 - **`render`** writes SVG: chosen layers in their colours, with labels and a coordinate grid if asked. Text from the file is escaped. An agent turns it into an image (`resvg` in Comis) and looks.
 
 ### 7.7 Errors and limits

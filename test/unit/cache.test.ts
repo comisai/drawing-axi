@@ -65,6 +65,18 @@ describe('Cache: a kept sheet reads back the same', () => {
     assert.deepEqual(back, sheet);
   });
 
+  it('keeps a label marked unreliable and leaves the others unmarked', () => {
+    const sheet = sampleSheet();
+    const marked = sheet.labels[0];
+    const other = sheet.labels[1];
+    assert.ok(marked && other);
+    marked.unreliable = true;
+    const back = decodeSheet(encodeSheet(sheet));
+    assert.equal(back?.labels[0]?.unreliable, true);
+    assert.equal(back?.labels[1]?.unreliable, undefined);
+    assert.equal(back?.labels[1]?.text, other.text);
+  });
+
   it('reads back a sheet with empty parts: no strokes, fills or pictures', () => {
     const sheet = sampleSheet();
     const empty: Sheet = {

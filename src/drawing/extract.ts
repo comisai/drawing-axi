@@ -582,6 +582,153 @@ export function readLayers(doc: PdfDocument): {
   return { layers, byObject };
 }
 
+interface TextRun {
+  raw: string;
+  unreadable: boolean;
+  unreliable: boolean;
+  layer: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  dirX: number;
+  dirY: number;
+  em: number;
+  vertical: boolean;
+}
+
+/** Runs at most this far apart, in em, are one label. */
+const BASELINE_GAP = 0.3;
+/** A gap wider than this is a word space inside the joined label. */
+const BASELINE_SPACE = 0.25;
+
+interface JoinedRun {
+  label: Label;
+  unreadable: boolean;
+}
+
+function angleKey(run: TextRun): number {
+  const deg = (Math.atan2(run.dirY, run.dirX) * 180) / Math.PI;
+  return Math.round(deg / 10) * 10;
+}
+
+function sameBaseline(a: TextRun, b: TextRun): boolean {
+  if (a.layer !== b.layer) return false;
+  if (Math.abs(a.dirX - b.dirX) + Math.abs(a.dirY - b.dirY) > 0.02)
+    return false;
+  const em = Math.min(a.em, b.em);
+  if (!(em > 0) || Math.max(a.em, b.em) > em * 1.25) return false;
+  const off = (b.startX - a.startX) * a.dirY - (b.startY - a.startY) * a.dirX;
+  if (Math.abs(off) > BASELINE_GAP * em) return false;
+  const gap = (b.startX - a.endX) * a.dirX + (b.startY - a.endY) * a.dirY;
+  return gap <= BASELINE_GAP * em && gap >= -BASELINE_GAP * em;
+}
+
+function mergeRuns(cluster: TextRun[]): JoinedRun {
+  let raw = '';
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  let unreadable = false;
+  let unreliable = false;
+  for (let i = 0; i < cluster.length; i++) {
+    const run = cluster[i] as TextRun;
+    if (i > 0) {
+      const prev = cluster[i - 1] as TextRun;
+      const em = Math.min(prev.em, run.em);
+      const gap =
+        (run.startX - prev.endX) * prev.dirX +
+        (run.startY - prev.endY) * prev.dirY;
+      if (gap > BASELINE_SPACE * em) raw += ' ';
+    }
+    raw += run.raw;
+    unreadable ||= run.unreadable;
+    unreliable ||= run.unreliable;
+    if (run.x0 < x0) x0 = run.x0;
+    if (run.y0 < y0) y0 = run.y0;
+    if (run.x1 > x1) x1 = run.x1;
+    if (run.y1 > y1) y1 = run.y1;
+  }
+  const first = cluster[0] as TextRun;
+  return {
+    unreadable,
+    label: {
+      text: '',
+      raw,
+      source: 'text',
+      layer: first.layer,
+      x0,
+      y0,
+      x1,
+      y1,
+      vertical: first.vertical,
+      ...(unreliable ? { unreliable: true } : {}),
+    },
+  };
+}
+
+/**
+ * Join runs that share a baseline before right-to-left reordering. A quote
+ * mark is often its own run, placed by its origin, so the word is whole only
+ * when the pieces are gathered in the order they sit on the sheet.
+ */
+function joinBaselineRuns(runs: readonly TextRun[]): JoinedRun[] {
+  const groups = new Map<number, TextRun[]>();
+  for (const run of runs) {
+    const key = angleKey(run);
+    const list = groups.get(key);
+    if (list) list.push(run);
+    else groups.set(key, [run]);
+  }
+  const joined: JoinedRun[] = [];
+  for (const [deg, list] of groups) {
+    const theta = (deg * Math.PI) / 180;
+    const dx = Math.cos(theta);
+    const dy = Math.sin(theta);
+    const along = (run: TextRun) => run.startX * dx + run.startY * dy;
+    const base = (run: TextRun) => run.startX * dy - run.startY * dx;
+    const sorted = [...list].sort(
+      (a, b) => base(a) - base(b) || along(a) - along(b),
+    );
+    let row: TextRun[] = [];
+    let rowBase = 0;
+    const finishRow = () => {
+      if (!row.length) return;
+      const line = [...row].sort((a, b) => along(a) - along(b));
+      let cluster: TextRun[] = [];
+      const finishCluster = () => {
+        const prev = cluster[cluster.length - 1];
+        if (prev) joined.push(mergeRuns(cluster));
+        cluster = [];
+      };
+      for (const run of line) {
+        const prev = cluster[cluster.length - 1];
+        if (prev && sameBaseline(prev, run)) cluster.push(run);
+        else {
+          finishCluster();
+          cluster = [run];
+        }
+      }
+      finishCluster();
+      row = [];
+    };
+    for (const run of sorted) {
+      const at = base(run);
+      const em = row[0] ? Math.min(row[0].em, run.em) : run.em;
+      if (row.length && Math.abs(at - rowBase) > BASELINE_GAP * em) finishRow();
+      if (!row.length) rowBase = at;
+      row.push(run);
+    }
+    finishRow();
+  }
+  return joined;
+}
+
 export function readSheet(
   doc: PdfDocument,
   pageIndex: number,
@@ -625,6 +772,7 @@ export function readSheet(
   const bands: BandPiece[] = [];
   const fills: Fill[] = [];
   const texts: Label[] = [];
+  const textRuns: TextRun[] = [];
   let unreadableText = 0;
   const skipped = new Set<string>();
   let images = 0;
@@ -728,24 +876,6 @@ export function readSheet(
       charSpace: 0,
       wordSpace: 0,
       scale: 1,
-    };
-    let pending: {
-      label: Label;
-      unreadable: boolean;
-      endX: number;
-      endY: number;
-      dirX: number;
-      dirY: number;
-      em: number;
-    } | null = null;
-    const flushText = () => {
-      if (pending && (pending.unreadable || pending.label.raw.trim())) {
-        const { label, unreadable } = pending;
-        if (!labelFits(label)) outside++;
-        else if (unreadable) unreadableText++;
-        else if (texts.length < MAX_LABELS) texts.push(label);
-      }
-      pending = null;
     };
 
     const tx = (x: number, y: number): [number, number] => [
@@ -912,48 +1042,27 @@ export function readSheet(
       ] as const;
       const xs = corners.map((c) => c[0]);
       const ys = corners.map((c) => c[1]);
-      const joins =
-        pending &&
-        Math.abs(pending.dirX - dirX) + Math.abs(pending.dirY - dirY) < 0.02 &&
-        Math.abs(
-          (x - pending.endX) * pending.dirY - (y - pending.endY) * pending.dirX,
-        ) <
-          0.3 * em &&
-        (x - pending.endX) * dirX + (y - pending.endY) * dirY < em &&
-        (x - pending.endX) * dirX + (y - pending.endY) * dirY > -0.5 * em;
-      if (pending && joins) {
-        const gap = (x - pending.endX) * dirX + (y - pending.endY) * dirY;
-        const l = pending.label;
-        pending.unreadable ||= shown.unreadable;
-        l.raw += (gap > 0.25 * em ? ' ' : '') + shown.text;
-        l.x0 = Math.min(l.x0, ...xs);
-        l.y0 = Math.min(l.y0, ...ys);
-        l.x1 = Math.max(l.x1, ...xs);
-        l.y1 = Math.max(l.y1, ...ys);
-        pending.endX = x + dirX * length;
-        pending.endY = y + dirY * length;
-      } else {
-        flushText();
-        pending = {
-          label: {
-            text: '',
-            raw: shown.text,
-            source: 'text',
-            layer,
-            x0: Math.min(...xs),
-            y0: Math.min(...ys),
-            x1: Math.max(...xs),
-            y1: Math.max(...ys),
-            vertical: Math.abs(dirY) > Math.abs(dirX),
-          },
+      if ((shown.text || shown.unreadable) && textRuns.length < MAX_LABELS)
+        textRuns.push({
+          raw: shown.text,
           unreadable: shown.unreadable,
+          unreliable: font.unreliable,
+          layer,
+          x0: Math.min(...xs),
+          y0: Math.min(...ys),
+          x1: Math.max(...xs),
+          y1: Math.max(...ys),
+          startX: x,
+          startY: y,
           endX: x + dirX * length,
           endY: y + dirY * length,
           dirX,
           dirY,
           em,
-        };
-      }
+          vertical: Math.abs(dirY) > Math.abs(dirX),
+        });
+      else if (textRuns.length >= MAX_LABELS)
+        skipped.add('too many text runs to read');
       text.tm = mul([1, 0, 0, 1, advance, 0], text.tm);
     };
     const nextLine = (dx: number, dy: number) => {
@@ -1114,9 +1223,6 @@ export function readSheet(
           text.tm = [1, 0, 0, 1, 0, 0];
           text.tlm = [1, 0, 0, 1, 0, 0];
           break;
-        case 'ET':
-          flushText();
-          break;
         case 'Tf': {
           const fonts = doc.dict(resources.get('Font'));
           const dict =
@@ -1262,7 +1368,6 @@ export function readSheet(
       }
       operands.length = 0;
     }
-    flushText();
   };
 
   const start: GState = {
@@ -1273,6 +1378,13 @@ export function readSheet(
     dash: SOLID,
   };
   run(doc.pageContent(page), page.resources, start, -1, 0);
+  for (const piece of joinBaselineRuns(textRuns)) {
+    const { label, unreadable } = piece;
+    if (!unreadable && !label.raw.trim()) continue;
+    if (!labelFits(label)) outside++;
+    else if (unreadable) unreadableText++;
+    else if (texts.length < MAX_LABELS) texts.push(label);
+  }
 
   // Comments: stroke-font text kept by CAD programs, and people's notes.
   const comments: Label[] = [];

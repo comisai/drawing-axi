@@ -55,6 +55,11 @@ export interface Label {
   y1: number;
   /** Reads up or down the sheet instead of across it. */
   vertical: boolean;
+  /**
+   * The font's Unicode map failed the encoding recovery, so this text is not
+   * safe to use as a name. Absent when the text can be trusted.
+   */
+  unreliable?: boolean;
 }
 
 /** A box on the sheet, in points from the top-left corner. */
