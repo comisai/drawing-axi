@@ -17,7 +17,8 @@ export interface Stroke {
   width: number;
   /**
    * The dash pattern in points on the sheet, as on and off lengths joined by
-   * dashes ("6-3"), or empty for a solid line.
+   * dashes ("6-3"), empty for a solid line, or `BAND` for the line along the
+   * middle of a thin filled band.
    */
   dash: string;
   /** x0, y0, x1, y1, ... along the polyline. */
@@ -108,9 +109,19 @@ export const MM_PER_PT = 25.4 / 72;
 /** A line width to the hundredth of a point, the step line styles are told apart by. */
 export const widthKey = (width: number): number => Math.round(width * 100);
 
-/** "w0.70 solid" or "w0.35 dash6-3": a stroke's width in points and its dash. */
+/**
+ * The dash of a line read from a thin filled band, the way some programs
+ * export a pipe: the line runs along the band's middle and is as wide as it.
+ */
+export const BAND = 'band';
+
+/** The word for a dash: "solid", "dash6-3" or "band". */
+const dashWord = (dash: string): string =>
+  dash === BAND ? BAND : dash ? `dash${dash}` : 'solid';
+
+/** "w0.70 solid", "w0.35 dash6-3" or "w2.20 band": a stroke's width in points and its dash. */
 export const styleText = (stroke: Stroke): string =>
-  `w${(widthKey(stroke.width) / 100).toFixed(2)} ${stroke.dash ? `dash${stroke.dash}` : 'solid'}`;
+  `w${(widthKey(stroke.width) / 100).toFixed(2)} ${dashWord(stroke.dash)}`;
 
 /** A colour whose red, green and blue are within this much of each other is a grey. */
 const GREY_SPREAD = 6;

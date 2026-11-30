@@ -18,6 +18,7 @@ import {
   readSheet,
 } from '../drawing/extract.ts';
 import {
+  BAND,
   type Fill,
   isGrey,
   MM_PER_PT,
@@ -393,15 +394,16 @@ export interface LayerPick {
   width: number | null;
   /**
    * Only strokes with this dash: '' for solid, 'dashed' for any pattern, a
-   * pattern such as '6-3' for that one, or null for every line.
+   * pattern such as '6-3' for that one, `BAND` for lines read from filled
+   * bands, or null for every line.
    */
   dash: string | null;
 }
 
-/** The line style named at the end of a selector: ` w0.70`, ` solid`, ` dashed`, ` dash6-3`. */
+/** The line style named at the end of a selector: ` w0.70`, ` solid`, ` dashed`, ` dash6-3`, ` band`. */
 const WIDTH_PART = /\s+w(\d{1,6}(?:\.\d{1,3})?)$/i;
 const DASH_PART =
-  /\s+(solid|dashed|dash(\d{1,6}(?:\.\d)?(?:-\d{1,6}(?:\.\d)?){0,7}))$/i;
+  /\s+(solid|dashed|band|dash(\d{1,6}(?:\.\d)?(?:-\d{1,6}(?:\.\d)?){0,7}))$/i;
 
 /** Take a line style off the end of a selector: `NAME@#666666 w0.70 solid`. */
 function splitStyle(spec: string): {
@@ -418,7 +420,11 @@ function splitStyle(spec: string): {
     if (d) {
       const word: string = (d[1] as string).toLowerCase();
       dash =
-        word === 'solid' ? '' : word === 'dashed' ? 'dashed' : (d[2] ?? '');
+        word === 'solid'
+          ? ''
+          : word === 'dashed' || word === BAND
+            ? word
+            : (d[2] ?? '');
       rest = rest.slice(0, d.index);
       continue;
     }
@@ -559,7 +565,9 @@ export function strokesOf(sheet: Sheet, pick: LayerPick): Stroke[] {
       (pick.color === null || s.color === pick.color) &&
       (pick.width === null || widthKey(s.width) === pick.width) &&
       (pick.dash === null ||
-        (pick.dash === 'dashed' ? s.dash !== '' : s.dash === pick.dash)),
+        (pick.dash === 'dashed'
+          ? s.dash !== '' && s.dash !== BAND
+          : s.dash === pick.dash)),
   );
 }
 
