@@ -49,6 +49,8 @@ drawing-axi measure <file.pdf> --group name=LAYER[+LAYER]...
                                           run length by group and pipe size
 drawing-axi symbols <file.pdf> --layer L  symbols counted by shape, size and make-up
 drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area
+drawing-axi edit <file.pdf> --ops ops.json --out new.pdf
+                                          change labels, pipe widths, lines, clouds and comments
 drawing-axi help <command>                flags and saved JSON shape for one command
 drawing-axi help --all                    detailed help for every command in one call
 ```
@@ -58,6 +60,22 @@ Positions are `x,y` in points from the top-left corner of the sheet, x to the ri
 PNG previews preserve the region's aspect ratio within 1568 pixels on the long side. Use `--width` for a smaller image or `--out f.svg` for an SVG export. PNG text in `--labels` and `--grid` uses installed fonts.
 
 For commands with `--save`, the `saved_json` section of help lists the fields and types for each saved file. A `?` marks a field that can be absent.
+
+### Editing a drawing
+
+`edit` changes one page and writes a new file; it never replaces one. The operations file is a JSON list, or `{"ops": [...]}`. Places are sheet points, as `labels --each`, `runs` and `render --grid` print them; a region is a box `[x0, y0, x1, y1]` or a polygon of points, such as a revision cloud's corners.
+
+| Operation | What it does |
+| --- | --- |
+| `{"op": "set_text", "at": [x, y], "text": "Ø160", "value": "Ø250"}` | Rewrites the font label whose centre is within 1.5 points of `at`, in its own font, size and place. `text` guards against the wrong label. Copies drawn on top of each other change together. Stroke-font text and comments are refused: their letters are drawn lines |
+| `{"op": "add_text", "at": [x, y], "value": "Ø250", "like": [x, y]}` | A new label centred at `at`, in the font, size, colour and direction of the label at `like` |
+| `{"op": "restyle_run", "at": [x, y], "diameter_mm": 250, "scale": "1:100", "region": ...}` | Sets the distance between a pipe's two outlines (drawn as two parallel lines) to a diameter at scale, or to `width_pt`. `at` is a point between the outlines; `color` and `layer` narrow the search. Both outlines move out from the middle, and lines that end on an outline, such as branches, stay joined. With `region`, only the part inside changes, with a step at its edge |
+| `{"op": "delete_run", "from": [x, y], "to": [x, y]}` | Deletes the ink along a run as `runs` prints it; `at` deletes both outlines of a pipe; `region` with `color` or `layer` deletes that ink in the region |
+| `{"op": "add_polyline", "points": [[x, y], ...], "color": "#ff0000", "width_pt": 0.5}` | Draws a line; `closed` and `dash_pt` are optional |
+| `{"op": "add_cloud", "region": [x0, y0, x1, y1], "color": "#ff0000"}` | Draws a revision cloud around a box or polygon (`points`) |
+| `{"op": "remove_annotations", "subtype": ["Polygon", "Ink"], "color": "#ff0000", "region": ...}` | Removes comments: clouds, highlights, ink, notes and their pop-ups. Every filter is optional. The text a CAD program keeps for its stroke fonts is never removed |
+
+The new file is written as one clean revision: what was removed is gone from the file, not hidden. It is read again before it is kept, and compared with the source: every stroke, fill, label and comment that no operation names must be unchanged, and each change must be found where it was asked, such as the new width measured across the pipe. Anything else and no file is written. Ink inside a reused block (a form) is refused, because changing it would change every copy.
 
 ### A takeoff, step by step
 
@@ -151,11 +169,14 @@ Text runs on one baseline are joined when the gap is at most 0.3 em, and only th
 | `too_large`, `timed_out` | More than the tool reads at once, or than the caller's deadline allows |
 | `no_page`, `unknown_layer` | The page or layer does not exist; the message lists what does |
 | `scale_unknown` | The sheet states no scale; pass `--scale` |
-| `exists` | `render --out` would replace a file; add `--force` |
+| `exists` | `render --out` would replace a file; add `--force`. `edit --out` never replaces one |
+| `invalid_ops` | The `edit` operations file is not valid; `field` names the wrong entry |
+| `no_target`, `not_editable` | An `edit` operation finds nothing at its place, or names something it cannot change safely; `op` is its number |
+| `verify_failed` | The edited file did not match what was asked when read again; nothing was written |
 
 ## Safety
 
-- It reads the file you name and writes only the files you name with `--out` and `--save`, and its cache. It opens no network connection.
+- It reads the file you name and writes only the files you name with `--out` and `--save`, and its cache. `edit` writes its new file under a private name beside `--out` and links it into place only after checking it. It opens no network connection.
 - **Cache.** A large sheet takes seconds and hundreds of megabytes to read, and a takeoff runs many commands on it. So the first command on a page keeps what it read in `~/.cache/drawing-axi` (or `$XDG_CACHE_HOME/drawing-axi`), and the next commands on the same file read that instead of the PDF. An entry is named by a hash of the file's bytes, the page and the tool's version: a changed file is read again. The folder and its entries are private to the user (modes 0700 and 0600), a folder others can write to is not used, a damaged entry is read as missing, and the least recently used entries are dropped past 1 GB. Set `DRAWING_AXI_CACHE` to another folder's full path, or to `off`.
 - A drawing is untrusted input. File size, decoded size, nesting and geometry are bounded, and a damaged file fails with an error.
 - Text from the file is data. Invisible and bidirectional-control characters are shown as escapes, so a label cannot hide or reorder output.

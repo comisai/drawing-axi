@@ -1,0 +1,436 @@
+// The closed list of edits `drawing-axi edit` makes, checked in full before
+// the drawing is touched. Positions are sheet points from the top-left
+// corner, as every other command prints them.
+
+import { readFileSync, statSync } from 'node:fs';
+import { parseColor } from '../drawing/model.ts';
+import { AxiError } from '../errors.ts';
+
+export const LIMITS = {
+  bytes: 4 * 1024 * 1024,
+  ops: 2000,
+  points: 10_000,
+  text: 500,
+  coordinate: 1e6,
+};
+
+export type Pt = [number, number];
+export type Box4 = [number, number, number, number];
+/** A box [x0, y0, x1, y1], or a polygon of three or more points, such as a cloud's outline. */
+export type Region = Box4 | Pt[];
+
+export interface Filter {
+  /** 0xRRGGBB. */
+  color?: number;
+  layer?: string;
+}
+
+export type Op =
+  | { op: 'set_text'; at: Pt; text?: string; value: string }
+  | { op: 'add_text'; at: Pt; value: string; like: Pt; text?: string }
+  | ({
+      op: 'restyle_run';
+      at: Pt;
+      /** Distance between the two outlines' centres, in points. */
+      width: number;
+      region?: Region;
+      gap: number;
+    } & Filter)
+  | ({
+      op: 'delete_run';
+      at?: Pt;
+      from?: Pt;
+      to?: Pt;
+      region?: Region;
+      gap: number;
+    } & Filter)
+  | {
+      op: 'add_polyline';
+      points: Pt[];
+      color: number;
+      width: number;
+      closed: boolean;
+      dash: number[];
+    }
+  | {
+      op: 'add_cloud';
+      points: Pt[];
+      color: number;
+      width: number;
+      arc: number;
+    }
+  | {
+      op: 'remove_annotations';
+      subtypes?: string[];
+      color?: number;
+      region?: Region;
+      subject?: string;
+    };
+
+export const OP_NAMES = [
+  'set_text',
+  'add_text',
+  'restyle_run',
+  'delete_run',
+  'add_polyline',
+  'add_cloud',
+  'remove_annotations',
+] as const;
+
+/** A field failed checking: the message names the field, never its value. */
+export function invalid(field: string, why: string): AxiError {
+  return new AxiError('invalid_ops', `${field} ${why}`, { field });
+}
+
+export function readOps(path: string): Op[] {
+  let size: number;
+  try {
+    size = statSync(path).size;
+  } catch {
+    throw new AxiError('not_found', 'No operations file at the --ops path.');
+  }
+  if (size > LIMITS.bytes)
+    throw invalid(
+      'ops',
+      `file is ${size} bytes; the limit is ${LIMITS.bytes}.`,
+    );
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    throw invalid('ops', 'file is not valid JSON.');
+  }
+  return checkOps(raw);
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && !Array.isArray(v);
+
+function only(
+  o: Record<string, unknown>,
+  keys: readonly string[],
+  field: string,
+): void {
+  for (const k of Object.keys(o))
+    if (!keys.includes(k))
+      throw invalid(
+        `${field}.${/^[A-Za-z_]{1,30}$/.test(k) ? k : '?'}`,
+        `is not a field of this operation; it takes ${keys.join(', ')}.`,
+      );
+}
+
+function num(v: unknown, field: string, limit = LIMITS.coordinate): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || Math.abs(v) > limit)
+    throw invalid(field, `must be a finite number within ±${limit}.`);
+  return v;
+}
+
+function positive(v: unknown, field: string, max: number): number {
+  const n = num(v, field, max);
+  if (!(n > 0)) throw invalid(field, `must be above 0 and at most ${max}.`);
+  return n;
+}
+
+function point(v: unknown, field: string): Pt {
+  if (!Array.isArray(v) || v.length !== 2)
+    throw invalid(field, 'must be [x, y] in points from the top-left corner.');
+  return [num(v[0], `${field}[0]`), num(v[1], `${field}[1]`)];
+}
+
+function points(v: unknown, field: string, min: number): Pt[] {
+  if (!Array.isArray(v) || v.length < min || v.length > LIMITS.points)
+    throw invalid(
+      field,
+      `must be a list of ${min} to ${LIMITS.points} [x, y] points.`,
+    );
+  return v.map((p, i) => point(p, `${field}[${i}]`));
+}
+
+function box(v: unknown, field: string): Box4 {
+  const parts =
+    typeof v === 'string' ? v.split(',').map((s) => Number(s.trim())) : v;
+  if (!Array.isArray(parts) || parts.length !== 4)
+    throw invalid(field, 'must be [x0, y0, x1, y1] or "x0,y0,x1,y1".');
+  const [a, b, c, d] = parts.map((p, i) => num(p, `${field}[${i}]`)) as Box4;
+  if (a === c || b === d) throw invalid(field, 'must enclose some area.');
+  return [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)];
+}
+
+function region(v: unknown, field: string): Region {
+  if (Array.isArray(v) && v.length >= 3 && v.every((p) => Array.isArray(p)))
+    return points(v, field, 3);
+  return box(v, field);
+}
+
+function color(v: unknown, field: string): number {
+  const c = typeof v === 'string' ? parseColor(v) : null;
+  if (c === null) throw invalid(field, 'must be a colour such as "#ff0000".');
+  return c;
+}
+
+function text(v: unknown, field: string): string {
+  if (typeof v !== 'string' || !v.length)
+    throw invalid(field, 'must be a string of at least one character.');
+  if ([...v].length > LIMITS.text)
+    throw invalid(field, `is longer than ${LIMITS.text} characters.`);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it refuses
+  if (/[\u0000-\u001f\u007f]/.test(v))
+    throw invalid(field, 'holds a control character.');
+  if (/\p{Cs}/u.test(v)) throw invalid(field, 'holds an unpaired surrogate.');
+  return v;
+}
+
+function filter(o: Record<string, unknown>, field: string): Filter {
+  const out: Filter = {};
+  if (o.color !== undefined) out.color = color(o.color, `${field}.color`);
+  if (o.layer !== undefined) {
+    if (typeof o.layer !== 'string' || !o.layer || o.layer.length > 255)
+      throw invalid(`${field}.layer`, 'must be a layer name.');
+    out.layer = o.layer;
+  }
+  return out;
+}
+
+/** "1:100" or 100. */
+function ratio(v: unknown, field: string): number {
+  const m =
+    typeof v === 'number'
+      ? [String(v), String(v)]
+      : typeof v === 'string'
+        ? /^\s*(?:1\s*[:/]\s*)?(\d{1,6}(?:\.\d+)?)\s*$/.exec(v)
+        : null;
+  const n = m ? Number(m[1]) : Number.NaN;
+  if (!(n > 0) || n > 100_000)
+    throw invalid(field, 'must be a scale such as "1:100".');
+  return n;
+}
+
+const MM_PER_PT = 25.4 / 72;
+
+/** The gap along a run that still joins its pieces, from mm on paper. */
+function gapOf(o: Record<string, unknown>, field: string): number {
+  return o.gap_mm === undefined
+    ? 3 / MM_PER_PT
+    : positive(o.gap_mm, `${field}.gap_mm`, 200) / MM_PER_PT;
+}
+
+export function checkOps(raw: unknown): Op[] {
+  const list = isObj(raw) ? raw.ops : raw;
+  if (isObj(raw)) only(raw, ['ops'], 'file');
+  if (!Array.isArray(list))
+    throw invalid('ops', 'must be a list, or an object with an "ops" list.');
+  if (!list.length) throw invalid('ops', 'is empty: there is nothing to do.');
+  if (list.length > LIMITS.ops)
+    throw invalid('ops', `holds more than ${LIMITS.ops} operations.`);
+  return list.map((item, i) => checkOp(item, `ops[${i}]`));
+}
+
+function checkOp(item: unknown, field: string): Op {
+  if (!isObj(item)) throw invalid(field, 'must be an object.');
+  const kind = item.op;
+  switch (kind) {
+    case 'set_text': {
+      only(item, ['op', 'at', 'text', 'value'], field);
+      return {
+        op: kind,
+        at: point(item.at, `${field}.at`),
+        ...(item.text === undefined
+          ? {}
+          : { text: text(item.text, `${field}.text`).trim() }),
+        value: text(item.value, `${field}.value`),
+      };
+    }
+    case 'add_text': {
+      only(item, ['op', 'at', 'value', 'like', 'like_text'], field);
+      return {
+        op: kind,
+        at: point(item.at, `${field}.at`),
+        value: text(item.value, `${field}.value`),
+        like: point(item.like, `${field}.like`),
+        ...(item.like_text === undefined
+          ? {}
+          : { text: text(item.like_text, `${field}.like_text`).trim() }),
+      };
+    }
+    case 'restyle_run': {
+      only(
+        item,
+        [
+          'op',
+          'at',
+          'width_pt',
+          'diameter_mm',
+          'scale',
+          'color',
+          'layer',
+          'region',
+          'gap_mm',
+        ],
+        field,
+      );
+      let width: number;
+      if (item.width_pt !== undefined) {
+        if (item.diameter_mm !== undefined || item.scale !== undefined)
+          throw invalid(
+            field,
+            'takes width_pt, or diameter_mm with scale, not both.',
+          );
+        width = positive(item.width_pt, `${field}.width_pt`, 500);
+      } else {
+        if (item.diameter_mm === undefined || item.scale === undefined)
+          throw invalid(
+            field,
+            'needs width_pt, or diameter_mm with the sheet scale ("1:100").',
+          );
+        const mm = positive(item.diameter_mm, `${field}.diameter_mm`, 100_000);
+        width = mm / ratio(item.scale, `${field}.scale`) / MM_PER_PT;
+        if (width > 500)
+          throw invalid(field, 'gives a band over 500 points wide.');
+      }
+      return {
+        op: kind,
+        at: point(item.at, `${field}.at`),
+        width,
+        gap: gapOf(item, field),
+        ...(item.region === undefined
+          ? {}
+          : { region: region(item.region, `${field}.region`) }),
+        ...filter(item, field),
+      };
+    }
+    case 'delete_run': {
+      only(
+        item,
+        ['op', 'at', 'from', 'to', 'color', 'layer', 'region', 'gap_mm'],
+        field,
+      );
+      const f = filter(item, field);
+      const out: Op = { op: kind, gap: gapOf(item, field), ...f };
+      if (item.region !== undefined)
+        out.region = region(item.region, `${field}.region`);
+      if (item.at !== undefined) {
+        if (item.from !== undefined || item.to !== undefined)
+          throw invalid(
+            field,
+            'takes at (a pipe band) or from and to, not both.',
+          );
+        out.at = point(item.at, `${field}.at`);
+      } else if (item.from !== undefined || item.to !== undefined) {
+        out.from = point(item.from, `${field}.from`);
+        out.to = point(item.to, `${field}.to`);
+        if (out.from[0] === out.to[0] && out.from[1] === out.to[1])
+          throw invalid(field, 'from and to must differ.');
+      } else if (
+        !out.region ||
+        (f.color === undefined && f.layer === undefined)
+      )
+        throw invalid(
+          field,
+          'needs at (a pipe band), from and to (a run as `runs` prints it), or a region with a color or layer.',
+        );
+      return out;
+    }
+    case 'add_polyline': {
+      only(
+        item,
+        ['op', 'points', 'color', 'width_pt', 'closed', 'dash_pt'],
+        field,
+      );
+      const dash =
+        item.dash_pt === undefined
+          ? []
+          : Array.isArray(item.dash_pt) &&
+              item.dash_pt.length >= 2 &&
+              item.dash_pt.length <= 8
+            ? item.dash_pt.map((d, i) =>
+                positive(d, `${field}.dash_pt[${i}]`, 1000),
+              )
+            : (() => {
+                throw invalid(
+                  `${field}.dash_pt`,
+                  'must be 2 to 8 lengths in points, such as [6, 3].',
+                );
+              })();
+      if (item.closed !== undefined && typeof item.closed !== 'boolean')
+        throw invalid(`${field}.closed`, 'must be true or false.');
+      return {
+        op: kind,
+        points: points(item.points, `${field}.points`, 2),
+        color: color(item.color, `${field}.color`),
+        width:
+          item.width_pt === undefined
+            ? 0.5
+            : positive(item.width_pt, `${field}.width_pt`, 100),
+        closed: item.closed === true,
+        dash,
+      };
+    }
+    case 'add_cloud': {
+      only(
+        item,
+        ['op', 'region', 'points', 'color', 'width_pt', 'arc_pt'],
+        field,
+      );
+      let pts: Pt[];
+      if (item.points !== undefined) {
+        if (item.region !== undefined)
+          throw invalid(field, 'takes region or points, not both.');
+        pts = points(item.points, `${field}.points`, 3);
+      } else if (item.region !== undefined) {
+        const [x0, y0, x1, y1] = box(item.region, `${field}.region`);
+        pts = [
+          [x0, y0],
+          [x1, y0],
+          [x1, y1],
+          [x0, y1],
+        ];
+      } else
+        throw invalid(
+          field,
+          'needs region [x0, y0, x1, y1] or points around the change.',
+        );
+      return {
+        op: kind,
+        points: pts,
+        color: color(item.color, `${field}.color`),
+        width:
+          item.width_pt === undefined
+            ? 0.7
+            : positive(item.width_pt, `${field}.width_pt`, 100),
+        arc:
+          item.arc_pt === undefined
+            ? 10
+            : positive(item.arc_pt, `${field}.arc_pt`, 1000),
+      };
+    }
+    case 'remove_annotations': {
+      only(item, ['op', 'subtype', 'color', 'region', 'subject'], field);
+      const out: Op = { op: kind };
+      if (item.subtype !== undefined) {
+        const list = Array.isArray(item.subtype)
+          ? item.subtype
+          : [item.subtype];
+        if (
+          !list.length ||
+          list.some(
+            (s) => typeof s !== 'string' || !/^[A-Za-z0-9]{1,40}$/.test(s),
+          )
+        )
+          throw invalid(
+            `${field}.subtype`,
+            'must be a comment type or a list of them, such as ["Polygon", "Ink"].',
+          );
+        out.subtypes = list as string[];
+      }
+      if (item.color !== undefined)
+        out.color = color(item.color, `${field}.color`);
+      if (item.region !== undefined)
+        out.region = region(item.region, `${field}.region`);
+      if (item.subject !== undefined)
+        out.subject = text(item.subject, `${field}.subject`);
+      return out;
+    }
+    default:
+      throw invalid(`${field}.op`, `must be one of ${OP_NAMES.join(', ')}.`);
+  }
+}

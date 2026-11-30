@@ -11,6 +11,7 @@ import {
   SAVE_FLAG,
   SCALE_FLAGS,
 } from '../commands/common.ts';
+import { edit } from '../commands/edit.ts';
 import { DESCRIPTION, home } from '../commands/home.ts';
 import { info, scale } from '../commands/info.ts';
 import { labels, legend, tags } from '../commands/labels.ts';
@@ -289,6 +290,29 @@ export const COMMANDS: readonly CommandSpec[] = [
     },
     summary: 'Write a PNG or SVG picture of chosen layers and area',
     run: renderCommand,
+  },
+  {
+    name: 'edit',
+    args: FILE,
+    flags: {
+      ops: {
+        type: 'string',
+        required: true,
+        value: '<ops.json>',
+        summary:
+          'The changes: set_text, restyle_run, delete_run, add_polyline, add_cloud, remove_annotations',
+      },
+      out: {
+        type: 'string',
+        required: true,
+        value: '<new.pdf>',
+        summary: 'The new file; an existing file is never replaced',
+      },
+      page: PAGE_FLAG,
+    },
+    summary:
+      'Change labels, pipe widths, lines, clouds and comments, written to a new PDF and checked by reading it again',
+    run: edit,
   },
   {
     name: 'help',

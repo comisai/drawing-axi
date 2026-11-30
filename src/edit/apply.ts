@@ -1,0 +1,1544 @@
+// Carry out a list of edits on one page: find each target on the sheet, turn
+// it into byte changes to the page's content or its comment list, write the
+// file again as one clean revision, then read the new file and check that
+// every edit is there and nothing else moved.
+
+import {
+  baseMatrix,
+  type Matrix,
+  readSheet,
+  type Shown,
+} from '../drawing/extract.ts';
+import {
+  BAND,
+  colorHex,
+  type Label,
+  type Sheet,
+  type Stroke,
+} from '../drawing/model.ts';
+import { visualToLogical } from '../drawing/shx.ts';
+import { AxiError } from '../errors.ts';
+import {
+  type ContentPart,
+  joinParts,
+  type Page,
+  PdfDocument,
+} from '../pdf/document.ts';
+import { type Font, fontText } from '../pdf/fonts.ts';
+import {
+  type Dict,
+  Name,
+  type Obj,
+  type PdfString,
+  Ref,
+} from '../pdf/objects.ts';
+import {
+  NewStream,
+  numberText,
+  serialize,
+  type Written,
+} from '../pdf/write.ts';
+import {
+  advanceOf,
+  encodeText,
+  type PathEdit,
+  readShowOp,
+  rebuildPath,
+  rewriteShow,
+  type StringChange,
+  stringsOf,
+} from './content.ts';
+import type { Op, Pt, Region } from './ops.ts';
+import {
+  across,
+  along,
+  type Band,
+  crossings,
+  findBand,
+  inRegion,
+  type Line,
+  labelsAt,
+  layerName,
+  type Piece,
+  piecesInRegion,
+  piecesOnRun,
+  segIndex,
+  segKey,
+  styleKey,
+} from './select.ts';
+
+// ---- reading with provenance -------------------------------------------------
+
+export interface Traced {
+  sheet: Sheet;
+  start: number[];
+  end: number[];
+  ctm: Matrix[];
+  depth: number[];
+  /** The paint that made each stroke and each fill. */
+  strokePaint: Int32Array;
+  fillPaint: Int32Array;
+  shows: Map<Label, Shown[]>;
+}
+
+export function readTraced(
+  doc: PdfDocument,
+  pageIndex: number,
+  options: { deadline?: number; now?: () => number } = {},
+): Traced {
+  const start: number[] = [];
+  const end: number[] = [];
+  const ctm: Matrix[] = [];
+  const depth: number[] = [];
+  const strokeOf: number[] = [];
+  const fillOf: number[] = [];
+  const shows = new Map<Label, Shown[]>();
+  const sheet = readSheet(doc, pageIndex, {
+    ...options,
+    trace: {
+      paint(s, e, m, d, sf, st, ff, ft) {
+        const index = start.length;
+        start.push(s);
+        end.push(e);
+        ctm.push(m);
+        depth.push(d);
+        for (let i = sf; i < st; i++) strokeOf[i] = index;
+        for (let i = ff; i < ft; i++) fillOf[i] = index;
+      },
+      show(label, shown) {
+        const list = shows.get(label);
+        if (list) list.push(shown);
+        else shows.set(label, [shown]);
+      },
+    },
+  });
+  // Lines read from filled bands come from no painted stroke: -1.
+  const strokePaint = new Int32Array(sheet.strokes.length).fill(-1);
+  strokeOf.forEach((p, i) => {
+    strokePaint[i] = p;
+  });
+  const fillPaint = new Int32Array(sheet.fills.length).fill(-1);
+  fillOf.forEach((p, i) => {
+    fillPaint[i] = p;
+  });
+  return { sheet, start, end, ctm, depth, strokePaint, fillPaint, shows };
+}
+
+// ---- planning --------------------------------------------------------------
+
+/** The code each character already has in some strings: a font may show one letter under several codes. */
+function codesIn(
+  font: Font,
+  strings: readonly PdfString[],
+): Map<string, number> {
+  const prefer = new Map<string, number>();
+  for (const s of strings) {
+    const t = s.bytes;
+    for (let i = 0; i + font.bytes <= t.length; i += font.bytes) {
+      const code =
+        font.bytes === 2
+          ? ((t[i] as number) << 8) | (t[i + 1] as number)
+          : (t[i] as number);
+      const ch = fontText(font, t.subarray(i, i + font.bytes)).text;
+      if ([...ch].length === 1 && !prefer.has(ch)) prefer.set(ch, code);
+    }
+  }
+  return prefer;
+}
+
+/** Matrix product, a then b, as the reader composes them. */
+const mul = (a: Matrix, b: Matrix): Matrix => [
+  a[0] * b[0] + a[1] * b[2],
+  a[0] * b[1] + a[1] * b[3],
+  a[2] * b[0] + a[3] * b[2],
+  a[2] * b[1] + a[3] * b[3],
+  a[4] * b[0] + a[5] * b[2] + b[4],
+  a[4] * b[1] + a[5] * b[3] + b[5],
+];
+
+export interface Done {
+  op: number;
+  kind: Op['op'];
+  did: string;
+}
+
+interface ByteEdit {
+  start: number;
+  end: number;
+  text: string;
+  op: number;
+}
+
+interface PaintPlan {
+  removes: Array<{
+    op: number;
+    keys: Set<string>;
+    /** Also drop any piece this says lies on a run, after cutting at `split`. */
+    test?: (ax: number, ay: number, bx: number, by: number) => boolean;
+    split?: (ax: number, ay: number, bx: number, by: number) => number[];
+  }>;
+  moves: Array<{
+    op: number;
+    move: (x: number, y: number) => readonly [number, number] | null;
+    split:
+      | ((ax: number, ay: number, bx: number, by: number) => number[])
+      | null;
+  }>;
+}
+
+interface Expect {
+  runs: Array<{ op: number; line: Line; len: number; colors: Set<number> }>;
+  texts: Array<{ op: number; before: Label; value: string }>;
+  newTexts: Array<{ op: number; at: Pt; value: string }>;
+  removedKeys: Array<{ op: number; keys: Set<string> }>;
+  bands: Array<{ op: number; band: Band; width: number; at: number }>;
+  added: Array<{ op: number; color: number; first: Pt }>;
+  annots: Set<number>;
+  annotsBefore: number;
+  /** Labels that came from removed comments. */
+  goneLabels: Set<Label>;
+}
+
+export interface Plan {
+  changes: Map<number, Written>;
+  done: Done[];
+  expect: Expect;
+  /** Paints whose strokes and fills may change. */
+  touched: Set<number>;
+  /** Labels the plan rewrites. */
+  edited: Set<Label>;
+  /** Bounds of the changed and added ink, for the check. */
+  area: { x0: number; y0: number; x1: number; y1: number };
+  styles: Set<string>;
+  addColors: Set<number>;
+}
+
+const fail = (op: number, code: 'no_target' | 'not_editable', why: string) =>
+  new AxiError(code, `Operation ${op + 1}: ${why}`, { op: op + 1 });
+
+const pt = (x: number, y: number) => `${Math.round(x)},${Math.round(y)}`;
+
+function isSpace(c: number | undefined): boolean {
+  return c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
+}
+
+/** A colour as RG operands. */
+function rgb(color: number): string {
+  return [(color >> 16) & 255, (color >> 8) & 255, color & 255]
+    .map((v) => numberText(Math.round((v / 255) * 1000) / 1000))
+    .join(' ');
+}
+
+function invert(m: Matrix): Matrix {
+  const det = m[0] * m[3] - m[1] * m[2];
+  return [
+    m[3] / det,
+    -m[1] / det,
+    -m[2] / det,
+    m[0] / det,
+    (m[2] * m[5] - m[3] * m[4]) / det,
+    (m[1] * m[4] - m[0] * m[5]) / det,
+  ];
+}
+
+/** A revision cloud along a polygon: one bump per `arc` points, bulging outward. */
+export function cloudPath(points: Pt[], arc: number): number[][] {
+  const cx = points.reduce((s, p) => s + p[0], 0) / points.length;
+  const cy = points.reduce((s, p) => s + p[1], 0) / points.length;
+  const out: number[][] = [];
+  for (let i = 0; i < points.length; i++) {
+    const [ax, ay] = points[i] as Pt;
+    const [bx, by] = points[(i + 1) % points.length] as Pt;
+    const len = Math.hypot(bx - ax, by - ay);
+    if (!len) continue;
+    const ux = (bx - ax) / len;
+    const uy = (by - ay) / len;
+    let nx = uy;
+    let ny = -ux;
+    if ((ax + bx) / 2 - cx) {
+      if (nx * ((ax + bx) / 2 - cx) + ny * ((ay + by) / 2 - cy) < 0) {
+        nx = -nx;
+        ny = -ny;
+      }
+    } else if (ny * ((ay + by) / 2 - cy) < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    const k = Math.max(1, Math.round(len / arc));
+    const step = len / k;
+    // One cubic per bump, close to a half circle over its chord.
+    const h = (4 / 3) * (step / 2);
+    for (let j = 0; j < k; j++) {
+      const x0 = ax + ux * step * j;
+      const y0 = ay + uy * step * j;
+      const x1 = x0 + ux * step;
+      const y1 = y0 + uy * step;
+      out.push([
+        x0,
+        y0,
+        x0 + nx * h,
+        y0 + ny * h,
+        x1 + nx * h,
+        y1 + ny * h,
+        x1,
+        y1,
+      ]);
+    }
+  }
+  return out;
+}
+
+export function plan(
+  doc: PdfDocument,
+  page: Page,
+  traced: Traced,
+  ops: readonly Op[],
+): Plan {
+  const { sheet } = traced;
+  const done: Done[] = [];
+  const edits: ByteEdit[] = [];
+  const paints = new Map<number, PaintPlan>();
+  const expect: Expect = {
+    runs: [],
+    texts: [],
+    newTexts: [],
+    removedKeys: [],
+    bands: [],
+    added: [],
+    annots: new Set(),
+    annotsBefore: 0,
+    goneLabels: new Set(),
+  };
+  const edited = new Set<Label>();
+  const styles = new Set<string>();
+  const addColors = new Set<number>();
+  const area = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+  const grow = (x: number, y: number, by = 0) => {
+    area.x0 = Math.min(area.x0, x - by);
+    area.y0 = Math.min(area.y0, y - by);
+    area.x1 = Math.max(area.x1, x + by);
+    area.y1 = Math.max(area.y1, y + by);
+  };
+  const paintPlan = (p: number): PaintPlan => {
+    let found = paints.get(p);
+    if (!found) {
+      found = { removes: [], moves: [] };
+      paints.set(p, found);
+    }
+    return found;
+  };
+  const additions: string[] = [];
+  const parts = doc.contentParts(page);
+  const content = joinParts(parts);
+  const base = baseMatrix(page).matrix;
+  const toUser = invert(base);
+  const user = (x: number, y: number) =>
+    `${numberText(toUser[0] * x + toUser[2] * y + toUser[4])} ${numberText(toUser[1] * x + toUser[3] * y + toUser[5])}`;
+  const unit = Math.sqrt(Math.abs(base[0] * base[3] - base[1] * base[2]));
+  const removeAnnots: Array<{
+    op: number;
+    test: Op & { op: 'remove_annotations' };
+  }> = [];
+
+  const removePieces = (
+    index: number,
+    pieces: Piece[],
+    run?: {
+      test: (ax: number, ay: number, bx: number, by: number) => boolean;
+      split: (ax: number, ay: number, bx: number, by: number) => number[];
+    },
+  ) => {
+    const keys = new Set<string>();
+    const byPaint = new Map<number, number>();
+    for (const p of pieces) {
+      keys.add(segKey(p.x0, p.y0, p.x1, p.y1));
+      const paint = traced.strokePaint[p.stroke] as number;
+      byPaint.set(paint, (byPaint.get(paint) ?? 0) + 1);
+      styles.add(styleKey(sheet.strokes[p.stroke] as Stroke));
+      grow(p.x0, p.y0, 1);
+      grow(p.x1, p.y1, 1);
+    }
+    for (const paint of byPaint.keys()) {
+      if (traced.depth[paint] !== 0)
+        throw fail(
+          index,
+          'not_editable',
+          'the ink is drawn inside a reused block (a form); editing it would change every copy.',
+        );
+      paintPlan(paint).removes.push({ op: index, keys, ...run });
+    }
+    expect.removedKeys.push({ op: index, keys });
+    return byPaint.size;
+  };
+
+  ops.forEach((op, index) => {
+    switch (op.op) {
+      case 'set_text': {
+        const { found, near } = labelsAt(sheet, op.at, op.text);
+        if (!found.length) {
+          const hint = near
+            ? ` The nearest label is "${near.text}" at ${pt((near.x0 + near.x1) / 2, (near.y0 + near.y1) / 2)}.`
+            : '';
+          throw fail(
+            index,
+            'no_target',
+            `no label${op.text === undefined ? '' : ` reading "${op.text}"`} within 1.5 points of ${pt(...op.at)}.${hint} Take x and y from \`drawing-axi labels <file.pdf> --each\`.`,
+          );
+        }
+        const texts = new Set(found.map((l) => l.text.trim()));
+        if (texts.size > 1)
+          throw fail(
+            index,
+            'no_target',
+            `${found.length} different labels are at ${pt(...op.at)}; add "text" with the one to change.`,
+          );
+        for (const label of found) {
+          if (label.source !== 'text')
+            throw fail(
+              index,
+              'not_editable',
+              `the label at ${pt(...op.at)} is ${label.source === 'shx' ? 'stroke-font text: its letters are drawn lines, and the text is only a comment' : 'a comment someone added, not drawing text'}; only text in a real font can be rewritten.`,
+            );
+          if (edited.has(label))
+            throw fail(
+              index,
+              'not_editable',
+              'an earlier operation already changes this label.',
+            );
+          const shows = traced.shows.get(label);
+          if (!shows?.length)
+            throw fail(
+              index,
+              'not_editable',
+              'the reader did not keep where this label is written.',
+            );
+          if (shows.some((s) => s.depth !== 0))
+            throw fail(
+              index,
+              'not_editable',
+              'the label is inside a reused block (a form); editing it would change every copy.',
+            );
+          edited.add(label);
+          // The text as stored: right-to-left text is kept in visual order.
+          const raw = visualToLogical(op.value);
+          if (visualToLogical(raw) !== op.value)
+            throw fail(
+              index,
+              'not_editable',
+              'the new text mixes directions in a way that cannot be stored exactly.',
+            );
+          // The label's strings sit in order along the baseline. Those that
+          // already start the new text stay; the rest of it goes into the
+          // next one, and any after that are emptied.
+          let rest = raw;
+          let keep = 0;
+          for (; keep < shows.length; keep++) {
+            const t = (shows[keep] as Shown).text;
+            const r = rest.startsWith(t)
+              ? rest
+              : rest.startsWith(` ${t}`)
+                ? rest.slice(1)
+                : null;
+            if (r === null || !t) break;
+            rest = r.slice(t.length);
+          }
+          if (keep === shows.length) {
+            if (!rest.trim()) {
+              edited.delete(label);
+              continue;
+            }
+            keep--;
+            rest = (shows[keep] as Shown).text + rest;
+          } else rest = rest.replace(/^ /, '');
+          let target = -1;
+          let encoded: Uint8Array | null = null;
+          let missing = '';
+          for (let j = keep; j < shows.length && target < 0; j++) {
+            const sj = shows[j] as Shown;
+            const sameFont = shows.filter((x) => x.font === sj.font);
+            const strings = sameFont.flatMap((x) => {
+              const o = readShowOp(content.subarray(x.start, x.end));
+              return o ? stringsOf(o) : [];
+            });
+            const e = rest
+              ? encodeText(sj.font, rest, codesIn(sj.font, strings))
+              : new Uint8Array();
+            if (e instanceof Uint8Array) {
+              target = j;
+              encoded = e;
+            } else missing ||= e.missing;
+          }
+          if (target < 0 || !encoded)
+            throw fail(
+              index,
+              'not_editable',
+              `the label's font has no letter "${missing}". Use characters the font already shows on this sheet.`,
+            );
+          // Each operator the label is written with, rewritten once.
+          const byOp = new Map<number, Map<number, StringChange>>();
+          shows.forEach((sh, j) => {
+            if (j < keep) return;
+            const change: StringChange =
+              j === target
+                ? {
+                    bytes: encoded,
+                    was: sh.advance,
+                    now: advanceOf(sh.font, encoded as Uint8Array, sh),
+                  }
+                : { bytes: null, was: sh.advance, now: 0 };
+            const list = byOp.get(sh.start) ?? new Map<number, StringChange>();
+            list.set(sh.part, change);
+            byOp.set(sh.start, list);
+          });
+          for (const [startAt, changes] of byOp) {
+            const sh = shows.find((x) => x.start === startAt) as Shown;
+            const shownOp = readShowOp(content.subarray(startAt, sh.end));
+            if (!shownOp)
+              throw fail(
+                index,
+                'not_editable',
+                'the operator that writes this label could not be read again.',
+              );
+            edits.push({
+              start: startAt,
+              end: sh.end,
+              text: rewriteShow(shownOp, changes, sh),
+              op: index,
+            });
+          }
+          expect.texts.push({ op: index, before: label, value: op.value });
+        }
+        const l = found[0] as Label;
+        done.push({
+          op: index,
+          kind: op.op,
+          did: `"${l.text.trim()}" to "${op.value}" at ${pt((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)}${found.length > 1 ? ` (${found.length} copies drawn on top of each other)` : ''}`,
+        });
+        break;
+      }
+      case 'add_text': {
+        const { found, near } = labelsAt(sheet, op.like, op.text);
+        const like = found[0];
+        if (!like) {
+          const hint = near
+            ? ` The nearest label is "${near.text}" at ${pt((near.x0 + near.x1) / 2, (near.y0 + near.y1) / 2)}.`
+            : '';
+          throw fail(
+            index,
+            'no_target',
+            `no label to copy the look of within 1.5 points of ${pt(...op.like)}.${hint}`,
+          );
+        }
+        const shows = traced.shows.get(like);
+        const s0 = shows?.[0];
+        if (like.source !== 'text' || !s0)
+          throw fail(
+            index,
+            'not_editable',
+            'like must name text in a real font, whose font, size and direction the new label copies.',
+          );
+        const fonts = doc.dict(page.resources.get('Font'));
+        if (s0.depth !== 0 || !fonts?.has(s0.fontName))
+          throw fail(
+            index,
+            'not_editable',
+            "the label to copy uses a font the page's own resources do not name.",
+          );
+        const raw = visualToLogical(op.value);
+        if (visualToLogical(raw) !== op.value)
+          throw fail(
+            index,
+            'not_editable',
+            'the new text mixes directions in a way that cannot be stored exactly.',
+          );
+        const strings: PdfString[] = [];
+        for (const s of shows ?? []) {
+          const o = readShowOp(content.subarray(s.start, s.end));
+          if (o) strings.push(...stringsOf(o));
+        }
+        const encoded = encodeText(s0.font, raw, codesIn(s0.font, strings));
+        if (!(encoded instanceof Uint8Array))
+          throw fail(
+            index,
+            'not_editable',
+            `the font has no letter "${encoded.missing}". Use characters it already shows on this sheet.`,
+          );
+        const m = s0.matrix;
+        const stretch = Math.hypot(m[0], m[1]);
+        const len = advanceOf(s0.font, encoded, s0) * stretch;
+        const em = s0.size * Math.hypot(m[2], m[3]);
+        const dx = m[0] / stretch;
+        const dy = m[1] / stretch;
+        // The new label's centre is `at`: back half its length and half an em.
+        const sx = op.at[0] - (dx * len) / 2 - (dy * em) / 2;
+        const sy = op.at[1] - (dy * len) / 2 + (dx * em) / 2;
+        const tm = mul([m[0], m[1], m[2], m[3], sx, sy], toUser);
+        additions.push(
+          [
+            'q',
+            'BT',
+            `${serialize(new Name(s0.fontName))} ${numberText(s0.size)} Tf`,
+            `${numberText(s0.scale * 100)} Tz ${numberText(s0.charSpace)} Tc ${numberText(s0.wordSpace)} Tw 0 Tr`,
+            `${rgb(s0.fill)} rg`,
+            `${tm.map(numberText).join(' ')} Tm`,
+            `<${Buffer.from(encoded).toString('hex')}> Tj`,
+            'ET',
+            'Q',
+          ].join('\n'),
+        );
+        expect.newTexts.push({ op: index, at: op.at, value: op.value });
+        done.push({
+          op: index,
+          kind: op.op,
+          did: `"${op.value}" at ${pt(...op.at)}, in the font, size, colour and direction of "${like.text.trim()}"`,
+        });
+        break;
+      }
+      case 'restyle_run':
+      case 'delete_run': {
+        let band: Band | null = null;
+        if (op.at) {
+          band = findBand(sheet, op.at, op, op.region, op.gap);
+          if (!band)
+            throw fail(
+              index,
+              'no_target',
+              `no pipe band (two parallel outlines of one style) runs through ${pt(...op.at)}. Give a point between the two outlines; \`drawing-axi render <file.pdf> --region <x0,y0,x1,y1> --grid --out <file.png>\` shows them.`,
+            );
+        }
+        if (op.op === 'delete_run') {
+          let pieces: Piece[];
+          let what: string;
+          if (band) {
+            const inStretch = (o: Band['a'], shift: number) =>
+              o.pieces.filter((p) => {
+                const t =
+                  (along(o.line, p.x0, p.y0) + along(o.line, p.x1, p.y1)) / 2 +
+                  shift;
+                return t >= band.from - 0.5 && t <= band.to + 0.5;
+              });
+            pieces = [
+              ...inStretch(
+                band.a,
+                along(band.centre, band.a.line.px, band.a.line.py),
+              ),
+              ...inStretch(
+                band.b,
+                along(band.centre, band.b.line.px, band.b.line.py),
+              ),
+            ];
+            what = `a ${colorHex(band.color)} band ${band.width.toFixed(2)} pt wide, ${(band.to - band.from).toFixed(1)} pt long`;
+          } else if (op.from && op.to) {
+            pieces = piecesOnRun(sheet, op.from, op.to, op, op.region);
+            what = `the run from ${pt(...op.from)} to ${pt(...op.to)}`;
+            const [fx, fy] = op.from;
+            const len = Math.hypot(op.to[0] - fx, op.to[1] - fy);
+            const line: Line = {
+              px: fx,
+              py: fy,
+              ux: (op.to[0] - fx) / len,
+              uy: (op.to[1] - fy) / len,
+            };
+            const on = (ax: number, ay: number, bx: number, by: number) =>
+              Math.abs(across(line, ax, ay)) <= 0.5 &&
+              Math.abs(across(line, bx, by)) <= 0.5;
+            if (!pieces.length)
+              throw fail(index, 'no_target', `no stroked ink lies on ${what}.`);
+            // Pieces that run past an end are cut there; what lies between goes.
+            removePieces(index, pieces, {
+              test: (ax, ay, bx, by) => {
+                if (!on(ax, ay, bx, by)) return false;
+                const a = along(line, ax, ay);
+                const b = along(line, bx, by);
+                return Math.min(a, b) >= -0.5 && Math.max(a, b) <= len + 0.5;
+              },
+              split: (ax, ay, bx, by) => {
+                if (!on(ax, ay, bx, by)) return [];
+                const a = along(line, ax, ay);
+                const b = along(line, bx, by);
+                if (a === b) return [];
+                return [0, len].map((t) => (t - a) / (b - a));
+              },
+            });
+            expect.runs.push({
+              op: index,
+              line,
+              len,
+              colors: new Set(
+                pieces.map((p) => (sheet.strokes[p.stroke] as Stroke).color),
+              ),
+            });
+            done.push({
+              op: index,
+              kind: op.op,
+              did: `deleted ${what}, cutting ${pieces.length} piece${pieces.length === 1 ? '' : 's'} at its ends`,
+            });
+            break;
+          } else {
+            pieces = piecesInRegion(sheet, op.region as Region, op);
+            what = `the ${op.color === undefined ? '' : `${colorHex(op.color)} `}ink${op.layer === undefined ? '' : ` on layer ${op.layer}`} in the region`;
+          }
+          if (!pieces.length)
+            throw fail(index, 'no_target', `no stroked ink lies on ${what}.`);
+          removePieces(index, pieces);
+          done.push({
+            op: index,
+            kind: op.op,
+            did: `deleted ${pieces.length} pieces: ${what}`,
+          });
+          break;
+        }
+        // restyle_run
+        const b = band as Band;
+        const delta = (op.width - b.width) / 2;
+        // Outline a sits at -sign*w/2 across the centre line, b at +sign*w/2.
+        const nx = -b.centre.uy;
+        const ny = b.centre.ux;
+        const shiftA: [number, number] = [
+          -b.sign * nx * delta,
+          -b.sign * ny * delta,
+        ];
+        const shiftB: [number, number] = [
+          b.sign * nx * delta,
+          b.sign * ny * delta,
+        ];
+        // Pipe ends are often cut at an angle: an outline's end may lie up to
+        // a band width beyond the stretch both outlines share.
+        const slack = b.width + 0.3;
+        const within = (x: number, y: number) => {
+          const t = along(b.centre, x, y);
+          return t >= b.from - slack && t <= b.to + slack;
+        };
+        const onLine = (l: Line, x: number, y: number) =>
+          Math.abs(across(l, x, y)) <= 0.3;
+        const move = (
+          x: number,
+          y: number,
+        ): readonly [number, number] | null => {
+          if (!within(x, y) || !inRegion(op.region, x, y)) return null;
+          if (onLine(b.a.line, x, y)) return shiftA;
+          if (onLine(b.b.line, x, y)) return shiftB;
+          return null;
+        };
+        // A piece of an outline that runs out of the region breaks at its
+        // edge, so only the part inside changes.
+        const region = op.region;
+        const split = region
+          ? (ax: number, ay: number, bx: number, by: number): number[] => {
+              const onA = onLine(b.a.line, ax, ay) && onLine(b.a.line, bx, by);
+              const onB = onLine(b.b.line, ax, ay) && onLine(b.b.line, bx, by);
+              if (!onA && !onB) return [];
+              return crossings(region, ax, ay, bx, by).filter((t) =>
+                within(ax + (bx - ax) * t, ay + (by - ay) * t),
+              );
+            }
+          : null;
+        // Measure the result where the band is inside the region.
+        let measureAt = (b.from + b.to) / 2;
+        if (region) {
+          let bestRun = 0;
+          let runStart: number | null = null;
+          const step = Math.max(0.5, (b.to - b.from) / 400);
+          for (let t = b.from; t <= b.to + step; t += step) {
+            const inside =
+              t <= b.to &&
+              inRegion(
+                region,
+                b.centre.px + b.centre.ux * t,
+                b.centre.py + b.centre.uy * t,
+              );
+            if (inside && runStart === null) runStart = t;
+            if (!inside && runStart !== null) {
+              if (t - runStart > bestRun) {
+                bestRun = t - runStart;
+                measureAt = (runStart + t - step) / 2;
+              }
+              runStart = null;
+            }
+          }
+        }
+        if (Math.abs(delta) < 0.005) {
+          done.push({
+            op: index,
+            kind: op.op,
+            did: `already ${b.width.toFixed(2)} pt wide; nothing to change`,
+          });
+          break;
+        }
+        // The box the band's stretch covers.
+        const ends = [b.from, b.to].flatMap((t) =>
+          [b.a.line, b.b.line].map((l) => {
+            const x = b.centre.px + b.centre.ux * t;
+            const y = b.centre.py + b.centre.uy * t;
+            const off = across(l, x, y);
+            return [x + l.uy * off, y - l.ux * off] as const;
+          }),
+        );
+        const bx0 = Math.min(...ends.map((e) => e[0])) - 1;
+        const bx1 = Math.max(...ends.map((e) => e[0])) + 1;
+        const by0 = Math.min(...ends.map((e) => e[1])) - 1;
+        const by1 = Math.max(...ends.map((e) => e[1])) + 1;
+        // Which paints hold a corner that moves: the band's own outlines, and
+        // lines of its colour or layer that end on an outline (branches).
+        const touched = new Set<number>();
+        const cornerSeen = new Set<string>();
+        segIndex(sheet).near(bx0, by0, bx1, by1, (piece) => {
+          const s = sheet.strokes[piece.stroke] as Stroke;
+          if (s.color !== b.color && s.layer !== b.layer) return;
+          if (split?.(piece.x0, piece.y0, piece.x1, piece.y1).length) {
+            touched.add(traced.strokePaint[piece.stroke] as number);
+            styles.add(styleKey(s));
+            grow(piece.x0, piece.y0, Math.abs(delta) + 1);
+            grow(piece.x1, piece.y1, Math.abs(delta) + 1);
+            cornerSeen.add(`${piece.stroke}|cut|${piece.x0}|${piece.y0}`);
+          }
+          for (const [x, y] of [
+            [piece.x0, piece.y0],
+            [piece.x1, piece.y1],
+          ] as const) {
+            if (!move(x, y)) continue;
+            touched.add(traced.strokePaint[piece.stroke] as number);
+            cornerSeen.add(`${piece.stroke}|${x}|${y}`);
+            grow(x, y, Math.abs(delta) + 1);
+            styles.add(styleKey(s));
+          }
+        });
+        const corners = cornerSeen.size;
+        // Fills of the band's layer whose edges may lie on an outline.
+        sheet.fills.forEach((f, i) => {
+          if (f.layer !== b.layer) return;
+          if (f.x1 < bx0 || f.x0 > bx1 || f.y1 < by0 || f.y0 > by1) return;
+          touched.add(traced.fillPaint[i] as number);
+          grow(f.x0, f.y0, Math.abs(delta) + 1);
+          grow(f.x1, f.y1, Math.abs(delta) + 1);
+        });
+        for (const paint of touched) {
+          if (traced.depth[paint] !== 0)
+            throw fail(
+              index,
+              'not_editable',
+              'the band is drawn inside a reused block (a form); editing it would change every copy.',
+            );
+          paintPlan(paint).moves.push({ op: index, move, split });
+        }
+        expect.bands.push({
+          op: index,
+          band: b,
+          width: op.width,
+          at: measureAt,
+        });
+        done.push({
+          op: index,
+          kind: op.op,
+          did: `${colorHex(b.color)} band on ${layerName(sheet, b.layer)} from ${b.width.toFixed(2)} to ${op.width.toFixed(2)} pt between outline centres, over ${(b.to - b.from).toFixed(1)} pt; ${corners} corners moved`,
+        });
+        break;
+      }
+      case 'add_polyline':
+      case 'add_cloud': {
+        const parts: string[] = [
+          'q',
+          `${rgb(op.color)} RG`,
+          `${numberText(op.width / unit)} w`,
+          '1 J 1 j',
+        ];
+        if (op.op === 'add_polyline') {
+          parts.push(
+            op.dash.length
+              ? `[${op.dash.map((d) => numberText(d / unit)).join(' ')}] 0 d`
+              : '[] 0 d',
+          );
+          const path = op.points.map(
+            ([x, y], i) => `${user(x, y)} ${i ? 'l' : 'm'}`,
+          );
+          parts.push(`${path.join(' ')}${op.closed ? ' h' : ''} S`);
+          for (const [x, y] of op.points) grow(x, y, op.width);
+        } else {
+          parts.push('[] 0 d');
+          const bumps = cloudPath(op.points, op.arc);
+          const first = bumps[0] as number[];
+          const path = [`${user(first[0] as number, first[1] as number)} m`];
+          for (const b of bumps) {
+            path.push(
+              `${user(b[2] as number, b[3] as number)} ${user(b[4] as number, b[5] as number)} ${user(b[6] as number, b[7] as number)} c`,
+            );
+            for (let k = 0; k < 8; k += 2)
+              grow(b[k] as number, b[k + 1] as number, op.width + op.arc);
+          }
+          parts.push(`${path.join(' ')} h S`);
+        }
+        parts.push('Q');
+        additions.push(parts.join('\n'));
+        addColors.add(op.color);
+        expect.added.push({
+          op: index,
+          color: op.color,
+          first: op.points[0] as Pt,
+        });
+        done.push({
+          op: index,
+          kind: op.op,
+          did: `${op.op === 'add_cloud' ? 'cloud' : `${op.points.length}-point line`} in ${colorHex(op.color)}, ${op.width} pt wide`,
+        });
+        break;
+      }
+      case 'remove_annotations':
+        removeAnnots.push({ op: index, test: op });
+        break;
+    }
+  });
+
+  // Paths: one rewrite per painted path, with every operation on it.
+  for (const [paint, p] of paints) {
+    const start = traced.start[paint] as number;
+    const end = traced.end[paint] as number;
+    const ctm = traced.ctm[paint] as Matrix;
+    const keys = p.removes.flatMap((r) => [...r.keys]);
+    const removeSet = new Set(keys);
+    const tests = p.removes.flatMap((r) => (r.test ? [r.test] : []));
+    const edit: PathEdit = {};
+    if (removeSet.size || tests.length)
+      edit.remove = (ax, ay, bx, by) =>
+        removeSet.has(segKey(ax, ay, bx, by)) ||
+        tests.some((t) => t(ax, ay, bx, by));
+    if (p.moves.length)
+      edit.move = (x, y) => {
+        const shifts: Array<{ op: number; v: readonly [number, number] }> = [];
+        for (const m of p.moves) {
+          const v = m.move(x, y);
+          if (v) shifts.push({ op: m.op, v });
+        }
+        if (!shifts.length) return null;
+        const combined = combineShifts(shifts.map((s) => s.v));
+        if (!combined)
+          throw fail(
+            (shifts[1] ?? shifts[0])?.op ?? 0,
+            'not_editable',
+            'two operations move the same outline corner differently.',
+          );
+        return combined;
+      };
+    const splits = [
+      ...p.moves.map((m) => m.split),
+      ...p.removes.map((r) => r.split ?? null),
+    ].filter((f) => f !== null);
+    if (splits.length)
+      edit.split = (ax, ay, bx, by) => splits.flatMap((f) => f(ax, ay, bx, by));
+    const result = rebuildPath(content.subarray(start, end), ctm, edit);
+    const op = p.removes[0]?.op ?? p.moves[0]?.op ?? 0;
+    if (!result)
+      throw fail(
+        op,
+        'not_editable',
+        'a path to change is not a plain drawn path (it clips or holds other operators).',
+      );
+    edits.push({ start, end, text: result.text, op });
+  }
+
+  // Comments.
+  const changes = new Map<number, Written>();
+  let pageDict: Dict | null = null;
+  const annots = doc.array(page.dict.get('Annots'));
+  expect.annotsBefore = annots.length;
+  if (removeAnnots.length) {
+    const removed = new Set<number>();
+    const counts = new Map<number, number>();
+    const base2 = baseMatrix(page).matrix;
+    for (const entry of annots) {
+      const a = doc.dict(entry);
+      if (!a || !(entry instanceof Ref)) continue;
+      const subtype = a.get('Subtype');
+      const kind = subtype instanceof Name ? subtype.name : '';
+      if (['Link', 'Widget', 'Popup'].includes(kind)) continue;
+      // The text a CAD program kept for its stroke fonts is the drawing's.
+      if (/SHX/i.test(doc.text(a.get('T')) ?? '')) continue;
+      const rect = doc.numbers(a.get('Rect'));
+      const c = doc.numbers(a.get('C'));
+      const colour =
+        c.length === 3
+          ? (Math.round((c[0] as number) * 255) << 16) |
+            (Math.round((c[1] as number) * 255) << 8) |
+            Math.round((c[2] as number) * 255)
+          : c.length === 1
+            ? Math.round((c[0] as number) * 255) * 0x10101
+            : null;
+      for (const { op, test } of removeAnnots) {
+        if (
+          test.subtypes &&
+          !test.subtypes.some((s) => s.toLowerCase() === kind.toLowerCase())
+        )
+          continue;
+        if (
+          test.subject !== undefined &&
+          (doc.text(a.get('Subj')) ?? '').toLowerCase() !==
+            test.subject.toLowerCase()
+        )
+          continue;
+        if (test.color !== undefined) {
+          if (colour === null) continue;
+          const close = [16, 8, 0].every(
+            (sh) =>
+              Math.abs(
+                ((colour >> sh) & 255) - (((test.color as number) >> sh) & 255),
+              ) <= 2,
+          );
+          if (!close) continue;
+        }
+        if (test.region) {
+          if (rect.length !== 4) continue;
+          const [ax, ay, bx, by] = rect as [number, number, number, number];
+          const cx = (ax + bx) / 2;
+          const cy = (ay + by) / 2;
+          const X = base2[0] * cx + base2[2] * cy + base2[4];
+          const Y = base2[1] * cx + base2[3] * cy + base2[5];
+          if (!inRegion(test.region, X, Y)) continue;
+        }
+        removed.add(entry.num);
+        counts.set(op, (counts.get(op) ?? 0) + 1);
+        break;
+      }
+    }
+    // A pop-up note goes with the comment it belongs to.
+    const owners = removed.size;
+    for (const entry of annots) {
+      const a = doc.dict(entry);
+      const parent = a?.get('Parent');
+      if (
+        entry instanceof Ref &&
+        parent instanceof Ref &&
+        removed.has(parent.num)
+      )
+        removed.add(entry.num);
+    }
+    for (const { op, test } of removeAnnots) {
+      const n = counts.get(op) ?? 0;
+      if (!n)
+        throw fail(
+          op,
+          'no_target',
+          'no comment on the page matches; run `drawing-axi info <file.pdf>` and look at the notes.',
+        );
+      done.push({
+        op,
+        kind: 'remove_annotations',
+        did: `removed ${n} comment${n === 1 ? '' : 's'}${test.subtypes ? ` of type ${test.subtypes.join(', ')}` : ''}${test.color === undefined ? '' : ` in ${colorHex(test.color)}`}`,
+      });
+    }
+    const popups = removed.size - owners;
+    const last = done.findLast((d) => d.kind === 'remove_annotations');
+    if (last && popups)
+      last.did += `, and their ${popups} pop-up note${popups === 1 ? '' : 's'}`;
+    expect.annots = removed;
+    pageDict = new Map(page.dict);
+    const left = annots.filter(
+      (e) => !(e instanceof Ref && removed.has(e.num)),
+    );
+    if (left.length) pageDict.set('Annots', left);
+    else pageDict.delete('Annots');
+    // Labels read from the removed comments.
+    for (const l of sheet.labels)
+      if (l.source !== 'text')
+        for (const entry of annots)
+          if (entry instanceof Ref && removed.has(entry.num)) {
+            const a = doc.dict(entry);
+            const raw = doc.text(a?.get('Contents')) ?? '';
+            if (raw && raw === l.raw) expect.goneLabels.add(l);
+          }
+  }
+
+  // Content: byte edits, then the additions after everything else.
+  for (const e of edits)
+    while (e.start < e.end && isSpace(content[e.start])) e.start++;
+  edits.sort((a, b) => a.start - b.start);
+  for (let i = 1; i < edits.length; i++)
+    if ((edits[i] as ByteEdit).start < (edits[i - 1] as ByteEdit).end)
+      throw fail(
+        (edits[i] as ByteEdit).op,
+        'not_editable',
+        'two operations change the same piece of the drawing; merge them into one.',
+      );
+  const shared = otherPagesUsing(doc, page, parts);
+  if (shared && (edits.length || additions.length))
+    throw new AxiError(
+      'not_editable',
+      'Another page draws the same content stream; editing it would change both pages.',
+    );
+  const splice = (
+    data: Uint8Array,
+    offset: number,
+    list: ByteEdit[],
+  ): Uint8Array => {
+    const chunks: Uint8Array[] = [];
+    let at = 0;
+    for (const e of list) {
+      chunks.push(data.subarray(at, e.start - offset));
+      chunks.push(Buffer.from(e.text, 'latin1'));
+      at = e.end - offset;
+    }
+    chunks.push(data.subarray(at));
+    return Buffer.concat(chunks);
+  };
+  let maxNum = doc.objectNumbers().reduce((m, v) => Math.max(m, v), 0);
+  let contents: Obj[] | null = null;
+  const crosses = edits.some(
+    (e) =>
+      !parts.some(
+        (p) => e.start >= p.start && e.end <= p.start + p.data.length,
+      ),
+  );
+  if (edits.length) {
+    if (crosses || parts.some((p) => p.num < 0)) {
+      const num = ++maxNum;
+      changes.set(num, new NewStream(new Map(), splice(content, 0, edits)));
+      contents = [new Ref(num, 0)];
+    } else {
+      for (const p of parts) {
+        const mine = edits.filter(
+          (e) => e.start >= p.start && e.end <= p.start + p.data.length,
+        );
+        if (!mine.length) continue;
+        changes.set(
+          p.num,
+          new NewStream(p.stream.dict, splice(p.data, p.start, mine)),
+        );
+      }
+    }
+  }
+  if (additions.length) {
+    const before = ++maxNum;
+    const after = ++maxNum;
+    changes.set(before, new NewStream(new Map(), Buffer.from('q\n', 'latin1')));
+    changes.set(
+      after,
+      new NewStream(
+        new Map(),
+        Buffer.from(`\nQ\n${additions.join('\n')}\n`, 'latin1'),
+      ),
+    );
+    const own = contents ?? parts.map((p) => new Ref(p.num, 0));
+    contents = [new Ref(before, 0), ...own, new Ref(after, 0)];
+  }
+  if (contents) {
+    pageDict ??= new Map(page.dict);
+    pageDict.set('Contents', contents);
+  }
+  if (pageDict) {
+    if (page.num < 0)
+      throw new AxiError(
+        'not_editable',
+        'The page is not an object of its own in this file, so it cannot be rewritten.',
+      );
+    changes.set(page.num, pageDict);
+  }
+  // Everything a changed path draws counts as changed ink for the check.
+  sheet.strokes.forEach((s, i) => {
+    if (!paints.has(traced.strokePaint[i] as number)) return;
+    styles.add(styleKey(s));
+    for (let k = 0; k + 1 < s.pts.length; k += 2)
+      grow(s.pts[k] as number, s.pts[k + 1] as number, 1);
+  });
+  done.sort((a, b) => a.op - b.op);
+  return {
+    changes,
+    done,
+    expect,
+    touched: new Set(paints.keys()),
+    edited,
+    area,
+    styles,
+    addColors,
+  };
+}
+
+/**
+ * One move for a corner that lies on several moved outlines: each shift
+ * pushes the corner along its outline's normal by its length, so the corner
+ * goes where the moved outlines meet. Shifts along one normal, as where a
+ * pipe changes size at a corner both sections share, are averaged: a short
+ * taper, like a reducer. Null when the outlines cannot all hold.
+ */
+export function combineShifts(
+  shifts: ReadonlyArray<readonly [number, number]>,
+): [number, number] | null {
+  const classes: Array<{ nx: number; ny: number; sum: number; n: number }> = [];
+  for (const [dx, dy] of shifts) {
+    const a = Math.hypot(dx, dy);
+    if (!a) continue;
+    const nx = dx / a;
+    const ny = dy / a;
+    const same = classes.find((c) => Math.abs(c.nx * ny - c.ny * nx) <= 0.05);
+    if (same) {
+      same.sum += a * Math.sign(same.nx * nx + same.ny * ny);
+      same.n++;
+    } else classes.push({ nx, ny, sum: a, n: 1 });
+  }
+  const lines = classes.map((c) => ({ nx: c.nx, ny: c.ny, a: c.sum / c.n }));
+  const first = lines[0];
+  if (!first) return null;
+  let v: [number, number] = [first.nx * first.a, first.ny * first.a];
+  const other = lines[1];
+  if (other) {
+    const det = first.nx * other.ny - first.ny * other.nx;
+    v = [
+      (first.a * other.ny - first.ny * other.a) / det,
+      (first.nx * other.a - first.a * other.nx) / det,
+    ];
+  }
+  for (const l of lines)
+    if (Math.abs(v[0] * l.nx + v[1] * l.ny - l.a) > 0.05) return null;
+  return v;
+}
+
+function otherPagesUsing(
+  doc: PdfDocument,
+  page: Page,
+  parts: ContentPart[],
+): boolean {
+  const mine = new Set(parts.map((p) => p.num).filter((n) => n >= 0));
+  for (const other of doc.pages()) {
+    if (other === page) continue;
+    const c = other.dict.get('Contents');
+    const list = c instanceof Ref ? [c, ...doc.array(c)] : doc.array(c);
+    for (const r of list) if (r instanceof Ref && mine.has(r.num)) return true;
+  }
+  return false;
+}
+
+// ---- checking --------------------------------------------------------------
+
+/** A stroke as a number, from its style and every coordinate's bits. */
+function strokeHash(s: Stroke): number {
+  let h = 2166136261;
+  const mix = (v: number) => {
+    h ^= v;
+    h = Math.imul(h, 16777619);
+  };
+  mix(s.layer);
+  mix(s.color);
+  mix(Math.round(s.width * 1000));
+  for (let i = 0; i < s.dash.length; i++) mix(s.dash.charCodeAt(i));
+  for (const v of s.pts) mix(Math.round(v * 1000));
+  return h >>> 0;
+}
+
+function fillHash(f: Sheet['fills'][number]): number {
+  let h = 2166136261;
+  for (const v of [f.layer, f.color, f.x0, f.y0, f.x1, f.y1].map((v) =>
+    Math.round(v * 1000),
+  )) {
+    h ^= v;
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+const near = (a: Label, b: Label, by: number) =>
+  Math.abs(a.x0 - b.x0) <= by &&
+  Math.abs(a.y0 - b.y0) <= by &&
+  Math.abs(a.x1 - b.x1) <= by &&
+  Math.abs(a.y1 - b.y1) <= by;
+
+export interface Checked {
+  strokes: number;
+  fills: number;
+  labels: number;
+  comments: number;
+}
+
+/** Read the written file and compare it with the source; throw on any difference not asked for. */
+export function verify(
+  before: Traced,
+  out: Uint8Array,
+  pageIndex: number,
+  p: Plan,
+  pagesBefore: number,
+): Checked {
+  const problems: string[] = [];
+  let doc: PdfDocument;
+  let sheet: Sheet;
+  try {
+    doc = PdfDocument.open(out);
+    if (doc.rebuilt) problems.push('the written file needed its index rebuilt');
+    sheet = readSheet(doc, pageIndex);
+  } catch {
+    throw new AxiError(
+      'verify_failed',
+      'The written file could not be read again; nothing was written.',
+    );
+  }
+  if (doc.pages().length !== pagesBefore)
+    problems.push('the page count changed');
+  const { sheet: was } = before;
+  // Strokes and fills the plan did not touch are all still there.
+  const counts = new Map<number, number>();
+  let kept = 0;
+  // Lines read from filled bands are checked through their fills.
+  was.strokes.forEach((s, i) => {
+    if (s.dash === BAND || p.touched.has(before.strokePaint[i] as number))
+      return;
+    const h = strokeHash(s);
+    counts.set(h, (counts.get(h) ?? 0) + 1);
+    kept++;
+  });
+  const extra: Stroke[] = [];
+  for (const s of sheet.strokes) {
+    if (s.dash === BAND) continue;
+    const h = strokeHash(s);
+    const c = counts.get(h);
+    if (c) counts.set(h, c - 1);
+    else extra.push(s);
+  }
+  let lost = 0;
+  for (const c of counts.values()) lost += c;
+  if (lost)
+    problems.push(
+      `${lost} strokes that no operation touches are gone or moved`,
+    );
+  const a = p.area;
+  for (const s of extra) {
+    const added = s.layer === -1 && p.addColors.has(s.color);
+    let inside = true;
+    for (let i = 0; i < s.pts.length && inside; i += 2)
+      inside =
+        (s.pts[i] as number) >= a.x0 - 0.5 &&
+        (s.pts[i] as number) <= a.x1 + 0.5 &&
+        (s.pts[i + 1] as number) >= a.y0 - 0.5 &&
+        (s.pts[i + 1] as number) <= a.y1 + 0.5;
+    if (!inside || (!added && !p.styles.has(styleKey(s)))) {
+      problems.push('new ink appeared outside the edited places');
+      break;
+    }
+  }
+  const fills = new Map<number, number>();
+  let keptFills = 0;
+  was.fills.forEach((f, i) => {
+    if (p.touched.has(before.fillPaint[i] as number)) return;
+    const h = fillHash(f);
+    fills.set(h, (fills.get(h) ?? 0) + 1);
+    keptFills++;
+  });
+  for (const f of sheet.fills) {
+    const h = fillHash(f);
+    const c = fills.get(h);
+    if (c) fills.set(h, c - 1);
+  }
+  let lostFills = 0;
+  for (const c of fills.values()) lostFills += c;
+  if (lostFills)
+    problems.push(
+      `${lostFills} fills that no operation touches are gone or moved`,
+    );
+  // Labels: the untouched ones in place, the edited ones reading the new text.
+  const byText = new Map<string, Label[]>();
+  for (const l of sheet.labels) {
+    const list = byText.get(l.text);
+    if (list) list.push(l);
+    else byText.set(l.text, [l]);
+  }
+  const take = (text: string, test: (l: Label) => boolean): boolean => {
+    const list = byText.get(text);
+    const i = list?.findIndex(test) ?? -1;
+    if (!list || i < 0) return false;
+    list.splice(i, 1);
+    return true;
+  };
+  let keptLabels = 0;
+  let movedLabels = 0;
+  for (const l of was.labels) {
+    if (p.edited.has(l) || p.expect.goneLabels.has(l)) continue;
+    if (take(l.text, (m) => m.source === l.source && near(l, m, 0.05)))
+      keptLabels++;
+    else movedLabels++;
+  }
+  if (movedLabels)
+    problems.push(
+      `${movedLabels} labels that no operation names changed or moved`,
+    );
+  for (const t of p.expect.texts) {
+    const b = t.before;
+    const ok = take(
+      t.value,
+      (m) =>
+        m.source === 'text' &&
+        [
+          [m.x0, m.y0, b.x0, b.y0],
+          [m.x1, m.y0, b.x1, b.y0],
+          [m.x0, m.y1, b.x0, b.y1],
+          [m.x1, m.y1, b.x1, b.y1],
+        ].some(
+          ([x, y, X, Y]) =>
+            Math.abs((x as number) - (X as number)) <= 0.5 &&
+            Math.abs((y as number) - (Y as number)) <= 0.5,
+        ),
+    );
+    if (!ok)
+      problems.push(
+        `operation ${t.op + 1}: the label does not read "${t.value}" after writing`,
+      );
+  }
+  for (const t of p.expect.newTexts) {
+    const ok = take(
+      t.value,
+      (m) =>
+        m.source === 'text' &&
+        Math.hypot((m.x0 + m.x1) / 2 - t.at[0], (m.y0 + m.y1) / 2 - t.at[1]) <=
+          1.5,
+    );
+    if (!ok)
+      problems.push(
+        `operation ${t.op + 1}: no label reads "${t.value}" at ${pt(...t.at)} after writing`,
+      );
+  }
+  let strays = 0;
+  for (const list of byText.values()) strays += list.length;
+  if (strays)
+    problems.push(`${strays} labels appeared that no operation asked for`);
+  // Deleted pieces are gone, except copies a filled path or an untouched one keeps.
+  for (const r of p.expect.removedKeys) {
+    let allowed = 0;
+    was.strokes.forEach((s, i) => {
+      const paint = before.strokePaint[i] as number;
+      if (p.touched.has(paint)) return;
+      for (let k = 0; k + 3 < s.pts.length; k += 2)
+        if (
+          r.keys.has(
+            segKey(
+              s.pts[k] as number,
+              s.pts[k + 1] as number,
+              s.pts[k + 2] as number,
+              s.pts[k + 3] as number,
+            ),
+          )
+        )
+          allowed++;
+    });
+    let left = 0;
+    for (const s of sheet.strokes)
+      for (let k = 0; k + 3 < s.pts.length; k += 2)
+        if (
+          r.keys.has(
+            segKey(
+              s.pts[k] as number,
+              s.pts[k + 1] as number,
+              s.pts[k + 2] as number,
+              s.pts[k + 3] as number,
+            ),
+          )
+        )
+          left++;
+    if (left > allowed)
+      problems.push(
+        `operation ${r.op + 1}: ${left - allowed} pieces to delete are still drawn`,
+      );
+  }
+  // Nothing of a deleted run's colours is left between its ends, beyond
+  // what untouched paths draw there.
+  for (const r of p.expect.runs) {
+    const count = (
+      strokes: readonly Stroke[],
+      keep: (i: number) => boolean,
+    ) => {
+      let n = 0;
+      strokes.forEach((s, i) => {
+        if (!r.colors.has(s.color) || s.dash === BAND || !keep(i)) return;
+        for (let k = 0; k + 3 < s.pts.length; k += 2) {
+          const ax = s.pts[k] as number;
+          const ay = s.pts[k + 1] as number;
+          const bx = s.pts[k + 2] as number;
+          const by = s.pts[k + 3] as number;
+          if (
+            Math.abs(across(r.line, ax, ay)) > 0.5 ||
+            Math.abs(across(r.line, bx, by)) > 0.5
+          )
+            continue;
+          const a = along(r.line, ax, ay);
+          const b = along(r.line, bx, by);
+          if (
+            Math.max(a, b) > 0.5 &&
+            Math.min(a, b) < r.len - 0.5 &&
+            Math.hypot(bx - ax, by - ay) > 0.05
+          )
+            n++;
+        }
+      });
+      return n;
+    };
+    const allowed = count(
+      was.strokes,
+      (i) => !p.touched.has(before.strokePaint[i] as number),
+    );
+    const left = count(sheet.strokes, () => true);
+    if (left > allowed)
+      problems.push(
+        `operation ${r.op + 1}: ink is still drawn along the deleted run`,
+      );
+  }
+  // Each restyled band now has its outlines at the new distance.
+  for (const { op, band, width, at } of p.expect.bands) {
+    const measured = bandWidth(sheet, band, at);
+    if (measured === null || Math.abs(measured - width) > 0.05)
+      problems.push(
+        `operation ${op + 1}: the band measures ${measured === null ? 'nothing' : `${measured.toFixed(2)} pt`} after writing, not ${width.toFixed(2)} pt`,
+      );
+  }
+  for (const { op, color, first } of p.expect.added) {
+    const found = sheet.strokes.some(
+      (s) =>
+        s.color === color &&
+        Math.abs((s.pts[0] as number) - first[0]) <= 0.05 &&
+        Math.abs((s.pts[1] as number) - first[1]) <= 0.05,
+    );
+    if (!found)
+      problems.push(
+        `operation ${op + 1}: the added line is not on the sheet after writing`,
+      );
+  }
+  const annotsAfter = doc.array(doc.pages()[pageIndex]?.dict.get('Annots'));
+  if (annotsAfter.length !== p.expect.annotsBefore - p.expect.annots.size)
+    problems.push('the comment count is not what the operations leave');
+  for (const e of annotsAfter)
+    if (e instanceof Ref && p.expect.annots.has(e.num))
+      problems.push('a removed comment is still listed');
+  if (problems.length)
+    throw new AxiError(
+      'verify_failed',
+      `The written file did not check out, so it was not kept: ${[...new Set(problems)].slice(0, 4).join('; ')}.`,
+      { problems: problems.length },
+    );
+  return {
+    strokes: kept,
+    fills: keptFills,
+    labels: keptLabels,
+    comments: annotsAfter.length,
+  };
+}
+
+/** The distance between a band's outlines, measured afresh on a sheet. */
+function bandWidth(sheet: Sheet, band: Band, at: number): number | null {
+  const c = band.centre;
+  const sides: number[] = [];
+  const reach = band.width + 60;
+  const ends = [at, at].map((t) => [c.px + c.ux * t, c.py + c.uy * t] as const);
+  const x0 = Math.min(ends[0]?.[0] ?? 0, ends[1]?.[0] ?? 0) - reach;
+  const x1 = Math.max(ends[0]?.[0] ?? 0, ends[1]?.[0] ?? 0) + reach;
+  const y0 = Math.min(ends[0]?.[1] ?? 0, ends[1]?.[1] ?? 0) - reach;
+  const y1 = Math.max(ends[0]?.[1] ?? 0, ends[1]?.[1] ?? 0) + reach;
+  segIndex(sheet).near(x0, y0, x1, y1, (p) => {
+    if (styleKey(sheet.strokes[p.stroke] as Stroke) !== band.style) return;
+    const len = Math.hypot(p.x1 - p.x0, p.y1 - p.y0);
+    if (len < 0.5) return;
+    if (Math.abs(((p.x1 - p.x0) * c.uy - (p.y1 - p.y0) * c.ux) / len) > 0.03)
+      return;
+    const t0 = along(c, p.x0, p.y0);
+    const t1 = along(c, p.x1, p.y1);
+    if (Math.min(t0, t1) > at + 0.5 || Math.max(t0, t1) < at - 0.5) return;
+    const d = (across(c, p.x0, p.y0) + across(c, p.x1, p.y1)) / 2;
+    if (Math.abs(d) > reach) return;
+    sides.push(d);
+  });
+  // The outlines are the nearest lines on either side of the old centre.
+  const neg = sides.filter((d) => d < 0);
+  const pos = sides.filter((d) => d > 0);
+  if (!neg.length || !pos.length) return null;
+  return Math.min(...pos) - Math.max(...neg);
+}

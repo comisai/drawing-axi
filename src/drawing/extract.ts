@@ -28,7 +28,7 @@ import {
 } from './model.ts';
 import { decodeLabels, visualToLogical } from './shx.ts';
 
-type Matrix = [number, number, number, number, number, number];
+export type Matrix = [number, number, number, number, number, number];
 
 /** A sheet may hold at most this many path coordinates. */
 const MAX_COORDS = 12_000_000;
@@ -511,6 +511,7 @@ export function meetAtCorners(bands: Stroke[]): void {
 
 interface TextState {
   font: Font | null;
+  fontName: string;
   size: number;
   tm: Matrix;
   tlm: Matrix;
@@ -549,6 +550,57 @@ export interface ReadOptions {
   /** Epoch milliseconds after which reading stops with DeadlinePassed. */
   deadline?: number;
   now?: () => number;
+  /** Told where in the content each path and string comes from, for editing. */
+  trace?: Trace;
+}
+
+/** A string shown on the sheet, and the state it was shown in. */
+export interface Shown {
+  /** The showing operator with its operands: bytes [start, end) of the content. */
+  start: number;
+  end: number;
+  /** The operator: Tj, TJ, ' or ". */
+  word: string;
+  /** Which string of a TJ array, counting strings only; 0 otherwise. */
+  part: number;
+  /** 0 for the page's own content, more inside a form. */
+  depth: number;
+  font: Font;
+  /** The font's name in the resources the content was read with. */
+  fontName: string;
+  /** Text space to the sheet where the string starts, before the font size. */
+  matrix: Matrix;
+  /** Fill colour, 0xRRGGBB. */
+  fill: number;
+  size: number;
+  /** Horizontal scaling, 1 for 100%. */
+  scale: number;
+  charSpace: number;
+  wordSpace: number;
+  /** How far the string moves the text position, in text space. */
+  advance: number;
+  /** The string as stored, decoded: what it adds to its label's raw text. */
+  text: string;
+}
+
+export interface Trace {
+  /**
+   * A path is painted from bytes [start, end) of the content at `depth` (0
+   * the page's own); it made strokes [strokeFrom, strokeTo) and fills
+   * [fillFrom, fillTo) of the sheet.
+   */
+  paint(
+    start: number,
+    end: number,
+    ctm: Matrix,
+    depth: number,
+    strokeFrom: number,
+    strokeTo: number,
+    fillFrom: number,
+    fillTo: number,
+  ): void;
+  /** A string was shown as part of `label`. */
+  show(label: Label, shown: Shown): void;
 }
 
 /** The file's layers in catalog order, with those off by default marked. */
@@ -599,6 +651,8 @@ interface TextRun {
   dirY: number;
   em: number;
   vertical: boolean;
+  /** Where the run is written, when the reader is traced. */
+  shown?: Shown;
 }
 
 /** Runs at most this far apart, in em, are one label. */
@@ -609,6 +663,8 @@ const BASELINE_SPACE = 0.25;
 interface JoinedRun {
   label: Label;
   unreadable: boolean;
+  /** The runs, in the order they sit along the baseline. */
+  runs: TextRun[];
 }
 
 function angleKey(run: TextRun): number {
@@ -657,6 +713,7 @@ function mergeRuns(cluster: TextRun[]): JoinedRun {
   const first = cluster[0] as TextRun;
   return {
     unreadable,
+    runs: cluster,
     label: {
       text: '',
       raw,
@@ -869,6 +926,7 @@ export function readSheet(
     let reopen = false;
     const text: TextState = {
       font: null,
+      fontName: '',
       size: 0,
       tm: [1, 0, 0, 1, 0, 0],
       tlm: [1, 0, 0, 1, 0, 0],
@@ -877,6 +935,13 @@ export function readSheet(
       wordSpace: 0,
       scale: 1,
     };
+    const trace = options.trace;
+    // Where the current operator's operands start, and the path's first one.
+    let opStart = 0;
+    let pathStart = -1;
+    let opEnd = 0;
+    let showPart = 0;
+    let showWord = '';
 
     const tx = (x: number, y: number): [number, number] => [
       gs.ctm[0] * x + gs.ctm[2] * y + gs.ctm[4],
@@ -939,6 +1004,8 @@ export function readSheet(
       }
     };
     const paint = (stroke: boolean, fill: boolean) => {
+      const strokeFrom = strokes.length;
+      const fillFrom = fills.length;
       const scale = Math.sqrt(
         Math.abs(gs.ctm[0] * gs.ctm[3] - gs.ctm[1] * gs.ctm[2]),
       );
@@ -1008,6 +1075,17 @@ export function readSheet(
           });
         }
       }
+      trace?.paint(
+        pathStart < 0 ? opStart : pathStart,
+        opEnd,
+        gs.ctm,
+        depth,
+        strokeFrom,
+        strokes.length,
+        fillFrom,
+        fills.length,
+      );
+      pathStart = -1;
       subpaths = [];
       current = null;
       reopen = false;
@@ -1060,6 +1138,27 @@ export function readSheet(
           dirY,
           em,
           vertical: Math.abs(dirY) > Math.abs(dirX),
+          ...(trace
+            ? {
+                shown: {
+                  start: opStart,
+                  end: opEnd,
+                  word: showWord,
+                  part: showPart,
+                  depth,
+                  font,
+                  fontName: text.fontName,
+                  matrix: m,
+                  fill: gs.fill,
+                  size: text.size,
+                  scale: text.scale,
+                  charSpace: text.charSpace,
+                  wordSpace: text.wordSpace,
+                  advance,
+                  text: shown.text,
+                },
+              }
+            : {}),
         });
       else if (textRuns.length >= MAX_LABELS)
         skipped.add('too many text runs to read');
@@ -1074,14 +1173,29 @@ export function readSheet(
       if ((count & 0xffff) === 0xffff && options.deadline !== undefined) {
         if (now() > options.deadline) throw new DeadlinePassed();
       }
+      const before = lex.pos;
       const token = lex.read();
       if (token === undefined) break;
       if (!(token instanceof Keyword)) {
+        if (!operands.length) opStart = before;
         operands.push(token);
         continue;
       }
+      if (!operands.length) opStart = before;
+      opEnd = lex.pos;
       const a = operands;
-      switch (token.word) {
+      const word = token.word;
+      if (
+        pathStart < 0 &&
+        (word === 'm' ||
+          word === 'l' ||
+          word === 'c' ||
+          word === 'v' ||
+          word === 'y' ||
+          word === 're')
+      )
+        pathStart = opStart;
+      switch (word) {
         case 'm':
           moveTo(num(a[0]), num(a[1]));
           break;
@@ -1151,6 +1265,7 @@ export function readSheet(
           subpaths = [];
           current = null;
           reopen = false;
+          pathStart = -1;
           break;
         case 'q':
           stack.push({ ...gs });
@@ -1228,6 +1343,7 @@ export function readSheet(
           const dict =
             a[0] instanceof Name ? doc.dict(fonts?.get(a[0].name)) : null;
           text.size = num(a[1]);
+          text.fontName = a[0] instanceof Name ? a[0].name : '';
           if (dict) {
             let font = fontCache.get(dict);
             if (!font) {
@@ -1272,23 +1388,33 @@ export function readSheet(
           text.scale = num(a[0]) / 100 || 1;
           break;
         case 'Tj':
+          showWord = word;
+          showPart = 0;
           if (a[0] instanceof PdfString) showText(a[0].bytes);
           break;
         case "'":
+          showWord = word;
+          showPart = 0;
           nextLine(0, -text.leading);
           if (a[0] instanceof PdfString) showText(a[0].bytes);
           break;
         case '"':
+          showWord = word;
+          showPart = 0;
           text.wordSpace = num(a[0]);
           text.charSpace = num(a[1]);
           nextLine(0, -text.leading);
           if (a[2] instanceof PdfString) showText(a[2].bytes);
           break;
         case 'TJ':
+          showWord = word;
+          showPart = 0;
           if (Array.isArray(a[0]))
             for (const part of a[0]) {
-              if (part instanceof PdfString) showText(part.bytes);
-              else if (typeof part === 'number')
+              if (part instanceof PdfString) {
+                showText(part.bytes);
+                showPart++;
+              } else if (typeof part === 'number')
                 text.tm = mul(
                   [1, 0, 0, 1, (-part / 1000) * text.size * text.scale, 0],
                   text.tm,
@@ -1383,7 +1509,12 @@ export function readSheet(
     if (!unreadable && !label.raw.trim()) continue;
     if (!labelFits(label)) outside++;
     else if (unreadable) unreadableText++;
-    else if (texts.length < MAX_LABELS) texts.push(label);
+    else if (texts.length < MAX_LABELS) {
+      texts.push(label);
+      if (options.trace)
+        for (const r of piece.runs)
+          if (r.shown) options.trace.show(label, r.shown);
+    }
   }
 
   // Comments: stroke-font text kept by CAD programs, and people's notes.
