@@ -23,6 +23,8 @@ export function findTags(labels: readonly Label[]): Tag[] {
   const ids: Label[] = [];
   const sizes: Array<{ label: Label; size: string }> = [];
   for (const label of labels) {
+    // A broken font map spells the wrong letters. Do not name a series from it.
+    if (label.unreliable) continue;
     const text = label.text.trim();
     const size = sizeOf(text);
     // A size written alone, with no slope or system prefix, belongs to a tag.

@@ -137,6 +137,8 @@ CAD stroke fonts keep text in the file as the keys the drafter typed. drawing-ax
 
 When the PDF’s Unicode map is missing or maps a glyph to a control character, drawing-axi tries the font’s encoding. This includes numbered glyphs from legacy Hebrew fonts that store Windows-1255 bytes. If any font labels still cannot be decoded, `labels` leaves them out and reports `text_status` for the selected page, including in `--save` JSON. Ask for a PDF re-exported with selectable text.
 
+Text runs on one baseline are joined when the gap is at most 0.3 em, and only then is right-to-left text put into reading order, so a caption split across runs stays one label. When a font’s Unicode map and its encoding name different Hebrew letters, the map is unreliable. `labels --each --full` shows `stored` as `unreliable` for those labels. `tags` and `legend` do not name a series from them, and `text_status` asks for a re-exported PDF.
+
 ## Exit codes and errors
 
 `0` success, `1` an error, `2` a usage error. An error prints `message`, `code` and `usage` on stdout:

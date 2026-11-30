@@ -2,7 +2,12 @@
 // paired with their sizes.
 
 import type { CommandInput } from '../cli/table.ts';
-import { colorHex, type Label, type LabelSource } from '../drawing/model.ts';
+import {
+  colorHex,
+  type Label,
+  type LabelSource,
+  type Sheet,
+} from '../drawing/model.ts';
 import { sizeLabels } from '../drawing/sizes.ts';
 import { findTags } from '../drawing/tags.ts';
 import { usage } from '../errors.ts';
@@ -20,6 +25,27 @@ import {
 } from './common.ts';
 
 const SOURCES: readonly LabelSource[] = ['shx', 'text', 'note'];
+const REEXPORT = 'Ask for a PDF re-exported with selectable text.';
+
+function fontStatus(sheet: Sheet): { text_status?: string } {
+  const unreliable = sheet.labels.some((l) => l.unreliable);
+  const readable = sheet.labels.some((l) => l.source === 'text');
+  if (sheet.unreadableText && unreliable)
+    return {
+      text_status: `Some font text not readable in this PDF on the selected page, and text from a broken character map is unreliable. ${REEXPORT}`,
+    };
+  if (sheet.unreadableText)
+    return {
+      text_status: readable
+        ? `Some font text not readable in this PDF on the selected page. ${REEXPORT}`
+        : `Font text not readable in this PDF on the selected page. ${REEXPORT}`,
+    };
+  if (unreliable)
+    return {
+      text_status: `Font text from a broken character map is unreliable on the selected page. ${REEXPORT}`,
+    };
+  return {};
+}
 
 function matcher(
   pattern: string | undefined,
@@ -97,13 +123,7 @@ export function labels(input: CommandInput): string {
     sheet.labels,
     input.values.sizes === true,
   );
-  const fontTextStatus = sheet.unreadableText
-    ? {
-        text_status: sheet.labels.some((l) => l.source === 'text')
-          ? 'Some font text not readable in this PDF on the selected page. Ask for a PDF re-exported with selectable text.'
-          : 'Font text not readable in this PDF on the selected page. Ask for a PDF re-exported with selectable text.',
-      }
-    : {};
+  const fontTextStatus = fontStatus(sheet);
   const head: Row = { file: name, also: hiddenNote, ...fontTextStatus };
   if (input.values.sizes === true) {
     // One row per way a size is written: with a system code, with a slope,
@@ -164,8 +184,17 @@ export function labels(input: CommandInput): string {
         x: Math.round((l.x0 + l.x1) / 2),
         y: Math.round((l.y0 + l.y1) / 2),
         source: l.source,
-        // The stored text, where decoding changed it.
-        ...(full ? { stored: l.raw.trim() === l.text ? null : l.raw } : {}),
+        // The stored text, where decoding changed it. A broken font map is
+        // named here instead, so the letters are not taken as what was stored.
+        ...(full
+          ? {
+              stored: l.unreliable
+                ? 'unreliable'
+                : l.raw.trim() === l.text
+                  ? null
+                  : l.raw,
+            }
+          : {}),
       }));
     const saved = save(input.io, str(input.values, 'save'), {
       file: name,
@@ -239,6 +268,7 @@ export function tags(input: CommandInput): string {
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
+  const fontTextStatus = fontStatus(sheet);
   const { picked } = pickLabels(input, sheet.labels, true);
   const found = findTags(picked);
   const places = found.map((t) => ({
@@ -267,6 +297,7 @@ export function tags(input: CommandInput): string {
       .sort((a, b) => a.tag.localeCompare(b.tag, undefined, { numeric: true }));
     const saved = save(input.io, str(input.values, 'save'), {
       file: name,
+      ...fontTextStatus,
       tags: places,
     });
     const shown = full ? rows : rows.slice(0, limit);
@@ -275,7 +306,7 @@ export function tags(input: CommandInput): string {
       summary: rows.length
         ? `${countLine(shown.length, rows.length, 'tag')} with a size`
         : '0 tags with a size',
-      head: { file: name, saved },
+      head: { file: name, ...fontTextStatus, saved },
       rows: shown,
       columns: ['tag', 'size', 'x', 'y'],
       full,
@@ -308,6 +339,7 @@ export function tags(input: CommandInput): string {
     );
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
+    ...fontTextStatus,
     tags: rows,
     places,
   });
@@ -317,7 +349,7 @@ export function tags(input: CommandInput): string {
     summary: rows.length
       ? `${plural(found.length, 'tag')} with a size, in ${countLine(shown.length, rows.length, 'series and size', 'series and sizes')}`
       : '0 tags with a size: the sheet marks no identifier with a size beside it',
-    head: { file: name, saved },
+    head: { file: name, ...fontTextStatus, saved },
     rows: shown,
     columns: ['series', 'size', 'count', 'tags'],
     full,
@@ -330,6 +362,7 @@ export function legend(input: CommandInput): string {
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 40);
   const full = input.values.full === true;
+  const fontTextStatus = fontStatus(sheet);
   const { picked, area } = pickLabels(input, sheet.labels);
   const entries = legendOf(sheet, picked, area);
   const rows: Row[] = entries.map((e) => ({
@@ -349,6 +382,7 @@ export function legend(input: CommandInput): string {
     : null;
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
+    ...fontTextStatus,
     box,
     legend: rows,
   });
@@ -358,7 +392,7 @@ export function legend(input: CommandInput): string {
     summary: rows.length
       ? `${countLine(shown.length, rows.length, 'legend line')} paired with the layer its sample is drawn on`
       : '0 legend lines found: no caption has a sample line beside it',
-    head: { file: name, box, saved },
+    head: { file: name, ...fontTextStatus, box, saved },
     rows: shown,
     columns: ['text', 'layer', 'color', 'at'],
     full,

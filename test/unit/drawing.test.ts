@@ -782,6 +782,19 @@ describe('tags, symbols and the legend', () => {
     ]);
   });
 
+  it('does not name a series from an unreliable label', () => {
+    const tags = findTags([
+      { ...label('\u05de1', 10, 10, 30, 22), unreliable: true },
+      label('Ø110', 10, 24, 40, 36),
+      label('A1', 80, 10, 100, 22),
+      label('Ø50', 80, 24, 110, 36),
+    ]);
+    assert.deepEqual(
+      tags.map((t) => t.id),
+      ['A1'],
+    );
+  });
+
   it('groups strokes and fills into symbols', () => {
     const index = sheet.layers.findIndex((l) => l.name === 'SYMBOLS');
     const groups = groupSymbols(
@@ -949,6 +962,32 @@ describe('tags, symbols and the legend', () => {
     assert.deepEqual(
       entries.map((e) => e.layer),
       [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12],
+    );
+  });
+
+  it('does not name a legend row from an unreliable caption', () => {
+    const strokes: Stroke[] = [0, 1, 2, 3].map((row) => ({
+      ...stroke([40, 40 + row * 30, 100, 40 + row * 30]),
+      layer: row,
+      color: row + 1,
+    }));
+    const captions = ['cold water', 'storm drain', 'fire main', 'broken name'];
+    const labels = captions.map((text, row) =>
+      label(text, 120, 32 + row * 30, 200, 48 + row * 30),
+    );
+    const broken = labels[3];
+    assert.ok(broken);
+    broken.unreliable = true;
+    const entries = readLegend(strokes, labels, {
+      gap: 8 * MM,
+      minSample: 4 * MM,
+      maxSample: 60 * MM,
+      reach: 110 * MM,
+      aligned: true,
+    });
+    assert.deepEqual(
+      entries.map((e) => e.text),
+      ['cold water', 'storm drain', 'fire main'],
     );
   });
 
