@@ -2,8 +2,19 @@
 // group and pipe size, the table a bill of quantities is built from.
 
 import type { CommandInput } from '../cli/table.ts';
-import { BAND, type Label, type Sheet } from '../drawing/model.ts';
-import { buildRuns, dropShadows, segmentsOf } from '../drawing/runs.ts';
+import {
+  BAND,
+  colorHex,
+  type Label,
+  type Sheet,
+  type Stroke,
+} from '../drawing/model.ts';
+import {
+  buildRuns,
+  collapseEdgePairs,
+  dropShadows,
+  segmentsOf,
+} from '../drawing/runs.ts';
 import {
   codeOf,
   followLeaders,
@@ -30,6 +41,7 @@ import {
   inArea,
   type LayerPick,
   LETTER_GAPS,
+  legendOf,
   linetypeLetters,
   list,
   openSheet,
@@ -123,14 +135,78 @@ function groupGapsOf(input: CommandInput): Map<string, number> {
 }
 
 /** What building runs left out or would have found at a wider gap. */
+interface ColourNote {
+  group: number;
+  layer: string;
+  parts: Array<{ color: number; pt: number }>;
+  /** Colours the legend gives this layer, when it names the layer. */
+  legend: number[];
+}
+
 interface RunNotes {
   shadows: number;
   shadowPt: number;
+  /** Pairs of pipe edges collapsed to one centre line. */
+  joined: number;
   /** Groups whose runs grow by much at 1.5 times the gap. */
   wider: Array<{ group: number; gapMm: number; pt: number; widerPt: number }>;
+  /** A group measured on a layer of more than one colour. */
+  colours: ColourNote[];
 }
 
+const emptyNotes = (): RunNotes => ({
+  shadows: 0,
+  shadowPt: 0,
+  joined: 0,
+  wider: [],
+  colours: [],
+});
+
 type NamedRun = GroupedRun & { layer: string };
+
+/** The colour each legend row gives its layer. */
+function legendColours(sheet: Sheet): Map<number, number[]> {
+  const map = new Map<number, number[]>();
+  for (const entry of legendOf(sheet, sheet.labels, {
+    region: null,
+    exclude: [],
+  })) {
+    const list = map.get(entry.layer) ?? [];
+    if (!list.includes(entry.color)) list.push(entry.color);
+    map.set(entry.layer, list);
+  }
+  return map;
+}
+
+/** "PRESS: #ff00ff 60 m, #000000 40 m; the legend names #ff00ff". */
+function coloursText(
+  notes: RunNotes,
+  groups: Group[],
+  m: (pt: number) => number,
+): string {
+  const byGroup = new Map<number, ColourNote[]>();
+  for (const note of notes.colours) {
+    const list = byGroup.get(note.group) ?? [];
+    list.push(note);
+    byGroup.set(note.group, list);
+  }
+  const clauses: string[] = [];
+  for (const [index, found] of byGroup) {
+    const name = (groups[index] as Group).name;
+    for (const note of found) {
+      const who = found.length > 1 ? `${name} ${note.layer}` : name;
+      const parts = [...note.parts]
+        .sort((a, b) => b.pt - a.pt)
+        .map((part) => `${colorHex(part.color)} ${round(m(part.pt), 1)} m`)
+        .join(', ');
+      const legend = note.legend.length
+        ? `; the legend names ${note.legend.map((color) => colorHex(color)).join(', ')}`
+        : '';
+      clauses.push(`${who}: ${parts}${legend}`);
+    }
+  }
+  return clauses.join('. ');
+}
 
 function runsOf(
   sheet: Sheet,
@@ -153,7 +229,13 @@ function runsOf(
       letters,
       letterGap: paperMm(gapMm * LETTER_GAPS),
     }).filter((r) => r.length >= min);
-    return dropShadows(all);
+    const shadows = dropShadows(all);
+    return { all, shadows, edges: collapseEdgePairs(shadows.kept) };
+  };
+  let legend: Map<number, number[]> | null = null;
+  const namedByLegend = (layer: number): number[] => {
+    if (!legend) legend = legendColours(sheet);
+    return legend.get(layer) ?? [];
   };
   groups.forEach((group, index) => {
     const gapMm = settings.groupGaps.get(group.name) ?? settings.gapMm;
@@ -161,32 +243,54 @@ function runsOf(
     let widerPt = 0;
     for (const pick of group.picks) {
       const strokes = clipStrokes(strokesOf(sheet, pick), settings.area);
-      const segs = segmentsOf(strokes);
-      // A pipe drawn as a filled band: its labels sit beside its edge.
-      let edge = 0;
-      for (const s of strokes)
-        if (s.dash === BAND && s.width / 2 > edge) edge = s.width / 2;
-      const { kept, dropped } = build(segs, gapMm);
-      for (const run of kept) {
-        out.push({ ...run, group: index, layer: pick.name, edge });
-        pt += run.length;
+      const byColour = new Map<number, Stroke[]>();
+      for (const stroke of strokes) {
+        const list = byColour.get(stroke.color);
+        if (list) list.push(stroke);
+        else byColour.set(stroke.color, [stroke]);
       }
-      if (notes && dropped) {
-        notes.shadows += dropped;
-        const all = buildRuns(segs, {
-          gap: paperMm(gapMm),
-          letters,
-          letterGap: paperMm(gapMm * LETTER_GAPS),
-        }).filter((r) => r.length >= min);
-        notes.shadowPt +=
-          all.reduce((s, r) => s + r.length, 0) -
-          kept.reduce((s, r) => s + r.length, 0);
+      // Edge pairs are the same colour. A layer of several colours is measured
+      // one colour at a time, so a magenta pipe is not paired with a black one.
+      const split = pick.color === null && byColour.size > 1;
+      const subsets: Array<[number | null, Stroke[]]> = split
+        ? [...byColour]
+        : [[null, strokes]];
+      const tracked = new Map<number, number>();
+      for (const [color, subset] of subsets) {
+        // A pipe drawn as a filled band: its labels sit beside its edge.
+        let edge = 0;
+        for (const s of subset)
+          if (s.dash === BAND && s.width / 2 > edge) edge = s.width / 2;
+        const segs = segmentsOf(subset);
+        const built = build(segs, gapMm);
+        let subsetPt = 0;
+        for (const run of built.edges.kept) {
+          out.push({ ...run, group: index, layer: pick.name, edge });
+          pt += run.length;
+          subsetPt += run.length;
+        }
+        if (color !== null) tracked.set(color, subsetPt);
+        if (notes && built.shadows.dropped) {
+          notes.shadows += built.shadows.dropped;
+          notes.shadowPt +=
+            built.all.reduce((s, r) => s + r.length, 0) -
+            built.shadows.kept.reduce((s, r) => s + r.length, 0);
+        }
+        if (notes) notes.joined += built.edges.joined;
+        if (notes && !settings.groupGaps.has(group.name))
+          widerPt += build(segs, gapMm * WIDER).edges.kept.reduce(
+            (s, r) => s + r.length,
+            0,
+          );
       }
-      if (notes && !settings.groupGaps.has(group.name))
-        widerPt += build(segs, gapMm * WIDER).kept.reduce(
-          (s, r) => s + r.length,
-          0,
-        );
+      const parts = [...tracked].filter(([, length]) => length > 0);
+      if (notes && parts.length > 1)
+        notes.colours.push({
+          group: index,
+          layer: pick.name,
+          parts: parts.map(([color, length]) => ({ color, pt: length })),
+          legend: namedByLegend(pick.layer),
+        });
     }
     // Dashes farther apart than the gap: the group's runs grow by a fifth
     // or more, and by a metre on paper's scale, at a gap half as wide again.
@@ -226,7 +330,7 @@ const settingsLine = (
     .map(([name, mm]) => `; group ${name} joins pieces up to ${mm} mm apart`)
     .join(
       '',
-    )}; runs under ${s.minMm} mm on paper are left out${notes?.shadows && m ? `; ${notes.shadows} run${notes.shadows === 1 ? '' : 's'} that ride${notes.shadows === 1 ? 's' : ''} along another, ${round(m(notes.shadowPt), 1)} m, left out as linetype lettering` : ''}${extra}; ${areaText(s.area)}`;
+    )}; runs under ${s.minMm} mm on paper are left out${notes?.shadows && m ? `; ${notes.shadows} run${notes.shadows === 1 ? '' : 's'} that ride${notes.shadows === 1 ? 's' : ''} along another, ${round(m(notes.shadowPt), 1)} m, left out as linetype lettering` : ''}${notes?.joined ? `; edge pairs: ${notes.joined} joined` : ''}${extra}; ${areaText(s.area)}`;
 
 const point = (x: number, y: number): string =>
   `${Math.round(x)},${Math.round(y)}`;
@@ -238,7 +342,7 @@ export function runs(input: CommandInput): string {
   const scale = scaleOf(input.values, sheet);
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
-  const notes: RunNotes = { shadows: 0, shadowPt: 0, wider: [] };
+  const notes = emptyNotes();
   const found = runsOf(sheet, groups, settings, notes).sort(
     (a, b) => b.length - a.length,
   );
@@ -295,7 +399,7 @@ export function measure(input: CommandInput): string {
   const scale = scaleOf(input.values, sheet);
   const limit = positiveInt(input.values, 'limit', 40);
   const full = input.values.full === true;
-  const notes: RunNotes = { shadows: 0, shadowPt: 0, wider: [] };
+  const notes = emptyNotes();
   const found = runsOf(sheet, groups, settings, notes);
   const inside = sheet.labels.filter((l) =>
     inArea(settings.area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
@@ -367,6 +471,7 @@ export function measure(input: CommandInput): string {
     (pt) => pt / scale.ptPerM,
   );
   const m = (pt: number) => pt / scale.ptPerM;
+  const coloursLine = coloursText(notes, groups, m);
   const gapsLine = notes.wider
     .map(({ group, gapMm, pt, widerPt }) => {
       const name = (groups[group] as Group).name;
@@ -501,6 +606,7 @@ export function measure(input: CommandInput): string {
     size_labels: labelsLine,
     ...(picturesLine ? { pictures: picturesLine } : {}),
     ...(gapsLine ? { gaps: gapsLine } : {}),
+    ...(coloursLine ? { colours: coloursLine } : {}),
     settings_text: settingsText,
     settings: {
       gap_mm: settings.gapMm,
@@ -567,6 +673,7 @@ export function measure(input: CommandInput): string {
           size_labels: labelsLine,
           ...(picturesLine ? { pictures: picturesLine } : {}),
           ...(gapsLine ? { gaps: gapsLine } : {}),
+          ...(coloursLine ? { colours: coloursLine } : {}),
           ...(saved ? { saved } : {}),
           groups: screen(groupRows).map((r) =>
             tableRow(

@@ -49,6 +49,92 @@ interface Sample {
   swatch: boolean;
 }
 
+/**
+ * Pieces on a caption's row that together cover a legend column. The colour
+ * is the piece through the middle of that span, which is the line between
+ * end dashes, or the centre line between two side lines.
+ */
+function compositeSample(
+  label: Label,
+  strokes: readonly Stroke[],
+  column: { x0: number; length: number },
+): Sample | null {
+  const cy = (label.y0 + label.y1) / 2;
+  const half = Math.max((label.y1 - label.y0) / 2, 4);
+  const span0 = column.x0;
+  const span1 = column.x0 + column.length;
+  interface Piece {
+    layer: number;
+    color: number;
+    x0: number;
+    x1: number;
+    y: number;
+  }
+  const pieces: Piece[] = [];
+  for (const stroke of strokes) {
+    const p = stroke.pts;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i] as number;
+      const ay = p[i + 1] as number;
+      const bx = p[i + 2] as number;
+      const by = p[i + 3] as number;
+      if (Math.abs(by - ay) > 1.5) continue;
+      const y = (ay + by) / 2;
+      if (Math.abs(y - cy) > half + 3) continue;
+      const lo = Math.min(ax, bx);
+      const hi = Math.max(ax, bx);
+      if (hi - lo < 0.5) continue;
+      if (lo < span0 - 8 || hi > span1 + 8) continue;
+      if (hi < span0 - 6 || lo > span1 + 6) continue;
+      pieces.push({
+        layer: stroke.layer,
+        color: stroke.color,
+        x0: lo,
+        x1: hi,
+        y,
+      });
+    }
+  }
+  if (pieces.length < 2) return null;
+  const intervals = pieces
+    .map(
+      (piece) =>
+        [Math.max(piece.x0, span0), Math.min(piece.x1, span1)] as [
+          number,
+          number,
+        ],
+    )
+    .filter(([from, to]) => to - from > 0.2)
+    .sort((a, b) => a[0] - b[0]);
+  let covered = 0;
+  let cursor = span0;
+  for (const [from, to] of intervals) {
+    const start = Math.max(from, cursor);
+    if (to > start) {
+      covered += to - start;
+      cursor = to;
+    }
+  }
+  if (covered < column.length * 0.8) return null;
+  const mid = (span0 + span1) / 2;
+  const covering = pieces.filter(
+    (piece) => piece.x0 - 1 <= mid && piece.x1 + 1 >= mid,
+  );
+  const pool = covering.length ? covering : pieces;
+  pool.sort((a, b) => a.y - b.y || a.x0 - b.x0);
+  const chosen = pool[Math.floor(pool.length / 2)] as Piece;
+  return {
+    layer: chosen.layer,
+    color: chosen.color,
+    x0: span0,
+    x1: span1,
+    y: chosen.y,
+    y0: chosen.y,
+    y1: chosen.y,
+    swatch: false,
+  };
+}
+
 export function readLegend(
   strokes: readonly Stroke[],
   labels: readonly Label[],
@@ -265,6 +351,19 @@ export function readLegend(
       }
     }
     kept = candidates.filter((pair) => inside.has(pair));
+    // A sample drawn as several pieces, such as a line between two dashes,
+    // matches no single length. Keep the caption when the pieces together
+    // cover the column, and take the colour through the middle.
+    const keptLabels = new Set(kept.map((pair) => pair.label));
+    for (const label of labels) {
+      if (label.unreliable || keptLabels.has(label) || label.vertical) continue;
+      if ([...label.text.trim()].filter((c) => /\p{L}/u.test(c)).length < 3)
+        continue;
+      if (label.y1 < top - 60 || label.y0 > bottom + 60) continue;
+      if (!aligned(label)) continue;
+      const sample = compositeSample(label, strokes, column);
+      if (sample) kept.push({ label, sample });
+    }
   }
   const seen = new Set<string>();
   const entries: LegendEntry[] = [];

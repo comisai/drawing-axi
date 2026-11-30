@@ -404,6 +404,133 @@ export function dropShadows(runs: readonly Run[]): {
   return { kept, dropped: runs.length - kept.length };
 }
 
+/** How far apart, in points, the two edges of one pipe may lie. */
+const EDGE_SEPARATION = 8;
+
+/**
+ * Two edges of one pipe, and not a third line beside them. A pair of parallel
+ * runs at most 8 points apart, overlapping along 80% of the longer one,
+ * becomes the centre line between them. A run with two such
+ * neighbours is left as it is, so a pipe drawn as a centre line with two side
+ * lines is not collapsed, and neither is a hatch.
+ */
+export function collapseEdgePairs(runs: readonly Run[]): {
+  kept: Run[];
+  joined: number;
+} {
+  const n = runs.length;
+  if (n < 2) return { kept: [...runs], joined: 0 };
+  const sinMax = Math.sin((4 * Math.PI) / 180);
+  const sep = EDGE_SEPARATION;
+  const boxes = runs.map((r, i) => ({
+    i,
+    x0: Math.min(r.x0, r.x1) - sep,
+    x1: Math.max(r.x0, r.x1) + sep,
+    y0: Math.min(r.y0, r.y1) - sep,
+    y1: Math.max(r.y0, r.y1) + sep,
+  }));
+  boxes.sort((a, b) => a.x0 - b.x0);
+  const partners: number[][] = Array.from({ length: n }, () => []);
+  const pairOf = (a: Run, b: Run): boolean => {
+    if (a.length < 1 || b.length < 1) return false;
+    const [long, short] = a.length >= b.length ? [a, b] : [b, a];
+    const ux = (long.x1 - long.x0) / long.length;
+    const uy = (long.y1 - long.y0) / long.length;
+    const vx = (short.x1 - short.x0) / short.length;
+    const vy = (short.y1 - short.y0) / short.length;
+    if (Math.abs(ux * vy - uy * vx) > sinMax) return false;
+    const off = (x: number, y: number) =>
+      Math.abs((x - long.x0) * uy - (y - long.y0) * ux);
+    if (off(short.x0, short.y0) > sep || off(short.x1, short.y1) > sep)
+      return false;
+    const t0 = (short.x0 - long.x0) * ux + (short.y0 - long.y0) * uy;
+    const t1 = (short.x1 - long.x0) * ux + (short.y1 - long.y0) * uy;
+    const overlap =
+      Math.min(long.length, Math.max(t0, t1)) - Math.max(0, Math.min(t0, t1));
+    return overlap >= long.length * 0.8;
+  };
+  for (let a = 0; a < boxes.length; a++) {
+    const A = boxes[a] as (typeof boxes)[number];
+    for (let b = a + 1; b < boxes.length; b++) {
+      const B = boxes[b] as (typeof boxes)[number];
+      if (B.x0 > A.x1) break;
+      if (B.y0 > A.y1 || B.y1 < A.y0) continue;
+      const i = A.i;
+      const j = B.i;
+      if (!pairOf(runs[i] as Run, runs[j] as Run)) continue;
+      (partners[i] as number[]).push(j);
+      (partners[j] as number[]).push(i);
+    }
+  }
+  const used = new Uint8Array(n);
+  const kept: Run[] = [];
+  let joined = 0;
+  for (let i = 0; i < n; i++) {
+    const mates = partners[i] as number[];
+    if (mates.length !== 1 || used[i]) continue;
+    const j = mates[0] as number;
+    if ((partners[j] as number[]).length !== 1 || used[j]) continue;
+    kept.push(centreLine(runs[i] as Run, runs[j] as Run));
+    used[i] = 1;
+    used[j] = 1;
+    joined++;
+  }
+  for (let i = 0; i < n; i++) if (!used[i]) kept.push(runs[i] as Run);
+  return { kept, joined };
+}
+
+/** The line halfway between two edges, over the length they share. */
+function centreLine(a: Run, b: Run): Run {
+  const [long, short] = a.length >= b.length ? [a, b] : [b, a];
+  const ux = (long.x1 - long.x0) / long.length;
+  const uy = (long.y1 - long.y0) / long.length;
+  const px = -uy;
+  const py = ux;
+  const off =
+    ((short.x0 - long.x0) * px +
+      (short.y0 - long.y0) * py +
+      (short.x1 - long.x0) * px +
+      (short.y1 - long.y0) * py) /
+    2;
+  const mid = off / 2;
+  const proj = (x: number, y: number) =>
+    (x - long.x0) * ux + (y - long.y0) * uy;
+  const s0 = proj(short.x0, short.y0);
+  const s1 = proj(short.x1, short.y1);
+  const lo = Math.max(0, Math.min(s0, s1));
+  const hi = Math.min(long.length, Math.max(s0, s1));
+  const length = Math.max(0, hi - lo);
+  const span = short.length || 1;
+  const spans: Array<[number, number]> = [];
+  const push = (drawn: number[], toT: (d: number) => number) => {
+    for (let i = 0; i + 1 < drawn.length; i += 2)
+      spans.push([toT(drawn[i] as number), toT(drawn[i + 1] as number)]);
+  };
+  push(long.drawn, (d) => d - lo);
+  push(short.drawn, (d) => s0 + ((s1 - s0) * d) / span - lo);
+  spans.sort((p, q) => p[0] - q[0]);
+  const drawn: number[] = [];
+  for (const [from, to] of spans) {
+    const start = Math.max(0, Math.min(from, to));
+    const end = Math.min(length, Math.max(from, to));
+    if (end - start <= 0.05) continue;
+    const last = drawn.length - 1;
+    if (last >= 0 && start <= (drawn[last] as number) + 0.05)
+      drawn[last] = Math.max(drawn[last] as number, end);
+    else drawn.push(start, end);
+  }
+  if (!drawn.length) drawn.push(0, length);
+  return {
+    x0: long.x0 + ux * lo + px * mid,
+    y0: long.y0 + uy * lo + py * mid,
+    x1: long.x0 + ux * hi + px * mid,
+    y1: long.y0 + uy * hi + py * mid,
+    length,
+    parts: long.parts + short.parts,
+    drawn,
+  };
+}
+
 /**
  * Offer `join` every pair of ends that could join: within the gap of each
  * other, on pieces that run nearly the same way, and with the end of one

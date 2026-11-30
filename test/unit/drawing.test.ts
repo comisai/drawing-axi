@@ -3,12 +3,13 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { pictureShare } from '../../src/drawing/extract.ts';
+import { pictureShare, readSheet } from '../../src/drawing/extract.ts';
 import { readLegend } from '../../src/drawing/legend.ts';
 import type { Fill, Label, Sheet, Stroke } from '../../src/drawing/model.ts';
 import { parseColor } from '../../src/drawing/model.ts';
 import {
   buildRuns,
+  collapseEdgePairs,
   drawnWithin,
   dropShadows,
   type Run,
@@ -31,6 +32,8 @@ import {
 import { renderSvg } from '../../src/drawing/svg.ts';
 import { groupSymbols } from '../../src/drawing/symbols.ts';
 import { findTags } from '../../src/drawing/tags.ts';
+import { PdfDocument } from '../../src/pdf/document.ts';
+import { buildPdf, Content } from '../fixtures/pdf.ts';
 import { COLORS, EXPECT, PT_PER_M } from '../fixtures/sample.ts';
 import { sampleSheet } from '../helpers.ts';
 
@@ -319,6 +322,84 @@ describe('scale', () => {
     });
     assert.equal(scale.basis, 'label');
   });
+
+  it('does not take a pipe bundle for a scale bar, and still reads a labelled one', () => {
+    const cell = nominalPtPerM(100);
+    const length = 5 * cell;
+    const band = (pipes: boolean, labelled: boolean) => {
+      const c = new Content().text('SCALE 1:100', 40, 20);
+      c.line(40, 80, 40 + length, 80).line(40, 86, 40 + length, 86);
+      for (let i = 0; i < 5; i += 2)
+        for (const offset of [0.25, 0.5, 0.75]) {
+          const x = 40 + (i + offset) * cell;
+          c.line(x, 81, x, 85);
+        }
+      if (pipes)
+        for (const y of [81.2, 82.4, 83.6, 84.8]) c.line(40, y, 40 + length, y);
+      if (labelled) c.text('0', 36, 72, 6).text('5m', 40 + length - 8, 72, 6);
+      return readSheet(
+        PdfDocument.open(buildPdf([{ width: 800, height: 400, content: c }])),
+        0,
+      );
+    };
+    // The same cells, with pipes running through them, are not a bar.
+    const bundle = sheetScale(band(true, false));
+    assert.equal(bundle.basis, 'label');
+    assert.equal(bundle.bar, undefined);
+    // Without the pipes, the cells are a bar.
+    const clean = sheetScale(band(false, false));
+    assert.equal(clean.basis, 'bar');
+    assert.equal(clean.bar?.metres, 5);
+    // A printed 0 or a unit at an end keeps a bar even when pipes cross it.
+    const labelled = sheetScale(band(true, true));
+    assert.equal(labelled.basis, 'bar');
+    assert.equal(labelled.bar?.metres, 5);
+  });
+
+  it('confirms a shrunk bar from a bare dimension with oblique ticks or arrowheads', () => {
+    const ptm = nominalPtPerM(50) * 0.953;
+    const drawn = (mark: 'tick' | 'arrow' | 'none', text: string) => {
+      const c = new Content().text('SCALE 1:50', 40, 20);
+      const bl = 5 * ptm;
+      c.line(40, 200, 40 + bl, 200).line(40, 206, 40 + bl, 206);
+      for (let k = 0; k < 10; k += 2)
+        for (const offset of [0.25, 0.5, 0.75]) {
+          const x = 40 + (k + offset) * (bl / 10);
+          c.line(x, 201, x, 205);
+        }
+      c.text('0', 36, 190, 6).text('5m', 40 + bl - 10, 190, 6);
+      const x0 = 40;
+      const x1 = x0 + 2.9 * ptm;
+      c.line(x0, 280, x1, 280).text(text, (x0 + x1) / 2 - 10, 272, 8);
+      if (mark === 'tick') {
+        c.line(x0 - 4, 284, x0 + 4, 276).line(x1 - 4, 284, x1 + 4, 276);
+      } else if (mark === 'arrow') {
+        c.line(x0, 280, x0 - 10, 277)
+          .line(x0, 280, x0 - 10, 283)
+          .line(x1, 280, x1 + 10, 277)
+          .line(x1, 280, x1 + 10, 283);
+      }
+      return sheetScale(
+        readSheet(
+          PdfDocument.open(buildPdf([{ width: 900, height: 400, content: c }])),
+          0,
+        ),
+      );
+    };
+    const metres = drawn('tick', '2.90');
+    assert.equal(metres.basis, 'bar');
+    assert.equal(metres.bar?.dimensionLabel, '2.90');
+    near(metres.ptPerM, nominalPtPerM(50) * 0.953, 'bare metres');
+    const centimetres = drawn('tick', '290');
+    assert.equal(centimetres.basis, 'bar');
+    assert.equal(centimetres.bar?.dimensionLabel, '290');
+    const arrows = drawn('arrow', '2.90');
+    assert.equal(arrows.basis, 'bar');
+    assert.equal(arrows.bar?.dimensionLabel, '2.90');
+    const bare = drawn('none', '2.90');
+    assert.equal(bare.basis, 'label');
+    assert.equal(bare.bar?.dimensionLabel, undefined);
+  });
 });
 
 describe('runs', () => {
@@ -531,6 +612,44 @@ describe('runs', () => {
     assert.equal(Math.round(only.length), 100);
     assert.equal(drawnWithin(only, 42, 58), 0);
     assert.equal(drawnWithin(only, 30, 70), 20);
+  });
+
+  it('collapses two pipe edges into one centre line and leaves a third line', () => {
+    const edge = (x0: number, y0: number, x1: number, y1: number): Run => {
+      const length = Math.hypot(x1 - x0, y1 - y0);
+      return { x0, y0, x1, y1, length, parts: 1, drawn: [0, length] };
+    };
+    const pair = collapseEdgePairs([edge(0, 0, 200, 0), edge(0, 4, 200, 4)]);
+    assert.equal(pair.joined, 1);
+    assert.equal(pair.kept.length, 1);
+    near((pair.kept[0] as Run).length, 200, 'centre line');
+    near((pair.kept[0] as Run).y0, 2, 'halfway');
+    // Drawn the other way, and standing up the sheet.
+    const flipped = collapseEdgePairs([
+      edge(0, 10, 0, 210),
+      edge(5, 210, 5, 10),
+    ]);
+    assert.equal(flipped.joined, 1);
+    assert.equal(flipped.kept.length, 1);
+    near((flipped.kept[0] as Run).length, 200, 'vertical centre line');
+    // A centre line with two sides, and a pair too far apart, stay.
+    assert.equal(
+      collapseEdgePairs([
+        edge(0, 0, 200, 0),
+        edge(0, 4, 200, 4),
+        edge(0, 8, 200, 8),
+      ]).joined,
+      0,
+    );
+    assert.equal(
+      collapseEdgePairs([edge(0, 0, 200, 0), edge(0, 12, 200, 12)]).joined,
+      0,
+    );
+    // The shorter run must cover most of the longer one.
+    assert.equal(
+      collapseEdgePairs([edge(0, 0, 200, 0), edge(80, 4, 200, 4)]).joined,
+      0,
+    );
   });
 });
 
@@ -1009,6 +1128,42 @@ describe('tags, symbols and the legend', () => {
       ],
     );
     assert.equal(entries[0]?.text, 'צנרת ביוב');
+  });
+
+  it('keeps a first legend row whose sample is a line between end dashes', () => {
+    const c = new Content();
+    for (const [y, layer, color, caption] of [
+      [130, 'COLD', 0x00ffff, 'COLD SUPPLY'],
+      [160, 'FIRE', 0xff0000, 'FIRE SUPPLY'],
+      [190, 'WARM', 0x0000ff, 'WARM SUPPLY'],
+    ] as const) {
+      c.layer(layer).pen(color, 1.2).line(400, y, 470, y).end();
+      c.text(caption, 500, y + 3, 8);
+    }
+    c.layer('DRAIN').pen(0x000000, 0.6);
+    c.line(400, 100, 416, 100).line(454, 100, 470, 100);
+    c.pen(0xff00ff, 1.2).line(416, 100, 454, 100).end();
+    c.text('VIOLET DRAIN', 500, 103, 8);
+    const drawn = readSheet(
+      PdfDocument.open(buildPdf([{ width: 900, height: 400, content: c }])),
+      0,
+    );
+    const entries = readLegend(drawn.strokes, drawn.labels, {
+      gap: 8 * MM,
+      minSample: 4 * MM,
+      maxSample: 60 * MM,
+      reach: 110 * MM,
+      aligned: true,
+    });
+    assert.deepEqual(
+      entries.map((e) => [e.text, drawn.layers[e.layer]?.name, e.color]),
+      [
+        ['VIOLET DRAIN', 'DRAIN', 0xff00ff],
+        ['COLD SUPPLY', 'COLD', 0x00ffff],
+        ['FIRE SUPPLY', 'FIRE', 0xff0000],
+        ['WARM SUPPLY', 'WARM', 0x0000ff],
+      ],
+    );
   });
 
   it('finds no legend on a sheet without one', () => {

@@ -35,7 +35,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'The from and to strings hold x,y coordinates.',
   ],
   measure: [
-    `{file: string, page: number, scale: {${scale}, text: string}, size_labels: string, pictures?: string, gaps?: string, settings_text: string,`,
+    `{file: string, page: number, scale: {${scale}, text: string}, size_labels: string, pictures?: string, gaps?: string, colours?: string, settings_text: string,`,
     ` settings: {gap_mm: number, min_mm: number, reach_mm: number, plain_size_labels: boolean, region: ${box} | null, exclude: ${box}[]},`,
     ' groups: {group: string, length_m: number, runs: number, sized_m: number, unsized_m: number, layers: string[]}[],',
     ` unplaced: {label: string, size: string, code: string | null, ${xy}}[],`,

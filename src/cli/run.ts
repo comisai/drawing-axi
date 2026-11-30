@@ -217,7 +217,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       reach: {
         type: 'string',
         value: '<mm>',
-        summary: 'Maximum gap from size label to run on paper, default 1.5',
+        summary: 'Gap from size label to run, default 1.5',
       },
       plain: {
         type: 'boolean',

@@ -1497,3 +1497,93 @@ describe('a sheet whose drawing is a picture', () => {
     assert.ok(svg.indexOf('class="picture"') < svg.indexOf('stroke="#ff8888"'));
   });
 });
+
+describe('pipe edges, scale bars and mixed legend colours', () => {
+  const metre = (72 / 25.4) * 10;
+
+  it('measures one centre line for a pipe drawn as two edges', async () => {
+    const c = new Content();
+    c.layer('PIPE').pen(0x008000, 0.5);
+    for (const y of [80, 200]) {
+      c.line(40, y, 40 + 25 * metre, y);
+      c.line(40, y + 4, 40 + 25 * metre, y + 4);
+    }
+    c.end();
+    c.text('SCALE 1:100', 40, 30);
+    const file = join(tempDir(), 'two-edge.pdf');
+    writeFileSync(file, buildPdf([{ width: 900, height: 400, content: c }]));
+    const doc = await ok('measure', file, '--layer', 'PIPE');
+    assert.equal(rowsOf(doc, 'groups')[0]?.length_m, 50);
+    assert.match(String(doc.settings), /edge pairs: 2 joined/);
+  });
+
+  it('confirms a shrunk bar from a bare dimension with oblique ticks', async () => {
+    const ptm = metre * 2 * 0.953;
+    const c = new Content().text('SCALE 1:50', 40, 20);
+    const bl = 5 * ptm;
+    c.line(40, 200, 40 + bl, 200).line(40, 206, 40 + bl, 206);
+    for (let k = 0; k < 10; k += 2)
+      for (const offset of [0.25, 0.5, 0.75]) {
+        const x = 40 + (k + offset) * (bl / 10);
+        c.line(x, 201, x, 205);
+      }
+    c.text('0', 36, 190, 6).text('5m', 40 + bl - 10, 190, 6);
+    const x0 = 40;
+    const x1 = x0 + 2.9 * ptm;
+    c.line(x0, 280, x1, 280)
+      .line(x0 - 4, 284, x0 + 4, 276)
+      .line(x1 - 4, 284, x1 + 4, 276)
+      .text('2.90', (x0 + x1) / 2 - 10, 272, 8);
+    const file = join(tempDir(), 'shrunk-bar.pdf');
+    writeFileSync(file, buildPdf([{ width: 900, height: 400, content: c }]));
+    const doc = await ok('scale', file);
+    assert.equal(doc.pt_per_m, 54.028);
+    assert.equal(doc.scale_dimension_label, '2.90');
+    assert.match(String(doc.basis), /confirmed by a dimension/);
+    assert.equal(doc.plotted_at, '95.3% of the stated scale');
+  });
+
+  it('names a legend colour and warns when a layer mixes colours', async () => {
+    const c = new Content();
+    c.layer('PRESS').pen(0xff00ff, 1.5);
+    c.line(40, 80, 40 + 60 * metre, 80);
+    c.pen(0x000000, 0.8);
+    c.line(40, 160, 40 + 40 * metre, 160);
+    c.line(40, 167, 40 + 40 * metre, 167);
+    c.end();
+    c.layer('PRESS').pen(0xff00ff, 1.5).line(1900, 300, 1960, 300).end();
+    c.text('PRESSURE MAIN', 1980, 304, 8);
+    c.layer('COLD').pen(0x00ffff, 1.5).line(1900, 330, 1960, 330).end();
+    c.text('COLD SUPPLY', 1980, 334, 8);
+    c.layer('FIRE').pen(0xff0000, 1.5).line(1900, 360, 1960, 360).end();
+    c.text('FIRE SUPPLY', 1980, 364, 8);
+    c.text('SCALE 1:100', 40, 30);
+    const file = join(tempDir(), 'two-colours.pdf');
+    writeFileSync(file, buildPdf([{ width: 2400, height: 500, content: c }]));
+    const legend = await ok('legend', file);
+    assert.match(String(legend.help), /PRESS@#ff00ff/);
+    const mixed = await ok(
+      'measure',
+      file,
+      '--layer',
+      'PRESS',
+      '--exclude',
+      String(legend.box),
+    );
+    assert.equal(rowsOf(mixed, 'groups')[0]?.length_m, 100);
+    assert.equal(
+      mixed.colours,
+      'PRESS: #ff00ff 60 m, #000000 40 m; the legend names #ff00ff',
+    );
+    const one = await ok(
+      'measure',
+      file,
+      '--group',
+      'main=PRESS@#ff00ff',
+      '--exclude',
+      String(legend.box),
+    );
+    assert.equal(rowsOf(one, 'groups')[0]?.length_m, 60);
+    assert.equal(one.colours, undefined);
+  });
+});
