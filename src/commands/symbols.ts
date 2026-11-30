@@ -1,5 +1,5 @@
 // `symbols`: groups of small strokes and fills on chosen layers, counted by
-// size and make-up. `render`: a picture of part of the sheet.
+// shape, size and make-up. `render`: a picture of part of the sheet.
 
 import { existsSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
@@ -66,6 +66,7 @@ export function symbols(input: CommandInput): string {
     string,
     {
       layer: string;
+      shape: string;
       w: number;
       h: number;
       parts: number;
@@ -88,24 +89,28 @@ export function symbols(input: CommandInput): string {
     for (const g of groups) {
       const a = Math.round((g.x1 - g.x0) * MM_PER_PT * 2) / 2;
       const b = Math.round((g.y1 - g.y0) * MM_PER_PT * 2) / 2;
-      // A symbol and its quarter turn are one kind.
+      // A quarter turn is the same kind: the longer side is named first, and
+      // the shape name does not change. The shape keeps a circle, a crossed
+      // circle, a hatched circle and a square of one size apart.
       const w = Math.max(a, b);
       const h = Math.min(a, b);
       const x = (g.x0 + g.x1) / 2;
       const y = (g.y0 + g.y1) / 2;
       places.push({
         layer: pick.name,
+        shape: g.shape,
         size: sizeText(w, h),
         parts: g.parts,
         x: Math.round(x),
         y: Math.round(y),
       });
-      const key = `${pick.name}|${w}|${h}|${g.parts}`;
+      const key = `${pick.name}|${w}|${h}|${g.parts}|${g.shape}`;
       const k = kinds.get(key);
       if (k) k.count++;
       else
         kinds.set(key, {
           layer: pick.name,
+          shape: g.shape,
           w,
           h,
           parts: g.parts,
@@ -116,8 +121,14 @@ export function symbols(input: CommandInput): string {
     }
   }
   const rows: Row[] = [...kinds.values()]
-    .sort((a, b) => b.count - a.count || b.parts - a.parts)
+    .sort(
+      (a, b) =>
+        b.count - a.count ||
+        b.parts - a.parts ||
+        a.shape.localeCompare(b.shape),
+    )
     .map((k) => ({
+      shape: k.shape,
       size: sizeText(k.w, k.h),
       parts: k.parts,
       count: k.count,
@@ -145,8 +156,8 @@ export function symbols(input: CommandInput): string {
     // With one layer, every row is on it and the column would say nothing.
     columns:
       picks.length > 1
-        ? ['size', 'parts', 'count', 'first_at', 'layer']
-        : ['size', 'parts', 'count', 'first_at'],
+        ? ['shape', 'size', 'count', 'first_at', 'layer']
+        : ['shape', 'size', 'parts', 'count', 'first_at'],
     full,
     narrower:
       'drawing-axi symbols <file.pdf> --layer <layer> --region <x0,y0,x1,y1>',

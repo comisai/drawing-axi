@@ -254,7 +254,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       full: FULL_FLAG,
       save: SAVE_FLAG,
     },
-    summary: 'Symbols on chosen layers, counted by size and make-up',
+    summary: 'Symbols on chosen layers, counted by shape, size and make-up',
     run: symbols,
   },
   {

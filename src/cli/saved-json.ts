@@ -45,6 +45,6 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     " runs: {group: string, layer?: string, size: string | null, basis: 'label' | 'neighbour' | 'none', label: string | null, length_m: number, from: [number, number], to: [number, number]}[]}",
   ],
   symbols: [
-    `{file: string, symbols: {size: string, parts: number, count: number, first_at: string, layer: string}[], places: {layer: string, size: string, parts: number, ${xy}}[]}`,
+    `{file: string, symbols: {shape: string, size: string, parts: number, count: number, first_at: string, layer: string}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}}[]}`,
   ],
 };

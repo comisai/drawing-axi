@@ -35,6 +35,55 @@ const fails = async (code: string, exit: number, ...args: string[]) => {
   return doc;
 };
 
+/** A closed ring of chords, the shape a flattened curve arrives as. */
+function ring(cx: number, cy: number, r: number): Array<[number, number]> {
+  const points: Array<[number, number]> = [];
+  const n = 32;
+  for (let i = 0; i < n; i++) {
+    const a = (2 * Math.PI * i) / n;
+    points.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
+  }
+  return points;
+}
+
+function rect(
+  cx: number,
+  cy: number,
+  w: number,
+  h: number,
+): Array<[number, number]> {
+  return [
+    [cx - w / 2, cy - h / 2],
+    [cx + w / 2, cy - h / 2],
+    [cx + w / 2, cy + h / 2],
+    [cx - w / 2, cy + h / 2],
+  ];
+}
+
+function crossed(
+  drawing: Content,
+  cx: number,
+  cy: number,
+  r: number,
+  turn: number,
+): void {
+  drawing.polyline(ring(cx, cy, r), 's');
+  const x = Math.cos(turn) * r;
+  const y = Math.sin(turn) * r;
+  drawing.line(cx - x, cy - y, cx + x, cy + y);
+  const x2 = Math.cos(turn + Math.PI / 2) * r;
+  const y2 = Math.sin(turn + Math.PI / 2) * r;
+  drawing.line(cx - x2, cy - y2, cx + x2, cy + y2);
+}
+
+function hatched(drawing: Content, cx: number, cy: number, r: number): void {
+  drawing.polyline(ring(cx, cy, r), 's');
+  for (const offset of [-6, -3, 0, 3, 6]) {
+    const half = Math.sqrt(r * r - offset * offset);
+    drawing.line(cx - half, cy + offset, cx + half, cy + offset);
+  }
+}
+
 const GROUPS = [
   '--group',
   'sewer=SEWER',
@@ -489,17 +538,110 @@ describe('runs and measure', () => {
 });
 
 describe('symbols and render', () => {
+  it('keeps a circle, a crossed circle, a hatched circle and a square of one size as separate kinds', async () => {
+    const folder = tempDir();
+    const drawing = new Content();
+    const r = 10;
+    drawing.layer('MARKS').pen(0x222222, 0.6);
+    drawing.polyline(ring(50, 50, r), 's');
+    crossed(drawing, 140, 50, r, 0);
+    hatched(drawing, 230, 50, r);
+    drawing.square(320, 50, 20).square(410, 50, 20);
+    drawing.polyline(rect(50, 140, 30, 16), 's');
+    drawing.polyline(rect(150, 140, 16, 30), 's');
+    crossed(drawing, 260, 140, r, Math.PI / 4);
+    drawing.polyline(ring(360, 140, r), 'f');
+    drawing.polyline(rect(450, 140, 20, 20), 'f');
+    drawing.end();
+    writeFileSync(
+      join(folder, 'marks.pdf'),
+      buildPdf([{ width: 520, height: 200, content: drawing }]),
+    );
+    const ran = await runBinary(
+      ['symbols', 'marks.pdf', '--layer', 'MARKS', '--save', 'marks.json'],
+      folder,
+    );
+    assert.equal(ran.code, 0, ran.stdout);
+    assert.equal(ran.stderr, '');
+    const doc = body(ran.stdout);
+    assert.equal(doc.summary, '10 symbols in 7 kinds, most frequent first');
+    assert.deepEqual(rowsOf(doc, 'symbols'), [
+      {
+        shape: 'circle with cross',
+        size: '7 x 7 mm on paper',
+        parts: 3,
+        count: 2,
+        first_at: '140,50',
+      },
+      {
+        shape: 'rectangle',
+        size: '10.5 x 5.5 mm on paper',
+        parts: 1,
+        count: 2,
+        first_at: '50,140',
+      },
+      {
+        shape: 'square',
+        size: '7 x 7 mm on paper',
+        parts: 1,
+        count: 2,
+        first_at: '320,50',
+      },
+      {
+        shape: 'hatched circle',
+        size: '7 x 7 mm on paper',
+        parts: 6,
+        count: 1,
+        first_at: '230,50',
+      },
+      {
+        shape: 'circle',
+        size: '7 x 7 mm on paper',
+        parts: 1,
+        count: 1,
+        first_at: '50,50',
+      },
+      {
+        shape: 'filled circle',
+        size: '7 x 7 mm on paper',
+        parts: 1,
+        count: 1,
+        first_at: '360,140',
+      },
+      {
+        shape: 'filled square',
+        size: '7 x 7 mm on paper',
+        parts: 1,
+        count: 1,
+        first_at: '450,140',
+      },
+    ]);
+    const circle = rowsOf(doc, 'symbols').find((row) => row.shape === 'circle');
+    const square = rowsOf(doc, 'symbols').find((row) => row.shape === 'square');
+    assert.equal(circle?.size, square?.size);
+    assert.equal(circle?.parts, square?.parts);
+    const saved = JSON.parse(readFileSync(join(folder, 'marks.json'), 'utf8'));
+    assert.equal(
+      saved.places.filter(
+        (place: { shape: string }) => place.shape === 'circle with cross',
+      ).length,
+      2,
+    );
+  });
+
   it('counts symbols by kind', async () => {
     const doc = await ok('symbols', 'plan.pdf', '--layer', 'SYMBOLS');
     assert.equal(doc.summary, '6 symbols in 2 kinds, most frequent first');
     assert.deepEqual(rowsOf(doc, 'symbols'), [
       {
+        shape: 'square',
         size: '0.2 x 0.2 m',
         parts: 1,
         count: EXPECT.squares,
         first_at: '400,320',
       },
       {
+        shape: 'triangle with dot',
         size: '0.36 x 0.31 m',
         parts: 2,
         count: EXPECT.triangles,
@@ -1103,10 +1245,10 @@ describe('what real sheets showed', () => {
     const rows = rowsOf(doc, 'symbols');
     // Every row names its layer, and a layer's symbols are counted alone.
     assert.deepEqual(
-      rows.filter((r) => r.layer === 'SYMBOLS').map((r) => [r.count, r.parts]),
+      rows.filter((r) => r.layer === 'SYMBOLS').map((r) => [r.shape, r.count]),
       [
-        [4, 1],
-        [2, 2],
+        ['square', 4],
+        ['triangle with dot', 2],
       ],
     );
     assert.ok(rows.every((r) => r.layer === 'SYMBOLS' || r.layer === 'RAIN'));
@@ -1121,11 +1263,14 @@ describe('what real sheets showed', () => {
     assert.equal(rowsOf(single, 'symbols')[0]?.layer, undefined);
     assert.deepEqual(saved.places[0], {
       layer: 'SYMBOLS',
+      shape: 'square',
       size: '0.2 x 0.2 m',
       parts: 1,
       x: 400,
       y: 320,
     });
+    assert.equal(saved.symbols[0].parts, 1);
+    assert.equal(saved.symbols[0].shape, 'square');
   });
 
   it("lists only the drawing's own layers when asked", async () => {
