@@ -36,21 +36,34 @@ export interface Scale {
 export const nominalPtPerM = (ratio: number): number =>
   ((72 / 25.4) * 1000) / ratio;
 
-const RATIO = /(?:^|[^\d.])1\s*[:/]\s*(\d{1,5})(?![\d.])/;
+// A pipe size such as 1/2" or 1 1/2" is not a ratio: no inch mark after it,
+// and no digit or slash before it.
+const RATIO = /(?:^|[^\d./])1\s*[:/]\s*(\d{1,5})(?![\d./"'\u201d\u2033\u05f4])/;
+// A caption written in a right-to-left font often comes out of the PDF in
+// pieces: "\u05e7\u05e0", a quote mark and "\u05de". The first piece alone is
+// still the caption.
 const KEYWORD =
-  /scale|sc\.|\u05e7\u05e0"\u05de|\u05e7\u05e0''\u05de|\u05e7\u05e0\u05d4\s*\u05de\u05d9\u05d3\u05d4|[\u00e9e]chelle|ma(?:ss|\u00df)stab|escala/i;
+  /scale|sc\.|^\s*\u05e7\u05e0\s*$|\u05e7\u05e0["\u05f4]\u05de|\u05e7\u05e0''\u05de|\u05e7\u05e0\u05d4\s*\u05de\u05d9\u05d3\u05d4|[\u00e9e]chelle|ma(?:ss|\u00df)stab|escala/i;
+// "VISUAL SCALE 1:50" captions a graphic bar that a sheet template carries
+// whatever the view's scale; the bar itself is checked on its own.
+const BAR_CAPTION = /\b(?:visual|graphic|bar)\b/i;
+
+const scaleCaption = (text: string): boolean =>
+  KEYWORD.test(text) && !BAR_CAPTION.test(text);
 
 /** Ratios the sheet states, with how strongly each looks like the sheet's own. */
 export function statedRatios(sheet: Sheet): number[] {
   const score = new Map<number, number>();
-  const keywords = sheet.labels.filter((l) => KEYWORD.test(l.text));
+  const keywords = sheet.labels.filter((l) => scaleCaption(l.text));
   for (const label of sheet.labels) {
     const m = RATIO.exec(label.text);
     if (!m) continue;
     const ratio = Number(m[1]);
     if (!(ratio >= 1 && ratio <= 50000)) continue;
+    // 1/2 or 1/8 with a slash is a fraction; a scale that small has a colon.
+    if (m[0].includes('/') && ratio < 10) continue;
     let points = 1;
-    if (KEYWORD.test(label.text)) points += 10;
+    if (scaleCaption(label.text)) points += 10;
     // A bare ratio beside a "scale" caption is the title block's.
     const cx = (label.x0 + label.x1) / 2;
     const cy = (label.y0 + label.y1) / 2;

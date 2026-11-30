@@ -136,6 +136,41 @@ describe('scale', () => {
     assert.equal(statedRatios({ ...sheet, labels })[0], 100);
   });
 
+  it('does not read pipe sizes in inches as a scale', () => {
+    const labels = [
+      ...Array.from({ length: 40 }, (_, k) =>
+        label('1/2"', 100 + k * 20, 100, 115 + k * 20, 110),
+      ),
+      label('1 1/2"', 100, 300, 130, 310),
+      label('\u00d81/4\u2033', 200, 300, 230, 310),
+      label('3/1/2', 300, 300, 330, 310),
+      label('1/2', 400, 300, 420, 310),
+      label('1 : 100', 950, 800, 990, 810),
+    ];
+    assert.deepEqual(statedRatios({ ...sheet, labels }), [100]);
+  });
+
+  it('prefers the title block to a template bar caption', () => {
+    // The title block's caption comes out of the PDF in pieces, right to
+    // left, and the sheet template carries a bar captioned VISUAL SCALE 1:50.
+    const labels = [
+      label('\u05de', 640, 700, 644, 710),
+      label('"', 646, 700, 648, 710),
+      label('\u05e7\u05e0', 650, 700, 658, 710),
+      label(' 1 : 100', 600, 716, 632, 730),
+      label('VISUAL SCALE 1:50', 200, 760, 270, 770),
+    ];
+    assert.equal(statedRatios({ ...sheet, labels })[0], 100);
+    const bare = [
+      label('1 : 100', 950, 800, 990, 810),
+      label('GRAPHIC SCALE 1:50', 330, 760, 400, 770),
+    ];
+    assert.equal(statedRatios({ ...sheet, labels: bare })[0], 100);
+    // The bar caption still counts when the sheet states nothing else.
+    const alone = [label('VISUAL SCALE 1:50', 200, 760, 270, 770)];
+    assert.deepEqual(statedRatios({ ...sheet, labels: alone }), [50]);
+  });
+
   it('does not take a field of paving hatch for the scale bar', () => {
     // A paving hatch inside the plan: rows of alternating filled cells, each
     // band 2 m long at 102.4% of the stated scale, banded by full lines.
