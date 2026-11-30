@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.0, the Comis pack and the live scenario. Version 0.2.1 is prepared for release. §7.3 lists follow-up work. |
+| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.1, the Comis pack and the live scenario. Version 0.2.2 is prepared for release. §7.3 lists follow-up work. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Master plan | `drawing-axi-master-plan.md` (milestones, gates, owner actions) |
@@ -219,6 +219,12 @@ A fresh worker drafted a bill of quantities from a real level (a ceiling sheet a
 | Scale | A detected scale bar can disagree with the stated ratio | In 0.2.0, report both factors and keep the stated ratio when they differ by more than 2% unless a separate dimension confirms the bar |
 | Preview and help | Workers had to convert SVGs to images and call help for each command | In 0.2.0, render model-sized PNGs directly and use `help --all` for the full command and output reference |
 | Performance | Each command parsed the same sheet again, and `layers --split` took longer on sheets with dense hatching | In 0.2.1, cache parsed geometry by file hash and limit run joining to nearby strokes |
+| Scale | Inch pipe sizes and a template bar caption outscored the title block | In 0.2.2, prefer the title block's ratio over inch sizes and template bar captions |
+| Pipes | Pipes drawn as filled bands were not measured, and a pipe drawn as two edges was measured twice | In 0.2.2, read a thin filled band as a line, and measure two edges once as the centre line |
+| Scale | A pipe bundle with no printed label could be taken for the scale bar | In 0.2.2, keep a bar only when an end prints `0` or a unit, or its cells hold no plan line |
+| Text | A Hebrew caption split across runs became two labels, and a font map that disagrees with the encoding was trusted | In 0.2.2, join runs on one baseline before reordering, and flag the map as unreliable |
+| Symbols | A circle and a square of one size and one part were one kind | In 0.2.2, the kind key includes the outline and any mark inside it |
+| Editing | The tool could read a drawing but not change it | In 0.2.2, `edit` writes a new file and keeps it only when a second read matches the operations |
 
 Three more workers took real levels from two offices in 0.1.1, blind to the people's bills. Their notes led to 0.1.2:
 
