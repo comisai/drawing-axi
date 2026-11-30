@@ -510,7 +510,7 @@ export const SWATCH = {
     labelled: 20,
     style: '(no layer)@#ff7f00 w9.10 band',
   },
-  /** 15 m of purple Ø110. */
+  /** 15 m of purple Ø110, labelled away from the pipe with a leader line. */
   dr: {
     color: '#8000ff',
     code: 'DR',
@@ -585,6 +585,18 @@ export function swatchDrawing(): Buffer {
     x1: 750,
     y1: 300 - 4.5 - 2,
   });
+  // The rain pipe's size label sits 12 points above its edge, with a leader
+  // line drawn from the pipe to it.
+  const dr = (110 / 1000) * metre;
+  comments.push({
+    text: '%%C110-1%',
+    x0: 700,
+    y0: 900 - dr / 2 - 22,
+    x1: 750,
+    y1: 900 - dr / 2 - 12,
+  });
+  c.ops.push({ kind: 'raw', text: '0 0 0 RG 0.25 w' });
+  c.line(720, 900 - dr / 2, 720, 900 - dr / 2 - 12);
   // The legend: swatch, code, caption.
   const row = (y: number, color: number, code: string, caption: string) => {
     c.pen(color, 0.1);

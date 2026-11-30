@@ -700,14 +700,20 @@ export function legendOf(
 /** A code such as SAN, DR-B or CW: what a legend names a system by. */
 const CODE = /^[A-Z][A-Z0-9]{0,5}(?:-[A-Z0-9]{1,5})?$/;
 
+/** A legend of swatches shows at least this many colours. */
+const SWATCH_LEGEND = 3;
+
 /**
  * What the legend's swatches call each colour: the code beside the swatch
- * when there is one, else its caption.
+ * when there is one, else its caption. None unless the legend shows a few
+ * colours by swatch: one or two filled boxes beside text are symbols.
  */
 export function swatchNames(
   entries: readonly LegendEntry[],
 ): Map<number, string> {
   const names = new Map<number, string>();
+  const colours = new Set(entries.filter((e) => e.swatch).map((e) => e.color));
+  if (colours.size < SWATCH_LEGEND) return names;
   for (const e of entries) {
     if (!e.swatch) continue;
     const had = names.get(e.color);

@@ -163,7 +163,7 @@ describe('pipes drawn as two half bands, with a legend of swatches', () => {
     assert.match(String(doc.geometry), /\(3 read from filled bands\)/);
   });
 
-  it('measures each system, and sizes a pipe from a label beside its edge', async () => {
+  it('measures each system, and sizes pipes from labels beside an edge or on a leader', async () => {
     const doc = await ok(
       'measure',
       'swatch.pdf',
@@ -185,6 +185,17 @@ describe('pipes drawn as two half bands, with a legend of swatches', () => {
         labelled_m: SWATCH.san.labelled,
         runs: 1,
       },
+      {
+        group: SWATCH.dr.code,
+        size: 'Ø110',
+        label: 'Ø110-1%',
+        labelled_m: SWATCH.dr.metres,
+        runs: 1,
+      },
     ]);
+    assert.match(
+      String(doc.size_labels),
+      /^2 of 2 size labels .* \(1 at the end of a leader line\)/,
+    );
   });
 });

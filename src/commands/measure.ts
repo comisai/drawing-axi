@@ -6,6 +6,7 @@ import { BAND, type Label, type Sheet } from '../drawing/model.ts';
 import { buildRuns, dropShadows, segmentsOf } from '../drawing/runs.ts';
 import {
   codeOf,
+  followLeaders,
   type GroupedRun,
   type SizedRun,
   type SizeLabel,
@@ -282,6 +283,9 @@ export function runs(input: CommandInput): string {
   });
 }
 
+/** A leader line from a size label to its pipe is at most this long on paper, in mm. */
+const LEADER_MM = 20;
+
 export function measure(input: CommandInput): string {
   const { sheet, name } = openSheet(input);
   const groups = groupsOf(input, sheet);
@@ -313,12 +317,37 @@ export function measure(input: CommandInput): string {
   });
   const boundCodes = codes.filter((c): c is string => c !== null);
   const placed = { count: 0, missed: [] as SizeLabel[] };
-  const sized = sizeRuns(
+  let sized = sizeRuns(
     found,
     labels,
     { reach: paperMm(reachMm), codes },
     placed,
   );
+  // A label written away from its pipe, with a leader line drawn to it,
+  // sizes the run its leader ends on.
+  const led = followLeaders(
+    placed.missed,
+    clipStrokes(sheet.strokes, settings.area),
+    found,
+    { near: 2, longest: paperMm(LEADER_MM), reach: paperMm(reachMm) },
+  );
+  let byLeader = 0;
+  if (led.length) {
+    const moved = new Set(led.map((l) => `${l.text}|${l.x0}|${l.y0}`));
+    const missed = new Set(placed.missed);
+    const again = { count: 0, missed: [] as SizeLabel[] };
+    sized = sizeRuns(
+      found,
+      [...labels.filter((l) => !missed.has(l)), ...led],
+      { reach: paperMm(reachMm), codes },
+      again,
+    );
+    byLeader = again.count - placed.count;
+    placed.count = again.count;
+    placed.missed = again.missed.filter(
+      (l) => !moved.has(`${l.text}|${l.x0}|${l.y0}`),
+    );
+  }
   // Labels a reach twice as wide would place: an office may write its sizes
   // a few millimetres off the pipe.
   const wideReach = reachMm * 2;
@@ -330,7 +359,7 @@ export function measure(input: CommandInput): string {
     sheet.pictureShare >= PICTURE_NOTE
       ? `pictures cover ${percent(sheet.pictureShare)} of the page; pipes drawn in them are not measured`
       : '';
-  const labelsLine = `${placed.count} of ${labels.length} size labels in the area sit on a measured run${labels.length > placed.count ? '; the others belong to pipe that is not in these groups, or fit no run' : ''}${more > 0 ? `; ${more} more sit${more === 1 ? 's' : ''} within ${wideReach} mm of a run: try --reach ${wideReach} and check sized_by` : ''}`;
+  const labelsLine = `${placed.count} of ${labels.length} size labels in the area sit on a measured run${byLeader > 0 ? ` (${byLeader} at the end of a leader line)` : ''}${labels.length > placed.count ? '; the others belong to pipe that is not in these groups, or fit no run' : ''}${more > 0 ? `; ${more} more sit${more === 1 ? 's' : ''} within ${wideReach} mm of a run: try --reach ${wideReach} and check sized_by` : ''}`;
   const settingsText = settingsLine(
     settings,
     `; a size label counts within ${reachMm} mm of its run${plain ? ', plain sizes no tag claims included' : ''}${boundCodes.length ? `; labels coded ${boundCodes.join(', ')} go only to the groups of those names` : ''}`,
