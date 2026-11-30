@@ -42,11 +42,38 @@ export class NotPdf extends Error {
 
 export interface Page {
   dict: Dict;
+  /** The page's object number, or -1 when the page tree holds it directly. */
+  num: number;
   /** Lower-left x, lower-left y, upper-right x, upper-right y. */
   box: [number, number, number, number];
   rotate: 0 | 90 | 180 | 270;
   userUnit: number;
   resources: Dict;
+}
+
+export interface ContentPart {
+  /** The stream's object number, or -1 when it is not an indirect object. */
+  num: number;
+  stream: Stream;
+  /** The decoded bytes. */
+  data: Uint8Array;
+  /** Where the part starts in the joined content. */
+  start: number;
+}
+
+/** Content streams joined as one, a newline after each when there are several. */
+export function joinParts(parts: readonly ContentPart[]): Uint8Array {
+  if (parts.length === 1) return (parts[0] as ContentPart).data;
+  const chunks: Uint8Array[] = [];
+  for (const p of parts) chunks.push(p.data, Uint8Array.of(10));
+  return Buffer.concat(chunks);
+}
+
+export interface Verbatim {
+  gen: number;
+  /** The value's bytes; for a stream, its dictionary. */
+  body: Uint8Array;
+  stream: { dict: Dict; raw: Uint8Array; lengthOk: boolean } | null;
 }
 
 export class PdfDocument {
@@ -372,7 +399,8 @@ export class PdfDocument {
     return out;
   }
 
-  private rawStream(stream: Stream): Uint8Array {
+  /** The still encoded bytes of a stream, as the file stores them. */
+  rawStream(stream: Stream): Uint8Array {
     const { buf } = this;
     const start = stream.offset;
     const declared = this.resolve(stream.dict.get('Length') ?? null);
@@ -441,6 +469,7 @@ export class PdfDocument {
     const seen = new Set<Dict>();
     const walk = (
       node: Dict,
+      num: number,
       inherited: {
         box?: number[];
         crop?: number[];
@@ -468,7 +497,7 @@ export class PdfDocument {
       ) {
         for (const kid of kids) {
           const k = this.dict(kid);
-          if (k) walk(k, here, depth + 1);
+          if (k) walk(k, kid instanceof Ref ? kid.num : -1, here, depth + 1);
         }
         return;
       }
@@ -492,33 +521,133 @@ export class PdfDocument {
       const unit = this.resolve(node.get('UserUnit') ?? null);
       out.push({
         dict: node,
+        num,
         box,
         rotate: turns as 0 | 90 | 180 | 270,
         userUnit: typeof unit === 'number' && unit > 0 ? unit : 1,
         resources: here.resources ?? new Map(),
       });
     };
-    const root = this.dict(this.catalog.get('Pages'));
-    if (root) walk(root, {}, 0);
+    const pagesRef = this.catalog.get('Pages');
+    const root = this.dict(pagesRef);
+    if (root) walk(root, pagesRef instanceof Ref ? pagesRef.num : -1, {}, 0);
     this.pageList = out;
     return out;
   }
 
-  /** A page's content streams, decoded and joined. */
-  pageContent(page: Page): Uint8Array {
+  /**
+   * A page's content streams, decoded, with where each starts in the joined
+   * content that `pageContent` returns.
+   */
+  contentParts(page: Page): ContentPart[] {
     const contents = this.resolve(page.dict.get('Contents') ?? null);
-    const parts: Uint8Array[] = [];
+    const parts: ContentPart[] = [];
+    let at = 0;
     const add = (o: Obj) => {
       const s = this.resolve(o);
-      if (s instanceof Stream) {
-        parts.push(this.streamBytes(s));
-        parts.push(Uint8Array.of(10));
-      }
+      if (!(s instanceof Stream)) return;
+      const data = this.streamBytes(s);
+      parts.push({
+        num: o instanceof Ref ? o.num : -1,
+        stream: s,
+        data,
+        start: at,
+      });
+      at += data.length + 1;
     };
     if (Array.isArray(contents)) for (const c of contents) add(c);
-    else add(contents);
-    return parts.length === 2 ? (parts[0] as Uint8Array) : Buffer.concat(parts);
+    else add(page.dict.get('Contents') ?? null);
+    return parts;
   }
+
+  /** A page's content streams, decoded and joined. */
+  pageContent(page: Page): Uint8Array {
+    return joinParts(this.contentParts(page));
+  }
+
+  // ---- writing support -----------------------------------------------------
+
+  /** Object numbers the cross-reference data knows, in no set order. */
+  objectNumbers(): number[] {
+    return [...this.xref.keys()];
+  }
+
+  /**
+   * An object exactly as the file stores it, for copying it unchanged: the
+   * bytes of its value, its generation and, for a stream, its encoded data
+   * and whether its declared length is right. Null when it is missing.
+   */
+  verbatim(num: number): Verbatim | null {
+    const entry = this.xref.get(num);
+    if (!entry) return null;
+    if (entry.kind === 'packed') {
+      const found = this.packedSource(entry.stream, num);
+      return found ? { gen: 0, body: found, stream: null } : null;
+    }
+    const lex = new Lexer(this.buf, entry.offset);
+    const n = lex.read();
+    const gen = lex.read();
+    const kw = lex.read();
+    if (
+      n !== num ||
+      typeof gen !== 'number' ||
+      !(kw instanceof Keyword) ||
+      kw.word !== 'obj'
+    )
+      return null;
+    lex.skipSpace();
+    const start = lex.pos;
+    const value = lex.read(true);
+    if (value === undefined || value instanceof Keyword) return null;
+    const end = lex.pos;
+    const body = this.buf.subarray(start, end);
+    if (!isDict(value)) return { gen, body, stream: null };
+    lex.skipSpace();
+    if (latin1(this.buf, lex.pos, lex.pos + 6) !== 'stream')
+      return { gen, body, stream: null };
+    let p = lex.pos + 6;
+    if (this.buf[p] === 13) p++;
+    if (this.buf[p] === 10) p++;
+    const stream = new Stream(value, p);
+    const raw = this.rawStream(stream);
+    const declared = this.resolve(value.get('Length') ?? null);
+    return {
+      gen,
+      body,
+      stream: { dict: value, raw, lengthOk: declared === raw.length },
+    };
+  }
+
+  private packedSource(streamNum: number, num: number): Uint8Array | null {
+    const entry = this.xref.get(streamNum);
+    if (entry?.kind !== 'offset') return null;
+    const stream = this.parseIndirectAt(entry.offset).value;
+    if (!(stream instanceof Stream)) return null;
+    const n = stream.dict.get('N');
+    const first = stream.dict.get('First');
+    if (typeof n !== 'number' || typeof first !== 'number') return null;
+    let data = this.packedData.get(streamNum);
+    if (!data) {
+      data = this.streamBytes(stream);
+      this.packedData.set(streamNum, data);
+    }
+    const head = new Lexer(data, 0, Math.min(first, data.length));
+    for (let i = 0; i < n; i++) {
+      const k = head.read();
+      const at = head.read();
+      if (typeof k !== 'number' || typeof at !== 'number') break;
+      if (k !== num) continue;
+      const lex = new Lexer(data, first + at);
+      lex.skipSpace();
+      const start = lex.pos;
+      const value = lex.read(true);
+      if (value === undefined || value instanceof Keyword) return null;
+      return data.subarray(start, lex.pos);
+    }
+    return null;
+  }
+
+  private readonly packedData = new Map<number, Uint8Array>();
 }
 
 // PDFDocEncoding differs from Latin-1 in these positions (PDF 32000, D.2).

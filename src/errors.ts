@@ -15,6 +15,10 @@ export type ErrorCode =
   | 'exists'
   | 'timed_out'
   | 'output_too_large'
+  | 'invalid_ops'
+  | 'no_target'
+  | 'not_editable'
+  | 'verify_failed'
   | 'internal_error';
 
 export type ErrorFields = Record<string, string | number>;

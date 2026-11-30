@@ -1,0 +1,205 @@
+// The pieces of `edit`: rebuilding a path, combining moves, the cloud shape,
+// writing objects, and rewriting a whole file.
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { readSheet } from '../../src/drawing/extract.ts';
+import {
+  cloudPath,
+  combineShifts,
+  plan,
+  readTraced,
+  verify,
+} from '../../src/edit/apply.ts';
+import {
+  readShowOp,
+  rebuildPath,
+  rewriteShow,
+} from '../../src/edit/content.ts';
+import { checkOps } from '../../src/edit/ops.ts';
+import { PdfDocument } from '../../src/pdf/document.ts';
+import { Name, PdfString, Ref } from '../../src/pdf/objects.ts';
+import { numberText, rewrite, serialize } from '../../src/pdf/write.ts';
+import { editDrawing } from '../fixtures/edit.ts';
+
+const ID: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
+const bytes = (s: string) => Buffer.from(s, 'latin1');
+
+describe('rebuilding a path', () => {
+  it('drops one piece of a polyline and keeps the rest as open pieces', () => {
+    const r = rebuildPath(bytes('0 0 m 10 0 l 10 10 l 0 10 l S'), ID, {
+      remove: (ax, ay, bx, by) =>
+        ax === 10 && ay === 0 && bx === 10 && by === 10,
+    });
+    assert.equal(r?.removed, 1);
+    assert.equal(r?.text.trim(), '0 0 m 10 0 l 10 10 m 0 10 l S');
+  });
+
+  it('opens a closed ring after the dropped piece, and stops closing it', () => {
+    const r = rebuildPath(bytes('0 0 10 10 re s'), ID, {
+      remove: (ax, ay, bx, by) => ax === 0 && ay === 10 && bx === 0 && by === 0,
+    });
+    assert.equal(r?.text.trim(), '0 0 m 10 0 l 10 10 l 0 10 l S');
+  });
+
+  it('never drops pieces of a filled path, but moves its corners', () => {
+    const r = rebuildPath(bytes('0 0 m 10 0 l 10 10 l h f'), ID, {
+      remove: () => true,
+      move: (_x, y) => (y === 10 ? [0, 2] : null),
+    });
+    assert.equal(r?.removed, 0);
+    assert.equal(r?.moved, 1);
+    assert.equal(r?.text.trim(), '0 0 m 10 0 l 10 12 l h f');
+  });
+
+  it('moves corners in the path’s own units, and the control point beside one', () => {
+    const half: [number, number, number, number, number, number] = [
+      0.5, 0, 0, 0.5, 0, 0,
+    ];
+    const r = rebuildPath(bytes('0 0 m 4 0 6 0 10 0 c S'), half, {
+      move: (x) => (x === 5 ? [0, 1] : null),
+    });
+    assert.equal(r?.text.trim(), '0 0 m 4 0 6 2 10 2 c S');
+  });
+
+  it('breaks a piece where asked, with a hair-wide step', () => {
+    const r = rebuildPath(bytes('0 0 m 100 0 l S'), ID, {
+      split: () => [0.5],
+      move: (x) => (x > 50 ? [0, 3] : null),
+    });
+    assert.equal(r?.text.trim(), '0 0 m 49.99 0 l 50.01 3 l 100 3 l S');
+  });
+
+  it('refuses a clipping path', () => {
+    assert.equal(rebuildPath(bytes('0 0 10 10 re W n'), ID, {}), null);
+  });
+});
+
+describe('moving a corner on several outlines', () => {
+  it('goes where two moved outlines meet', () => {
+    assert.deepEqual(
+      combineShifts([
+        [0, 1],
+        [2, 0],
+      ]),
+      [2, 1],
+    );
+  });
+  it('averages moves along one normal', () => {
+    assert.deepEqual(
+      combineShifts([
+        [0, 1],
+        [0, 2],
+      ]),
+      [0, 1.5],
+    );
+  });
+});
+
+describe('a revision cloud', () => {
+  it('bulges every bump outward and closes on its start', () => {
+    const bumps = cloudPath(
+      [
+        [0, 0],
+        [100, 0],
+        [100, 50],
+        [0, 50],
+      ],
+      10,
+    );
+    assert.equal(bumps.length, 30);
+    for (const b of bumps) {
+      const mx = ((b[2] as number) + (b[4] as number)) / 2;
+      const my = ((b[3] as number) + (b[5] as number)) / 2;
+      assert.ok(mx < 0 || mx > 100 || my < 0 || my > 50, `bump at ${mx},${my}`);
+    }
+    assert.deepEqual(bumps.at(-1)?.slice(6), [0, 0]);
+  });
+});
+
+describe('showing replaced text', () => {
+  it('moves the text position as far as each old string did', () => {
+    const op = readShowOp(bytes('(D160) Tj'));
+    assert.ok(op);
+    const one = new Map([[0, { bytes: bytes('D2'), was: 18, now: 10 }]]);
+    assert.equal(
+      rewriteShow(op, one, { size: 8, scale: 1 }).trim(),
+      '[<4432> -1000] TJ',
+    );
+    // Other strings of the operator stay as they are; an emptied one keeps its shift.
+    const tj = readShowOp(bytes('[(A) -200 (B) (C)] TJ'));
+    assert.ok(tj);
+    const two = new Map([[1, { bytes: null, was: 4, now: 0 }]]);
+    assert.equal(
+      rewriteShow(tj, two, { size: 8, scale: 1 }).trim(),
+      '[<41> -200 -500 <43>] TJ',
+    );
+    const quote = readShowOp(bytes('2 1 (x) "'));
+    assert.ok(quote);
+    const three = new Map([[0, { bytes: null, was: 4, now: 0 }]]);
+    assert.equal(
+      rewriteShow(quote, three, { size: 8, scale: 1 }).trim(),
+      '2 Tw 1 Tc T* [-500] TJ',
+    );
+  });
+});
+
+describe('writing objects', () => {
+  it('writes numbers without exponents and names with escapes', () => {
+    assert.equal(numberText(1e-7), '0');
+    assert.equal(numberText(-0.5), '-0.5');
+    assert.equal(numberText(123456789), '123456789');
+    assert.equal(
+      serialize(
+        new Map<string, never>([
+          ['A b', new Name('x#y') as never],
+          ['S', new PdfString(Uint8Array.of(0, 255)) as never],
+          ['R', new Ref(3, 0) as never],
+        ]),
+      ),
+      '<</A#20b /x#23y/S <00ff>/R 3 0 R>>',
+    );
+  });
+
+  it('rewrites a file with packed objects as one plain revision that reads the same', () => {
+    const doc = PdfDocument.open(
+      editDrawing({ xref: 'stream', compress: true }),
+    );
+    const out = rewrite(doc, new Map());
+    const again = PdfDocument.open(out.bytes);
+    assert.equal(again.rebuilt, false);
+    assert.deepEqual(readSheet(again, 0), readSheet(doc, 0));
+    const text = Buffer.from(out.bytes).toString('latin1');
+    assert.equal(text.includes('/ObjStm'), false);
+    assert.equal(text.match(/startxref/g)?.length, 1);
+  });
+});
+
+describe('checking a written file', () => {
+  it('refuses a file where ink no operation names has moved', () => {
+    const doc = PdfDocument.open(editDrawing());
+    const page = doc.pages()[0];
+    assert.ok(page);
+    const traced = readTraced(doc, 0);
+    const p = plan(doc, page, traced, checkOps([{ op: 'remove_annotations' }]));
+    // A file that also lost a line no operation of `p` names.
+    const more = plan(
+      doc,
+      page,
+      readTraced(doc, 0),
+      checkOps([
+        { op: 'remove_annotations' },
+        { op: 'delete_run', from: [100, 420], to: [300, 420] },
+      ]),
+    );
+    assert.throws(
+      () => verify(traced, rewrite(doc, more.changes).bytes, 0, p, 1),
+      (e: Error & { code?: string }) =>
+        e.code === 'verify_failed' &&
+        /1 strokes that no operation touches/.test(e.message),
+    );
+    assert.doesNotThrow(() =>
+      verify(traced, rewrite(doc, p.changes).bytes, 0, p, 1),
+    );
+  });
+});
