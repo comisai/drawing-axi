@@ -114,9 +114,9 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       by: {
         type: 'string',
-        value: '<color|style>',
+        value: '<color|style|fill>',
         summary:
-          'Split by color (default), or by style: colour, line width and dash, each row a --layer name; for a sheet in greys',
+          'Split by color (default); by style: colour, line width and dash, each row a --layer name, for a sheet in greys; or fill: only the pipes drawn as filled bands, by colour and width, with diameter and legend code',
       },
       own: {
         type: 'boolean',

@@ -1,9 +1,10 @@
 // A legend row is a caption with a short sample line beside it, and the
 // sample is drawn on the layer it stands for. Pairing each caption with the
 // sample on its row says which layer and colour carries which system, in the
-// drawing's own words.
+// drawing's own words. Where pipes are drawn as filled bands, the sample is
+// a filled swatch in the pipe's colour instead.
 
-import type { Label, Stroke } from './model.ts';
+import { type Fill, isGrey, type Label, type Stroke } from './model.ts';
 import { buildRuns, segmentsOf } from './runs.ts';
 
 export interface LegendEntry {
@@ -18,6 +19,8 @@ export interface LegendEntry {
   y0: number;
   x1: number;
   y1: number;
+  /** The sample is a filled swatch, not a line. */
+  swatch: boolean;
 }
 
 export interface LegendOptions {
@@ -30,6 +33,8 @@ export interface LegendOptions {
   reach: number;
   /** Find the legend by its column of samples, instead of taking every row. */
   aligned: boolean;
+  /** A filled swatch is at most this tall, in points. */
+  maxSwatch?: number;
 }
 
 interface Sample {
@@ -38,12 +43,17 @@ interface Sample {
   x0: number;
   x1: number;
   y: number;
+  /** Its top and bottom: a line's are its y; a swatch's are its edges. */
+  y0: number;
+  y1: number;
+  swatch: boolean;
 }
 
 export function readLegend(
   strokes: readonly Stroke[],
   labels: readonly Label[],
   options: LegendOptions,
+  fills: readonly Fill[] = [],
 ): LegendEntry[] {
   const buckets = new Map<string, Stroke[]>();
   for (const stroke of strokes) {
@@ -97,6 +107,12 @@ export function readLegend(
     return inside > list.length * 0.25;
   };
   const rows = new Map<number, Sample[]>();
+  const add = (sample: Sample) => {
+    const k = Math.floor(sample.y / cell);
+    const row = rows.get(k);
+    if (row) row.push(sample);
+    else rows.set(k, [sample]);
+  };
   for (const list of buckets.values()) {
     if (isLettering(list)) continue;
     const first = list[0] as Stroke;
@@ -104,31 +120,53 @@ export function readLegend(
       if (Math.abs(run.y1 - run.y0) > 1) continue;
       if (run.length < options.minSample || run.length > options.maxSample)
         continue;
-      const sample: Sample = {
+      const y = (run.y0 + run.y1) / 2;
+      add({
         layer: first.layer,
         color: first.color,
         x0: Math.min(run.x0, run.x1),
         x1: Math.max(run.x0, run.x1),
-        y: (run.y0 + run.y1) / 2,
-      };
-      const k = Math.floor(sample.y / cell);
-      const row = rows.get(k);
-      if (row) row.push(sample);
-      else rows.set(k, [sample]);
+        y,
+        y0: y,
+        y1: y,
+        swatch: false,
+      });
     }
+  }
+  // A swatch: a small filled box in a colour, as long as a sample line.
+  const maxSwatch = options.maxSwatch ?? 0;
+  for (const fill of fills) {
+    if (isGrey(fill.color)) continue;
+    const length = fill.x1 - fill.x0;
+    if (length < options.minSample || length > options.maxSample) continue;
+    if (fill.y1 - fill.y0 > maxSwatch) continue;
+    add({
+      layer: fill.layer,
+      color: fill.color,
+      x0: fill.x0,
+      x1: fill.x1,
+      y: (fill.y0 + fill.y1) / 2,
+      y0: fill.y0,
+      y1: fill.y1,
+      swatch: true,
+    });
   }
   const pairs: Array<{ label: Label; sample: Sample }> = [];
   for (const label of labels) {
     const text = label.text.trim();
-    // A caption is words, not a number or a single mark.
-    if ([...text].filter((c) => /\p{L}/u.test(c)).length < 3) continue;
+    // A caption is words, not a number or a single mark. Beside a swatch a
+    // code of two letters, such as DR or CW, names the system too.
+    const letters = [...text].filter((c) => /\p{L}/u.test(c)).length;
+    if (letters < 2) continue;
     if (label.vertical) continue;
     const cy = (label.y0 + label.y1) / 2;
     const half = (label.y1 - label.y0) / 2;
     const k = Math.floor(cy / cell);
     for (const dk of [-1, 0, 1]) {
       for (const sample of rows.get(k + dk) ?? []) {
-        if (Math.abs(sample.y - cy) > half * 0.9) continue;
+        if (letters < 3 && !sample.swatch) continue;
+        if (cy < sample.y0 - half * 0.9 || cy > sample.y1 + half * 0.9)
+          continue;
         const gap =
           sample.x1 <= label.x0
             ? label.x0 - sample.x1
@@ -239,9 +277,10 @@ export function readLegend(
       x: (label.x0 + label.x1) / 2,
       y: (label.y0 + label.y1) / 2,
       x0: Math.min(label.x0, sample.x0),
-      y0: Math.min(label.y0, sample.y),
+      y0: Math.min(label.y0, sample.y0),
       x1: Math.max(label.x1, sample.x1),
-      y1: Math.max(label.y1, sample.y),
+      y1: Math.max(label.y1, sample.y1),
+      swatch: sample.swatch,
     });
   }
   entries.sort((a, b) => a.y - b.y || a.x - b.x);

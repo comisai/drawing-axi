@@ -2,7 +2,7 @@
 // group and pipe size, the table a bill of quantities is built from.
 
 import type { CommandInput } from '../cli/table.ts';
-import type { Label, Sheet } from '../drawing/model.ts';
+import { BAND, type Label, type Sheet } from '../drawing/model.ts';
 import { buildRuns, dropShadows, segmentsOf } from '../drawing/runs.ts';
 import {
   codeOf,
@@ -159,12 +159,15 @@ function runsOf(
     let pt = 0;
     let widerPt = 0;
     for (const pick of group.picks) {
-      const segs = segmentsOf(
-        clipStrokes(strokesOf(sheet, pick), settings.area),
-      );
+      const strokes = clipStrokes(strokesOf(sheet, pick), settings.area);
+      const segs = segmentsOf(strokes);
+      // A pipe drawn as a filled band: its labels sit beside its edge.
+      let edge = 0;
+      for (const s of strokes)
+        if (s.dash === BAND && s.width / 2 > edge) edge = s.width / 2;
       const { kept, dropped } = build(segs, gapMm);
       for (const run of kept) {
-        out.push({ ...run, group: index, layer: pick.name });
+        out.push({ ...run, group: index, layer: pick.name, edge });
         pt += run.length;
       }
       if (notes && dropped) {

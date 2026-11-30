@@ -132,7 +132,7 @@ flowchart LR
 | `info <file.pdf>` | What does this sheet hold, and what is missing? |
 | `scale <file.pdf>` | What is the scale, and how was it found? |
 | `legend <file.pdf>` | Which layer and colour does each legend line stand for? |
-| `layers <file.pdf>` | Which layers carry long runs? `--split` shows each colour of a layer; `--split --by style` each colour, line width and dash, for a sheet in greys (F18). |
+| `layers <file.pdf>` | Which layers carry long runs? `--split` shows each colour of a layer; `--split --by style` each colour, line width and dash, for a sheet in greys (F18); `--by fill` only the pipes drawn as filled bands, with their diameter and legend code. |
 | `labels <file.pdf>` | What does the sheet say? `--match`, `--each`, `--sizes`, `--source`. |
 | `tags <file.pdf>` | Which risers are tagged, with what size? |
 | `runs <file.pdf> --layer …` | Where is each run, and how long? |
@@ -147,7 +147,7 @@ Flags shared by the measuring commands:
 - **Runs:** `--gap mm`, `--min mm`, on paper.
 - **Output:** `--limit n`, `--full`, `--save file.json`, `--page n`.
 
-A layer is named exactly, or without regard to case when that is unambiguous. `LAYER@#rrggbb` takes one colour of it. Either may end in a line style as `layers --by style` names it: a width in points (`w0.70`), a dash (`solid`, `dashed`, or a pattern such as `dash6-3`), or both. A style takes only strokes of that width and dash, and no fills. A layer whose whole name looks like a style is still found by that name. Ink on no layer is listed and named as `(no layer)`. A group's name is the caller's own words. `--save` writes the complete result as JSON for a program to read; stdout stays the bounded TOON summary.
+A layer is named exactly, or without regard to case when that is unambiguous. `LAYER@#rrggbb` takes one colour of it. Either may end in a line style as `layers --by style` names it: a width in points (`w0.70`), a dash (`solid`, `dashed`, a pattern such as `dash6-3`, or `band` for a pipe drawn as a thin filled band and read along its middle), or both. A style takes only strokes of that width and dash, and no fills. A layer whose whole name looks like a style is still found by that name. Ink on no layer is listed and named as `(no layer)`. A group's name is the caller's own words. `--save` writes the complete result as JSON for a program to read; stdout stays the bounded TOON summary.
 
 ## 7. Behavior
 

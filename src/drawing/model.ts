@@ -132,3 +132,17 @@ export function isGrey(color: number): boolean {
   const b = color & 255;
   return Math.max(r, g, b) - Math.min(r, g, b) <= GREY_SPREAD;
 }
+
+/**
+ * A colour so pale that it barely shows on paper: every channel at or above
+ * this. Such fills are background tints, never pipes.
+ */
+const PALE = 0xd8;
+
+export function isPale(color: number): boolean {
+  return (
+    ((color >> 16) & 255) >= PALE &&
+    ((color >> 8) & 255) >= PALE &&
+    (color & 255) >= PALE
+  );
+}

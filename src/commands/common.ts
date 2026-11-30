@@ -17,10 +17,12 @@ import {
   DrawingTooLarge,
   readSheet,
 } from '../drawing/extract.ts';
+import { type LegendEntry, readLegend } from '../drawing/legend.ts';
 import {
   BAND,
   type Fill,
   isGrey,
+  type Label,
   MM_PER_PT,
   parseColor,
   type Sheet,
@@ -666,3 +668,55 @@ export function binPath(argv1: string | undefined): string {
   const home = homedir();
   return argv1.startsWith(`${home}/`) ? `~${argv1.slice(home.length)}` : argv1;
 }
+
+/**
+ * The legend in the area: each caption paired with the sample line or the
+ * filled swatch on its row. Over the whole sheet, only the column of samples
+ * that shows the most systems counts.
+ */
+export function legendOf(
+  sheet: Sheet,
+  labels: readonly Label[],
+  area: Area,
+): LegendEntry[] {
+  return readLegend(
+    clipStrokes(sheet.strokes, area),
+    labels,
+    {
+      gap: paperMm(8),
+      minSample: paperMm(4),
+      maxSample: paperMm(60),
+      reach: paperMm(110),
+      // Inside a box the caller drew round the legend, every row counts.
+      aligned: wholeSheet(area),
+      maxSwatch: paperMm(15),
+    },
+    sheet.fills.filter((f) =>
+      inArea(area, (f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2),
+    ),
+  );
+}
+
+/** A code such as SAN, DR-B or CW: what a legend names a system by. */
+const CODE = /^[A-Z][A-Z0-9]{0,5}(?:-[A-Z0-9]{1,5})?$/;
+
+/**
+ * What the legend's swatches call each colour: the code beside the swatch
+ * when there is one, else its caption.
+ */
+export function swatchNames(
+  entries: readonly LegendEntry[],
+): Map<number, string> {
+  const names = new Map<number, string>();
+  for (const e of entries) {
+    if (!e.swatch) continue;
+    const had = names.get(e.color);
+    if (had === undefined || (!CODE.test(had) && CODE.test(e.text)))
+      names.set(e.color, e.text);
+  }
+  return names;
+}
+
+/** Band lines: pipes drawn as filled bands, read along their middle. */
+export const bandsOf = (strokes: readonly Stroke[]): Stroke[] =>
+  strokes.filter((s) => s.dash === BAND);

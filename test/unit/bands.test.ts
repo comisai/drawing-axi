@@ -270,6 +270,56 @@ describe('joining band halves', () => {
   });
 });
 
+describe('bands at a bend', () => {
+  const box = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+  ): [number, number][] => [
+    [x0, y0],
+    [x1, y0],
+    [x1, y1],
+    [x0, y1],
+  ];
+
+  it('meet where their middle lines cross, through the fitting', () => {
+    const c = new Content().pen(0xff7f00, 0.1);
+    // Across from 10 to 100 on y = 50, then down from 56 to 150 on x = 106;
+    // the elbow between them is no band.
+    c.polyline(box(10, 48, 100, 52), 'f');
+    c.polyline(box(104, 56, 108, 150), 'f');
+    const lengths = read(c)
+      .strokes.map((s) => Math.round(lengthOf(s.pts) * 1000) / 1000)
+      .sort((a, b) => a - b);
+    assert.deepEqual(lengths, [96, 100]);
+  });
+
+  it('carries a branch to the middle of the pipe it joins', () => {
+    const c = new Content().pen(0xff7f00, 0.1);
+    c.polyline(box(10, 48, 200, 52), 'f');
+    c.polyline(box(98, 56, 102, 150), 'f');
+    const lengths = read(c)
+      .strokes.map((s) => Math.round(lengthOf(s.pts) * 1000) / 1000)
+      .sort((a, b) => a - b);
+    assert.deepEqual(lengths, [100, 190]);
+  });
+
+  it('leaves ends alone that are far from a corner, or in another colour', () => {
+    const c = new Content().pen(0xff7f00, 0.1);
+    c.polyline(box(10, 48, 100, 52), 'f');
+    c.polyline(box(124, 76, 128, 150), 'f');
+    c.pen(0x0066ff, 0.1);
+    c.polyline(box(10, 248, 100, 252), 'f');
+    c.pen(0xff7f00, 0.1);
+    c.polyline(box(104, 256, 108, 350), 'f');
+    const lengths = read(c)
+      .strokes.map((s) => Math.round(lengthOf(s.pts) * 1000) / 1000)
+      .sort((a, b) => a - b);
+    assert.deepEqual(lengths, [74, 90, 90, 94]);
+  });
+});
+
 describe('picking band lines', () => {
   const c = new Content().pen(0xff7f00, 0.5);
   c.line(10, 20, 200, 20);

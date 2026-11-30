@@ -2,7 +2,6 @@
 // paired with their sizes.
 
 import type { CommandInput } from '../cli/table.ts';
-import { readLegend } from '../drawing/legend.ts';
 import { colorHex, type Label, type LabelSource } from '../drawing/model.ts';
 import { sizeLabels } from '../drawing/sizes.ts';
 import { findTags } from '../drawing/tags.ts';
@@ -10,11 +9,10 @@ import { usage } from '../errors.ts';
 import { countLine, listOutput, plural, type Row } from '../output/views.ts';
 import {
   areaOf,
-  clipStrokes,
   inArea,
+  legendOf,
   NO_LAYER,
   openSheet,
-  paperMm,
   positiveInt,
   save,
   str,
@@ -333,14 +331,7 @@ export function legend(input: CommandInput): string {
   const limit = positiveInt(input.values, 'limit', 40);
   const full = input.values.full === true;
   const { picked, area } = pickLabels(input, sheet.labels);
-  const entries = readLegend(clipStrokes(sheet.strokes, area), picked, {
-    gap: paperMm(8),
-    minSample: paperMm(4),
-    maxSample: paperMm(60),
-    reach: paperMm(110),
-    // Inside a box the caller drew round the legend, every row counts.
-    aligned: wholeSheet(area),
-  });
+  const entries = legendOf(sheet, picked, area);
   const rows: Row[] = entries.map((e) => ({
     text: e.text,
     layer: sheet.layers[e.layer]?.name ?? NO_LAYER,

@@ -7,7 +7,13 @@ import assert from 'node:assert/strict';
 import { realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import { BANDS, bandDrawing, bandLegend } from '../fixtures/sample.ts';
+import {
+  BANDS,
+  bandDrawing,
+  bandLegend,
+  SWATCH,
+  swatchDrawing,
+} from '../fixtures/sample.ts';
 import {
   body,
   fixtureFolder,
@@ -34,6 +40,7 @@ before(() => {
   dir = realpathSync(fixtureFolder());
   writeFileSync(join(dir, 'bands.pdf'), bandDrawing());
   writeFileSync(join(dir, 'band-legend.pdf'), bandLegend());
+  writeFileSync(join(dir, 'swatch.pdf'), swatchDrawing());
 });
 
 describe('pipes drawn as filled bands', () => {
@@ -106,5 +113,78 @@ describe('pipes drawn as filled bands', () => {
         ['VENT', '#ffbf00'],
       ],
     );
+  });
+});
+
+describe('pipes drawn as two half bands, with a legend of swatches', () => {
+  it('lists the band pipes alone, with their diameter and legend code', async () => {
+    const doc = await ok('layers', 'swatch.pdf', '--by', 'fill');
+    assert.match(String(doc.summary), /band pipe colours and widths/);
+    const rows = rowsOf(doc, 'layers');
+    assert.deepEqual(
+      rows.map((r) => [r.layer, r.strokes, r.legend]),
+      [
+        [SWATCH.san.style, 2, SWATCH.san.code],
+        [SWATCH.dr.style, 1, SWATCH.dr.code],
+      ],
+    );
+    // The width is kept to a tenth of a point: the diameter to a millimetre or two.
+    assert.ok(Math.abs(Number(rows[0]?.diameter_mm) - 160) <= 2);
+    assert.ok(Math.abs(Number(rows[1]?.diameter_mm) - 110) <= 2);
+    near(rowsOf(doc, 'layers')[0]?.run_m, SWATCH.san.metres, 'sewer');
+  });
+
+  it('says there are none on a sheet of lines', async () => {
+    const doc = await ok('layers', 'plan.pdf', '--by', 'fill');
+    assert.match(String(doc.summary), /^0 pipes drawn as filled bands/);
+  });
+
+  it('pairs each swatch with its code and caption', async () => {
+    const doc = await ok('legend', 'swatch.pdf');
+    assert.deepEqual(
+      rowsOf(doc, 'legend').map((r) => [r.text, r.color]),
+      [
+        ['SAN', SWATCH.san.color],
+        ['SEWER PIPE', SWATCH.san.color],
+        ['DR', SWATCH.dr.color],
+        ['RAIN PIPE', SWATCH.dr.color],
+        ['VENT', '#ffbf00'],
+        ['VENT PIPE', '#ffbf00'],
+      ],
+    );
+  });
+
+  it('names the method in info', async () => {
+    const doc = await ok('info', 'swatch.pdf');
+    const notes = String(doc.notes);
+    assert.match(notes, /3 pipes are drawn as filled bands, in 2 colours/);
+    assert.match(notes, /legend's filled swatches name 2 of these colours/);
+    assert.match(notes, /--by fill/);
+    assert.match(String(doc.geometry), /\(3 read from filled bands\)/);
+  });
+
+  it('measures each system, and sizes a pipe from a label beside its edge', async () => {
+    const doc = await ok(
+      'measure',
+      'swatch.pdf',
+      '--group',
+      `${SWATCH.san.code}=(no layer)@${SWATCH.san.color} band`,
+      '--group',
+      `${SWATCH.dr.code}=${SWATCH.dr.style}`,
+      '--exclude',
+      '0,250,300,450',
+    );
+    const groups = rowsOf(doc, 'groups');
+    near(groups[0]?.length_m, SWATCH.san.metres, 'sewer');
+    near(groups[1]?.length_m, SWATCH.dr.metres, 'rain');
+    assert.deepEqual(rowsOf(doc, 'sized_by'), [
+      {
+        group: SWATCH.san.code,
+        size: 'Ø160',
+        label: 'Ø160-1%',
+        labelled_m: SWATCH.san.labelled,
+        runs: 1,
+      },
+    ]);
   });
 });

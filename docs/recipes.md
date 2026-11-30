@@ -129,3 +129,14 @@ drawing-axi measure plan.pdf --page 2 --layer '(no layer)@#000000 w1.00 solid'
 ```
 
 Some offices plot with no layers and in greys only, so colour does not tell systems apart either. Two systems in one grey still differ by line width or dash. `--split --by style` gives one row per layer, colour, line width and dash, named as the measuring commands take it: `(no layer)@#666666 w0.70 solid`, `(no layer)@#666666 w0.35 dash6-3`. The width is in points, to a hundredth; the dash is the pattern's on and off lengths in points. Pass a row's name to `measure`, `runs`, `symbols` or `render` with `--layer`, or in a `--group`; quote it, since it holds spaces. Part of a style picks more: `w0.35` alone takes every dash at that width, and `dashed` or `solid` alone takes every width. Look (`render`) before you trust a style to be one system: a CAD program may plot a linetype as separate solid dashes, and then that line shows as solid.
+
+## Pipes drawn as filled bands
+
+```sh
+drawing-axi layers plan.pdf --by fill
+drawing-axi measure plan.pdf --group 'SAN=(no layer)@#ff7f00 band' --group 'DR=(no layer)@#8000ff band'
+```
+
+Some programs export a pipe as a thin filled shape as wide as the pipe, or as two half shapes side by side, often outlined in thin black, instead of a line. drawing-axi reads each straight band in a colour that is not grey or near white as a line along its middle, as wide as the band to a tenth of a point, with the style word `band`: `(no layer)@#ff7f00 w9.10 band`. The two halves of one pipe become one line as wide as both. A piece shorter than six times its width counts only as one of two halves, so a ring round a joint or half a round symbol is left out. At a bend or a branch, the ends are carried through the fitting to where the middle lines meet. Grey bands (walls, poché, scale bars) stay fills.
+
+`layers --by fill` lists only these pipes, one row per colour and width, with the width on the ground as `diameter_mm` (the pipe's outside diameter, to a millimetre or two) and the code or caption beside the legend swatch of that colour as `legend`. `info` says when a sheet has them. `legend` pairs a filled swatch with its caption as it pairs a sample line, and a code of two letters such as `DR` counts beside a swatch. Pick a system by colour with the word `band`, and one size by adding the width. A size label beside a band pipe counts from the pipe's edge, not its middle line.

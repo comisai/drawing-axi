@@ -20,6 +20,7 @@ import {
   type Box,
   type Fill,
   isGrey,
+  isPale,
   type Label,
   type Layer,
   type Sheet,
@@ -392,12 +393,8 @@ export function joinHalfBands(bands: readonly BandPiece[]): Stroke[] {
           const t0 = (bx - ax) * aux + (by - ay) * auy;
           const t1 = (cx - ax) * aux + (cy - ay) * auy;
           const overlap =
-            Math.min(len[i] as number, Math.max(t0, t1)) -
-            Math.max(0, Math.min(t0, t1));
-          if (
-            overlap <
-            HALF_OVERLAP * Math.min(len[i] as number, len[j] as number)
-          )
+            Math.min(alen, Math.max(t0, t1)) - Math.max(0, Math.min(t0, t1));
+          if (overlap < HALF_OVERLAP * Math.min(alen, len[j] as number))
             continue;
           match = j;
           break;
@@ -413,7 +410,7 @@ export function joinHalfBands(bands: readonly BandPiece[]): Stroke[] {
     const t0 = (bx - ax) * aux + (by - ay) * auy;
     const t1 = (cx - ax) * aux + (cy - ay) * auy;
     const lo = Math.min(0, t0, t1);
-    const hi = Math.max(len[i] as number, t0, t1);
+    const hi = Math.max(alen, t0, t1);
     // The middle of the pipe: halfway between the two halves' lines.
     const across = -((bx + cx) / 2 - ax) * auy + ((by + cy) / 2 - ay) * aux;
     const ox = ax - auy * (across / 2);
@@ -427,6 +424,89 @@ export function joinHalfBands(bands: readonly BandPiece[]): Stroke[] {
     );
   }
   return out;
+}
+
+/** A band end is carried to a corner at most this many widths away. */
+const CORNER_REACH = 1.5;
+/** Bands meet at a corner when they turn by at least this sine (about 17°). */
+const CORNER_TURN = 0.3;
+
+/**
+ * Carry each band's ends through the fitting at a bend or a branch, to
+ * where its middle line meets the middle line of the pipe it turns into, as
+ * a takeoff measures pipe through its fittings. An end moves only when that
+ * point lies just beyond it, within a width and a half of both pipes.
+ */
+export function meetAtCorners(bands: Stroke[]): void {
+  const ends = new Map<string, number[]>();
+  const cellOf = (x: number, y: number) =>
+    `${Math.floor(x / BAND_CELL)}|${Math.floor(y / BAND_CELL)}`;
+  bands.forEach((b, i) => {
+    for (const k of [0, 2]) {
+      const key = cellOf(b.pts[k] as number, b.pts[k + 1] as number);
+      const list = ends.get(key);
+      if (list) list.push(i);
+      else ends.set(key, [i]);
+    }
+  });
+  const moved: Array<[number, number, number, number]> = [];
+  bands.forEach((a, i) => {
+    const [ax, ay, bx, by] = a.pts as [number, number, number, number];
+    const length = Math.hypot(bx - ax, by - ay);
+    if (!length) return;
+    const ux = (bx - ax) / length;
+    const uy = (by - ay) / length;
+    for (const end of [0, 1]) {
+      const ex = end ? bx : ax;
+      const ey = end ? by : ay;
+      let best = Infinity;
+      const gx = Math.floor(ex / BAND_CELL);
+      const gy = Math.floor(ey / BAND_CELL);
+      const seen = new Set<number>();
+      for (let dx = -1; dx <= 1; dx++)
+        for (let dy = -1; dy <= 1; dy++)
+          for (const j of ends.get(`${gx + dx}|${gy + dy}`) ?? []) {
+            if (j === i || seen.has(j)) continue;
+            seen.add(j);
+            const o = bands[j] as Stroke;
+            if (o.layer !== a.layer || o.color !== a.color) continue;
+            const [cx, cy, dx2, dy2] = o.pts as [
+              number,
+              number,
+              number,
+              number,
+            ];
+            const m = Math.hypot(dx2 - cx, dy2 - cy);
+            if (!m) continue;
+            const vx = (dx2 - cx) / m;
+            const vy = (dy2 - cy) / m;
+            const cross = ux * vy - uy * vx;
+            if (Math.abs(cross) < CORNER_TURN) continue;
+            // Where the two middle lines cross, along each from its start.
+            const t = ((cx - ax) * vy - (cy - ay) * vx) / cross;
+            const u = ((cx - ax) * uy - (cy - ay) * ux) / cross;
+            const reach = CORNER_REACH * Math.max(a.width, o.width);
+            const beyond = end ? t - length : -t;
+            const off = u < 0 ? -u : u > m ? u - m : 0;
+            if (beyond >= 0 && beyond <= reach && off <= reach && beyond < best)
+              best = beyond;
+          }
+      if (best < Infinity)
+        moved.push([
+          i,
+          end * 2,
+          ex + (end ? ux : -ux) * best,
+          ey + (end ? uy : -uy) * best,
+        ]);
+    }
+  });
+  // Moved after all are found, so each end is measured from where it was drawn.
+  for (const [i, k, x, y] of moved) {
+    const b = bands[i] as Stroke;
+    b.pts = [...b.pts];
+    b.pts[k] = x;
+    b.pts[k + 1] = y;
+  }
 }
 
 interface TextState {
@@ -746,9 +826,11 @@ export function readSheet(
         if (coords > MAX_COORDS) throw new DrawingTooLarge();
         // A pipe some programs export as a thin filled band, not a line: it
         // is kept as a line along the band's middle too. Grey bands are
-        // walls, poché and scale bars, not pipes.
+        // walls, poché and scale bars, and pale ones background tints.
         const band =
-          fill && pts.length >= 8 && !isGrey(gs.fill) ? bandCentre(pts) : null;
+          fill && pts.length >= 8 && !isGrey(gs.fill) && !isPale(gs.fill)
+            ? bandCentre(pts)
+            : null;
         // A band outlined in its own colour is drawn once, along its middle.
         if (stroke && !(band && !band.short && gs.stroke === gs.fill))
           strokes.push({
@@ -1237,7 +1319,9 @@ export function readSheet(
   }
   decodeLabels(comments);
   for (const t of texts) t.text = visualToLogical(t.raw);
-  for (const band of joinHalfBands(bands)) strokes.push(band);
+  const joined = joinHalfBands(bands);
+  meetAtCorners(joined);
+  for (const band of joined) strokes.push(band);
 
   return {
     page: pageIndex + 1,

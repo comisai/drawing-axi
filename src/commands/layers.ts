@@ -1,6 +1,7 @@
 // `layers`: every layer with the length of straight runs drawn on it. The
 // layers that carry pipes stand out: long runs, one colour. Split by colour,
-// or by colour and line style where one grey holds more than one system.
+// or by colour and line style where one grey holds more than one system, or
+// list only the pipes drawn as filled bands, named by the legend's swatches.
 
 import type { CommandInput } from '../cli/table.ts';
 import {
@@ -14,10 +15,12 @@ import { AxiError, usage } from '../errors.ts';
 import { countLine, listOutput, type Row } from '../output/views.ts';
 import {
   areaOf,
+  bandsOf,
   clipStrokes,
   inkOf,
   inkText,
   LETTER_GAPS,
+  legendOf,
   linetypeLetters,
   NO_LAYER,
   openSheet,
@@ -29,16 +32,19 @@ import {
   save,
   scaleOf,
   str,
+  swatchNames,
 } from './common.ts';
 import { scaleLine } from './info.ts';
 
 export function layers(input: CommandInput): string {
   const by = str(input.values, 'by')?.toLowerCase();
-  if (by !== undefined && !['color', 'colour', 'style'].includes(by))
+  if (by !== undefined && !['color', 'colour', 'style', 'fill'].includes(by))
     throw usage(
-      '--by takes color, for one row per colour of each layer, or style, for one row per colour, line width and dash.',
+      '--by takes color, for one row per colour of each layer; style, for one row per colour, line width and dash; or fill, for the pipes drawn as filled bands, one row per colour and width.',
     );
-  const byStyle = by === 'style';
+  const byFill = by === 'fill';
+  // A band's row is named by its style, as the measuring commands take it.
+  const byStyle = by === 'style' || byFill;
   const split = input.values.split === true || by !== undefined;
   const { sheet, name } = openSheet(input);
   const match = str(input.values, 'match')?.toLowerCase();
@@ -59,7 +65,8 @@ export function layers(input: CommandInput): string {
       throw error;
   }
   const buckets = new Map<string, { layer: number; strokes: Stroke[] }>();
-  for (const stroke of clipStrokes(sheet.strokes, area)) {
+  const inArea = clipStrokes(sheet.strokes, area);
+  for (const stroke of byFill ? bandsOf(inArea) : inArea) {
     const key = byStyle
       ? `${stroke.layer}|${stroke.color}|${widthKey(stroke.width)}|${stroke.dash}`
       : split
@@ -120,65 +127,102 @@ export function layers(input: CommandInput): string {
       (b._sort as number) - (a._sort as number) ||
       String(a.layer).localeCompare(String(b.layer)),
   );
+  // What the legend's swatches call each colour.
+  if (byFill && rows.length) {
+    const names = swatchNames(legendOf(sheet, sheet.labels, areaOf({})));
+    for (const row of rows) {
+      // A band is as wide as the pipe: its width on the ground is the
+      // pipe's outside diameter.
+      const width = Number(
+        / w(\d+(?:\.\d+)?) band$/.exec(String(row.layer))?.[1],
+      );
+      row.diameter_mm =
+        ptPerM === null || !width ? null : Math.round((width / ptPerM) * 1000);
+      const color = /@(#[0-9a-f]{6}) /.exec(String(row.layer))?.[1];
+      row.legend =
+        (color && names.get(Number.parseInt(color.slice(1), 16))) ?? null;
+    }
+  }
   // On a sheet in greys, colour will not tell systems apart; line style may.
   const ink = inkOf(sheet.strokes);
   const inkNote =
     ink.greyscale && !byStyle
       ? `${inkText(ink)}; colour will not tell systems apart. Run \`${STYLE_SPLIT}\` to split by line width and dash too`
       : null;
-  const columns = byStyle
-    ? ['layer', 'run_m', 'strokes']
-    : ['layer', 'run_m', 'strokes', 'color'];
+  const columns = byFill
+    ? ['layer', 'run_m', 'diameter_mm', 'strokes', 'legend']
+    : byStyle
+      ? ['layer', 'run_m', 'strokes']
+      : ['layer', 'run_m', 'strokes', 'color'];
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
     scale: scaleText,
     ...(inkNote ? { ink: inkNote } : {}),
     layers: rows.map(({ _sort, ...row }) =>
-      byStyle
-        ? { layer: row.layer, run_m: row.run_m, strokes: row.strokes }
-        : row,
+      byFill
+        ? {
+            layer: row.layer,
+            run_m: row.run_m,
+            diameter_mm: row.diameter_mm,
+            strokes: row.strokes,
+            legend: row.legend,
+          }
+        : byStyle
+          ? { layer: row.layer, run_m: row.run_m, strokes: row.strokes }
+          : row,
     ),
   });
   const shown = input.values.full === true ? rows : rows.slice(0, limit);
-  const what = byStyle
-    ? 'layer and line style'
-    : split
-      ? 'layer and colour'
-      : 'layer';
-  const whats = byStyle
-    ? 'layers and line styles'
-    : split
-      ? 'layers and colours'
-      : 'layers';
+  const what = byFill
+    ? 'band pipe colour and width'
+    : byStyle
+      ? 'layer and line style'
+      : split
+        ? 'layer and colour'
+        : 'layer';
+  const whats = byFill
+    ? 'band pipe colours and widths'
+    : byStyle
+      ? 'layers and line styles'
+      : split
+        ? 'layers and colours'
+        : 'layers';
   return listOutput({
     key: 'layers',
     summary: rows.length
       ? `${countLine(shown.length, rows.length, what, whats)} with ink${match ? ' matching the text' : ''}, longest runs first`
       : match
         ? `0 layers match; the sheet has ${sheet.layers.length}`
-        : '0 layers with ink',
+        : byFill
+          ? '0 pipes drawn as filled bands: every pipe here is a line'
+          : '0 layers with ink',
     head: { file: name, scale: scaleText, ink: inkNote, saved },
     rows: shown,
     columns,
     full: input.values.full === true,
     narrower: 'drawing-axi layers <file.pdf> --match <text>',
     help: rows.length
-      ? byStyle
+      ? byFill
         ? [
-            "Run `drawing-axi measure <file.pdf> --group <name>='<layer>@#rrggbb w0.70 solid'` with a row's layer as printed, one group per system",
-            "Run `drawing-axi render <file.pdf> --layer '<layer>@#rrggbb w0.70 solid' --out <file.png>` to see what one line style draws",
+            "Run `drawing-axi measure <file.pdf> --group <name>='<layer>@#rrggbb band'` with a row's colour, one group per system; add the width (`w9.10 band`) for one pipe size",
+            "Run `drawing-axi render <file.pdf> --layer '<layer>@#rrggbb band' --out <file.png>` to see one system's pipes",
           ]
-        : [
-            ...(inkNote
-              ? [
-                  `Run \`${STYLE_SPLIT}\` for one row per colour, line width and dash`,
-                ]
-              : [
-                  'Run `drawing-axi layers <file.pdf> --split --match <layer>` when one layer shows more than one colour',
-                ]),
-            'Run `drawing-axi measure <file.pdf> --group <name>=<layer> --group <name>=<layer>` to measure by pipe size, every system in one command',
-            'Run `drawing-axi render <file.pdf> --layer <layer> --out <file.png>` to see what a layer draws',
-          ]
+        : byStyle
+          ? [
+              "Run `drawing-axi measure <file.pdf> --group <name>='<layer>@#rrggbb w0.70 solid'` with a row's layer as printed, one group per system",
+              "Run `drawing-axi render <file.pdf> --layer '<layer>@#rrggbb w0.70 solid' --out <file.png>` to see what one line style draws",
+            ]
+          : [
+              ...(inkNote
+                ? [
+                    `Run \`${STYLE_SPLIT}\` for one row per colour, line width and dash`,
+                  ]
+                : [
+                    'Run `drawing-axi layers <file.pdf> --split --match <layer>` when one layer shows more than one colour',
+                  ]),
+              'Run `drawing-axi measure <file.pdf> --group <name>=<layer> --group <name>=<layer>` to measure by pipe size, every system in one command',
+              'Run `drawing-axi render <file.pdf> --layer <layer> --out <file.png>` to see what a layer draws',
+            ]
       : ['Run `drawing-axi layers <file.pdf>` without --match for every layer'],
   });
 }

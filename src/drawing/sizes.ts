@@ -91,6 +91,11 @@ export function sizeLabels(labels: readonly Label[]): SizeLabel[] {
 export interface GroupedRun extends Run {
   /** Runs share sizes only within one group. */
   group: number;
+  /**
+   * How far the pipe's edge is from the run's line, in points: half its
+   * width for a pipe drawn as a filled band, none for a line.
+   */
+  edge?: number;
 }
 
 export interface SizedRun extends GroupedRun {
@@ -287,7 +292,7 @@ function fit(
   label: SizeLabel,
   cx: number,
   cy: number,
-  run: Run,
+  run: GroupedRun,
   options: SizeOptions,
 ): number {
   const length = run.length;
@@ -297,12 +302,14 @@ function fit(
   const along = (cx - run.x0) * ux + (cy - run.y0) * uy;
   if (along < -6 || along > length + 6) return Infinity;
   const off = Math.abs((cx - run.x0) * uy - (cy - run.y0) * ux);
+  // A label beside a wide pipe sits beside its edge, not its middle.
+  const edge = run.edge ?? 0;
   const width = label.x1 - label.x0;
   const height = label.y1 - label.y0;
   if (Math.abs(ux) > 0.2 && Math.abs(uy) > 0.2) {
     // A sloping run: the label's box says little about its text line.
     const half = Math.min(width, height) / 2;
-    return off <= half + options.reach ? 2 + off : Infinity;
+    return off <= half + edge + options.reach ? 2 + off - edge : Infinity;
   }
   const runVertical = Math.abs(uy) > Math.abs(ux);
   // A label is written along its pipe.
@@ -316,7 +323,7 @@ function fit(
     const inked = drawnWithin(run, along - span * 0.8, along + span * 0.8);
     return inked <= span * 0.2 ? off / 100 : Infinity;
   }
-  return off - half <= options.reach
-    ? 1 + Math.abs(off - half * 0.8)
+  return off - edge - half <= options.reach
+    ? 1 + Math.abs(off - edge - half * 0.8)
     : Infinity;
 }
