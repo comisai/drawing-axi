@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { pictureShare } from '../../src/drawing/extract.ts';
 import { readLegend } from '../../src/drawing/legend.ts';
-import type { Label, Sheet, Stroke } from '../../src/drawing/model.ts';
+import type { Fill, Label, Sheet, Stroke } from '../../src/drawing/model.ts';
 import { parseColor } from '../../src/drawing/model.ts';
 import {
   buildRuns,
@@ -66,6 +66,107 @@ const stroke = (pts: number[]): Stroke => ({
   dash: '',
   pts,
 });
+
+/** A closed ring of chords, the shape a flattened curve arrives as. */
+function circlePts(cx: number, cy: number, r: number, n = 32): number[] {
+  const pts: number[] = [];
+  for (let i = 0; i <= n; i++) {
+    const a = (2 * Math.PI * i) / n;
+    pts.push(cx + r * Math.cos(a), cy + r * Math.sin(a));
+  }
+  return pts;
+}
+
+function rectPts(cx: number, cy: number, w: number, h: number): number[] {
+  const x0 = cx - w / 2;
+  const y0 = cy - h / 2;
+  const x1 = cx + w / 2;
+  const y1 = cy + h / 2;
+  return [x0, y0, x1, y0, x1, y1, x0, y1, x0, y0];
+}
+
+function hatchStrokes(cx: number, cy: number, r: number): Stroke[] {
+  return [-6, -3, 0, 3, 6].map((offset) => {
+    const half = Math.sqrt(r * r - offset * offset);
+    return stroke([cx - half, cy + offset, cx + half, cy + offset]);
+  });
+}
+
+/** One open quarter-arc. Four of these, meeting at the ends, are one circle. */
+function quarter(cx: number, cy: number, r: number, start: number): number[] {
+  const pts: number[] = [];
+  for (let i = 0; i <= 8; i++) {
+    const a = start + (Math.PI / 2) * (i / 8);
+    pts.push(cx + r * Math.cos(a), cy + r * Math.sin(a));
+  }
+  return pts;
+}
+
+/** Four cubic quarters, flattened with the reader's eight steps per curve. */
+function bezierCircle(cx: number, cy: number, r: number): number[] {
+  const k = 0.5522847498 * r;
+  const right = { x: cx + r, y: cy };
+  const corners = [
+    {
+      x: cx + r,
+      y: cy,
+      c1x: cx + r,
+      c1y: cy + k,
+      c2x: cx + k,
+      c2y: cy + r,
+      ex: cx,
+      ey: cy + r,
+    },
+    {
+      x: cx,
+      y: cy + r,
+      c1x: cx - k,
+      c1y: cy + r,
+      c2x: cx - r,
+      c2y: cy + k,
+      ex: cx - r,
+      ey: cy,
+    },
+    {
+      x: cx - r,
+      y: cy,
+      c1x: cx - r,
+      c1y: cy - k,
+      c2x: cx - k,
+      c2y: cy - r,
+      ex: cx,
+      ey: cy - r,
+    },
+    {
+      x: cx,
+      y: cy - r,
+      c1x: cx + k,
+      c1y: cy - r,
+      c2x: cx + r,
+      c2y: cy - k,
+      ex: cx + r,
+      ey: cy,
+    },
+  ];
+  const pts = [right.x, right.y];
+  for (const c of corners) {
+    for (let i = 1; i <= 8; i++) {
+      const t = i / 8;
+      const u = 1 - t;
+      pts.push(
+        u * u * u * c.x +
+          3 * u * u * t * c.c1x +
+          3 * u * t * t * c.c2x +
+          t * t * t * c.ex,
+        u * u * u * c.y +
+          3 * u * u * t * c.c1y +
+          3 * u * t * t * c.c2y +
+          t * t * t * c.ey,
+      );
+    }
+  }
+  return pts;
+}
 const label = (
   text: string,
   x0: number,
@@ -690,6 +791,112 @@ describe('tags, symbols and the legend', () => {
     );
     assert.equal(groups.filter((g) => g.parts === 1).length, EXPECT.squares);
     assert.equal(groups.filter((g) => g.parts === 2).length, EXPECT.triangles);
+    assert.equal(
+      groups.filter((g) => g.shape === 'square').length,
+      EXPECT.squares,
+    );
+    assert.equal(
+      groups.filter((g) => g.shape === 'triangle with dot').length,
+      EXPECT.triangles,
+    );
+  });
+
+  it('names a circle, a crossed circle, a hatched circle and a square apart', () => {
+    const opts = { join: 3, maxPiece: 80 };
+    const only = (strokes: Stroke[], fills: Fill[] = []) => {
+      const groups = groupSymbols(strokes, fills, opts);
+      assert.equal(groups.length, 1);
+      return groups[0] as (typeof groups)[number];
+    };
+    const ring = only([stroke(circlePts(0, 0, 10))]);
+    const square = only([stroke(rectPts(0, 0, 20, 20))]);
+    // Same extent and the same number of parts: only the shape differs.
+    assert.equal(ring.parts, 1);
+    assert.equal(square.parts, 1);
+    assert.equal(ring.x1 - ring.x0, square.x1 - square.x0);
+    assert.equal(ring.shape, 'circle');
+    assert.equal(square.shape, 'square');
+    assert.equal(
+      only([
+        stroke(circlePts(0, 0, 10)),
+        stroke([-10, 0, 10, 0]),
+        stroke([0, -10, 0, 10]),
+      ]).shape,
+      'circle with cross',
+    );
+    assert.equal(
+      only([
+        stroke(circlePts(0, 0, 10)),
+        stroke([-7, -7, 7, 7]),
+        stroke([-7, 7, 7, -7]),
+      ]).shape,
+      'circle with cross',
+    );
+    assert.equal(
+      only([stroke(circlePts(0, 0, 10)), ...hatchStrokes(0, 0, 10)]).shape,
+      'hatched circle',
+    );
+    assert.equal(
+      only([
+        stroke(rectPts(0, 0, 20, 20)),
+        ...[-6, -2, 2, 6].map((y) => stroke([-9, y, 9, y])),
+      ]).shape,
+      'hatched square',
+    );
+    assert.equal(
+      only([
+        stroke([0, 0, 20, 0]),
+        stroke([20, 0, 20, 20]),
+        stroke([20, 20, 0, 20]),
+        stroke([0, 20, 0, 0]),
+      ]).shape,
+      'square',
+    );
+    assert.equal(
+      only([
+        stroke(quarter(0, 0, 10, 0)),
+        stroke(quarter(0, 0, 10, Math.PI / 2)),
+        stroke(quarter(0, 0, 10, Math.PI)),
+        stroke(quarter(0, 0, 10, (3 * Math.PI) / 2)),
+      ]).shape,
+      'circle',
+    );
+    assert.equal(only([stroke(bezierCircle(0, 0, 10))]).shape, 'circle');
+    // Eight sides is an octagon, not a circle. A plotted circle is rounder.
+    assert.equal(only([stroke(circlePts(0, 0, 10, 8))]).shape, 'polygon');
+    const wide = only([stroke(rectPts(0, 0, 30, 16))]);
+    const tall = only([stroke(rectPts(0, 0, 16, 30))]);
+    assert.equal(wide.shape, 'rectangle');
+    assert.equal(tall.shape, 'rectangle');
+    assert.equal(
+      only([stroke(circlePts(0, 0, 10)), stroke([-10, 0, 10, 0])]).shape,
+      'circle with line',
+    );
+    assert.equal(
+      only([stroke([-10, 0, 10, 0]), stroke([0, -10, 0, 10])]).shape,
+      'cross',
+    );
+    const disk = only(
+      [],
+      [
+        {
+          layer: 0,
+          color: 0,
+          x0: -10,
+          y0: -10,
+          x1: 10,
+          y1: 10,
+          area: Math.PI * 100,
+        },
+      ],
+    );
+    const block = only(
+      [],
+      [{ layer: 0, color: 0, x0: -10, y0: -10, x1: 10, y1: 10, area: 400 }],
+    );
+    assert.equal(disk.shape, 'filled circle');
+    assert.equal(block.shape, 'filled square');
+    assert.equal(disk.parts, block.parts);
   });
 
   it('leaves long lines out of symbols', () => {

@@ -76,7 +76,7 @@ drawing-axi symbols plan.pdf --layer SYMBOLS
 drawing-axi render plan.pdf --layer SYMBOLS --region 380,300,600,400 --out symbols.png
 ```
 
-`symbols` counts groups of the same size and make-up, each layer on its own. It does not know what they are: render one `first_at` and look. `--save` writes the place of every symbol.
+`symbols` counts groups of the same shape, size and make-up, each layer on its own. A circle, a circle with a cross and a hatched circle of one size are different kinds, and so are a square and a filled square. It does not know what they mean: render one `first_at` and look. `--save` writes the place and shape of every symbol.
 
 ## What does the sheet say about …?
 
