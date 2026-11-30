@@ -95,6 +95,30 @@ function labelMetres(text: string): number | undefined {
   return Number(match[1]) / (unit === 'mm' ? 1000 : unit === 'cm' ? 100 : 1);
 }
 
+/**
+ * Lengths a dimension label can mean, in metres. A unit suffix is that unit.
+ * Two decimal places and no unit are metres. A whole number is tried as
+ * centimetres and as millimetres.
+ */
+function dimensionLengths(text: string): number[] {
+  const withUnit = labelMetres(text);
+  if (withUnit !== undefined && withUnit > 0) return [withUnit];
+  if (/^\d{1,4}\.\d{2}$/.test(text)) {
+    const metres = Number(text);
+    return metres > 0 ? [metres] : [];
+  }
+  if (/^\d{2,5}$/.test(text)) {
+    const n = Number(text);
+    return n > 0 ? [n / 100, n / 1000] : [];
+  }
+  return [];
+}
+
+/** A 0, or any number with a metric unit, printed at a bar's end. */
+function isBarEndText(text: string): boolean {
+  return /^0+(?:\.0+)?$/.test(text) || labelMetres(text) !== undefined;
+}
+
 interface Edge {
   /** Position across the bar. */
   at: number;
@@ -108,6 +132,8 @@ interface Edge {
  * Find a scale bar: two equal parallel edges whose length is a round number
  * of metres at the stated ratio (within 5%), with alternating dark and light
  * cells between them. Use the printed distance when the terminal label has units.
+ * A bundle of pipes or a hatch is not a bar: an end must be labelled 0 or with
+ * a unit, or the cells must hold no long line of the plan.
  */
 function findScaleBar(sheet: Sheet, ratio: number): ScaleBar | null {
   const nominal = nominalPtPerM(ratio);
@@ -179,6 +205,13 @@ function findScaleBar(sheet: Sheet, ratio: number): ScaleBar | null {
       // equal bars, the one with the least ink beside it is taken.
       const beside = besideInk(ink, a, b);
       if (beside === null) continue;
+      // Pipes and hatch between two long lines can look like cells. A real
+      // bar has a 0 or a unit at an end, or nothing but its own cells inside.
+      if (
+        !barEndLabel(sheet.labels, a, b, cells) &&
+        planInkInside(ink, a, b, cells)
+      )
+        continue;
       if (
         !best ||
         cells > best.cells ||
@@ -216,6 +249,26 @@ function findScaleBar(sheet: Sheet, ratio: number): ScaleBar | null {
   };
 }
 
+/** How far a label sits from the nearer end of a bar, or null when it is not at an end. */
+function endDistance(
+  label: Label,
+  edge: Edge,
+  opposite: Edge,
+  cells: number,
+): number | null {
+  const reach = Math.min(LABEL_REACH_PT, (edge.to - edge.from) / cells / 2);
+  const [from, to, low, high] = edge.horizontal
+    ? [label.x0, label.x1, label.y0, label.y1]
+    : [label.y0, label.y1, label.x0, label.x1];
+  const end = Math.max(from - edge.to, edge.to - to, 0);
+  const start = Math.max(from - edge.from, edge.from - to, 0);
+  const along = Math.min(start, end);
+  const across = Math.max(low - opposite.at, edge.at - high, 0);
+  if (along <= reach && across <= LABEL_REACH_PT)
+    return Math.hypot(along, across);
+  return null;
+}
+
 function terminalLabel(
   labels: readonly Label[],
   edge: Edge,
@@ -223,30 +276,79 @@ function terminalLabel(
   cells: number,
   inferred: number,
 ): { text: string; metres: number } | undefined {
-  const reach = Math.min(LABEL_REACH_PT, (edge.to - edge.from) / cells / 2);
   let nearest: { text: string; metres: number } | undefined;
   let best = Infinity;
-  for (const { source, text, x0, x1, y0, y1 } of labels) {
-    if (source === 'note') continue;
-    const [from, to, low, high] = edge.horizontal
-      ? [x0, x1, y0, y1]
-      : [y0, y1, x0, x1];
-    const end = Math.max(from - edge.to, edge.to - to, 0);
-    const start = Math.max(from - edge.from, edge.from - to, 0);
-    const along = Math.min(start, end);
-    const across = Math.max(low - opposite.at, edge.at - high, 0);
-    const distance = Math.hypot(along, across);
-    if (along <= reach && across <= LABEL_REACH_PT && distance < best) {
-      const caption = text.trim();
-      // A bare number can identify the label, but it supplies no units.
-      const metres =
-        labelMetres(caption) ?? (caption === String(inferred) ? inferred : 0);
-      if (metres <= 0) continue;
-      best = distance;
-      nearest = { text: caption, metres };
-    }
+  for (const label of labels) {
+    if (label.source === 'note') continue;
+    const distance = endDistance(label, edge, opposite, cells);
+    if (distance === null || distance >= best) continue;
+    const caption = label.text.trim();
+    // A bare number can identify the label, but it supplies no units.
+    const metres =
+      labelMetres(caption) ?? (caption === String(inferred) ? inferred : 0);
+    if (metres <= 0) continue;
+    best = distance;
+    nearest = { text: caption, metres };
   }
   return nearest;
+}
+
+function barEndLabel(
+  labels: readonly Label[],
+  edge: Edge,
+  opposite: Edge,
+  cells: number,
+): boolean {
+  for (const label of labels) {
+    if (label.source === 'note') continue;
+    if (endDistance(label, edge, opposite, cells) === null) continue;
+    if (isBarEndText(label.text.trim())) return true;
+  }
+  return false;
+}
+
+/**
+ * A line of the plan inside the cells: parallel to the bar, or on a slant,
+ * and longer than 1.8 cell widths. The bar's own ticks stand across it
+ * and are shorter.
+ */
+function planInkInside(
+  ink: InkIndex,
+  edge: Edge,
+  opposite: Edge,
+  cells: number,
+): boolean {
+  const length = edge.to - edge.from;
+  const depth = opposite.at - edge.at;
+  if (!(length > 0) || !(depth > 0) || cells < 1) return false;
+  const limit = (length / cells) * 1.8;
+  const x0 = edge.horizontal ? edge.from : edge.at;
+  const x1 = edge.horizontal ? edge.to : opposite.at;
+  const y0 = edge.horizontal ? edge.at : edge.from;
+  const y1 = edge.horizontal ? opposite.at : edge.to;
+  for (
+    let gx = Math.floor(x0 / INK_CELL);
+    gx <= Math.floor(x1 / INK_CELL);
+    gx++
+  )
+    for (
+      let gy = Math.floor(y0 / INK_CELL);
+      gy <= Math.floor(y1 / INK_CELL);
+      gy++
+    )
+      for (const mark of ink.get(gx * 100_003 + gy) ?? []) {
+        if (mark.size <= limit) continue;
+        const along =
+          ((edge.horizontal ? mark.x : mark.y) - edge.from) / length;
+        const across = ((edge.horizontal ? mark.y : mark.x) - edge.at) / depth;
+        if (along <= 0.02 || along >= 0.98) continue;
+        if (across <= 0.08 || across >= 0.92) continue;
+        const parallel = edge.horizontal
+          ? mark.axis === 'horizontal'
+          : mark.axis === 'vertical';
+        if (parallel || mark.axis === null) return true;
+      }
+  return false;
 }
 
 const INK_CELL = 64;
@@ -256,10 +358,12 @@ interface InkMark {
   size: number;
   weight: number;
   axis: 'horizontal' | 'vertical' | null;
+  /** Undirected angle of a stroke, 0 horizontal to PI/2 vertical. Null for a fill. */
+  angle: number | null;
 }
 type InkIndex = Map<number, InkMark[]>;
 
-/** A separate dimension needs a printed distance, a line and a crossing at each end. */
+/** A separate dimension needs a printed distance, a line and a mark at each end. */
 function confirmingDimension(
   labels: readonly Label[],
   ink: InkIndex,
@@ -270,8 +374,8 @@ function confirmingDimension(
   for (const label of labels) {
     if (label.source === 'note') continue;
     const text = label.text.trim();
-    const metres = labelMetres(text);
-    if (!metres) continue;
+    const lengths = dimensionLengths(text);
+    if (!lengths.length) continue;
     const x = (label.x0 + label.x1) / 2;
     const y = (label.y0 + label.y1) / 2;
     const along = edge.horizontal ? x : y;
@@ -285,24 +389,38 @@ function confirmingDimension(
     )
       continue;
     const axis = label.vertical ? 'vertical' : 'horizontal';
-    for (const line of nearbyInk(ink, x, y, LABEL_REACH_PT)) {
-      if (
-        line.axis !== axis ||
-        line.size < 20 ||
-        Math.abs(line.size / (metres * ptPerM) - 1) > 0.01
-      )
-        continue;
-      const dx = axis === 'horizontal' ? line.size / 2 : 0;
-      const dy = axis === 'vertical' ? line.size / 2 : 0;
-      if (
-        crossesEnd(ink, line.x - dx, line.y - dy, axis) &&
-        crossesEnd(ink, line.x + dx, line.y + dy, axis)
-      )
-        return text;
+    for (const metres of lengths) {
+      for (const line of nearbyInk(ink, x, y, LABEL_REACH_PT)) {
+        if (
+          line.axis !== axis ||
+          line.size < 20 ||
+          Math.abs(line.size / (metres * ptPerM) - 1) > 0.01
+        )
+          continue;
+        const dx = axis === 'horizontal' ? line.size / 2 : 0;
+        const dy = axis === 'vertical' ? line.size / 2 : 0;
+        if (
+          crossesEnd(ink, line.x - dx, line.y - dy, axis) &&
+          crossesEnd(ink, line.x + dx, line.y + dy, axis)
+        )
+          return text;
+      }
     }
   }
 }
 
+/** The smaller angle between two undirected lines, 0 parallel to PI/2 perpendicular. */
+function undirectedDelta(a: number, b: number): number {
+  let d = Math.abs(a - b) % Math.PI;
+  if (d > Math.PI / 2) d = Math.PI - d;
+  return d;
+}
+
+/**
+ * A tick or an arrowhead at the end of a dimension. A tick may stand square
+ * to the line or between 30 and 60 degrees. An arrowhead is a short stroke
+ * whose tip is the end and whose wing is 10 to 50 degrees off the line.
+ */
 function crossesEnd(
   ink: InkIndex,
   x: number,
@@ -310,12 +428,34 @@ function crossesEnd(
   axis: InkMark['axis'],
 ): boolean {
   const crossingAxis = axis === 'horizontal' ? 'vertical' : 'horizontal';
+  const dim = axis === 'horizontal' ? 0 : Math.PI / 2;
   for (const mark of nearbyInk(ink, x, y, 21)) {
-    if (mark.axis !== crossingAxis || mark.size < 2 || mark.size > 40) continue;
-    const dx = Math.abs(mark.x - x);
-    const dy = Math.abs(mark.y - y);
-    const [along, across] = axis === 'horizontal' ? [dx, dy] : [dy, dx];
-    if (along <= 0.5 && across <= mark.size / 2 + 0.5) return true;
+    if (mark.axis === crossingAxis && mark.size >= 2 && mark.size <= 40) {
+      const dx = Math.abs(mark.x - x);
+      const dy = Math.abs(mark.y - y);
+      const [along, across] = axis === 'horizontal' ? [dx, dy] : [dy, dx];
+      if (along <= 0.5 && across <= mark.size / 2 + 0.5) return true;
+    }
+    if (mark.angle === null || mark.size < 2 || mark.size > 40) continue;
+    const delta = undirectedDelta(mark.angle, dim);
+    if (
+      delta >= (30 * Math.PI) / 180 &&
+      delta <= (60 * Math.PI) / 180 &&
+      Math.hypot(mark.x - x, mark.y - y) <= 1.25
+    )
+      return true;
+    if (
+      mark.size > 24 ||
+      delta < (10 * Math.PI) / 180 ||
+      delta > (50 * Math.PI) / 180
+    )
+      continue;
+    const ux = Math.cos(mark.angle);
+    const uy = Math.sin(mark.angle);
+    const along = (x - mark.x) * ux + (y - mark.y) * uy;
+    const across = Math.abs((x - mark.x) * uy - (y - mark.y) * ux);
+    if (across <= 1.25 && Math.abs(Math.abs(along) - mark.size / 2) <= 1.5)
+      return true;
   }
   return false;
 }
@@ -350,11 +490,13 @@ function inkIndex(sheet: Sheet): InkIndex {
     size: number,
     weight: number,
     axis: InkMark['axis'],
+    angle: number | null,
   ) => {
     const key = Math.floor(x / INK_CELL) * 100_003 + Math.floor(y / INK_CELL);
     const list = index.get(key);
-    if (list) list.push({ x, y, size, weight, axis });
-    else index.set(key, [{ x, y, size, weight, axis }]);
+    const mark = { x, y, size, weight, axis, angle };
+    if (list) list.push(mark);
+    else index.set(key, [mark]);
   };
   for (const stroke of sheet.strokes) {
     const p = stroke.pts;
@@ -367,7 +509,10 @@ function inkIndex(sheet: Sheet): InkIndex {
       const dy = Math.abs(y1 - y0);
       const size = Math.hypot(dx, dy);
       const axis = dy <= 0.05 ? 'horizontal' : dx <= 0.05 ? 'vertical' : null;
-      add((x0 + x1) / 2, (y0 + y1) / 2, size, size, axis);
+      let angle = Math.atan2(y1 - y0, x1 - x0);
+      if (angle < 0) angle += Math.PI;
+      if (angle >= Math.PI) angle = 0;
+      add((x0 + x1) / 2, (y0 + y1) / 2, size, size, axis, angle);
     }
   }
   for (const f of sheet.fills)
@@ -376,6 +521,7 @@ function inkIndex(sheet: Sheet): InkIndex {
       (f.y0 + f.y1) / 2,
       Math.max(f.x1 - f.x0, f.y1 - f.y0),
       Math.sqrt(f.area) * 4,
+      null,
       null,
     );
   return index;

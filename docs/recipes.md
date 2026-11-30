@@ -45,6 +45,8 @@ drawing-axi measure plan.pdf \
 - `labels_apart` lists coded labels that sit on no run. The sheet names that size for the system without saying which pipe: report it as the sheet's stated size, to confirm, and leave the rows unsized.
 - A layer whose name holds a `+` works as it is written: `--group x=A+B`.
 - `gaps` names a group whose dashes are farther apart than `--gap`; check with `runs`, then pass `--group-gap NAME=MM` for that group only. Lowering `--gap` for the whole sheet breaks other lines.
+- Where the legend's layer is drawn in more than one colour, the legend hint names the sample colour (`LAYER@#rrggbb`). Pass that. If the group is the whole layer, `colours` lists the metres of each colour and the one the legend names.
+- A pipe drawn as two edges is one run. `settings` says `edge pairs: N joined` when that happened. A pipe drawn with a centre line and two side lines is unchanged.
 - `size_labels` says when a wider `--reach` would place more labels; try it, then check `sized_by`.
 - If `labels --sizes` shows many sizes with no code and no slope, and the sheet writes sizes beside its pipes, `--plain` uses those that no riser tag claims. Check `sized_by`.
 - The saved file lists every label that found no run (`unplaced`) with its place, and the layers of each group.

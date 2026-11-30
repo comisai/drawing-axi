@@ -2,6 +2,7 @@
 // paired with their sizes.
 
 import type { CommandInput } from '../cli/table.ts';
+import type { LegendEntry } from '../drawing/legend.ts';
 import {
   colorHex,
   type Label,
@@ -358,6 +359,34 @@ export function tags(input: CommandInput): string {
   });
 }
 
+/**
+ * The measure hint. When a sample's layer is drawn in more than one colour,
+ * the group names that sample's colour, so the other colour is not measured
+ * with it.
+ */
+function measureHint(sheet: Sheet, entries: readonly LegendEntry[]): string {
+  const colours = new Map<number, Set<number>>();
+  for (const stroke of sheet.strokes) {
+    let set = colours.get(stroke.layer);
+    if (!set) {
+      set = new Set();
+      colours.set(stroke.layer, set);
+    }
+    set.add(stroke.color);
+  }
+  const qualified: string[] = [];
+  for (const entry of entries) {
+    if ((colours.get(entry.layer)?.size ?? 0) < 2) continue;
+    const name = sheet.layers[entry.layer]?.name ?? NO_LAYER;
+    const spec = `${name}@${colorHex(entry.color)}`;
+    if (!qualified.includes(spec)) qualified.push(spec);
+  }
+  if (!qualified.length)
+    return 'Run `drawing-axi measure <file.pdf> --group <name>=<layer> --group <name>=<layer> --exclude <box>` with these layers, one group per system and the box left out';
+  const listed = qualified.slice(0, 8).join(', ');
+  return `Run \`drawing-axi measure <file.pdf> --group <name>=<layer>@#rrggbb --exclude <box>\` and name the sample colour where a layer holds more than one: ${listed}`;
+}
+
 export function legend(input: CommandInput): string {
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 40);
@@ -399,7 +428,7 @@ export function legend(input: CommandInput): string {
     narrower: 'drawing-axi legend <file.pdf> --region <x0,y0,x1,y1>',
     help: rows.length
       ? [
-          'Run `drawing-axi measure <file.pdf> --group <name>=<layer> --group <name>=<layer> --exclude <box>` with these layers, one group per system and the box left out',
+          measureHint(sheet, entries),
           'Run `drawing-axi layers <file.pdf>` for layers the legend does not name',
         ]
       : [
