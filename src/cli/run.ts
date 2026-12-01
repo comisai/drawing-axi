@@ -2,6 +2,7 @@
 // Everything goes to stdout. Exit codes: 0 ok, 1 error, 2 usage.
 
 import { encode } from '@toon-format/toon';
+import { area } from '../commands/area.ts';
 import {
   AREA_FLAGS,
   FULL_FLAG,
@@ -279,6 +280,56 @@ export const COMMANDS: readonly CommandSpec[] = [
     summary:
       'Symbols counted by shape, size and make-up; --by style lists every line style',
     run: symbols,
+  },
+  {
+    name: 'area',
+    args: FILE,
+    flags: {
+      layer: {
+        ...LAYER,
+        summary:
+          'The walls: a layer, LAYER@#rrggbb or a --by style row; default: the solid style that closes most',
+      },
+      opening: {
+        type: 'string',
+        value: '<m>',
+        summary:
+          'Close gaps in a wall, such as doors, up to this many metres; default 3',
+      },
+      'min-void': {
+        type: 'string',
+        value: '<m2>',
+        summary:
+          'Take off marked voids from this many square metres; default 1',
+      },
+      void: {
+        type: 'string',
+        multiple: true,
+        value: '<x,y>',
+        summary: 'Take off the space round this point as a void',
+      },
+      ...AREA_FLAGS,
+      ...SCALE_FLAGS,
+      out: {
+        type: 'string',
+        value: '<file.png|file.svg>',
+        summary: 'Also draw the outline over the lines',
+      },
+      force: {
+        type: 'boolean',
+        summary: 'Replace the --out file if it exists',
+      },
+      page: PAGE_FLAG,
+      limit: {
+        ...LIMIT_FLAG,
+        summary: 'Voids and room labels to show, default 10',
+      },
+      full: FULL_FLAG,
+      save: SAVE_FLAG,
+    },
+    summary:
+      'Floor area: gross from the walls, net without the voids, checked against stated room areas',
+    run: area,
   },
   {
     name: 'render',
