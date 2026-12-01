@@ -182,6 +182,40 @@ function parsePath(
   return paint ? { subpaths, paint } : null;
 }
 
+/**
+ * Straight corners of each subpath, on the sheet. Null when the bytes are
+ * not one plain path. A subpath with a curve is left out.
+ */
+export function straightPolygons(
+  bytes: Uint8Array,
+  ctm: Matrix,
+): Array<Array<[number, number]>> | null {
+  const parsed = parsePath(bytes);
+  if (!parsed) return null;
+  const out: Array<Array<[number, number]>> = [];
+  for (const sp of parsed.subpaths) {
+    if (sp.nodes.some((node) => node.k === 'c')) continue;
+    const pts: Array<[number, number]> = [];
+    for (const node of sp.nodes) {
+      const p = tx(ctm, node.x, node.y);
+      const prev = pts.at(-1);
+      if (prev && Math.hypot(p[0] - prev[0], p[1] - prev[1]) < 0.05) continue;
+      pts.push(p);
+    }
+    const first = pts[0];
+    const last = pts.at(-1);
+    if (
+      first &&
+      last &&
+      pts.length > 1 &&
+      Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.05
+    )
+      pts.pop();
+    if (pts.length >= 3) out.push(pts);
+  }
+  return out;
+}
+
 const tx = (m: Matrix, x: number, y: number): [number, number] => [
   m[0] * x + m[2] * y + m[4],
   m[1] * x + m[3] * y + m[5],

@@ -49,8 +49,8 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   ],
   edit: [
     '{written, source: string, page, bytes, operations: number, sha256: string, changes: {op: number, kind, did: string}[], checked: string, warnings: string[], saved?: string}',
-    '--check adds check: {regions: {kind: "region" | "cloud", where, summary: string, labels?: {old, new, at: string}[], widths?: {old_gap, new_gap: number, at: string}[], added?: Line[], deleted?: Line[]}[], outside: {summary: string, labels?, widths?, added?, deleted?}}',
-    'Line is {color, dash: string, width_pt: number, from, to: string, points: number}. where is the box or the cloud polygon. summary is "none" when nothing in that place changed. A removed label has new "none"; an added label has old "none". outside holds changes that fall in no named region or cloud.',
+    '--check adds check: {regions: {kind: "region" | "cloud", where, summary: string, labels?: {old, new, at: string}[], widths?: {old_gap, new_gap: number, at: string}[], added?: Line[], deleted?: Line[], arrows?: Arrow[]}[], outside: {summary: string, labels?, widths?, added?, deleted?, arrows?}}',
+    'Line is {color, dash: string, width_pt: number, from, to: string, points: number}. Arrow is {color, from, to: string, length_pt, width_pt: number, filled: boolean}: to is the tip, and the head points from from to to. where is the box or the cloud polygon. summary is "none" when nothing in that place changed. A removed label has new "none"; an added label has old "none". outside holds changes that fall in no named region or cloud.',
   ],
   area: [
     `{file: string, page: number, scale: {${scale}, text: string}, settings: {opening_m, min_void_m2, cell_pt, turn_deg: number, region, exclude}, lines: string[],`,

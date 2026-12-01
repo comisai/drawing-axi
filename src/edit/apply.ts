@@ -38,6 +38,18 @@ import {
   serialize,
   type Written,
 } from '../pdf/write.ts';
+import {
+  ARROW_REACH,
+  type Arrow,
+  arrowDir,
+  arrowDistance,
+  arrowFromPolygon,
+  arrowNear,
+  arrowSize,
+  matchDir,
+  placeArrow,
+  runThrough,
+} from './arrow.ts';
 import { bendsOf, onBendArc, onBendLine } from './bends.ts';
 import {
   advanceOf,
@@ -47,6 +59,7 @@ import {
   rebuildPath,
   rewriteShow,
   type StringChange,
+  straightPolygons,
   stringsOf,
 } from './content.ts';
 import { type OffsetPoint, offsetTracks } from './curve.ts';
@@ -1158,6 +1171,45 @@ export function plan(
         });
         break;
       }
+      case 'add_arrow': {
+        const source = copiedArrow(traced, content, op.like, index);
+        let tip: Pt;
+        let dir: Pt;
+        if (op.along) {
+          const run = runThrough(sheet, op.along);
+          if (!run)
+            throw fail(
+              index,
+              'no_target',
+              `no run through ${pt(...op.along)} to put the arrow on. Give a point on the line, or between a pipe's two outlines.`,
+            );
+          tip = run.at;
+          dir = matchDir(arrowDir(source), run.dir);
+        } else {
+          tip = op.at as Pt;
+          dir = arrowDir(source);
+        }
+        const placed = placeArrow(source, tip, dir);
+        additions.push(drawArrow(placed, user, unit));
+        addColors.add(placed.color);
+        expect.added.push({
+          op: index,
+          color: placed.color,
+          first: placed.tip,
+        });
+        for (const p of [placed.tip, placed.left, placed.right])
+          grow(p[0], p[1], placed.stroke + 1);
+        const size = arrowSize(placed);
+        const where = op.along
+          ? `along the run at ${pt(...placed.tip)}`
+          : `tip at ${pt(...placed.tip)}`;
+        done.push({
+          op: index,
+          kind: op.op,
+          did: `copied from ${pt(...op.like)}: ${colorHex(placed.color)} arrow ${size.length.toFixed(1)} pt long, ${where}`,
+        });
+        break;
+      }
       case 'add_cloud': {
         const parts: string[] = [
           'q',
@@ -1458,6 +1510,74 @@ export function plan(
     styles,
     addColors,
   };
+}
+
+/** The arrow at `at`, from a drawn head or from a filled triangle with no stroke. */
+function copiedArrow(
+  traced: Traced,
+  content: Uint8Array,
+  at: Pt,
+  index: number,
+): Arrow {
+  const drawn = arrowNear(traced.sheet, at);
+  if (drawn) return drawn;
+  let best: { d: number; arrow: Arrow } | null = null;
+  const fills = traced.sheet.fills;
+  for (let i = 0; i < fills.length; i++) {
+    const fill = fills[i];
+    if (!fill) continue;
+    const paint = traced.fillPaint[i] as number;
+    if (paint < 0 || traced.depth[paint] !== 0) continue;
+    const x = Math.max(fill.x0, Math.min(at[0], fill.x1));
+    const y = Math.max(fill.y0, Math.min(at[1], fill.y1));
+    if (Math.hypot(at[0] - x, at[1] - y) > ARROW_REACH) continue;
+    const start = traced.start[paint];
+    const end = traced.end[paint];
+    const ctm = traced.ctm[paint];
+    if (start === undefined || end === undefined || !ctm) continue;
+    const polys = straightPolygons(content.subarray(start, end), ctm);
+    if (!polys) continue;
+    for (const poly of polys) {
+      const arrow = arrowFromPolygon(poly, fill.color);
+      if (!arrow) continue;
+      const d = arrowDistance(at, arrow);
+      if (d <= ARROW_REACH && (!best || d < best.d)) best = { d, arrow };
+    }
+  }
+  if (best) return best.arrow;
+  throw fail(
+    index,
+    'no_target',
+    `no arrow within ${ARROW_REACH} points of ${pt(...at)}. An arrow is a short triangular head, filled or drawn as two strokes.`,
+  );
+}
+
+/** The head as content operators, in sheet points turned into the file's space. */
+function drawArrow(
+  arrow: Arrow,
+  user: (x: number, y: number) => string,
+  unit: number,
+): string {
+  const parts = [
+    'q',
+    `${rgb(arrow.color)} RG`,
+    ...(arrow.filled ? [`${rgb(arrow.color)} rg`] : []),
+    `${numberText(Math.max(arrow.stroke, 0) / unit)} w`,
+    '1 J 1 j',
+    arrow.dash.length
+      ? `[${arrow.dash.map((d) => numberText(d / unit)).join(' ')}] 0 d`
+      : '[] 0 d',
+  ];
+  if (arrow.closed) {
+    parts.push(
+      `${user(...arrow.tip)} m ${user(...arrow.left)} l ${user(...arrow.right)} l ${arrow.filled ? 'b' : 's'}`,
+    );
+  } else {
+    parts.push(`${user(...arrow.tip)} m ${user(...arrow.left)} l S`);
+    parts.push(`${user(...arrow.tip)} m ${user(...arrow.right)} l S`);
+  }
+  parts.push('Q');
+  return parts.join('\n');
 }
 
 /** Colour, stroke, dash and outline gap for a new line, copied from `like` when set. */

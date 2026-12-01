@@ -431,7 +431,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         required: true,
         value: '<ops.json>',
         summary:
-          'The changes: set_text, restyle_run, delete_run, add_polyline, add_cloud, remove_annotations. like copies the run at a point',
+          'The changes: set_text, add_text, restyle_run, delete_run, add_polyline, add_arrow, add_cloud, remove_annotations. like copies the run or the arrow at a point',
       },
       out: {
         type: 'string',
@@ -442,13 +442,13 @@ export const COMMANDS: readonly CommandSpec[] = [
       check: {
         type: 'boolean',
         summary:
-          'List labels, pipe gaps and lines changed in each region or cloud, and anything changed outside them',
+          'List labels, pipe gaps, lines and arrows changed in each region or cloud, and anything changed outside them',
       },
       save: SAVE_FLAG,
       page: PAGE_FLAG,
     },
     summary:
-      'Change labels, pipe widths, lines, clouds and comments, written to a new PDF and checked by reading it again',
+      'Change labels, pipe widths, lines, arrows, clouds and comments, written to a new PDF and checked by reading it again',
     run: edit,
   },
   {
