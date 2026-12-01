@@ -705,3 +705,96 @@ export function unlistedDrawing(): Buffer {
     compress: true,
   });
 }
+
+/**
+ * Band colours the legend does not show, each with the labels a takeoff has
+ * to read: names of rooms along one, a pipe's label at the end of a long
+ * leader line to a riser on another, and labels that name two systems.
+ */
+export const NAMED = {
+  /** 14 m of blue with room names along it; its own label is on a leader. */
+  blue: {
+    color: '#0000ff',
+    metres: 14,
+    room: 'STORE ROOM',
+    label: 'WATER FROM MAIN METER 4"',
+  },
+  /** 9 m of green whose labels along it name the sewer. */
+  green: { color: '#66cc33', metres: 9, label: 'SEWER FLOOR1 %%C160-1%' },
+  /** 6 m of brown with a sewer label and a vent label along it. */
+  brown: {
+    color: '#996633',
+    metres: 6,
+    labels: ['SEWER %%C110-1%', 'VENT %%C110'],
+  },
+};
+
+/**
+ * A sheet at 1:50 whose pipes are filled bands, a legend of four swatches
+ * (SAN, CW, VENT, FP), and pipes in colours the legend does not show, as
+ * `NAMED` describes them.
+ */
+export function namedDrawing(): Buffer {
+  const c = new Content();
+  const comments: Comment[] = [];
+  const metre = ((72 / 25.4) * 1000) / 50;
+  const edge = (110 / 1000) * metre * 0.5;
+  const pipe = (color: number, y: number, metres: number) => {
+    c.pen(color, 0.1);
+    band(c, 400, y, 400 + metres * metre, y, edge * 2);
+  };
+  /** A label above a pipe at y, its box 2 points clear of the pipe's edge. */
+  const above = (text: string, x: number, y: number) =>
+    comments.push({
+      text,
+      x0: x,
+      y0: y - edge - 2 - 10,
+      x1: x + text.length * 6,
+      y1: y - edge - 2,
+    });
+  pipe(0x0000ff, 400, NAMED.blue.metres);
+  for (const x of [450, 650, 850]) above(NAMED.blue.room, x, 400);
+  // The blue's own label stands 60 mm away, in a frame, with a leader line
+  // from the frame to the riser drawn at the pipe's start.
+  const lx = 400 - 170;
+  const ly = 400 + 120;
+  comments.push({
+    text: NAMED.blue.label,
+    x0: lx - 150,
+    y0: ly - 5,
+    x1: lx,
+    y1: ly + 5,
+  });
+  c.pen(0, 0.25);
+  c.line(lx + 0.5, ly, 397, 401);
+  pipe(0x66cc33, 600, NAMED.green.metres);
+  above(NAMED.green.label, 450, 600);
+  above(NAMED.green.label, 650, 600);
+  pipe(0x996633, 800, NAMED.brown.metres);
+  above(NAMED.brown.labels[0] as string, 420, 800);
+  above(NAMED.brown.labels[1] as string, 560, 800);
+  // The legend: swatch, code, caption.
+  const row = (y: number, color: number, code: string, caption: string) => {
+    c.pen(color, 0.1);
+    c.polyline(
+      [
+        [50, y],
+        [71.3, y],
+        [71.3, y + 21.3],
+        [50, y + 21.3],
+      ],
+      'f',
+    );
+    c.pen(0, 0.1);
+    c.text(code, 80, y + 14, 8);
+    c.text(caption, 130, y + 14, 8);
+  };
+  row(100, 0xff7f00, 'SAN', 'SEWER PIPE');
+  row(135, 0x0040c0, 'CW', 'COLD WATER MAIN');
+  row(170, 0xffbf00, 'VENT', 'VENT PIPE');
+  row(205, 0xc00000, 'FP', 'FIRE PIPE');
+  c.text('SCALE 1:50', 1600, 1150, 12);
+  return buildPdf([{ width: 1800, height: 1200, content: c, comments }], {
+    compress: true,
+  });
+}

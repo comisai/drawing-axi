@@ -8,7 +8,12 @@ import assert from 'node:assert/strict';
 import { realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import { UNLISTED, unlistedDrawing } from '../fixtures/sample.ts';
+import {
+  NAMED,
+  namedDrawing,
+  UNLISTED,
+  unlistedDrawing,
+} from '../fixtures/sample.ts';
 import {
   body,
   fixtureFolder,
@@ -35,6 +40,7 @@ const band = (color: string) => `(no layer)@${color} band`;
 before(() => {
   dir = realpathSync(fixtureFolder());
   writeFileSync(join(dir, 'unlisted.pdf'), unlistedDrawing());
+  writeFileSync(join(dir, 'named.pdf'), namedDrawing());
 });
 
 describe('band colours the legend does not show', () => {
@@ -160,6 +166,36 @@ describe('band colours the legend does not show', () => {
       UNLISTED.blue.metres + UNLISTED.navy.metres,
       'water',
     );
+  });
+});
+
+describe('the system an unlisted colour’s own labels name', () => {
+  const rowOf = async (color: string) => {
+    const doc = await ok('layers', 'named.pdf', '--by', 'fill');
+    const row = rowsOf(doc, 'not_in_legend').find((r) => r.color === color);
+    assert.ok(row, JSON.stringify(doc));
+    return row;
+  };
+
+  it('reads the label at the end of a leader line, not the rooms along the pipe', async () => {
+    const blue = await rowOf(NAMED.blue.color);
+    near(blue.run_m, NAMED.blue.metres, 'blue');
+    assert.match(String(blue.labels_on), /WATER FROM MAIN METER 4"/);
+    assert.doesNotMatch(String(blue.labels_on), /STORE ROOM/);
+    assert.equal(blue.named, 'CW, 1 of 1 label');
+  });
+
+  it('names the system the labels along a colour name', async () => {
+    const green = await rowOf(NAMED.green.color);
+    assert.match(String(green.labels_on), /SEWER FLOOR1 Ø160-1% ×2/);
+    assert.equal(green.named, 'SAN, 2 of 2 labels');
+  });
+
+  it('names no system when the labels disagree, and shows both', async () => {
+    const brown = await rowOf(NAMED.brown.color);
+    assert.match(String(brown.labels_on), /SEWER Ø110-1%/);
+    assert.match(String(brown.labels_on), /VENT Ø110/);
+    assert.equal(brown.named, null);
   });
 });
 

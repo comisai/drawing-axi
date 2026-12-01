@@ -30,7 +30,15 @@ import {
   widthKey,
 } from '../drawing/model.ts';
 import { type Scale, ScaleUnknown, sheetScale } from '../drawing/scale.ts';
-import { type GroupedRun, labelAlong } from '../drawing/sizes.ts';
+import {
+  alongFit,
+  followLeaders,
+  type GroupedRun,
+  type SizeLabel,
+  SLOPE,
+  shapeOf,
+  sizeOf,
+} from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { plural } from '../output/views.ts';
 import { EncryptedPdf, NotPdf, PdfDocument } from '../pdf/document.ts';
@@ -806,33 +814,172 @@ export function nearestSwatch(
     : first.name;
 }
 
-/** Text that names something: letters, or a pipe size; not a bare number. */
-const NAMING = /\p{L}{2}|\u00d8\s*\d|\d\s*"/u;
+/** A system the legend shows by swatch: a pipe label may name it. */
+export interface LegendSystem {
+  /** The legend's name for it: its code, or its caption. */
+  name: string;
+  /** Its code as written beside the swatch, upper case; null without one. */
+  code: string | null;
+  /** The words of its caption that tell it from the legend's other systems. */
+  words: string[];
+}
+
+/** Words of a text, lower case: runs of two or more letters. */
+const wordsOf = (text: string): string[] =>
+  (text.toLowerCase().match(/\p{L}{2,}/gu) ?? []) as string[];
 
 /**
- * The labels written along runs as a pipe's label is, beside its edge within
- * `reach` points: "SEWER 2 ×3; Ø2"", the most frequent first, at most `most`
- * of them. Bare numbers, such as a room's height, and labels at `skip`
- * (legend captions) are left out.
+ * The systems the legend's swatches show, each with the words of its
+ * caption. A word most captions share, such as "pipe", names none of them.
  */
-export function labelsAlong(
-  runs: readonly GroupedRun[],
+export function legendSystems(entries: readonly LegendEntry[]): LegendSystem[] {
+  const names = swatchNames(entries);
+  const words = new Map<number, Set<string>>();
+  const codes = new Map<number, string>();
+  for (const e of entries) {
+    if (!e.swatch || !names.has(e.color)) continue;
+    const text = e.text.trim();
+    if (CODE.test(text)) {
+      if (!codes.has(e.color)) codes.set(e.color, text.toUpperCase());
+      continue;
+    }
+    const set = words.get(e.color) ?? new Set<string>();
+    for (const w of wordsOf(text)) set.add(w);
+    words.set(e.color, set);
+  }
+  // Two swatches the legend gives one name are one system.
+  const byName = new Map<
+    string,
+    { name: string; code: string | null; words: Set<string> }
+  >();
+  for (const [color, name] of names) {
+    const had = byName.get(name) ?? {
+      name,
+      code: codes.get(color) ?? null,
+      words: new Set<string>(),
+    };
+    for (const w of words.get(color) ?? []) had.words.add(w);
+    byName.set(name, had);
+  }
+  const shared = new Map<string, number>();
+  for (const { words: set } of byName.values())
+    for (const w of set) shared.set(w, (shared.get(w) ?? 0) + 1);
+  return [...byName.values()].map(({ name, code, words: set }) => ({
+    name,
+    code,
+    words: [...set].filter((w) => (shared.get(w) ?? 0) * 2 <= byName.size),
+  }));
+}
+
+/**
+ * One word, or the same word with a letter or two before or after it: a
+ * plural, or a prefix such as Hebrew's "to" or "the". A word of three
+ * letters or fewer must match exactly.
+ */
+function sameWord(a: string, b: string): boolean {
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  return (
+    short.length >= 4 &&
+    long.length - short.length <= 2 &&
+    (long.startsWith(short) || long.endsWith(short))
+  );
+}
+
+/** How many of a caption's words a label's words match, each word once. */
+function wordsShared(label: readonly string[], caption: readonly string[]) {
+  const free = [...label];
+  let n = 0;
+  for (const w of caption) {
+    const at = free.findIndex((v) => sameWord(v, w));
+    if (at < 0) continue;
+    free.splice(at, 1);
+    n++;
+  }
+  return n;
+}
+
+/**
+ * The legend systems a label names: the one whose code it starts with, else
+ * those whose caption words it shares most. Empty when it names none.
+ */
+export function systemsNamed(
+  text: string,
+  systems: readonly LegendSystem[],
+): LegendSystem[] {
+  const upper = text.trim().toUpperCase();
+  let best: LegendSystem[] = [];
+  let top = 0;
+  const words = wordsOf(text);
+  for (const system of systems) {
+    const code = system.code;
+    let score = 0;
+    if (
+      code &&
+      upper.startsWith(code) &&
+      !/\p{L}/u.test(upper.charAt(code.length))
+    )
+      score = 100 + code.length;
+    else score = wordsShared(words, system.words);
+    if (score > top) {
+      top = score;
+      best = [system];
+    } else if (score === top && score > 0) best.push(system);
+  }
+  return best;
+}
+
+/**
+ * Text written as a pipe's label: a size, a slope, or the name of a system
+ * the legend shows. A room's name or a bare number is none of these.
+ */
+export function pipeLabel(
+  text: string,
+  systems: readonly LegendSystem[],
+): boolean {
+  return (
+    sizeOf(text) !== null ||
+    SLOPE.test(text) ||
+    systemsNamed(text, systems).length > 0
+  );
+}
+
+/**
+ * A leader line from a pipe's label to its pipe is at most this long on
+ * paper, in mm: a label for a riser in a shaft may stand well away from it.
+ */
+const LABEL_LEADER_MM = 80;
+
+/**
+ * Each pipe label given to the one band colour it is written on: along a
+ * run of that colour, beside its edge within `reach` points, or at the far
+ * end of a leader line drawn from it. A label beside two colours goes to
+ * the one it fits best.
+ */
+export function pipeLabelsOn(
+  runs: ReadonlyMap<number, readonly GroupedRun[]>,
   labels: readonly Label[],
+  strokes: readonly Stroke[],
   reach: number,
-  most = 3,
-  skip: ReadonlySet<Label> = new Set(),
-): string | null {
-  const counts = new Map<string, number>();
-  for (const label of labels) {
-    if (skip.has(label)) continue;
-    const text = label.text.trim();
-    if (!NAMING.test(text)) continue;
-    const cx = (label.x0 + label.x1) / 2;
-    const cy = (label.y0 + label.y1) / 2;
-    for (const run of runs) {
+): Map<number, Label[]> {
+  const all: Array<{ color: number; run: GroupedRun }> = [];
+  for (const [color, list] of runs)
+    for (const run of list) all.push({ color, run });
+  const out = new Map<number, Label[]>();
+  const give = (color: number, label: Label) => {
+    const list = out.get(color);
+    if (list) list.push(label);
+    else out.set(color, [label]);
+  };
+  const bestOf = (shaped: SizeLabel): number | null => {
+    const cx = (shaped.x0 + shaped.x1) / 2;
+    const cy = (shaped.y0 + shaped.y1) / 2;
+    const extent = shaped.x1 - shaped.x0 + shaped.y1 - shaped.y0;
+    let best = Infinity;
+    let color: number | null = null;
+    for (const { color: c, run } of all) {
       // A cheap test first: the label's middle is near the run's box.
-      const pad =
-        reach + (run.edge ?? 0) + label.x1 - label.x0 + label.y1 - label.y0;
+      const pad = reach + (run.edge ?? 0) + extent;
       if (
         cx < Math.min(run.x0, run.x1) - pad ||
         cx > Math.max(run.x0, run.x1) + pad ||
@@ -840,10 +987,42 @@ export function labelsAlong(
         cy > Math.max(run.y0, run.y1) + pad
       )
         continue;
-      if (!labelAlong(label, run, reach)) continue;
-      counts.set(text, (counts.get(text) ?? 0) + 1);
-      break;
+      const score = alongFit(shaped, run, reach);
+      if (score < best) {
+        best = score;
+        color = c;
+      }
     }
+    return color;
+  };
+  const missed: Array<SizeLabel & { source: Label }> = [];
+  for (const label of labels) {
+    const shaped = shapeOf(label);
+    const color = bestOf(shaped);
+    if (color === null) missed.push({ ...shaped, source: label });
+    else give(color, label);
+  }
+  for (const moved of followLeaders(
+    missed,
+    strokes,
+    all.map((a) => a.run),
+    { near: 2, longest: paperMm(LABEL_LEADER_MM), reach, past: reach },
+  )) {
+    const color = bestOf(moved);
+    if (color !== null) give(color, moved.source);
+  }
+  return out;
+}
+
+/**
+ * The labels on one colour's runs as a short line: "SEWER 2 ×3; Ø2"", the
+ * most frequent first, at most `most` of them.
+ */
+export function labelsText(labels: readonly Label[], most = 3): string | null {
+  const counts = new Map<string, number>();
+  for (const label of labels) {
+    const text = label.text.trim();
+    counts.set(text, (counts.get(text) ?? 0) + 1);
   }
   if (!counts.size) return null;
   return [...counts]
@@ -852,3 +1031,37 @@ export function labelsAlong(
     .map(([text, n]) => (n > 1 ? `${text} ×${n}` : text))
     .join('; ');
 }
+
+/**
+ * The legend system a colour's own pipe labels name: "CW, 6 of 7 labels".
+ * Labels whose words fit a few systems alike, such as "sewer" beside three
+ * kinds of sewer, name them all: "SAN, SAN-G or SN-B, …". Null when no label
+ * names a system, or when they disagree: no one answer holds more than half
+ * of the labels that name a system.
+ */
+export function namedByLabels(
+  labels: readonly Label[],
+  systems: readonly LegendSystem[],
+): string | null {
+  const answers = new Map<string, number>();
+  let naming = 0;
+  for (const label of labels) {
+    const named = systemsNamed(label.text, systems);
+    // A label that fits most of the legend alike names nothing.
+    if (!named.length || named.length > NAMED_AT_MOST) continue;
+    naming++;
+    const names = named.map((s) => s.name).sort();
+    const answer =
+      names.length === 1
+        ? (names[0] as string)
+        : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`;
+    answers.set(answer, (answers.get(answer) ?? 0) + 1);
+  }
+  const [answer, held] = [...answers].sort((a, b) => b[1] - a[1])[0] ?? [];
+  if (answer === undefined || held === undefined || held * 2 <= naming)
+    return null;
+  return `${answer}, ${held} of ${labels.length} label${labels.length === 1 ? '' : 's'}`;
+}
+
+/** A label names at most this many systems alike. */
+const NAMED_AT_MOST = 4;
