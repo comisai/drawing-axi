@@ -46,6 +46,9 @@ import {
   strokesOf,
 } from './common.ts';
 
+/** Kinds whose parts differ by at most this share are one kind. */
+const PARTS_ALIKE = 0.05;
+
 interface StyleBucket {
   name: string;
   strokes: Stroke[];
@@ -139,6 +142,9 @@ export function symbols(input: CommandInput): string {
     : allPicks(sheet);
   const joinMm = positiveNumber(input.values, 'join', 1.5, 50);
   const maxMm = positiveNumber(input.values, 'max-piece', 30, 2000);
+  const symbolMm = positiveNumber(input.values, 'max-symbol', 20, 2000);
+  // In a split, a straight piece longer than two joins is a line.
+  const lineMm = joinMm * 2;
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
   const area = areaOf(input.values);
@@ -183,16 +189,17 @@ export function symbols(input: CommandInput): string {
       const groups = groupSymbols(bucket.strokes, bucket.fills, {
         join: paperMm(joinMm),
         maxPiece: paperMm(maxMm),
+        maxSymbol: paperMm(symbolMm),
+        line: paperMm(lineMm),
       });
       total += groups.length;
       for (const g of groups) {
-        const a = Math.round((g.x1 - g.x0) * MM_PER_PT * 2) / 2;
-        const b = Math.round((g.y1 - g.y0) * MM_PER_PT * 2) / 2;
-        // A quarter turn is the same kind: the longer side is named first, and
-        // the shape name does not change. The shape keeps a circle, a crossed
-        // circle, a hatched circle and a square of one size apart.
-        const w = Math.max(a, b);
-        const h = Math.min(a, b);
+        // A turn is the same kind: the sides of the smallest box round the
+        // symbol at any turn, the longer named first, and the shape name does
+        // not change. The shape keeps a circle, a crossed circle, a hatched
+        // circle and a square of one size apart.
+        const w = Math.round(g.long * MM_PER_PT * 2) / 2;
+        const h = Math.round(g.short * MM_PER_PT * 2) / 2;
         const x = (g.x0 + g.x1) / 2;
         const y = (g.y0 + g.y1) / 2;
         places.push({
@@ -220,7 +227,26 @@ export function symbols(input: CommandInput): string {
       }
     }
   }
-  const rows: Row[] = [...kinds.values()]
+  // A symbol of many parts may gain or lose a stray piece where it touches a
+  // line: kinds of one shape and size whose parts differ by a few in a
+  // hundred are one kind, counted under the most frequent.
+  const merged: Array<typeof kinds extends Map<string, infer K> ? K : never> =
+    [];
+  for (const k of [...kinds.values()].sort(
+    (a, b) => b.count - a.count || b.parts - a.parts,
+  )) {
+    const into = merged.find(
+      (m) =>
+        m.layer === k.layer &&
+        m.shape === k.shape &&
+        m.w === k.w &&
+        m.h === k.h &&
+        Math.abs(m.parts - k.parts) <= m.parts * PARTS_ALIKE,
+    );
+    if (into) into.count += k.count;
+    else merged.push({ ...k });
+  }
+  const rows: Row[] = merged
     .sort(
       (a, b) =>
         b.count - a.count ||
@@ -251,7 +277,7 @@ export function symbols(input: CommandInput): string {
         : '0 symbols: the layers hold no small group of strokes',
     head: {
       file: name,
-      settings: `pieces within ${joinMm} mm on paper make one symbol; pieces over ${maxMm} mm on paper are lines and are left out`,
+      settings: `pieces within ${joinMm} mm on paper make one symbol; pieces over ${maxMm} mm on paper are lines and are left out; a group over ${symbolMm} mm is symbols joined by a line, split by leaving out its straight pieces over ${lineMm} mm`,
       saved,
     },
     rows: shown,

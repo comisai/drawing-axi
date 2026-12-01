@@ -1101,6 +1101,53 @@ describe('tags, symbols and the legend', () => {
     assert.equal(groups[0]?.parts, 2);
   });
 
+  it('splits symbols from the outline of the pipe they sit on, and drops what is left of the line', () => {
+    // Four rings of radius 3, 40 points apart, on a pipe whose two outline
+    // lines run from ring to ring in pieces, with a square end cap.
+    const strokes: Stroke[] = [];
+    const xs = [0, 40, 80, 120];
+    for (const x of xs) strokes.push(stroke(circlePts(x, 0, 3)));
+    for (let i = 0; i + 1 < xs.length; i++)
+      for (const y of [-1, 1])
+        for (let k = 0; k < 4; k++) {
+          const from = (xs[i] as number) + 3 + k * 8.5;
+          strokes.push(stroke([from, y, from + 8.5, y]));
+        }
+    strokes.push(stroke([123, -1, 140, -1]), stroke([123, 1, 140, 1]));
+    strokes.push(stroke([140, -1, 140, 1]));
+    const opts = { join: 4, maxPiece: 80 };
+    assert.equal(groupSymbols(strokes, [], opts).length, 1);
+    const split = groupSymbols(strokes, [], {
+      ...opts,
+      maxSymbol: 50,
+      line: 8,
+    });
+    assert.deepEqual(
+      split.map((g) => g.shape),
+      ['circle', 'circle', 'circle', 'circle'],
+    );
+  });
+
+  it('measures a turned symbol by its smallest box', () => {
+    const turn = Math.PI / 7;
+    const pts: number[] = [];
+    for (const [x, y] of [
+      [-10, -5],
+      [10, -5],
+      [10, 5],
+      [-10, 5],
+      [-10, -5],
+    ] as Array<[number, number]>)
+      pts.push(
+        x * Math.cos(turn) - y * Math.sin(turn),
+        x * Math.sin(turn) + y * Math.cos(turn),
+      );
+    const [g] = groupSymbols([stroke(pts)], [], { join: 3, maxPiece: 80 });
+    assert.ok(Math.abs((g?.long ?? 0) - 20) < 0.01, String(g?.long));
+    assert.ok(Math.abs((g?.short ?? 0) - 10) < 0.01, String(g?.short));
+    assert.equal(g?.shape, 'rectangle');
+  });
+
   it('reads a legend whose samples differ by a point, whose rows run on, and whose one sample is indented', () => {
     // Laid out as a real legend: an indented vent row on top; seven rows whose
     // samples start at 3798 and are 69 points long; two at 3795 and 70 long,

@@ -82,6 +82,8 @@ drawing-axi render plan.pdf --layer SYMBOLS --region 380,300,600,400 --out symbo
 
 `symbols` counts groups of the same shape, size and make-up, each layer on its own. A circle, a circle with a cross and a hatched circle of one size are different kinds, and so are a square and a filled square. It does not know what they mean: render one `first_at` and look. `--save` writes the place and shape of every symbol.
 
+Symbols drawn in the same style as the pipe they sit on, such as sprinkler heads on a pipe's outline, touch that line and through it each other. A group over `--max-symbol` (20 mm on paper) is split: the straight pieces that make up lines longer than twice `--join` are left out, the rest is grouped again with pieces that nearly touch, and what is left of the line itself is dropped. A symbol inside a split loses any straight line of its own longer than that, such as a long cross. Lower `--max-symbol` to split smaller clusters. A symbol's size is the smallest box round it at any turn, so a head turned a few degrees is the same kind, and kinds of one shape and size whose parts differ by at most 5% are counted as one.
+
 `--by style` lists every line style in one call, and each row's `layer` is the selector `--layer` takes, such as `RISERS@#111111 w0.70 solid`. Use it when the symbols you want are not on the layer you already named: columns, risers and chutes are often different styles. `--region` counts only the symbols in that box. Pass a row's `layer` back to `symbols` or `render` to look at one style; quote it, since it holds spaces.
 
 ## What does the sheet say about …?

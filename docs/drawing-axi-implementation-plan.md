@@ -229,6 +229,8 @@ A fresh worker drafted a bill of quantities from a real level (a ceiling sheet a
 | Pipes | A size written alone or in a caption did not pair with a band run | In 0.2.3, pair those labels with band runs, including a size and slope stored right to left |
 | Legend | A page turned without redrawing the content made a horizontal legend read down the sheet | In 0.2.3, follow captions that read down the page and report boxes in the page's own coordinates |
 | Symbols | Columns and risers drawn in other line styles were left out of a count of one named layer | In 0.2.3, `symbols --by style` lists every line style, and `--region` limits the count to a box |
+| Symbols | Heads drawn in their pipe's own style joined the pipe's outline into one shape, and a turned head was another size | Split a group over `--max-symbol` by leaving out the pipe's straight pieces, and size a symbol by its smallest box at any turn |
+| Pipes | A colour the legend does not show listed room names along it, and missed its own label on a leader line | `labels_on` keeps only pipe labels, follows leader lines, and `named` gives the legend system they name |
 | Scale | A graphic-bar caption, or a smaller view, could set the plan's ratio | In 0.2.3, a graphic-bar caption is never the stated ratio, and when captions disagree the one nearest the largest view is used |
 
 Three more workers took real levels from two offices in 0.1.1, blind to the people's bills. Their notes led to 0.1.2:

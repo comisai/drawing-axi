@@ -693,6 +693,78 @@ describe('symbols and render', () => {
     assert.equal(saved.symbols[0].parts, 1);
   });
 
+  it('counts heads drawn on their pipe’s outline in one style, a turned one too', async () => {
+    const folder = tempDir();
+    const drawing = new Content();
+    drawing.layer('HEADS').pen(0xff80c0, 0.3);
+    /** A square head of side 5, each side drawn as six pieces, crossed. */
+    const head = (cx: number, cy: number, turn: number) => {
+      const at = (x: number, y: number): [number, number] => [
+        cx + x * Math.cos(turn) - y * Math.sin(turn),
+        cy + x * Math.sin(turn) + y * Math.cos(turn),
+      ];
+      const corners: Array<[number, number]> = [
+        [-2.5, -2.5],
+        [2.5, -2.5],
+        [2.5, 2.5],
+        [-2.5, 2.5],
+      ];
+      for (let k = 0; k < 4; k++) {
+        const [ax, ay] = corners[k] as [number, number];
+        const [bx, by] = corners[(k + 1) % 4] as [number, number];
+        for (let i = 0; i < 6; i++) {
+          const p = at(ax + ((bx - ax) * i) / 6, ay + ((by - ay) * i) / 6);
+          const q = at(
+            ax + ((bx - ax) * (i + 1)) / 6,
+            ay + ((by - ay) * (i + 1)) / 6,
+          );
+          drawing.line(p[0], p[1], q[0], q[1]);
+        }
+      }
+      const [a, b, c, d] = [
+        at(-2.5, -2.5),
+        at(2.5, 2.5),
+        at(2.5, -2.5),
+        at(-2.5, 2.5),
+      ];
+      drawing.line(a[0], a[1], b[0], b[1]).line(c[0], c[1], d[0], d[1]);
+    };
+    // Six heads 60 points apart on one pipe whose outline, two lines in the
+    // heads' own style, runs from head to head.
+    const xs = [60, 120, 180, 240, 300, 360];
+    xs.forEach((x, i) => {
+      head(x, 100, i === 3 ? Math.PI / 6 : 0);
+    });
+    for (let i = 0; i + 1 < xs.length; i++)
+      for (const y of [99, 101])
+        drawing.line(
+          (xs[i] as number) + 2.5,
+          y,
+          (xs[i + 1] as number) - 2.5,
+          y,
+        );
+    // A stray tick left inside one head.
+    drawing.line(359, 98, 359, 98.6);
+    drawing.end();
+    drawing.text('SCALE 1:100', 20, 180, 10);
+    writeFileSync(
+      join(folder, 'heads.pdf'),
+      buildPdf([{ width: 420, height: 200, content: drawing }]),
+    );
+    const ran = await runBinary(
+      ['symbols', 'heads.pdf', '--layer', 'HEADS'],
+      folder,
+    );
+    assert.equal(ran.code, 0, ran.stdout);
+    const doc = body(ran.stdout);
+    assert.equal(doc.summary, '6 symbols in 1 kind, most frequent first');
+    assert.deepEqual(
+      rowsOf(doc, 'symbols').map((r) => [r.shape, r.size, r.count]),
+      [['square with cross', '0.2 x 0.2 m', 6]],
+    );
+    assert.match(String(doc.settings), /over 20 mm/);
+  });
+
   it('counts symbols by kind', async () => {
     const doc = await ok('symbols', 'plan.pdf', '--layer', 'SYMBOLS');
     assert.equal(doc.summary, '6 symbols in 2 kinds, most frequent first');
