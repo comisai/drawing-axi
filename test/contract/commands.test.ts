@@ -839,6 +839,155 @@ describe('symbols and render', () => {
     assert.equal(disc?.size, '0.2 x 0.2 m');
   });
 
+  it('names heads by their shape where no legend names them, and leaves their band pipe out', async () => {
+    const folder = tempDir();
+    const drawing = new Content();
+    drawing.pen(0x9230eb, 0.3);
+    const u = Math.SQRT1_2;
+    // Six upright heads, each a ring with four rays out to its corners, on a
+    // pipe drawn as a filled band in their colour, in pieces from head to head.
+    const xs = [60, 120, 180, 240, 300, 360];
+    for (const x of xs) {
+      drawing.polyline(ring(x, 100, 3), 's');
+      for (const [dx, dy] of [
+        [1, 1],
+        [1, -1],
+        [-1, 1],
+        [-1, -1],
+      ] as Array<[number, number]>)
+        drawing.line(
+          x + dx * u * 3.5,
+          100 + dy * u * 3.5,
+          x + dx * u * 6,
+          100 + dy * u * 6,
+        );
+    }
+    for (let i = 0; i + 1 < xs.length; i++)
+      drawing.polyline(
+        rect(((xs[i] as number) + (xs[i + 1] as number)) / 2, 100, 54, 3),
+        'f',
+      );
+    // Three pendent heads: a disc in a ring, with six small triangles round
+    // it that do not touch it.
+    for (const x of [90, 210, 330]) {
+      drawing.polyline(ring(x, 180, 2.4), 'f');
+      drawing.polyline(ring(x, 180, 3), 's');
+      for (let k = 0; k < 6; k++) {
+        const a = (k * Math.PI) / 3;
+        const at = (r: number, turn: number): [number, number] => [
+          x + r * Math.cos(a + turn),
+          180 + r * Math.sin(a + turn),
+        ];
+        drawing.polyline([at(4.2, -0.15), at(4.2, 0.15), at(5.6, 0)], 's');
+      }
+    }
+    drawing.text('SCALE 1:100', 20, 240, 10);
+    writeFileSync(
+      join(folder, 'heads.pdf'),
+      buildPdf([{ width: 420, height: 260, content: drawing }]),
+    );
+    const ran = await runBinary(
+      ['symbols', 'heads.pdf', '--layer', '(no layer)@#9230eb'],
+      folder,
+    );
+    assert.equal(ran.code, 0, ran.stdout);
+    const doc = body(ran.stdout);
+    assert.equal(doc.summary, '9 symbols in 2 kinds, most frequent first');
+    assert.deepEqual(
+      rowsOf(doc, 'symbols').map((r) => [r.shape, r.size, r.count]),
+      [
+        ['circle with rays', '0.3 x 0.3 m', 6],
+        ['filled circle with rays', '0.4 x 0.35 m', 3],
+      ],
+    );
+  });
+
+  it('leaves level tags out of the counts, and names chambers and pits by their depth labels', async () => {
+    const folder = tempDir();
+    const drawing = new Content();
+    // Four chambers: a disc with a smaller disc drawn on it, in the system's
+    // colour, each with a black ring round it.
+    const xs = [80, 200, 320, 440];
+    for (const x of xs) {
+      drawing.pen(0xce6700, 0.3);
+      drawing.polyline(ring(x, 80, 14), 'f');
+      drawing.polyline(ring(x, 80, 8.5), 'f');
+      drawing.pen(0x000000, 0.3).polyline(ring(x, 80, 14), 's');
+    }
+    // Two depth labels with a leader to their chamber, one written beside
+    // its chamber, and one chamber with none.
+    for (const x of [80, 200]) {
+      drawing.text('H=55', x - 45, 52, 8);
+      drawing.line(x - 28, 50, x - 14 * Math.SQRT1_2, 80 - 14 * Math.SQRT1_2);
+    }
+    drawing.text('H=60', 336, 84, 8);
+    // A pit with its depth written inside it.
+    drawing.pen(0xff7f00, 0.3).polyline(rect(580, 80, 74, 50), 'f');
+    drawing.text('H=190', 570, 84, 8);
+    // Three level tags, each a top level over an invert level on a white
+    // mask: the levels of the pipe at that point.
+    for (const x of [100, 250, 400]) {
+      drawing.pen(0xffffff, 0.3).polyline(rect(x + 24, 201, 52, 22), 'f');
+      drawing.text('T.L. = -5.82', x, 200, 8);
+      drawing.text('I.L. = -5.98', x, 210, 8);
+    }
+    drawing.text('SCALE 1:100', 20, 280, 10);
+    writeFileSync(
+      join(folder, 'pits.pdf'),
+      buildPdf([{ width: 680, height: 300, content: drawing }]),
+    );
+    const ran = await runBinary(
+      ['symbols', 'pits.pdf', '--by', 'style', '--save', 'pits.json'],
+      folder,
+    );
+    assert.equal(ran.code, 0, ran.stdout);
+    const doc = body(ran.stdout);
+    assert.match(
+      String(doc.level_tags),
+      /^3 level tags \(T\.L\.\/I\.L\., 3 of them pairs\): pipe levels, not manholes, drains or fixtures\. 3 groups drawn round them are left out of the counts$/,
+    );
+    assert.match(String(doc.depth_labels), /^4 of 4 depth labels \(H=\)/);
+    const rows = rowsOf(doc, 'symbols');
+    assert.ok(
+      rows.every((r) => !String(r.layer).includes('#ffffff')),
+      ran.stdout,
+    );
+    const chambers = rows.find(
+      (r) => r.layer === '(no layer)@#ce6700' && r.shape === 'filled circle',
+    );
+    assert.deepEqual(
+      [chambers?.size, chambers?.count, chambers?.with_depth],
+      ['1 x 1 m', 4, 3],
+    );
+    const pit = rows.find((r) => r.layer === '(no layer)@#ff7f00');
+    assert.deepEqual(
+      [pit?.shape, pit?.count, pit?.with_depth],
+      ['filled rectangle', 1, 1],
+    );
+    assert.match(
+      String(doc.chambers),
+      /^filled circle 1 x 1 m on \(no layer\)@#ce6700: 3 of 4 with a depth; filled rectangle/,
+    );
+    const saved = JSON.parse(readFileSync(join(folder, 'pits.json'), 'utf8'));
+    assert.deepEqual(
+      saved.places
+        .filter((p: { depth?: string }) => p.depth)
+        .map((p: { depth: string }) => p.depth)
+        .sort(),
+      ['H=190', 'H=55', 'H=55', 'H=60'],
+    );
+    assert.equal(saved.level_tags.length, 3);
+    assert.equal(saved.level_tags[0].levels, 'T.L. = -5.82 / I.L. = -5.98');
+    const tagged = await runBinary(['tags', 'pits.pdf'], folder);
+    assert.equal(tagged.code, 0, tagged.stdout);
+    const tags = body(tagged.stdout);
+    assert.match(
+      String(tags.level_tags),
+      /^3 level tags \(T\.L\.\/I\.L\., 3 of them pairs\): pipe levels at a point, not fixtures, manholes or drains$/,
+    );
+    assert.match(String(tags.depth_labels), /^4 depth labels \(H=\)/);
+  });
+
   it('counts symbols by kind', async () => {
     const doc = await ok('symbols', 'plan.pdf', '--layer', 'SYMBOLS');
     assert.equal(doc.summary, '6 symbols in 2 kinds, most frequent first');
