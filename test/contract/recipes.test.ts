@@ -1,9 +1,11 @@
-// Every drawing-axi command in docs/recipes.md runs against the sample sheet
-// and succeeds, so the recipes cannot drift from the tool.
+// Every drawing-axi command in docs/recipes.md runs against the sample sheet,
+// or the made-up site and building sheets, and succeeds, so the recipes cannot drift from the tool.
 
 import assert from 'node:assert/strict';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { before, it } from 'node:test';
+import { buildingSheet, generalPlan } from '../fixtures/overlap.ts';
 import { body, fixtureFolder, runBinary } from '../helpers.ts';
 
 /** Split a shell line into arguments: spaces, with single quotes kept whole. */
@@ -31,6 +33,9 @@ for (const block of recipes.matchAll(/```sh\n([\s\S]*?)```/g)) {
 let dir: string;
 before(() => {
   dir = realpathSync(fixtureFolder());
+  // The recipe for a building drawn again on its own sheet.
+  writeFileSync(join(dir, 'site.pdf'), generalPlan());
+  writeFileSync(join(dir, 'building.pdf'), buildingSheet());
 });
 
 it('finds the recipes', () => {

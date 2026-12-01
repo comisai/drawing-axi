@@ -18,6 +18,7 @@ import { info, scale } from '../commands/info.ts';
 import { labels, legend, tags } from '../commands/labels.ts';
 import { layers } from '../commands/layers.ts';
 import { measure, runs } from '../commands/measure.ts';
+import { overlap } from '../commands/overlap.ts';
 import { renderCommand, symbols } from '../commands/symbols.ts';
 import { AxiError, usage } from '../errors.ts';
 import { errorText, helpBlock } from '../output/toon.ts';
@@ -238,6 +239,58 @@ export const COMMANDS: readonly CommandSpec[] = [
     },
     summary: 'Run length by group and pipe size for a bill of quantities',
     run: measure,
+  },
+  {
+    name: 'overlap',
+    args: [
+      { name: '<general.pdf>', required: true },
+      { name: '<detail.pdf>', required: true, variadic: true },
+    ],
+    flags: {
+      layer: {
+        ...LAYER,
+        summary:
+          'A system to net, as on the detail sheet; default every band colour, else every layer and colour',
+      },
+      group: GROUP,
+      near: {
+        type: 'string',
+        value: '<mm>',
+        summary: 'Runs this close on general paper are on both, default 2',
+      },
+      gap: GAP,
+      min: MIN,
+      region: {
+        ...AREA_FLAGS.region,
+        summary: 'Only this box of the detail sheet, in its points',
+      },
+      exclude: {
+        ...AREA_FLAGS.exclude,
+        summary:
+          'Leave this box of the detail sheet out, such as its title block',
+      },
+      page: { ...PAGE_FLAG, summary: 'Page of the general sheet, default 1' },
+      'detail-page': {
+        ...PAGE_FLAG,
+        summary: 'Page of the detail sheet, default 1',
+      },
+      scale: {
+        ...SCALE_FLAGS.scale,
+        summary:
+          'The general sheet’s scale, when it states none or the wrong one',
+      },
+      'detail-scale': {
+        ...SCALE_FLAGS.scale,
+        summary:
+          'The detail sheet’s scale, when it states none or the wrong one',
+      },
+      limit: LIMIT_FLAG,
+      full: FULL_FLAG,
+      save: SAVE_FLAG,
+    },
+    summary:
+      'Place detail sheets on the general sheet from shared lines, and net per system the pipe drawn on both',
+    run: overlap,
   },
   {
     name: 'symbols',
