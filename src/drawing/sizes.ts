@@ -33,16 +33,26 @@ export interface SizeLabel {
    * its box is that point, and it sizes the run the point lies on.
    */
   leader?: boolean;
+  /**
+   * Sizes only a pipe drawn as a filled band: a size written alone or in a
+   * caption, which beside a line may be a fixture's or a riser's.
+   */
+  bandOnly?: boolean;
 }
 
 const METRIC = /\u00d8\s*(\d{1,4}(?:\.\d+)?)(?!\s*["\d.])/;
 const INCH = /(?:\u00d8\s*)?(\d{1,2}(?:\.\d+)?(?:\s*\d\/\d)?|\d\/\d)\s*"/;
 const DN = /\bDN\s*(\d{2,4})\b/i;
-const SLOPE = /\d\s*-\s*\d+(?:\.\d+)?\s*%|\d\s*%/;
+/**
+ * Right-to-left text is stored as it is seen, so its signs come after their
+ * numbers: "Ø160 -1%" reads "%1- 160Ø".
+ */
+const METRIC_MIRRORED = /(?<![\d.])(\d{2,4})\s*\u00d8/;
+const SLOPE = /\d\s*-\s*\d+(?:\.\d+)?\s*%|\d\s*%|%\s*\d+(?:\.\d+)?\s*-/;
 const PREFIX = /^[A-Za-z][A-Za-z0-9.]{0,5}\s*-/;
-/** A size and nothing else: Ø63, 4", 3/4", DN100. */
+/** A size and nothing else: Ø63, 4", Ø2", 3/4", Ø1 1/2", DN100. */
 const ALONE =
-  /^(?:\u00d8\s*\d+(?:[.,]\d+)?|\d+(?:\/\d+)?(?:\s*\d\/\d)?\s*"|DN\s*\d+)$/i;
+  /^(?:\u00d8\s*\d+(?:[.,]\d+)?|\d+\s*\u00d8|(?:\u00d8\s*)?\d+(?:\/\d+)?(?:\s*\d\/\d)?\s*"(?:\s*\u00d8)?|DN\s*\d+)$/i;
 
 /**
  * A system code: the letters before the first digit, dots left out. "C.W.2-"
@@ -65,6 +75,8 @@ export function sizeOf(text: string): string | null {
   if (inch && (!metric || inch.index <= metric.index))
     return `${(inch[1] as string).replace(/\s+/g, ' ')}"`;
   if (metric) return `\u00d8${metric[1]}`;
+  const mirrored = METRIC_MIRRORED.exec(t);
+  if (mirrored) return `\u00d8${mirrored[1]}`;
   return null;
 }
 
@@ -101,12 +113,17 @@ export interface GroupedRun extends Run {
    * width for a pipe drawn as a filled band, none for a line.
    */
   edge?: number;
+  /** A band pipe's width on paper, in points: its outside diameter. */
+  width?: number;
 }
 
 export interface SizedRun extends GroupedRun {
   size: string | null;
-  /** label: a label is written along it; neighbour: taken from touching runs. */
-  basis: 'label' | 'neighbour' | 'none';
+  /**
+   * label: a label is written along it; width: a band pipe's own width;
+   * neighbour: taken from touching runs.
+   */
+  basis: 'label' | 'width' | 'neighbour' | 'none';
   /** The label that sized it, as written. Null unless the basis is a label. */
   label: string | null;
 }
@@ -122,6 +139,11 @@ export interface SizeOptions {
    * a run of a group with another code.
    */
   codes?: ReadonlyArray<string | null>;
+  /**
+   * The size a band pipe of this width on paper, in points, is, or null. A
+   * band run no label sizes takes it before any neighbour's.
+   */
+  bandSize?: (width: number) => string | null;
 }
 
 interface Vote {
@@ -180,6 +202,7 @@ export function sizeRuns(
         for (const index of grid.get(keyOf(gx + dx, gy + dy)) ?? []) {
           if (tried.has(index)) continue;
           tried.add(index);
+          if (label.bandOnly && !(out[index] as SizedRun).width) continue;
           const groupCode = codes[(out[index] as SizedRun).group] ?? null;
           // A group named by a code takes only labels of that code, and sizes
           // written alone; never a slope label, which is a gravity pipe's.
@@ -237,6 +260,17 @@ export function sizeRuns(
       run.label = top.label;
     }
   });
+
+  // A band pipe is as wide as the pipe: its width names its size.
+  if (options.bandSize)
+    for (const run of out) {
+      if (run.size || !run.width) continue;
+      const size = options.bandSize(run.width);
+      if (size) {
+        run.size = size;
+        run.basis = 'width';
+      }
+    }
 
   // Unsized runs take the size of the sized runs they touch, when those agree.
   const touch = options.touch ?? 3;
@@ -334,6 +368,37 @@ function fit(
   return off - edge - half <= options.reach
     ? 1 + Math.abs(off - edge - half * 0.8)
     : Infinity;
+}
+
+/**
+ * Whether a label is written along a run as a size label would be: parallel
+ * to it, beside its edge within `reach` points, or in a break in its line;
+ * never with the line passing through its text.
+ */
+export function labelAlong(
+  label: Label,
+  run: GroupedRun,
+  reach: number,
+): boolean {
+  const text = label.text.trim();
+  const shaped: SizeLabel = {
+    size: '',
+    text,
+    code: null,
+    alone: false,
+    onRun: false,
+    x0: label.x0,
+    y0: label.y0,
+    x1: label.x1,
+    y1: label.y1,
+    vertical: label.vertical,
+    short: text.length <= 1,
+  };
+  return (
+    fit(shaped, (label.x0 + label.x1) / 2, (label.y0 + label.y1) / 2, run, {
+      reach,
+    }) < Infinity
+  );
 }
 
 export interface LeaderOptions {
@@ -443,4 +508,92 @@ export function followLeaders(
     });
   }
   return out;
+}
+
+/** The kinds of size a sheet writes: inch, metric outside diameter, or DN. */
+export type SizeFamily = 'inch' | 'metric' | 'dn';
+
+/** Steel pipe by inch size, with its outside diameter in mm. */
+const INCH_OD: ReadonlyArray<[string, number]> = [
+  ['1/2"', 21.3],
+  ['3/4"', 26.9],
+  ['1"', 33.7],
+  ['1 1/4"', 42.4],
+  ['1 1/2"', 48.3],
+  ['2"', 60.3],
+  ['2 1/2"', 76.1],
+  ['3"', 88.9],
+  ['4"', 114.3],
+  ['5"', 139.7],
+  ['6"', 168.3],
+  ['8"', 219.1],
+  ['10"', 273],
+  ['12"', 323.9],
+];
+
+/** The DN of each steel pipe, by the same outside diameters. */
+const DN_OD: ReadonlyArray<[string, number]> = [
+  15, 20, 25, 32, 40, 50, 65, 80, 100, 125, 150, 200, 250, 300,
+].map((dn, i) => [`DN${dn}`, (INCH_OD[i] as [string, number])[1]]);
+
+/** Plastic pipe, named by its outside diameter in mm. */
+const METRIC_OD: ReadonlyArray<[string, number]> = [
+  16, 20, 25, 32, 40, 50, 63, 75, 90, 110, 125, 160, 200, 250, 315, 400,
+].map((od) => [`\u00d8${od}`, od]);
+
+const TABLES: Record<SizeFamily, ReadonlyArray<[string, number]>> = {
+  inch: INCH_OD,
+  metric: METRIC_OD,
+  dn: DN_OD,
+};
+
+/** A metric size below this is a broken label, such as the Ø4 of Ø4". */
+const SMALLEST_METRIC = 12;
+
+/**
+ * Whether a size can be a pipe's: a metric size under 12 mm, such as the Ø1
+ * of a label broken in two, is not.
+ */
+export const pipeSize = (size: string): boolean =>
+  !size.startsWith('\u00d8') || Number(size.slice(1)) >= SMALLEST_METRIC;
+
+/** The kinds of size the labels write, in a fixed order. */
+export function sizeFamilies(labels: readonly SizeLabel[]): SizeFamily[] {
+  const found = new Set<SizeFamily>();
+  for (const l of labels) {
+    if (l.size.startsWith('DN')) found.add('dn');
+    else if (l.size.endsWith('"')) found.add('inch');
+    else if (Number(l.size.slice(1)) >= SMALLEST_METRIC) found.add('metric');
+  }
+  return (['inch', 'metric', 'dn'] as const).filter((f) => found.has(f));
+}
+
+/**
+ * A drawn width is off by this share at most: a band is kept to a tenth of a
+ * point, and offices draw a pipe's width to its size, not its exact diameter.
+ */
+const OD_SHARE = 0.08;
+
+/**
+ * The standard pipe an outside diameter in mm belongs to, among the kinds of
+ * size the sheet writes (all kinds when it writes none), or null when none
+ * lies within 8%.
+ */
+export function nominalSize(
+  odMm: number,
+  families: readonly SizeFamily[],
+): string | null {
+  let best: string | null = null;
+  let bestShare = OD_SHARE;
+  for (const family of families.length
+    ? families
+    : (['inch', 'metric'] as const))
+    for (const [name, od] of TABLES[family]) {
+      const share = Math.abs(odMm - od) / od;
+      if (share <= bestShare) {
+        best = name;
+        bestShare = share;
+      }
+    }
+  return best;
 }

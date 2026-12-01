@@ -73,6 +73,12 @@ export interface ListView {
   full: boolean;
   /** A narrower command, named when even --full is too large. */
   narrower: string;
+  /** More tables, each printed whole after the rows. */
+  tables?: ReadonlyArray<{
+    key: string;
+    rows: Row[];
+    columns: readonly string[];
+  }>;
 }
 
 /** A list bounded to the default output size: long fields are cut, then rows are dropped and counted. */
@@ -92,6 +98,11 @@ export function listOutput(view: ListView): string {
         doc[view.key] = view.rows
           .slice(0, shown)
           .map((r) => tableRow(r, view.columns, fieldLimit));
+        for (const table of view.tables ?? [])
+          if (table.rows.length)
+            doc[table.key] = table.rows.map((r) =>
+              tableRow(r, table.columns, fieldLimit),
+            );
         return render(doc, view.help);
       },
     },

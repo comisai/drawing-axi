@@ -4,13 +4,17 @@
 // list only the pipes drawn as filled bands, named by the legend's swatches.
 
 import type { CommandInput } from '../cli/table.ts';
+import type { LegendEntry } from '../drawing/legend.ts';
 import {
   colorHex,
+  isGrey,
+  type Label,
   type Stroke,
   styleText,
   widthKey,
 } from '../drawing/model.ts';
-import { buildRuns, segmentsOf } from '../drawing/runs.ts';
+import { buildRuns, type Run, segmentsOf } from '../drawing/runs.ts';
+import type { GroupedRun } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { countLine, listOutput, type Row } from '../output/views.ts';
 import {
@@ -20,9 +24,12 @@ import {
   inkOf,
   inkText,
   LETTER_GAPS,
+  labelsAlong,
   legendOf,
   linetypeLetters,
   NO_LAYER,
+  NOT_IN_LEGEND,
+  nearestSwatch,
   openSheet,
   paperMm,
   positiveInt,
@@ -32,9 +39,34 @@ import {
   save,
   scaleOf,
   str,
+  swatchesOf,
+  swatchLegend,
   swatchNames,
+  inArea as within,
 } from './common.ts';
 import { scaleLine } from './info.ts';
+
+/** Labels this far from a band pipe's edge, in mm on paper, are along it. */
+const ALONG_MM = 3;
+
+/** At most this many colours not in the legend are shown; --save writes all. */
+const UNLISTED_SHOWN = 12;
+
+/** The labels inside the legend's rows: captions, not labels on a pipe. */
+function captionsOf(
+  entries: readonly LegendEntry[],
+  labels: readonly Label[],
+): Set<Label> {
+  return new Set(
+    labels.filter((l) => {
+      const x = (l.x0 + l.x1) / 2;
+      const y = (l.y0 + l.y1) / 2;
+      return entries.some(
+        (e) => x >= e.x0 && x <= e.x1 && y >= e.y0 && y <= e.y1,
+      );
+    }),
+  );
+}
 
 export function layers(input: CommandInput): string {
   const by = str(input.values, 'by')?.toLowerCase();
@@ -77,6 +109,8 @@ export function layers(input: CommandInput): string {
     else buckets.set(key, { layer: stroke.layer, strokes: [stroke] });
   }
   const rows: Row[] = [];
+  /** A band row's runs, to find the labels along them. */
+  const runsByRow = new Map<Row, GroupedRun[]>();
   for (const bucket of buckets.values()) {
     const layerName = sheet.layers[bucket.layer]?.name ?? NO_LAYER;
     if (match && !layerName.toLowerCase().includes(match)) continue;
@@ -84,12 +118,16 @@ export function layers(input: CommandInput): string {
     // before a bar: the architect's background, mostly.
     if (own && layerName.includes('|')) continue;
     let runLength = 0;
+    const kept: Run[] = [];
     for (const run of buildRuns(segmentsOf(bucket.strokes), {
       gap,
       letters,
       letterGap: gap * LETTER_GAPS,
     }))
-      if (run.length >= min) runLength += run.length;
+      if (run.length >= min) {
+        runLength += run.length;
+        kept.push(run);
+      }
     // The colour most of the layer's ink is drawn in.
     const inkByColor = new Map<number, number>();
     for (const stroke of bucket.strokes) {
@@ -109,7 +147,7 @@ export function layers(input: CommandInput): string {
     const named = byStyle
       ? `${layerName}@${colorHex(top[0])} ${styleText(bucket.strokes[0] as Stroke)}`
       : layerName;
-    rows.push({
+    const row: Row = {
       layer: sheet.layers[bucket.layer]?.hidden
         ? `${named} (switched off)`
         : named,
@@ -120,16 +158,33 @@ export function layers(input: CommandInput): string {
           ? `${colorHex(top[0])} +${colors.length - 1}`
           : colorHex(top[0]),
       _sort: runLength,
-    });
+      _layer: bucket.layer,
+      _color: top[0],
+    };
+    rows.push(row);
+    if (byFill) {
+      const width = (bucket.strokes[0] as Stroke).width;
+      runsByRow.set(
+        row,
+        kept.map((r) => ({ ...r, group: 0, edge: width / 2 })),
+      );
+    }
   }
   rows.sort(
     (a, b) =>
       (b._sort as number) - (a._sort as number) ||
       String(a.layer).localeCompare(String(b.layer)),
   );
-  // What the legend's swatches call each colour.
+  // What the legend's swatches call each colour; a colour they do not show
+  // is still a pipe, listed once with the labels along it.
+  const unlisted: Row[] = [];
   if (byFill && rows.length) {
-    const names = swatchNames(legendOf(sheet, sheet.labels, areaOf({})));
+    const entries = swatchLegend(sheet);
+    const names = swatchNames(entries);
+    const pending = new Map<
+      string,
+      { row: Row; length: number; runs: GroupedRun[] }
+    >();
     for (const row of rows) {
       // A band is as wide as the pipe: its width on the ground is the
       // pipe's outside diameter.
@@ -138,9 +193,49 @@ export function layers(input: CommandInput): string {
       );
       row.diameter_mm =
         ptPerM === null || !width ? null : Math.round((width / ptPerM) * 1000);
-      const color = /@(#[0-9a-f]{6}) /.exec(String(row.layer))?.[1];
-      row.legend =
-        (color && names.get(Number.parseInt(color.slice(1), 16))) ?? null;
+      const color = row._color as number;
+      row.legend = names.size ? (names.get(color) ?? NOT_IN_LEGEND) : null;
+      if (row.legend !== NOT_IN_LEGEND || !row._sort) continue;
+      const key = `${row._layer}|${color}`;
+      const had = pending.get(key) ?? {
+        row: {
+          ...(row._layer === -1
+            ? {}
+            : { layer: sheet.layers[row._layer as number]?.name }),
+          color: colorHex(color),
+          nearest: nearestSwatch(color, names),
+        },
+        length: 0,
+        runs: [],
+      };
+      had.length += row._sort as number;
+      had.runs.push(...(runsByRow.get(row) ?? []));
+      pending.set(key, had);
+    }
+    const skip = captionsOf(entries, sheet.labels);
+    const labels = sheet.labels.filter((l) =>
+      within(area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
+    );
+    for (const { row, length, runs } of [...pending.values()].sort(
+      (a, b) => b.length - a.length,
+    ))
+      unlisted.push({
+        ...row,
+        run_m: ptPerM === null ? null : round(length / ptPerM, 1),
+        labels_on: labelsAlong(runs, labels, paperMm(ALONG_MM), 3, skip),
+      });
+  }
+  // Split by colour, on a sheet whose legend is filled swatches: what the
+  // legend calls each colour, or that it does not show it; a grey is blank.
+  let byLegend = false;
+  if (split && !byStyle && rows.length) {
+    const names = swatchesOf(sheet);
+    if (names.size) {
+      byLegend = true;
+      for (const row of rows)
+        row.legend =
+          names.get(row._color as number) ??
+          (isGrey(row._color as number) ? null : NOT_IN_LEGEND);
     }
   }
   // On a sheet in greys, colour will not tell systems apart; line style may.
@@ -153,12 +248,25 @@ export function layers(input: CommandInput): string {
     ? ['layer', 'run_m', 'diameter_mm', 'strokes', 'legend']
     : byStyle
       ? ['layer', 'run_m', 'strokes']
-      : ['layer', 'run_m', 'strokes', 'color'];
+      : byLegend
+        ? ['layer', 'run_m', 'strokes', 'color', 'legend']
+        : ['layer', 'run_m', 'strokes', 'color'];
+  const unlistedColumns = [
+    ...(unlisted.some((r) => r.layer !== undefined) ? ['layer'] : []),
+    'color',
+    'run_m',
+    'nearest',
+    'labels_on',
+  ];
+  const unlistedM = unlisted.reduce((s, r) => s + Number(r.run_m ?? 0), 0);
+  const unlistedLine = unlisted.length
+    ? `${unlisted.length} band colour${unlisted.length === 1 ? ' is' : 's are'} not in the legend${ptPerM === null ? '' : `, ${round(unlistedM, 1)} m of runs`}: each is pipe all the same. Measure it under the system its labels name, or as a system of its own; never leave it out${unlisted.length > UNLISTED_SHOWN ? `. The first ${UNLISTED_SHOWN} are shown; --save writes all` : ''}`
+    : null;
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
     scale: scaleText,
     ...(inkNote ? { ink: inkNote } : {}),
-    layers: rows.map(({ _sort, ...row }) =>
+    layers: rows.map(({ _sort, _layer, _color, ...row }) =>
       byFill
         ? {
             layer: row.layer,
@@ -171,6 +279,7 @@ export function layers(input: CommandInput): string {
           ? { layer: row.layer, run_m: row.run_m, strokes: row.strokes }
           : row,
     ),
+    ...(unlisted.length ? { not_in_legend: unlisted } : {}),
   });
   const shown = input.values.full === true ? rows : rows.slice(0, limit);
   const what = byFill
@@ -196,15 +305,33 @@ export function layers(input: CommandInput): string {
         : byFill
           ? '0 pipes drawn as filled bands: every pipe here is a line'
           : '0 layers with ink',
-    head: { file: name, scale: scaleText, ink: inkNote, saved },
+    head: {
+      file: name,
+      scale: scaleText,
+      ink: inkNote,
+      unlisted: unlistedLine,
+      saved,
+    },
     rows: shown,
     columns,
+    tables: [
+      {
+        key: 'not_in_legend',
+        rows: unlisted.slice(0, UNLISTED_SHOWN),
+        columns: unlistedColumns,
+      },
+    ],
     full: input.values.full === true,
     narrower: 'drawing-axi layers <file.pdf> --match <text>',
     help: rows.length
       ? byFill
         ? [
             "Run `drawing-axi measure <file.pdf> --group <name>='<layer>@#rrggbb band'` with a row's colour, one group per system; add the width (`w9.10 band`) for one pipe size",
+            ...(unlisted.length
+              ? [
+                  'Run `drawing-axi measure <file.pdf> --bands` to measure every band colour, in the legend or not, each as a system of its own',
+                ]
+              : []),
             "Run `drawing-axi render <file.pdf> --layer '<layer>@#rrggbb band' --out <file.png>` to see one system's pipes",
           ]
         : byStyle

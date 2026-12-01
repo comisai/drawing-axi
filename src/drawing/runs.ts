@@ -290,6 +290,143 @@ export function buildRuns(segs: Float64Array, options: RunOptions): Run[] {
   return runs;
 }
 
+/** A straight piece of a band pipe, as wide as the pipe, in points. */
+export interface WidePiece {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  width: number;
+}
+
+/**
+ * A run cut where the width of the band pipe along it changes, as at a
+ * reducer: each part takes the width drawn along it. The parts keep the run's
+ * whole length: a gap between two widths is shared at its middle, and a part
+ * shorter than `shortest` (a sliver at a fitting) joins its longer neighbour.
+ * A run with no band piece along it is returned as it is.
+ */
+export function splitAtWidths(
+  run: Run,
+  pieces: readonly WidePiece[],
+  shortest: number,
+  /** A piece lies on the run when both its ends are this close to its line. */
+  tolerance = 1,
+): Array<Run & { width?: number }> {
+  const length = run.length;
+  if (!length) return [run];
+  const ux = (run.x1 - run.x0) / length;
+  const uy = (run.y1 - run.y0) / length;
+  const along = (x: number, y: number) => (x - run.x0) * ux + (y - run.y0) * uy;
+  const off = (x: number, y: number) =>
+    Math.abs((x - run.x0) * uy - (y - run.y0) * ux);
+  const spans: Array<{ lo: number; hi: number; width: number }> = [];
+  const total = new Map<number, number>();
+  for (const p of pieces) {
+    if (off(p.x0, p.y0) > tolerance || off(p.x1, p.y1) > tolerance) continue;
+    const a = along(p.x0, p.y0);
+    const b = along(p.x1, p.y1);
+    const lo = Math.max(0, Math.min(a, b));
+    const hi = Math.min(length, Math.max(a, b));
+    if (hi <= lo) continue;
+    spans.push({ lo, hi, width: p.width });
+    total.set(p.width, (total.get(p.width) ?? 0) + hi - lo);
+  }
+  if (!spans.length) return [run];
+  if (total.size === 1)
+    return [{ ...run, width: (spans[0] as { width: number }).width }];
+  // Each stretch between two ends takes the width that covers it, the one
+  // drawn longest along the run where pieces overlap.
+  const cuts = [
+    ...new Set([0, length, ...spans.flatMap((s) => [s.lo, s.hi])]),
+  ].sort((a, b) => a - b);
+  type Stretch = { lo: number; hi: number; width: number | null };
+  let parts: Stretch[] = [];
+  for (let i = 0; i + 1 < cuts.length; i++) {
+    const lo = cuts[i] as number;
+    const hi = cuts[i + 1] as number;
+    if (hi - lo <= 1e-9) continue;
+    let width: number | null = null;
+    for (const s of spans)
+      if (
+        s.lo <= lo + 1e-9 &&
+        s.hi >= hi - 1e-9 &&
+        (width === null ||
+          (total.get(s.width) as number) > (total.get(width) as number))
+      )
+        width = s.width;
+    parts.push({ lo, hi, width });
+  }
+  const merge = (list: Stretch[]): Stretch[] => {
+    const out: Stretch[] = [];
+    for (const p of list) {
+      const last = out[out.length - 1];
+      if (last && last.width === p.width) last.hi = p.hi;
+      else out.push({ ...p });
+    }
+    return out;
+  };
+  parts = merge(parts);
+  // A gap goes half to the width before it and half to the one after.
+  parts.forEach((p, i) => {
+    if (p.width !== null) return;
+    const before = parts[i - 1];
+    const after = parts[i + 1];
+    if (before && after && after.width !== null) {
+      const middle = (p.lo + p.hi) / 2;
+      before.hi = middle;
+      after.lo = middle;
+      p.hi = p.lo;
+    } else if (before) before.hi = p.hi;
+    else if (after) after.lo = p.lo;
+  });
+  parts = merge(parts.filter((p) => p.width !== null && p.hi > p.lo));
+  // A sliver joins the longer of its neighbours.
+  for (;;) {
+    if (parts.length < 2) break;
+    let at = -1;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i] as Stretch;
+      if (
+        p.hi - p.lo < shortest &&
+        (at < 0 ||
+          p.hi - p.lo < (parts[at] as Stretch).hi - (parts[at] as Stretch).lo)
+      )
+        at = i;
+    }
+    if (at < 0) break;
+    const before = parts[at - 1];
+    const after = parts[at + 1];
+    const into =
+      !after || (before && before.hi - before.lo >= after.hi - after.lo)
+        ? (before as Stretch)
+        : after;
+    (parts[at] as Stretch).width = into.width;
+    parts = merge(parts);
+  }
+  return parts.map((p) => {
+    const drawn: number[] = [];
+    for (let i = 0; i + 1 < run.drawn.length; i += 2) {
+      const a = Math.max(p.lo, run.drawn[i] as number);
+      const b = Math.min(p.hi, run.drawn[i + 1] as number);
+      if (b > a) drawn.push(a - p.lo, b - p.lo);
+    }
+    return {
+      x0: run.x0 + ux * p.lo,
+      y0: run.y0 + uy * p.lo,
+      x1: run.x0 + ux * p.hi,
+      y1: run.y0 + uy * p.hi,
+      length: p.hi - p.lo,
+      parts: Math.max(
+        1,
+        spans.filter((s) => s.hi > p.lo && s.lo < p.hi).length,
+      ),
+      drawn,
+      width: p.width as number,
+    };
+  });
+}
+
 /** How much of the stretch from `from` to `to` along a run carries ink. */
 export function drawnWithin(run: Run, from: number, to: number): number {
   let covered = 0;

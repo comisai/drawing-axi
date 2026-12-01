@@ -47,6 +47,7 @@ drawing-axi tags <file.pdf>               riser tags with the size written besid
 drawing-axi runs <file.pdf> --layer L     the straight runs on chosen layers, with their ends
 drawing-axi measure <file.pdf> --group name=LAYER[+LAYER]...
                                           run length by group and pipe size
+drawing-axi measure <file.pdf> --bands    every band pipe colour, in the legend or not, by size
 drawing-axi symbols <file.pdf> --layer L  symbols counted by shape, size and make-up
 drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area
 drawing-axi edit <file.pdf> --ops ops.json --out new.pdf

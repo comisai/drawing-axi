@@ -621,3 +621,87 @@ export function swatchDrawing(): Buffer {
     compress: true,
   });
 }
+
+/**
+ * What the sheet of unlisted colours holds, at its stated 1:50. The legend
+ * names three swatches; three of the four band pipes are drawn in colours it
+ * does not show, as an office does when it draws a pipe in another blue.
+ */
+export const UNLISTED = {
+  /** 20 m of orange Ø160, in the legend, labelled beside the pipe. */
+  san: { color: '#ff7f00', code: 'SAN', metres: 20, od: 160 },
+  /** 15 m of green Ø110 in no legend colour, with a caption along it. */
+  green: { color: '#66cc33', metres: 15, od: 110, caption: 'SEWER 2' },
+  /** 12 m of blue 2" in no legend colour, with a plain Ø2" beside it. */
+  blue: { color: '#0000ff', metres: 12, od: 60.3, size: '2"' },
+  /** 10 m of dark blue 3" in no legend colour, with no label. */
+  navy: { color: '#000080', metres: 10, od: 88.9, size: '3"' },
+  /** 8 m of a magenta line, not a band, that the legend does not show. */
+  line: { color: '#ff00ff', metres: 8 },
+};
+
+/**
+ * A sheet with no layers at 1:50 whose pipes are filled bands, a legend of
+ * three swatches (SAN, CW, VENT), and pipes in colours the legend does not
+ * show: a green sewer with a caption along it, a blue water pipe with a
+ * size written beside it alone, a dark blue one with no label, and a
+ * magenta line.
+ */
+export function unlistedDrawing(): Buffer {
+  const c = new Content();
+  const comments: Comment[] = [];
+  const width = 1800;
+  const height = 1200;
+  const metre = ((72 / 25.4) * 1000) / 50;
+  const pipe = (color: number, y: number, metres: number, od: number) => {
+    c.pen(color, 0.1);
+    band(c, 400, y, 400 + metres * metre, y, (od / 1000) * metre);
+  };
+  /** A label above a pipe at y, its box 2 points clear of the pipe's edge. */
+  const beside = (text: string, y: number, od: number) => {
+    const edge = (od / 1000) * metre * 0.5;
+    comments.push({
+      text,
+      x0: 600,
+      y0: y - edge - 2 - 10,
+      x1: 600 + text.length * 6,
+      y1: y - edge - 2,
+    });
+  };
+  // Grey walls.
+  c.grey(0.4, 0.5);
+  for (let k = 0; k < 8; k++) c.line(300, 150 + k * 120, 1700, 150 + k * 120);
+  pipe(0xff7f00, 300, UNLISTED.san.metres, UNLISTED.san.od);
+  beside('%%C160-1%', 300, UNLISTED.san.od);
+  pipe(0x66cc33, 500, UNLISTED.green.metres, UNLISTED.green.od);
+  beside(UNLISTED.green.caption, 500, UNLISTED.green.od);
+  pipe(0x0000ff, 700, UNLISTED.blue.metres, UNLISTED.blue.od);
+  beside('%%C2"', 700, UNLISTED.blue.od);
+  pipe(0x000080, 900, UNLISTED.navy.metres, UNLISTED.navy.od);
+  // A magenta line, not a band.
+  c.pen(0xff00ff, 0.5);
+  c.line(400, 1050, 400 + UNLISTED.line.metres * metre, 1050);
+  // The legend: swatch, code, caption.
+  const row = (y: number, color: number, code: string, caption: string) => {
+    c.pen(color, 0.1);
+    c.polyline(
+      [
+        [50, y],
+        [71.3, y],
+        [71.3, y + 21.3],
+        [50, y + 21.3],
+      ],
+      'f',
+    );
+    c.pen(0, 0.1);
+    c.text(code, 80, y + 14, 8);
+    c.text(caption, 130, y + 14, 8);
+  };
+  row(300, 0xff7f00, 'SAN', 'SEWER PIPE');
+  row(335, 0x0040c0, 'CW', 'COLD WATER');
+  row(370, 0xffbf00, 'VENT', 'VENT PIPE');
+  c.text('SCALE 1:50', 1600, 1150, 12);
+  return buildPdf([{ width, height, content: c, comments }], {
+    compress: true,
+  });
+}

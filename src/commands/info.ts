@@ -8,11 +8,9 @@ import { sizeLabels } from '../drawing/sizes.ts';
 import { AxiError } from '../errors.ts';
 import { type Row, recordOutput } from '../output/views.ts';
 import {
-  areaOf,
   bandsOf,
   inkOf,
   inkText,
-  legendOf,
   openSheet,
   PICTURED,
   percent,
@@ -22,7 +20,7 @@ import {
   scaleOf,
   sheetSize,
   str,
-  swatchNames,
+  swatchesOf,
 } from './common.ts';
 
 /** How the scale was found, in words. */
@@ -91,10 +89,11 @@ export function info(input: CommandInput): string {
   const bands = bandsOf(sheet.strokes);
   if (!pictured && bands.length) {
     const colors = new Set(bands.map((b) => b.color));
-    const named = swatchNames(legendOf(sheet, sheet.labels, areaOf({})));
+    const named = swatchesOf(sheet);
     const swatches = [...named.keys()].filter((c) => colors.has(c));
+    const other = colors.size - swatches.length;
     notes.push(
-      `${bands.length} pipe${bands.length === 1 ? ' is' : 's are'} drawn as filled bands, in ${colors.size} colour${colors.size === 1 ? '' : 's'}: each is read as a line along its middle, as wide as the band, with the style word band.${swatches.length ? ` The legend's filled swatches name ${swatches.length} of these colours.` : ''} List them by colour and width with \`drawing-axi layers <file.pdf> --by fill\`.`,
+      `${bands.length} pipe${bands.length === 1 ? ' is' : 's are'} drawn as filled bands, in ${colors.size} colour${colors.size === 1 ? '' : 's'}: each is read as a line along its middle, as wide as the band, with the style word band.${swatches.length ? ` The legend's filled swatches name ${swatches.length} of these colours; the other ${other} ${other === 1 ? 'is' : 'are'} not in the legend, and ${other === 1 ? 'is' : 'are'} pipe all the same.` : ''} List them by colour and width with \`drawing-axi layers <file.pdf> --by fill\`, and measure every colour with \`drawing-axi measure <file.pdf> --bands\`.`,
     );
   }
   if (sheet.strokes.length && !sheet.labels.length)
