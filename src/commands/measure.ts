@@ -701,7 +701,7 @@ export function measure(input: CommandInput): string {
   let sized = sizeRuns(
     found,
     labels,
-    { reach: paperMm(reachMm), codes, bandSize },
+    { reach: paperMm(reachMm), codes, bandSize, odMm },
     placed,
   );
   // A label written away from its pipe, with a leader line drawn to it,
@@ -720,7 +720,7 @@ export function measure(input: CommandInput): string {
     sized = sizeRuns(
       found,
       [...labels.filter((l) => !missed.has(l)), ...led],
-      { reach: paperMm(reachMm), codes, bandSize },
+      { reach: paperMm(reachMm), codes, bandSize, odMm },
       again,
     );
     byLeader = again.count - placed.count;
@@ -734,7 +734,12 @@ export function measure(input: CommandInput): string {
   const wideReach = reachMm * 2;
   const reachable = { count: 0 };
   if (placed.missed.length)
-    sizeRuns(found, labels, { reach: paperMm(wideReach), codes }, reachable);
+    sizeRuns(
+      found,
+      labels,
+      { reach: paperMm(wideReach), codes, odMm },
+      reachable,
+    );
   const more = reachable.count - placed.count;
   const picturesLine =
     sheet.pictureShare >= PICTURE_NOTE
@@ -848,6 +853,26 @@ export function measure(input: CommandInput): string {
   const widthPt = bandRuns
     .filter((r) => r.basis === 'width')
     .reduce((s, r) => s + r.length, 0);
+  // Band runs left unsized: no standard pipe is that wide, and no label or
+  // touching run names a size that fits the width.
+  const odsLeft = new Map<number, number>();
+  for (const run of bandRuns) {
+    if (run.size) continue;
+    const od = Math.round(odMm(run.width as number));
+    odsLeft.set(od, (odsLeft.get(od) ?? 0) + run.length);
+  }
+  const leftPt = [...odsLeft.values()].reduce((s, v) => s + v, 0);
+  const leftText = leftPt
+    ? `; ${round(m(leftPt), 1)} m of band runs are left unsized: no standard pipe is ${[
+        ...odsLeft,
+      ]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 4)
+        .map(([od]) => `${od} mm`)
+        .join(
+          ', ',
+        )} across, and no label or touching run names a size that fits. A band much wider than the sheet's sizes may be a main, a duct or a sleeve: look at it with \`drawing-axi render\` before counting it as pipe`
+    : '';
   const bandsLine = bandRuns.length
     ? `a band pipe's width at the sheet's scale is its outside diameter (od_mm); ${round(m(widthPt), 1)} m of band runs no label sizes are sized by it, as the nearest standard pipe within 8% of the kinds of size the sheet writes (${(families.length ? families : ['inch', 'metric']).join(', ')})${
         agreePt || disagreePt
@@ -863,7 +888,7 @@ export function measure(input: CommandInput): string {
                 : ''
             }`
           : ''
-      }`
+      }${leftText}`
     : null;
   const left = leftoverBands(sheet, groups, settings);
   const leftLine = left.length ? leftoverText(left, swatches(), m) : null;

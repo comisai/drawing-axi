@@ -11,6 +11,8 @@ import {
   BANDS,
   bandDrawing,
   bandLegend,
+  MAINS,
+  mainsDrawing,
   STUBS,
   SWATCH,
   stubDrawing,
@@ -44,6 +46,7 @@ before(() => {
   writeFileSync(join(dir, 'band-legend.pdf'), bandLegend());
   writeFileSync(join(dir, 'swatch.pdf'), swatchDrawing());
   writeFileSync(join(dir, 'stubs.pdf'), stubDrawing());
+  writeFileSync(join(dir, 'mains.pdf'), mainsDrawing());
 });
 
 describe('pipes drawn as filled bands', () => {
@@ -244,5 +247,33 @@ describe('short stubs of band pipe, in three small sizes', () => {
     assert.equal(rows.length, 9, JSON.stringify(rows));
     const total = rows.reduce((s, r) => s + Number(r.length_m), 0);
     assert.ok(Math.abs(total - STUBS.metres) < 0.1, `runs: ${total}`);
+  });
+});
+
+describe('a band far wider than the size beside it', () => {
+  const group = `${MAINS.color} not in the legend`;
+
+  it('takes no size from a label along it or from the pipes that tee into it', async () => {
+    const doc = await ok('measure', 'mains.pdf', '--bands');
+    const sizes = rowsOf(doc, 'sizes').filter((r) => r.group === group);
+    const of = (size: string) => sizes.find((r) => r.size === size);
+    near(of(MAINS.branch.size)?.length_m, MAINS.branch.metres, '2" branches');
+    near(of(MAINS.arm.size)?.length_m, MAINS.arm.metres, '1 1/2" arm');
+    const unsized = of('unsized');
+    near(unsized?.length_m, MAINS.main.metres, 'mains');
+    assert.equal(unsized?.od_mm, MAINS.main.od);
+    const [row] = rowsOf(doc, 'groups');
+    near(row?.unsized_m, MAINS.main.metres, 'group unsized');
+  });
+
+  it('says how much band no size fits, and to look at it before counting it', async () => {
+    const doc = await ok('measure', 'mains.pdf', '--bands');
+    assert.match(
+      String(doc.band_widths),
+      new RegExp(
+        `${MAINS.main.metres} m of band runs are left unsized: no standard pipe is ${MAINS.main.od} mm across`,
+      ),
+    );
+    assert.match(String(doc.band_widths), /drawing-axi render/);
   });
 });
