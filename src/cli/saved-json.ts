@@ -54,11 +54,11 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   ],
   area: [
     `{file: string, page: number, scale: {${scale}, text: string}, settings: {opening_m, min_void_m2, cell_pt, turn_deg: number, region, exclude}, lines: string[],`,
-    ' outline: {how: string, polygon: P, perimeter_m, on_line: number, openings: {width_m, x, y: number}[]}, gross_m2, net_m2, outline_m2, precision_m2: number,',
+    ' outline: {how: string, polygon: P, perimeter_m, on_line: number, openings: {width_m, x, y: number}[]}, gross_m2, net_m2, outline_m2, precision_m2: number, walls?: string,',
     ' voids: {kind, basis: string, area_m2, stated_m2: number | null, label: string | null, x, y: number, polygon: P | null}[],',
     ' rooms: {room: string | null, label: string, stated_m2: number, measured_m2: number | null, x, y: number}[], rooms_stated_m2, rooms_matched: number, stated_gross: {text: string, stated: number}[],',
     ' recesses, attached, others: {area_m2, x, y: number, with_m2?: number, polygon?: P}[], left_out, warnings: string[], candidates?: {layer, gross_m2, on_line}[]}',
-    'P is [x, y][]. Keys before one type share it. region and exclude are as in measure. net_m2 is gross_m2 less the voids; outline_m2 adds attached spaces back; with_m2 is a recess closed.',
+    'P is [x, y][]. Keys before one type share it. region and exclude are as in measure. net_m2 is gross less voids; outline_m2 adds attached spaces; with_m2 closes a recess. walls: thickness; rooms follow edges.',
   ],
   overlap: [
     `{general: {file: string, page: number, scale}, details: {file: string, page: number, scale, placed: boolean, detail_m, shared_m, fit: {text: string, scale, stated_scale, turn_deg, transform: {a, b, tx, ty}, close_share, share, rms_mm, place: ${box}}}[], settings: {near_mm, gap_mm, min_mm, systems: 'bands' | 'layers' | 'groups', region, exclude}, totals: {general_m, detail_m, shared_m, only_m, net_m}, systems: {system: string, general_m, detail_m, shared_m, only_m, net_m, other_m, on_general: boolean}[], runs: {sheet, system: string, length_m, shared_m, from, to, at_from, at_to}[]}`,

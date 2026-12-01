@@ -189,6 +189,8 @@ recesses[1]{area_m2,with_m2,at}:
 
 This is the made-up plan in `test/fixtures/area.ts`. `area` takes the walls from `--layer`, or tries the solid line styles with the most ink and lists them under `candidates`. A door or window is a gap in a wall: a straight line goes on past its end until it meets another line within `--opening` (3 m), and that closes the gap. A strip open at its ends, such as a neighbour's wall beside the building, stays open. The gross area is what the outside cannot reach, measured to the middle of the outer lines.
 
+Walls drawn as filled bands are walls too. A grey band, or a coloured band too wide to be a pipe, is kept as the band itself; a coloured band of pipe width is the line already read along its middle. Either way a room is measured to the band's edges, the faces of the wall, not to the centre line, and `walls` states the thickness. A stroked line of the same layer and colour is read with the bands. A band counts as a wall when it is about 90 mm to 800 mm thick at the sheet's scale.
+
 - **Voids** are spaces the sheet marks: a label that says void, shaft, courtyard, atrium or light well (also חלל, פיר, חצר), a cross drawn corner to corner, or a point given with `--void`. Each is measured from the lines round it, or taken from the area its label states. Voids from `--min-void` (1 m²) up are taken off for `net_m2`.
 - **Recesses** are notches closed on three sides and open to the outside, such as the gap between two wings. They are not in the gross area. `with_m2` is the area with the notch closed across its mouth.
 - **Attached spaces**, such as a stair or ramp drawn against the building with single lines, are left out. `left_out` says how much, and what the area is with them.

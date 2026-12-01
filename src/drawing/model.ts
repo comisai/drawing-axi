@@ -36,6 +36,18 @@ export interface Fill {
   area: number;
 }
 
+/**
+ * A straight filled band kept for `area`: grey poché, or a band too wide to
+ * be a pipe. `pts` is the oriented rectangle, closed, so a room is measured
+ * to the band's edges. `width` is the thickness in sheet points.
+ */
+export interface WallBand {
+  layer: number;
+  color: number;
+  width: number;
+  pts: number[];
+}
+
 export type LabelSource = 'shx' | 'text' | 'note';
 
 export interface Label {
@@ -78,6 +90,12 @@ export interface Sheet {
   layers: Layer[];
   strokes: Stroke[];
   fills: Fill[];
+  /**
+   * Straight filled bands, as the rectangle of their edges. A thin coloured
+   * one is also a stroke with dash `band`. `area` uses those whose thickness
+   * is a wall's.
+   */
+  wallBands: WallBand[];
   labels: Label[];
   /** Font labels left out because a shown glyph could not be decoded. */
   unreadableText: number;
@@ -119,6 +137,12 @@ export const widthKey = (width: number): number => Math.round(width * 100);
  * export a pipe: the line runs along the band's middle and is as wide as it.
  */
 export const BAND = 'band';
+
+/**
+ * The selector word for walls kept from filled bands. The line runs along
+ * the band's edges, and `area` reports the thickness. It is not a stroke.
+ */
+export const WALL = 'wall';
 
 /** The word for a dash: "solid", "dash6-3" or "band". */
 const dashWord = (dash: string): string =>

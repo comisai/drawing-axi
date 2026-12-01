@@ -27,6 +27,7 @@ import {
   parseColor,
   type Sheet,
   type Stroke,
+  WALL,
   widthKey,
 } from '../drawing/model.ts';
 import { type Scale, ScaleUnknown, sheetScale } from '../drawing/scale.ts';
@@ -417,15 +418,15 @@ export interface LayerPick {
   /**
    * Only strokes with this dash: '' for solid, 'dashed' for any pattern, a
    * pattern such as '6-3' for that one, `BAND` for lines read from filled
-   * bands, or null for every line.
+   * pipes, `WALL` for filled wall bands, or null for every line.
    */
   dash: string | null;
 }
 
-/** The line style named at the end of a selector: ` w0.70`, ` solid`, ` dashed`, ` dash6-3`, ` band`. */
+/** The line style named at the end of a selector: ` w0.70`, ` solid`, ` dashed`, ` dash6-3`, ` band`, ` wall`. */
 const WIDTH_PART = /\s+w(\d{1,6}(?:\.\d{1,3})?)$/i;
 const DASH_PART =
-  /\s+(solid|dashed|band|dash(\d{1,6}(?:\.\d)?(?:-\d{1,6}(?:\.\d)?){0,7}))$/i;
+  /\s+(solid|dashed|band|wall|dash(\d{1,6}(?:\.\d)?(?:-\d{1,6}(?:\.\d)?){0,7}))$/i;
 
 /** Take a line style off the end of a selector: `NAME@#666666 w0.70 solid`. */
 function splitStyle(spec: string): {
@@ -444,7 +445,7 @@ function splitStyle(spec: string): {
       dash =
         word === 'solid'
           ? ''
-          : word === 'dashed' || word === BAND
+          : word === 'dashed' || word === BAND || word === WALL
             ? word
             : (d[2] ?? '');
       rest = rest.slice(0, d.index);
