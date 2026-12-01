@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.3, the Comis pack and the live scenario. Version 0.2.4 is prepared for release. §7.3 lists follow-up work. |
+| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.4, the Comis pack and the live scenario. Version 0.2.5 is prepared for release. §7.3 lists follow-up work. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Master plan | `drawing-axi-master-plan.md` (milestones, gates, owner actions) |
@@ -236,6 +236,7 @@ A fresh worker drafted a bill of quantities from a real level (a ceiling sheet a
 | Symbols | A head with a fitting beside it was counted in, and a filled riser disc joined the bend next to it or counted twice | In 0.2.4, pieces in a split join only when they nearly touch, `joined` says how many were left out, and a filled disc takes only the fill that lies on it |
 | Editing | A restyle a fraction of a point off was refused, a delete of one edge left its pair, and redrawing a pipe drew one line | In 0.2.4, the re-read allows a small gap, a delete of one edge or of the centre takes the pair and its caps, and `gap_pt` draws both outlines |
 | Editing | A resize or a delete of a marked area changed the whole run | In 0.2.4, `region` splits the run at the area's edge and the re-read checks that the outside is unchanged |
+| Pipes | A band colour no label names offered only the nearest legend hue, so a takeoff could not suggest the system that runs beside it | In 0.2.5, `runs_with` says which named systems run beside that colour and for what share of its length |
 
 Three more workers took real levels from two offices in 0.1.1, blind to the people's bills. Their notes led to 0.1.2:
 
