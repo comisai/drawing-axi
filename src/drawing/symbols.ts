@@ -2,7 +2,7 @@
 // that sit close together. Grouping what touches, then counting groups of the
 // same shape, size and make-up, gives a count per kind of symbol.
 
-import type { Fill, Stroke } from './model.ts';
+import { type Fill, isPale, type Stroke } from './model.ts';
 
 export interface SymbolGroup {
   x0: number;
@@ -17,9 +17,12 @@ export interface SymbolGroup {
   short: number;
   /** Strokes and fills in the group. */
   parts: number;
+  /** Only pale fills, such as a mask behind a label: never a chamber. */
+  mask: boolean;
   /**
-   * The outline and any mark inside it, such as "circle", "circle with cross",
-   * "hatched circle" or "square". A quarter turn keeps the same name.
+   * The outline and any mark inside it or round it, such as "circle",
+   * "circle with cross", "hatched circle", "octagon", "star" or "circle with
+   * rays". A turn keeps the same name.
    */
   shape: string;
 }
@@ -105,7 +108,10 @@ export function groupSymbols(
     // What is left of the line itself, bits of straight stroke or of its
     // hatching, is no symbol: a symbol there is longer than the join, and is
     // wide too, or has a bend, a fill, or chords that turn.
-    for (const part of joined(kept, options.join * SPLIT_JOIN)) {
+    for (const part of withDetachedRays(
+      joined(kept, options.join * SPLIT_JOIN),
+      options.join,
+    )) {
       const long = Math.max(part.x1 - part.x0, part.y1 - part.y0);
       const short = Math.min(part.x1 - part.x0, part.y1 - part.y0);
       if (
@@ -123,6 +129,84 @@ export function groupSymbols(
  * a line, such as a head beside a coupling, stay apart.
  */
 const SPLIT_JOIN = 1 / 10;
+
+/** A detached ray is at most this share of its ring's width. */
+const RAY_PART = 0.5;
+/** A detached ray lies within this many ring radii of the ring's middle. */
+const RAY_RANGE = 2;
+
+/**
+ * A head drawn as a ring with its rays apart from it, such as small triangles
+ * round a disc, falls into pieces when it is split from its pipe. Small parts
+ * within the join of a larger one and round it in three directions or more
+ * are its rays, and join it again. One small part beside it, such as a
+ * coupling, stays apart.
+ */
+function withDetachedRays(parts: Joined[], join: number): Joined[] {
+  if (parts.length < 4) return parts;
+  const span = (p: Joined) => Math.max(p.x1 - p.x0, p.y1 - p.y0);
+  const order = [...parts].sort((a, b) => span(b) - span(a));
+  const cell = Math.max(join * 4, 1);
+  const grid = new Map<string, Joined[]>();
+  for (const p of parts) {
+    const k = `${Math.floor((p.x0 + p.x1) / 2 / cell)},${Math.floor((p.y0 + p.y1) / 2 / cell)}`;
+    const list = grid.get(k);
+    if (list) list.push(p);
+    else grid.set(k, [p]);
+  }
+  const taken = new Set<Joined>();
+  for (const ring of order) {
+    if (taken.has(ring)) continue;
+    const s = span(ring);
+    const r = s / 2;
+    if (!(r > 0)) continue;
+    const cx = (ring.x0 + ring.x1) / 2;
+    const cy = (ring.y0 + ring.y1) / 2;
+    const near: Joined[] = [];
+    const reach = Math.ceil((r * RAY_RANGE + join) / cell);
+    const gx = Math.floor(cx / cell);
+    const gy = Math.floor(cy / cell);
+    for (let dx = -reach; dx <= reach; dx++)
+      for (let dy = -reach; dy <= reach; dy++)
+        for (const q of grid.get(`${gx + dx},${gy + dy}`) ?? []) {
+          if (q === ring || taken.has(q) || span(q) > s * RAY_PART) continue;
+          const qx = (q.x0 + q.x1) / 2;
+          const qy = (q.y0 + q.y1) / 2;
+          if (Math.hypot(qx - cx, qy - cy) > r * RAY_RANGE) continue;
+          const gap = Math.max(
+            q.x0 - ring.x1,
+            ring.x0 - q.x1,
+            q.y0 - ring.y1,
+            ring.y0 - q.y1,
+            0,
+          );
+          if (gap <= join) near.push(q);
+        }
+    if (near.length < 3) continue;
+    const angles = near
+      .map((q) => Math.atan2((q.y0 + q.y1) / 2 - cy, (q.x0 + q.x1) / 2 - cx))
+      .sort((a, b) => a - b);
+    let directions = 0;
+    for (let i = 0; i < angles.length; i++) {
+      const a = angles[i] as number;
+      const b =
+        i + 1 < angles.length
+          ? (angles[i + 1] as number)
+          : (angles[0] as number) + 2 * Math.PI;
+      if (b - a > RAY_GAP) directions++;
+    }
+    if (directions < 3) continue;
+    for (const q of near) {
+      taken.add(q);
+      ring.x0 = Math.min(ring.x0, q.x0);
+      ring.y0 = Math.min(ring.y0, q.y0);
+      ring.x1 = Math.max(ring.x1, q.x1);
+      ring.y1 = Math.max(ring.y1, q.y1);
+      ring.pieces.push(...q.pieces);
+    }
+  }
+  return parts.filter((p) => !taken.has(p));
+}
 
 interface Joined {
   x0: number;
@@ -148,9 +232,13 @@ function joined(pieces: readonly Piece[], join: number): Joined[] {
   };
   // A filled disc is a symbol of its own, such as a riser at a pipe's end:
   // it takes what lies on it, and nothing beside it, such as the bend's fill.
+  // A disc in the middle of a ring is that symbol's dot, and joins as any
+  // piece does.
   const claimed = new Array<boolean>(boxes.length).fill(false);
+  let widest = 0;
+  for (const b of boxes) widest = Math.max(widest, b.x1 - b.x0);
   boxes.forEach((disc, i) => {
-    if (!roundFill(disc)) return;
+    if (!roundFill(disc) || inRing(disc, boxes, widest)) return;
     claimed[i] = true;
     for (let j = 0; j < boxes.length; j++) {
       const b = boxes[j] as Piece;
@@ -196,6 +284,49 @@ function joined(pieces: readonly Piece[], join: number): Joined[] {
     }
   });
   return [...groups.values()];
+}
+
+/** Directions round the middle a ring is checked in. */
+const RING_BINS = 12;
+
+/** A ring round a disc lies within this many of its radii from its middle. */
+const RING_REACH = 2;
+/** Strokes round a disc on at least this share of the way round are a ring. */
+const RING_ROUND = 0.75;
+
+/**
+ * A disc with strokes round it on every side, a little out from its edge, as
+ * a head's disc inside its outline is: part of that symbol, not one apart.
+ */
+function inRing(disc: Piece, boxes: readonly Piece[], widest: number): boolean {
+  const cx = (disc.x0 + disc.x1) / 2;
+  const cy = (disc.y0 + disc.y1) / 2;
+  const r = Math.max(disc.x1 - disc.x0, disc.y1 - disc.y0) / 2;
+  const reach = r * RING_REACH;
+  const bins = new Set<number>();
+  const BINS = RING_BINS;
+  // Boxes are sorted by their left side: start where one can reach the disc.
+  let lo = 0;
+  let hi = boxes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((boxes[mid] as Piece).x0 < cx - reach - widest) lo = mid + 1;
+    else hi = mid;
+  }
+  for (let j = lo; j < boxes.length; j++) {
+    const b = boxes[j] as Piece;
+    if (b.x0 > cx + reach) break;
+    if (!b.stroke || b.x1 < cx - reach) continue;
+    if (b.y0 > cy + reach || b.y1 < cy - reach) continue;
+    for (const p of samplesAlong(b.stroke.pts, Math.max(r / 4, 0.05))) {
+      const d = Math.hypot(p.x - cx, p.y - cy);
+      if (d <= r + ROUNDING || d > reach) continue;
+      const a = Math.atan2(p.y - cy, p.x - cx) + Math.PI;
+      bins.add(Math.min(BINS - 1, Math.floor((a / (2 * Math.PI)) * BINS)));
+    }
+    if (bins.size >= RING_ROUND * BINS) return true;
+  }
+  return false;
 }
 
 /** A filled disc: as tall as wide, filling about a circle's share of its box. */
@@ -247,6 +378,7 @@ function named(g: Joined): SymbolGroup {
     // A fill drawn twice in one place is one part.
     parts: strokes.length + distinctFills(fills).length,
     shape: symbolShape(strokes, fills),
+    mask: !strokes.length && fills.every((f) => isPale(f.color)),
   };
 }
 
@@ -448,16 +580,23 @@ function symbolShape(
   const interior = strokes.filter((s) => !onRim(s, hull, tol));
   const marks = longMarks(interior, box);
   const hatched = isHatch(marks, span);
-  const crossed = isCross(marks, box);
+  const through = directionsThrough(marks, box);
+  // Arms out from a ring or a disc, as a sprinkler head is drawn. Arms close
+  // round the ring can cover its hull, so this comes before the outline.
+  const rayed = withRays(strokes, fills, span);
+  if (rayed) return rayed;
   if (drawn < OUTLINE_COVER) {
+    if (starOutline(strokes)) return 'star';
     if (hatched) return 'hatch';
-    if (crossed) return 'cross';
+    if (through >= 3) return 'star';
+    if (through === 2) return 'cross';
     if (marks.length === 1) return 'line';
     return 'mark';
   }
   const outline = outlineOf(hull);
   if (hatched) return `hatched ${outline}`;
-  if (crossed) return `${outline} with cross`;
+  if (through >= 3) return `${outline} with star`;
+  if (through === 2) return `${outline} with cross`;
   const filled = fillMark(fills, box);
   if (filled === 'filled') return `filled ${outline}`;
   if (filled === 'dot' || smallRing(interior, span))
@@ -485,8 +624,31 @@ function distinctFills(all: readonly Fill[]): Fill[] {
   );
 }
 
-function fillOnly(all: readonly Fill[]): string {
+/**
+ * Fills less those that lie on a larger one, such as the inner disc of a
+ * ring drawn as a disc over a disc: the ink they cover is counted once.
+ */
+function outerFills(all: readonly Fill[]): Fill[] {
   const fills = distinctFills(all);
+  return fills.filter(
+    (f) =>
+      !fills.some(
+        (g) => g !== f && g.area >= f.area && within(pieceOf(f), pieceOf(g)),
+      ),
+  );
+}
+
+const pieceOf = (f: Fill): Piece => ({
+  x0: f.x0,
+  y0: f.y0,
+  x1: f.x1,
+  y1: f.y1,
+  stroke: null,
+  fill: f,
+});
+
+function fillOnly(all: readonly Fill[]): string {
+  const fills = outerFills(all);
   if (!fills.length) return 'mark';
   let x0 = Infinity;
   let y0 = Infinity;
@@ -516,7 +678,7 @@ function fillMark(
   box: { w: number; h: number },
 ): 'filled' | 'dot' | '' {
   if (!fills.length) return '';
-  const area = fills.reduce((sum, f) => sum + f.area, 0);
+  const area = outerFills(fills).reduce((sum, f) => sum + f.area, 0);
   const boxArea = box.w * box.h;
   if (boxArea > 0 && area >= 0.5 * boxArea) return 'filled';
   const span = Math.max(box.w, box.h);
@@ -553,7 +715,350 @@ function outlineOf(poly: Pt[]): string {
   if (poly.length === 3) return 'triangle';
   if (poly.length === 4 && rightAngles(poly))
     return equalSides(poly) ? 'square' : 'rectangle';
+  const regular = REGULAR[poly.length];
+  if (regular && equalSides(poly) && equalCorners(poly)) return regular;
   return 'polygon';
+}
+
+/** The names of regular outlines by their number of sides. */
+const REGULAR: Readonly<Record<number, string>> = {
+  5: 'pentagon',
+  6: 'hexagon',
+  8: 'octagon',
+};
+
+/** How far a regular outline's corner may turn from the others, in radians. */
+const EQUAL_TURN = 0.2;
+
+function equalCorners(poly: Pt[]): boolean {
+  const turn = (2 * Math.PI) / poly.length;
+  for (let i = 0; i < poly.length; i++) {
+    const prev = poly[(i + poly.length - 1) % poly.length] as Pt;
+    const next = poly[(i + 1) % poly.length] as Pt;
+    if (Math.abs(corner(prev, poly[i] as Pt, next) - turn) > EQUAL_TURN)
+      return false;
+  }
+  return true;
+}
+
+/**
+ * The outline a ray starts from: a closed ring of strokes or a round fill,
+ * centred on the symbol and at most this share of its width.
+ */
+const CORE_MAX = 0.8;
+/** A core is at least this share of the symbol's width. */
+const CORE_MIN = 0.25;
+/** A ring smaller than this radius, in points, is a dot, not a core. */
+const CORE_RADIUS = 1;
+/** Ink beyond this many core radii is outside the core. */
+const BEYOND = 1.15;
+/** A ray reaches at least this many core radii from the middle. */
+const RAY_REACH = 1.3;
+/** Ink this far apart round the middle, in radians, is two rays. */
+const RAY_GAP = Math.PI / 9;
+/** Rays leave at least this share of the way round free. */
+const RAY_FREE = 0.4;
+
+interface Core {
+  x: number;
+  y: number;
+  r: number;
+  name: string;
+  /** The pieces that draw it, left out of the rays. */
+  strokes: Set<Stroke>;
+  fills: Set<Fill>;
+}
+
+/**
+ * "circle with rays", "filled circle with rays" or "octagon with rays": a
+ * ring or a disc with three or more arms out from it, such as a sprinkler
+ * head. Null when the symbol is no such shape. A line through the middle is
+ * a cross, not two rays.
+ */
+function withRays(
+  strokes: readonly Stroke[],
+  fills: readonly Fill[],
+  span: number,
+): string | null {
+  const cores = coresOf(strokes, fills, span);
+  for (const core of cores) {
+    const angles: number[] = [];
+    let reach = 0;
+    const take = (x: number, y: number) => {
+      const d = Math.hypot(x - core.x, y - core.y);
+      if (d <= core.r * BEYOND) return;
+      angles.push(Math.atan2(y - core.y, x - core.x));
+      if (d > reach) reach = d;
+    };
+    const centre = { x: core.x, y: core.y };
+    for (const s of strokes) {
+      if (core.strokes.has(s)) continue;
+      const v = vertices(s.pts);
+      let crosses = false;
+      for (let i = 1; i < v.length && !crosses; i++)
+        crosses =
+          distToSeg(centre, v[i - 1] as Pt, v[i] as Pt) <= core.r * 0.15;
+      if (crosses) continue;
+      const samples = samplesAlong(s.pts, Math.max(core.r / 6, 0.05));
+      if (concentric(samples, centre)) continue;
+      for (const p of samples) take(p.x, p.y);
+    }
+    for (const f of fills)
+      if (!core.fills.has(f)) take((f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2);
+    if (angles.length < 3 || reach < core.r * RAY_REACH) continue;
+    angles.sort((a, b) => a - b);
+    let arms = 0;
+    let free = 0;
+    for (let i = 0; i < angles.length; i++) {
+      const a = angles[i] as number;
+      const b =
+        i + 1 < angles.length
+          ? (angles[i + 1] as number)
+          : (angles[0] as number) + 2 * Math.PI;
+      if (b - a > RAY_GAP) {
+        arms++;
+        free += b - a;
+      }
+    }
+    if (arms >= 3 && free >= RAY_FREE * 2 * Math.PI)
+      return `${core.name} with rays`;
+  }
+  return null;
+}
+
+/**
+ * An arc round the middle at one distance, such as a second ring drawn in two
+ * halves round the first: a ring, not a ray. It turns through at least a
+ * quarter of the way round.
+ */
+function concentric(samples: readonly Pt[], centre: Pt): boolean {
+  if (samples.length < 3) return false;
+  let lo = Infinity;
+  let hi = 0;
+  for (const p of samples) {
+    const d = Math.hypot(p.x - centre.x, p.y - centre.y);
+    if (d < lo) lo = d;
+    if (d > hi) hi = d;
+  }
+  if (!(hi > 0) || lo < hi * 0.85) return false;
+  const first = samples[0] as Pt;
+  const last = samples[samples.length - 1] as Pt;
+  let turn = Math.abs(
+    Math.atan2(last.y - centre.y, last.x - centre.x) -
+      Math.atan2(first.y - centre.y, first.x - centre.x),
+  );
+  if (turn > Math.PI) turn = 2 * Math.PI - turn;
+  return (
+    turn >= Math.PI / 2 ||
+    Math.hypot(last.x - first.x, last.y - first.y) < hi * 0.1
+  );
+}
+
+/** Closed rings and round fills that could be a symbol's core, largest first. */
+function coresOf(
+  strokes: readonly Stroke[],
+  fills: readonly Fill[],
+  span: number,
+): Core[] {
+  const ink = pointsOf(strokes);
+  for (const f of fills) ink.push({ x: f.x0, y: f.y0 }, { x: f.x1, y: f.y1 });
+  const box = bounds(ink);
+  const cx = box.cx;
+  const cy = box.cy;
+  const cores: Core[] = [];
+  const fits = (x: number, y: number, r: number) =>
+    r >= CORE_RADIUS &&
+    2 * r >= span * CORE_MIN &&
+    2 * r <= span * CORE_MAX &&
+    Math.hypot(x - cx, y - cy) <= span * 0.25;
+  for (const s of strokes) {
+    const v = vertices(s.pts);
+    if (v.length < 5) continue;
+    const first = v[0] as Pt;
+    const last = v[v.length - 1] as Pt;
+    const b = bounds(v);
+    if (
+      Math.hypot(first.x - last.x, first.y - last.y) >
+      Math.max(0.3, b.span * 0.08)
+    )
+      continue;
+    const r = b.span / 2;
+    if (!fits(b.cx, b.cy, r)) continue;
+    const hull = hullOf(v);
+    const name = outlineOf(hull);
+    if (name === 'line' || name === 'polygon') continue;
+    const onIt = fills.filter((f) => {
+      const fx = (f.x0 + f.x1) / 2;
+      const fy = (f.y0 + f.y1) / 2;
+      return Math.hypot(fx - b.cx, fy - b.cy) <= r * BEYOND;
+    });
+    // Filled when the fills cover it, or a disc fills most of its middle.
+    const filled =
+      fillMark(onIt, b) === 'filled' ||
+      onIt.some((f) => {
+        const w = f.x1 - f.x0;
+        const h = f.y1 - f.y0;
+        return (
+          Math.max(w, h) >= r &&
+          Math.min(w, h) / Math.max(w, h) >= 0.85 &&
+          f.area >= 0.6 * w * h
+        );
+      });
+    cores.push({
+      x: b.cx,
+      y: b.cy,
+      r,
+      name: filled ? `filled ${name}` : name,
+      strokes: new Set([s]),
+      fills: new Set(onIt),
+    });
+  }
+  for (const f of fills) {
+    const w = f.x1 - f.x0;
+    const h = f.y1 - f.y0;
+    if (!(w > 0) || !(h > 0)) continue;
+    const share = f.area / (w * h);
+    if (Math.min(w, h) / Math.max(w, h) < 0.85 || share < 0.6 || share >= 0.92)
+      continue;
+    const x = (f.x0 + f.x1) / 2;
+    const y = (f.y0 + f.y1) / 2;
+    const r = Math.max(w, h) / 2;
+    if (!fits(x, y, r)) continue;
+    const onIt = new Set(fills.filter((g) => within(pieceOf(g), pieceOf(f))));
+    // The ring drawn round a disc is part of the same core.
+    const rims = new Set(
+      strokes.filter((s) => {
+        const b = bounds(vertices(s.pts));
+        return (
+          Math.hypot(b.cx - x, b.cy - y) <= r * 0.3 && b.span <= 2 * r * BEYOND
+        );
+      }),
+    );
+    cores.push({ x, y, r, name: 'filled circle', strokes: rims, fills: onIt });
+  }
+  // A ring drawn in arcs or chords round the middle, as one broken where a
+  // pipe runs through it.
+  const rings = new Map<
+    number,
+    { strokes: Set<Stroke>; bins: Set<number>; r: number; points: Pt[] }
+  >();
+  const centre = { x: cx, y: cy };
+  const step = Math.max(span / 40, 0.05);
+  for (const s of strokes) {
+    const samples = samplesAlong(s.pts, step);
+    if (samples.length < 2) continue;
+    let lo = Infinity;
+    let hi = 0;
+    for (const p of samples) {
+      const d = Math.hypot(p.x - cx, p.y - cy);
+      if (d < lo) lo = d;
+      if (d > hi) hi = d;
+    }
+    if (!(hi > 0) || lo < hi * 0.85) continue;
+    const r = (lo + hi) / 2;
+    if (!fits(cx, cy, r)) continue;
+    const key = Math.round(Math.log(r) / Math.log(1.15));
+    let ring = rings.get(key);
+    if (!ring) {
+      ring = { strokes: new Set(), bins: new Set(), r: 0, points: [] };
+      rings.set(key, ring);
+    }
+    ring.strokes.add(s);
+    ring.r = Math.max(ring.r, r);
+    for (const p of samples) {
+      ring.points.push(p);
+      const a = Math.atan2(p.y - cy, p.x - cx) + Math.PI;
+      ring.bins.add(
+        Math.min(RING_BINS - 1, Math.floor((a / (2 * Math.PI)) * RING_BINS)),
+      );
+    }
+  }
+  for (const ring of rings.values()) {
+    if (ring.bins.size < RING_ROUND * RING_BINS) continue;
+    if (
+      cores.some(
+        (c) =>
+          Math.abs(c.r - ring.r) <= ring.r * 0.15 &&
+          Math.hypot(c.x - cx, c.y - cy) <= ring.r * 0.15,
+      )
+    )
+      continue;
+    const name = outlineOf(hullOf(ring.points));
+    if (name === 'line') continue;
+    const onIt = fills.filter(
+      (f) =>
+        Math.hypot(
+          (f.x0 + f.x1) / 2 - centre.x,
+          (f.y0 + f.y1) / 2 - centre.y,
+        ) <=
+        ring.r * BEYOND,
+    );
+    const disc = onIt.some((f) => {
+      const w = f.x1 - f.x0;
+      const h = f.y1 - f.y0;
+      return (
+        Math.max(w, h) >= ring.r &&
+        Math.min(w, h) / Math.max(w, h) >= 0.85 &&
+        f.area >= 0.6 * w * h
+      );
+    });
+    cores.push({
+      x: cx,
+      y: cy,
+      r: ring.r,
+      name: disc
+        ? `filled ${name === 'polygon' ? 'circle' : name}`
+        : name === 'polygon'
+          ? 'circle'
+          : name,
+      strokes: ring.strokes,
+      fills: new Set(onIt),
+    });
+  }
+  return cores.sort((a, b) => b.r - a.r);
+}
+
+/** Points this many times as far out as the points between them make a star. */
+const STAR_DEPTH = 0.7;
+
+/**
+ * A closed outline whose corners go out and in by turns, at least four times:
+ * a star drawn as one line.
+ */
+function starOutline(strokes: readonly Stroke[]): boolean {
+  return strokes.some((s) => {
+    const v = vertices(s.pts);
+    if (v.length < 9) return false;
+    const first = v[0] as Pt;
+    const last = v[v.length - 1] as Pt;
+    const b = bounds(v);
+    if (
+      Math.hypot(first.x - last.x, first.y - last.y) >
+      Math.max(0.3, b.span * 0.08)
+    )
+      return false;
+    const ring = v.slice(0, -1);
+    let cx = 0;
+    let cy = 0;
+    for (const p of ring) {
+      cx += p.x;
+      cy += p.y;
+    }
+    cx /= ring.length;
+    cy /= ring.length;
+    const d = ring.map((p) => Math.hypot(p.x - cx, p.y - cy));
+    const far = Math.max(...d);
+    if (!(far > 0)) return false;
+    let points = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const here = d[i] as number;
+      const before = d[(i + ring.length - 1) % ring.length] as number;
+      const after = d[(i + 1) % ring.length] as number;
+      if (here < far * 0.9) continue;
+      if (before <= here * STAR_DEPTH && after <= here * STAR_DEPTH) points++;
+    }
+    return points >= 4;
+  });
 }
 
 interface Mark extends Seg {
@@ -593,19 +1098,21 @@ function isHatch(marks: readonly Mark[], span: number): boolean {
   );
 }
 
-function isCross(
+/**
+ * How many directions the marks through the middle run in, counting two
+ * within a quarter of a right angle as one: 2 is a cross, 3 or more a star.
+ */
+function directionsThrough(
   marks: readonly Mark[],
   box: { cx: number; cy: number; span: number },
-): boolean {
-  const through = marks.filter((m) => throughCenter(m, box));
-  for (let i = 0; i < through.length; i++) {
-    for (let j = i + 1; j < through.length; j++) {
-      const a = through[i] as Mark;
-      const b = through[j] as Mark;
-      if (angleBetween(a.angle, b.angle) >= 0.45) return true;
-    }
+): number {
+  const directions: number[] = [];
+  for (const m of marks) {
+    if (!throughCenter(m, box)) continue;
+    if (directions.every((a) => angleBetween(a, m.angle) >= 0.45))
+      directions.push(m.angle);
   }
-  return false;
+  return directions.length;
 }
 
 function throughCenter(

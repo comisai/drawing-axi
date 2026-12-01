@@ -1051,7 +1051,7 @@ describe('tags, symbols and the legend', () => {
     );
     assert.equal(only([stroke(bezierCircle(0, 0, 10))]).shape, 'circle');
     // Eight sides is an octagon, not a circle. A plotted circle is rounder.
-    assert.equal(only([stroke(circlePts(0, 0, 10, 8))]).shape, 'polygon');
+    assert.equal(only([stroke(circlePts(0, 0, 10, 8))]).shape, 'octagon');
     const wide = only([stroke(rectPts(0, 0, 30, 16))]);
     const tall = only([stroke(rectPts(0, 0, 16, 30))]);
     assert.equal(wide.shape, 'rectangle');

@@ -4,8 +4,19 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
 import {
+  aroundLevelTag,
+  findLevelTags,
+  isDepthLabel,
+  type LevelTag,
+  lineOf,
+  pairsOf,
+} from '../drawing/levels.ts';
+import {
+  BAND,
+  type Box,
   colorHex,
   type Fill,
+  type Label,
   MM_PER_PT,
   type Sheet,
   type Stroke,
@@ -14,7 +25,7 @@ import {
 } from '../drawing/model.ts';
 import { MAX_PNG_SIDE, renderPng } from '../drawing/png.ts';
 import { PictureTooLarge, renderSvg } from '../drawing/svg.ts';
-import { groupSymbols } from '../drawing/symbols.ts';
+import { groupSymbols, type SymbolGroup } from '../drawing/symbols.ts';
 import { AxiError, usage } from '../errors.ts';
 import {
   countLine,
@@ -49,6 +60,9 @@ import {
 /** The most frequent kind is checked for copies with a fitting beside them from this count. */
 const JOINED_MIN = 10;
 
+/** The chamber kinds the head names, most named first. */
+const CHAMBER_KINDS = 4;
+
 /** Kinds whose parts differ by at most this share are one kind. */
 const PARTS_ALIKE = 0.05;
 
@@ -57,6 +71,328 @@ interface StyleBucket {
   strokes: Stroke[];
   fills: Fill[];
 }
+
+/** A band's fill may sit this far outside the line read from it, in points. */
+const BAND_ROUNDING = 0.5;
+const BAND_CELL = 64;
+/** A piece of a band is at least this many band widths long. */
+const BAND_LONG = 3;
+/** A piece of a band is no thicker than the band, give or take a tenth. */
+const BAND_THICK = 1.1;
+
+/**
+ * A pipe drawn as a filled band is read as a line along its middle as well as
+ * kept as fills. Both are pipe, not symbol: the band lines are left out, and
+ * so are the fills of their colour that lie along one.
+ */
+function withoutBands(
+  strokes: readonly Stroke[],
+  fills: readonly Fill[],
+): { strokes: Stroke[]; fills: Fill[] } {
+  const bands = strokes.filter((s) => s.dash === BAND);
+  if (!bands.length) return { strokes: [...strokes], fills: [...fills] };
+  const grid = new Map<string, Array<{ band: Stroke; i: number }>>();
+  for (const band of bands) {
+    const p = band.pts;
+    const r = band.width / 2 + BAND_ROUNDING;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const x0 = Math.min(p[i] as number, p[i + 2] as number) - r;
+      const x1 = Math.max(p[i] as number, p[i + 2] as number) + r;
+      const y0 = Math.min(p[i + 1] as number, p[i + 3] as number) - r;
+      const y1 = Math.max(p[i + 1] as number, p[i + 3] as number) + r;
+      for (
+        let gx = Math.floor(x0 / BAND_CELL);
+        gx <= Math.floor(x1 / BAND_CELL);
+        gx++
+      )
+        for (
+          let gy = Math.floor(y0 / BAND_CELL);
+          gy <= Math.floor(y1 / BAND_CELL);
+          gy++
+        ) {
+          const k = `${gx},${gy}`;
+          const list = grid.get(k);
+          if (list) list.push({ band, i });
+          else grid.set(k, [{ band, i }]);
+        }
+    }
+  }
+  // A piece of the band lies along it: its middle on the line, its box
+  // within the line's, and it is long and no thicker than the band.
+  const along = (f: Fill): boolean => {
+    const cx = (f.x0 + f.x1) / 2;
+    const cy = (f.y0 + f.y1) / 2;
+    const diagonal = Math.hypot(f.x1 - f.x0, f.y1 - f.y0);
+    const list =
+      grid.get(`${Math.floor(cx / BAND_CELL)},${Math.floor(cy / BAND_CELL)}`) ??
+      [];
+    return list.some(({ band, i }) => {
+      if (band.color !== f.color || band.layer !== f.layer) return false;
+      if (diagonal < BAND_LONG * band.width) return false;
+      if (f.area > BAND_THICK * diagonal * band.width) return false;
+      const ax = band.pts[i] as number;
+      const ay = band.pts[i + 1] as number;
+      const bx = band.pts[i + 2] as number;
+      const by = band.pts[i + 3] as number;
+      const r = band.width / 2 + BAND_ROUNDING;
+      return (
+        f.x0 >= Math.min(ax, bx) - r &&
+        f.x1 <= Math.max(ax, bx) + r &&
+        f.y0 >= Math.min(ay, by) - r &&
+        f.y1 <= Math.max(ay, by) + r &&
+        distToSegment(cx, cy, ax, ay, bx, by) <= r
+      );
+    });
+  };
+  return {
+    strokes: strokes.filter((s) => s.dash !== BAND),
+    fills: fills.filter((f) => !along(f)),
+  };
+}
+
+function distToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  let t = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+/** Shapes that are no outline, so never a chamber a depth label names. */
+const NOT_OUTLINE = new Set(['line', 'mark', 'hatch', 'cross', 'star']);
+
+/**
+ * The groups that are the box or mask round a level tag's text, found
+ * through a grid of the tags.
+ */
+function levelMarks(
+  groups: ReadonlyArray<{ g: SymbolGroup }>,
+  tags: readonly LevelTag[],
+): Set<SymbolGroup> {
+  const out = new Set<SymbolGroup>();
+  if (!tags.length) return out;
+  const cell = 64;
+  const grid = new Map<string, LevelTag[]>();
+  for (const t of tags) {
+    const k = `${Math.floor((t.box.x0 + t.box.x1) / 2 / cell)},${Math.floor((t.box.y0 + t.box.y1) / 2 / cell)}`;
+    const list = grid.get(k);
+    if (list) list.push(t);
+    else grid.set(k, [t]);
+  }
+  for (const { g } of groups) {
+    const gx = Math.floor((g.x0 + g.x1) / 2 / cell);
+    const gy = Math.floor((g.y0 + g.y1) / 2 / cell);
+    search: for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (const t of grid.get(`${gx + dx},${gy + dy}`) ?? [])
+          if (aroundLevelTag(g, t)) {
+            out.add(g);
+            break search;
+          }
+  }
+  return out;
+}
+
+/** A leader from a depth label to its chamber is at most this long on paper, in mm. */
+const DEPTH_LEADER_MM = 40;
+/** A leader starts this close to its label's box, in lines of its text. */
+const LEADER_NEAR = 0.6;
+/** A leader ends at least this far from its label on paper, in mm: a frame is not one. */
+const LEADER_AWAY_MM = 3;
+/**
+ * A leader's end lies this close to the outline it points at, on paper, in
+ * mm, or within a line of its label's text when that is more: a leader may
+ * stop short.
+ */
+const LEADER_ON_MM = 1;
+
+/**
+ * Each depth label (H=) names a chamber or a pit: the outline at the far end
+ * of a leader line drawn from it, or else the nearest outline at least as
+ * tall as its text within `reach` points. A mask behind text and a shape
+ * that is no outline are never named. Where a filled outline and a ring lie
+ * on one place, the filled one is named. Two labels on one outline give it
+ * the nearer.
+ */
+function depthsOf(
+  groups: ReadonlyArray<{ g: SymbolGroup }>,
+  labels: readonly Label[],
+  strokes: readonly Stroke[],
+  reach: number,
+): Map<SymbolGroup, { text: string; gap: number }> {
+  const out = new Map<SymbolGroup, { text: string; gap: number }>();
+  if (!labels.length) return out;
+  const longest = paperMm(DEPTH_LEADER_MM);
+  const cell = Math.max(64, reach * 2);
+  const grid = new Map<string, SymbolGroup[]>();
+  for (const { g } of groups) {
+    if (g.mask || NOT_OUTLINE.has(g.shape)) continue;
+    for (let gx = Math.floor(g.x0 / cell); gx <= Math.floor(g.x1 / cell); gx++)
+      for (
+        let gy = Math.floor(g.y0 / cell);
+        gy <= Math.floor(g.y1 / cell);
+        gy++
+      ) {
+        const k = `${gx},${gy}`;
+        const list = grid.get(k);
+        if (list) list.push(g);
+        else grid.set(k, [g]);
+      }
+  }
+  const near = (x: number, y: number, pad: number): SymbolGroup[] => {
+    const seen = new Set<SymbolGroup>();
+    const span = Math.ceil(pad / cell);
+    const gx = Math.floor(x / cell);
+    const gy = Math.floor(y / cell);
+    for (let dx = -span - 1; dx <= span + 1; dx++)
+      for (let dy = -span - 1; dy <= span + 1; dy++)
+        for (const g of grid.get(`${gx + dx},${gy + dy}`) ?? []) seen.add(g);
+    return [...seen];
+  };
+  const gapTo = (g: SymbolGroup, b: Box) =>
+    Math.max(g.x0 - b.x1, b.x0 - g.x1, g.y0 - b.y1, b.y0 - g.y1, 0);
+  /**
+   * The best of the outlines within `limit` of a box: nearest, filled first
+   * on a tie. An outline that crosses the label is a wall or a frame, not its
+   * chamber; one that holds the whole label, as a pit does, may be.
+   */
+  const pick = (b: Box, line: number, limit: number, label: Label) => {
+    let best: SymbolGroup | null = null;
+    let bestGap = Infinity;
+    const cx = (b.x0 + b.x1) / 2;
+    const cy = (b.y0 + b.y1) / 2;
+    for (const g of near(cx, cy, limit + (b.x1 - b.x0))) {
+      if (g.short < line || g.long > line * CHAMBER_LINES) continue;
+      if (gapTo(g, label) <= 0 && !holds(g, label, b !== label)) continue;
+      const gap = gapTo(g, b);
+      if (gap > limit) continue;
+      const same = Math.max(ROUNDING_PT, line * SAME_PLACE);
+      const tie = Math.abs(gap - bestGap) <= same;
+      if (
+        gap < bestGap - same ||
+        (tie && best !== null && filledFirst(g, best) < 0)
+      ) {
+        best = g;
+        bestGap = gap;
+      }
+    }
+    return best ? { g: best, gap: bestGap } : null;
+  };
+  // Straight strokes as long as a leader, by the cells their ends are in.
+  const ends = new Map<string, Array<[number, number, number, number]>>();
+  const away = paperMm(LEADER_AWAY_MM);
+  for (const stroke of strokes) {
+    if (stroke.dash === BAND) continue;
+    const p = stroke.pts;
+    for (let k = 0; k + 3 < p.length; k += 2) {
+      const x0 = p[k] as number;
+      const y0 = p[k + 1] as number;
+      const x1 = p[k + 2] as number;
+      const y1 = p[k + 3] as number;
+      const length = Math.hypot(x1 - x0, y1 - y0);
+      if (length < away || length > longest) continue;
+      for (const [ax, ay, bx, by] of [
+        [x0, y0, x1, y1],
+        [x1, y1, x0, y0],
+      ] as Array<[number, number, number, number]>) {
+        const key = `${Math.floor(ax / cell)},${Math.floor(ay / cell)}`;
+        const list = ends.get(key);
+        if (list) list.push([ax, ay, bx, by]);
+        else ends.set(key, [[ax, ay, bx, by]]);
+      }
+    }
+  }
+  const on = paperMm(LEADER_ON_MM);
+  for (const label of labels) {
+    const line = lineOf(label);
+    const start = Math.max(2, line * LEADER_NEAR);
+    // A label written inside a pit names that pit: the smallest outline that
+    // holds it whole.
+    let found: { g: SymbolGroup; gap: number } | null = null;
+    for (const g of near(
+      (label.x0 + label.x1) / 2,
+      (label.y0 + label.y1) / 2,
+      label.x1 - label.x0,
+    )) {
+      if (g.short < line || g.long > line * CHAMBER_LINES) continue;
+      if (!holds(g, label, false)) continue;
+      if (!found || g.long * g.short < found.g.long * found.g.short)
+        found = { g, gap: 0 };
+    }
+    const gx0 = Math.floor((label.x0 - start) / cell);
+    const gx1 = Math.floor((label.x1 + start) / cell);
+    const gy0 = Math.floor((label.y0 - start) / cell);
+    const gy1 = Math.floor((label.y1 + start) / cell);
+    for (let gx = gx0; gx <= gx1 && !found; gx++)
+      for (let gy = gy0; gy <= gy1; gy++)
+        for (const [ax, ay, bx, by] of ends.get(`${gx},${gy}`) ?? []) {
+          if (
+            ax < label.x0 - start ||
+            ax > label.x1 + start ||
+            ay < label.y0 - start ||
+            ay > label.y1 + start
+          )
+            continue;
+          if (
+            bx >= label.x0 - away &&
+            bx <= label.x1 + away &&
+            by >= label.y0 - away &&
+            by <= label.y1 + away
+          )
+            continue;
+          const hit = pick(
+            { x0: bx, y0: by, x1: bx, y1: by },
+            line,
+            Math.max(on, line),
+            label,
+          );
+          if (hit && (!found || hit.gap < found.gap)) found = hit;
+        }
+    found ??= pick(label, line, reach, label);
+    if (!found) continue;
+    const had = out.get(found.g);
+    if (!had || had.gap > found.gap)
+      out.set(found.g, { text: label.text.trim(), gap: found.gap });
+  }
+  return out;
+}
+
+/**
+ * A chamber or a pit is at most this many lines of its depth label's text
+ * across: a larger outline round the label is a room.
+ */
+const CHAMBER_LINES = 12;
+
+/** An outline holds a whole label; a leader never points into its own label's outline. */
+const holds = (g: Box, label: Box, leader: boolean): boolean =>
+  !leader &&
+  g.x0 <= label.x0 &&
+  g.y0 <= label.y0 &&
+  g.x1 >= label.x1 &&
+  g.y1 >= label.y1;
+
+/**
+ * Outlines this share of a line of text nearer than each other are as near:
+ * a ring drawn round a filled disc is a stroke's width further out.
+ */
+const SAME_PLACE = 0.2;
+
+/** Points within this of each other are one place, as a plot rounds them. */
+const ROUNDING_PT = 0.5;
+
+/** A filled outline before a ring drawn on it, then the larger. */
+const filledFirst = (a: SymbolGroup, b: SymbolGroup): number =>
+  Number(b.shape.startsWith('filled')) - Number(a.shape.startsWith('filled')) ||
+  b.long * b.short - a.long * a.short;
 
 /** Every layer, including ink on no layer, for `--by style` with no `--layer`. */
 function allPicks(sheet: Sheet): LayerPick[] {
@@ -148,6 +484,7 @@ export function symbols(input: CommandInput): string {
   const symbolMm = positiveNumber(input.values, 'max-symbol', 20, 2000);
   // In a split, a straight piece longer than two joins is a line.
   const lineMm = joinMm * 2;
+  const reachMm = positiveNumber(input.values, 'depth-reach', 5, 100);
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
   const area = areaOf(input.values);
@@ -174,16 +511,19 @@ export function symbols(input: CommandInput): string {
       h: number;
       parts: number;
       count: number;
+      depth: number;
       x: number;
       y: number;
     }
   >();
   const places: Row[] = [];
-  let total = 0;
+  const found: Array<{ layer: string; g: SymbolGroup }> = [];
   for (const pick of picks) {
-    const strokes = clipStrokes(strokesOf(sheet, pick), area);
-    const fills = fillsOf(sheet, pick).filter((f) =>
-      inArea(area, (f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2),
+    const { strokes, fills } = withoutBands(
+      clipStrokes(strokesOf(sheet, pick), area),
+      fillsOf(sheet, pick).filter((f) =>
+        inArea(area, (f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2),
+      ),
     );
     const buckets = byStyle
       ? styleBuckets(pick, strokes, fills)
@@ -195,40 +535,61 @@ export function symbols(input: CommandInput): string {
         maxSymbol: paperMm(symbolMm),
         line: paperMm(lineMm),
       });
-      total += groups.length;
-      for (const g of groups) {
-        // A turn is the same kind: the sides of the smallest box round the
-        // symbol at any turn, the longer named first, and the shape name does
-        // not change. The shape keeps a circle, a crossed circle, a hatched
-        // circle and a square of one size apart.
-        const w = Math.round(g.long * MM_PER_PT * 2) / 2;
-        const h = Math.round(g.short * MM_PER_PT * 2) / 2;
-        const x = (g.x0 + g.x1) / 2;
-        const y = (g.y0 + g.y1) / 2;
-        places.push({
-          layer: bucket.name,
-          shape: g.shape,
-          size: sizeText(w, h),
-          parts: g.parts,
-          x: Math.round(x),
-          y: Math.round(y),
-        });
-        const key = `${bucket.name}|${w}|${h}|${g.parts}|${g.shape}`;
-        const k = kinds.get(key);
-        if (k) k.count++;
-        else
-          kinds.set(key, {
-            layer: bucket.name,
-            shape: g.shape,
-            w,
-            h,
-            parts: g.parts,
-            count: 1,
-            x,
-            y,
-          });
-      }
+      for (const g of groups) found.push({ layer: bucket.name, g });
     }
+  }
+  // Labels in the area: level tags (T.L. over I.L.) give pipe levels, and the
+  // box or mask round one is no symbol. A depth label (H=) names its chamber.
+  const labelsIn = sheet.labels.filter((l) =>
+    inArea(area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
+  );
+  const levelTags = findLevelTags(labelsIn);
+  const levels = levelMarks(found, levelTags);
+  const counted = found.filter(({ g }) => !levels.has(g));
+  const depthLabels = labelsIn.filter((l) => isDepthLabel(l.text));
+  const depths = depthsOf(
+    counted,
+    depthLabels,
+    clipStrokes(sheet.strokes, area),
+    paperMm(reachMm),
+  );
+  const total = counted.length;
+  for (const { layer, g } of counted) {
+    const depth = depths.get(g)?.text;
+    // A turn is the same kind: the sides of the smallest box round the
+    // symbol at any turn, the longer named first, and the shape name does
+    // not change. The shape keeps a circle, a crossed circle, a hatched
+    // circle and a square of one size apart.
+    const w = Math.round(g.long * MM_PER_PT * 2) / 2;
+    const h = Math.round(g.short * MM_PER_PT * 2) / 2;
+    const x = (g.x0 + g.x1) / 2;
+    const y = (g.y0 + g.y1) / 2;
+    places.push({
+      layer,
+      shape: g.shape,
+      size: sizeText(w, h),
+      parts: g.parts,
+      x: Math.round(x),
+      y: Math.round(y),
+      ...(depth === undefined ? {} : { depth }),
+    });
+    const key = `${layer}|${w}|${h}|${g.parts}|${g.shape}`;
+    const k = kinds.get(key);
+    if (k) {
+      k.count++;
+      if (depth !== undefined) k.depth++;
+    } else
+      kinds.set(key, {
+        layer,
+        shape: g.shape,
+        w,
+        h,
+        parts: g.parts,
+        count: 1,
+        depth: depth === undefined ? 0 : 1,
+        x,
+        y,
+      });
   }
   // A symbol of many parts may gain or lose a stray piece where it touches a
   // line: kinds of one shape and size whose parts differ by a few in a
@@ -246,8 +607,10 @@ export function symbols(input: CommandInput): string {
         m.h === k.h &&
         Math.abs(m.parts - k.parts) <= m.parts * PARTS_ALIKE,
     );
-    if (into) into.count += k.count;
-    else merged.push({ ...k });
+    if (into) {
+      into.count += k.count;
+      into.depth += k.depth;
+    } else merged.push({ ...k });
   }
   const rows: Row[] = merged
     .sort(
@@ -261,15 +624,44 @@ export function symbols(input: CommandInput): string {
       size: sizeText(k.w, k.h),
       parts: k.parts,
       count: k.count,
+      ...(depths.size ? { with_depth: k.depth } : {}),
       first_at: `${Math.round(k.x)},${Math.round(k.y)}`,
       layer: k.layer,
     }));
+  const levelPlaces = levelTags.map((t) => ({
+    levels: t.labels.map((l) => l.text.trim()).join(' / '),
+    x: Math.round((t.box.x0 + t.box.x1) / 2),
+    y: Math.round((t.box.y0 + t.box.y1) / 2),
+  }));
   // The saved copy holds every symbol's place, not only the first of a kind.
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
     symbols: rows,
     places,
+    ...(levelTags.length ? { level_tags: levelPlaces } : {}),
   });
+  const pairs = pairsOf(levelTags);
+  const levelLine = levelTags.length
+    ? `${plural(levelTags.length, 'level tag')} (T.L./I.L.${pairs ? `, ${pairs} of them pairs` : ''}): pipe levels, not manholes, drains or fixtures. ${levels.size ? `${plural(levels.size, 'group')} drawn round them ${levels.size === 1 ? 'is' : 'are'} left out of the counts` : 'No group is drawn round them'}`
+    : null;
+  const named = depths.size;
+  const unnamed = depthLabels.length - named;
+  const depthLine = depthLabels.length
+    ? `${named} of ${plural(depthLabels.length, 'depth label')} (H=) name a chamber or a pit: the outline a leader from the label ends on, the one it is written in, or the nearest within ${reachMm} mm on paper. with_depth counts them by kind${unnamed ? `; ${unnamed} ${unnamed === 1 ? 'names' : 'name'} no outline` : ''}`
+    : null;
+  // The kinds the depth labels name, most named first: the chambers and pits.
+  const chamberKinds = merged
+    .filter((k) => k.depth > 0)
+    .sort((a, b) => b.depth - a.depth)
+    .slice(0, CHAMBER_KINDS);
+  const chamberLine = chamberKinds.length
+    ? chamberKinds
+        .map(
+          (k) =>
+            `${k.shape} ${sizeText(k.w, k.h)}${byStyle || picks.length > 1 ? ` on ${k.layer}` : ''}: ${k.depth} of ${k.count} with a depth`,
+        )
+        .join('; ')
+    : null;
   // A symbol with a fitting or a bend set against it is one group of the
   // same shape, as wide and somewhat longer: said, never counted in.
   const top = merged[0];
@@ -301,15 +693,21 @@ export function symbols(input: CommandInput): string {
       file: name,
       settings: `pieces within ${joinMm} mm on paper make one symbol; pieces over ${maxMm} mm on paper are lines and are left out; a group over ${symbolMm} mm is symbols joined by a line, split by leaving out its straight pieces over ${lineMm} mm`,
       joined: joinedLine,
+      level_tags: levelLine,
+      depth_labels: depthLine,
+      chambers: chamberLine,
       saved,
     },
     rows: shown,
     // With one layer, every row is on it and the column would say nothing.
     // `--by style` names each row's style, so the column stays.
-    columns:
-      byStyle || picks.length > 1
-        ? ['shape', 'size', 'count', 'first_at', 'layer']
-        : ['shape', 'size', 'parts', 'count', 'first_at'],
+    columns: [
+      ...(byStyle || picks.length > 1
+        ? ['shape', 'size', 'count']
+        : ['shape', 'size', 'parts', 'count']),
+      ...(depths.size ? ['with_depth'] : []),
+      ...(byStyle || picks.length > 1 ? ['first_at', 'layer'] : ['first_at']),
+    ],
     full,
     narrower: byStyle
       ? 'drawing-axi symbols <file.pdf> --by style --region <x0,y0,x1,y1>'
