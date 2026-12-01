@@ -60,6 +60,10 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     ' recesses, attached, others: {area_m2, x, y: number, with_m2?: number, polygon?: P}[], left_out, warnings: string[], candidates?: {layer, gross_m2, on_line}[]}',
     'P is [x, y][]. Keys before one type share it. region and exclude are as in measure. net_m2 is gross_m2 less the voids; outline_m2 adds attached spaces back; with_m2 is a recess closed.',
   ],
+  overlap: [
+    `{general: {file: string, page: number, scale}, details: {file: string, page: number, scale, placed: boolean, detail_m, shared_m, fit: {text: string, scale, stated_scale, turn_deg, transform: {a, b, tx, ty}, close_share, share, rms_mm, place: ${box}}}[], settings: {near_mm, gap_mm, min_mm, systems: 'bands' | 'layers' | 'groups', region, exclude}, totals: {general_m, detail_m, shared_m, only_m, net_m}, systems: {system: string, general_m, detail_m, shared_m, only_m, net_m, other_m, on_general: boolean}[], runs: {sheet, system: string, length_m, shared_m, from, to, at_from, at_to}[]}`,
+    "Unmarked values are numbers; scale, region and exclude are as in measure. from, to, at_from and at_to are [x, y]: the ends on the detail sheet, then on the general sheet. transform takes a detail point to the general sheet: x' = a x - b y + tx, y' = b x + a y + ty. A sheet not placed has null fit values, at_from, at_to and shared_m, and is left out of totals and systems.",
+  ],
   symbols: [
     `{file: string, symbols: {shape: string, size: string, parts: number, count: number, with_depth?: number, first_at: string, layer: string}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}, depth?: string}[], level_tags?: {levels: string, ${xy}}[]}`,
     'with_depth is present when the sheet has depth labels (H=): how many of the kind a depth label names. depth is that label. level_tags lists the T.L./I.L. tags; a box or mask drawn round one is not in places.',

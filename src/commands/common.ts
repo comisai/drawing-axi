@@ -317,11 +317,18 @@ export interface OpenedSheet extends Opened {
   sheet: Sheet;
 }
 
-export function openSheet(input: CommandInput): OpenedSheet {
-  const file = input.positionals[0];
+/**
+ * Open the sheet a command reads: the first argument at --page, or another
+ * argument at another page flag, for a command that reads two sheets.
+ */
+export function openSheet(
+  input: CommandInput,
+  which: { at?: number; pageFlag?: string } = {},
+): OpenedSheet {
+  const file = input.positionals[which.at ?? 0];
   if (!file) throw usage('Missing <file.pdf>.');
   const opened = openPdf(input.io, file);
-  const page = positiveInt(input.values, 'page', 1, 100_000);
+  const page = positiveInt(input.values, which.pageFlag ?? 'page', 1, 100_000);
   try {
     const pages = opened.doc.pages();
     if (!pages.length)

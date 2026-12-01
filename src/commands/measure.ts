@@ -73,7 +73,7 @@ import {
 } from './common.ts';
 import { scaleLine } from './info.ts';
 
-interface Group {
+export interface Group {
   name: string;
   picks: LayerPick[];
 }
@@ -82,7 +82,7 @@ interface Group {
 const GROUP_NAME = /^[^=\p{Cc}\p{Cf}]{1,60}$/u;
 
 /** `--group name=LAYER[@colour][+LAYER...]` and `--layer LAYER[@colour]`. */
-function groupsOf(input: CommandInput, sheet: Sheet): Group[] {
+export function groupsOf(input: CommandInput, sheet: Sheet): Group[] {
   const groups: Group[] = [];
   const add = (name: string, picks: LayerPick[]) => {
     const existing = groups.find((g) => g.name === name);
@@ -165,7 +165,7 @@ function leftoverBands(
  * legend names join under its name; a colour it does not show is a group of
  * its own, named as not in the legend.
  */
-function bandGroups(
+export function bandGroups(
   sheet: Sheet,
   groups: Group[],
   settings: Settings,
@@ -236,7 +236,7 @@ function leftoverText(
   return `band pipes in no group: ${parts.join(', ')}. Each is pipe: add it to the group its labels name, or pass --bands to measure every band colour as its own group`;
 }
 
-interface Settings {
+export interface Settings {
   gapMm: number;
   minMm: number;
   area: Area;
@@ -244,7 +244,7 @@ interface Settings {
   groupGaps: Map<string, number>;
 }
 
-function settingsOf(input: CommandInput): Settings {
+export function settingsOf(input: CommandInput): Settings {
   return {
     gapMm: positiveNumber(input.values, 'gap', 8, 100),
     minMm: positiveNumber(input.values, 'min', 6, 1000),
@@ -296,7 +296,7 @@ const emptyNotes = (): RunNotes => ({
   colours: [],
 });
 
-type NamedRun = GroupedRun & { layer: string };
+export type NamedRun = GroupedRun & { layer: string };
 
 /** The colour each legend row gives its layer. */
 function legendColours(sheet: Sheet): Map<number, number[]> {
@@ -342,7 +342,7 @@ function coloursText(
   return clauses.join('. ');
 }
 
-function runsOf(
+export function runsOf(
   sheet: Sheet,
   groups: Group[],
   settings: Settings,

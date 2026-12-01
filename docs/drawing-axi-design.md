@@ -139,6 +139,7 @@ flowchart LR
 | `measure <file.pdf> --group name=LAYER+LAYER …` | How many metres of each size in each system? `--bands` adds a group for each band pipe colour no group takes, in the legend or not; a band's width at scale is its outside diameter and sizes it where no label does. |
 | `symbols <file.pdf> --layer …` | How many symbols of each kind? `--by style` lists every line style without naming each one; `--region` limits the count to a box. |
 | `area <file.pdf>` | How large is the floor? The gross area the walls close, the net area without the voids the sheet marks, the notches and attached spaces left out, and the room areas the sheet states as a check on the scale. |
+| `overlap <general.pdf> <detail.pdf>...` | Where does each detail sheet lie on the general sheet, how well does it fit, and how much of each system's pipe do they both draw? Gives the net length per system, so a takeoff of several sheets counts shared pipe once. |
 | `render <file.pdf> --out f.svg` | What does this part of the sheet look like? |
 | `help [<command>]` | Flags. |
 
