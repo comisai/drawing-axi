@@ -240,7 +240,8 @@ function joined(pieces: readonly Piece[], join: number): Joined[] {
   boxes.forEach((disc, i) => {
     if (!roundFill(disc) || inRing(disc, boxes, widest)) return;
     claimed[i] = true;
-    for (let j = 0; j < boxes.length; j++) {
+    // What lies on the disc starts at or right of its left side.
+    for (let j = firstFrom(boxes, disc.x0 - ROUNDING); j < boxes.length; j++) {
       const b = boxes[j] as Piece;
       if (b.x0 > disc.x1 + ROUNDING) break;
       if (j === i || !within(b, disc)) continue;
@@ -286,6 +287,18 @@ function joined(pieces: readonly Piece[], join: number): Joined[] {
   return [...groups.values()];
 }
 
+/** The first of the boxes, sorted by their left side, that starts at or right of `x`. */
+function firstFrom(boxes: readonly Piece[], x: number): number {
+  let lo = 0;
+  let hi = boxes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((boxes[mid] as Piece).x0 < x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /** Directions round the middle a ring is checked in. */
 const RING_BINS = 12;
 
@@ -306,14 +319,7 @@ function inRing(disc: Piece, boxes: readonly Piece[], widest: number): boolean {
   const bins = new Set<number>();
   const BINS = RING_BINS;
   // Boxes are sorted by their left side: start where one can reach the disc.
-  let lo = 0;
-  let hi = boxes.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if ((boxes[mid] as Piece).x0 < cx - reach - widest) lo = mid + 1;
-    else hi = mid;
-  }
-  for (let j = lo; j < boxes.length; j++) {
+  for (let j = firstFrom(boxes, cx - reach - widest); j < boxes.length; j++) {
     const b = boxes[j] as Piece;
     if (b.x0 > cx + reach) break;
     if (!b.stroke || b.x1 < cx - reach) continue;
