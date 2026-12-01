@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.2, the Comis pack and the live scenario. Version 0.2.3 is prepared for release. §7.3 lists follow-up work. |
+| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.3, the Comis pack and the live scenario. Version 0.2.4 is prepared for release. §7.3 lists follow-up work. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Master plan | `drawing-axi-master-plan.md` (milestones, gates, owner actions) |
@@ -229,9 +229,13 @@ A fresh worker drafted a bill of quantities from a real level (a ceiling sheet a
 | Pipes | A size written alone or in a caption did not pair with a band run | In 0.2.3, pair those labels with band runs, including a size and slope stored right to left |
 | Legend | A page turned without redrawing the content made a horizontal legend read down the sheet | In 0.2.3, follow captions that read down the page and report boxes in the page's own coordinates |
 | Symbols | Columns and risers drawn in other line styles were left out of a count of one named layer | In 0.2.3, `symbols --by style` lists every line style, and `--region` limits the count to a box |
-| Symbols | Heads drawn in their pipe's own style joined the pipe's outline into one shape, and a turned head was another size | Split a group over `--max-symbol` by leaving out the pipe's straight pieces, and size a symbol by its smallest box at any turn |
-| Pipes | A colour the legend does not show listed room names along it, and missed its own label on a leader line | `labels_on` keeps only pipe labels, follows leader lines, and `named` gives the legend system they name |
 | Scale | A graphic-bar caption, or a smaller view, could set the plan's ratio | In 0.2.3, a graphic-bar caption is never the stated ratio, and when captions disagree the one nearest the largest view is used |
+| Pipes | A colour the legend does not show listed room names along it, and a label on a leader was missed or given to the pipe it sat beside | In 0.2.4, `labels_on` keeps only pipe labels, follows a leader first, and `named` gives the legend system those labels name |
+| Pipes | A slope written alone, such as a ramp's, was treated as a pipe label | In 0.2.4, a slope with no size is not a pipe label |
+| Symbols | Heads drawn in their pipe's own style joined the pipe's outline into one shape, and a turned head was another size | In 0.2.4, a group over `--max-symbol` is split by leaving out the pipe's straight pieces, and a symbol is sized by its smallest box at any turn |
+| Symbols | A head with a fitting beside it was counted in, and a filled riser disc joined the bend next to it or counted twice | In 0.2.4, pieces in a split join only when they nearly touch, `joined` says how many were left out, and a filled disc takes only the fill that lies on it |
+| Editing | A restyle a fraction of a point off was refused, a delete of one edge left its pair, and redrawing a pipe drew one line | In 0.2.4, the re-read allows a small gap, a delete of one edge or of the centre takes the pair and its caps, and `gap_pt` draws both outlines |
+| Editing | A resize or a delete of a marked area changed the whole run | In 0.2.4, `region` splits the run at the area's edge and the re-read checks that the outside is unchanged |
 
 Three more workers took real levels from two offices in 0.1.1, blind to the people's bills. Their notes led to 0.1.2:
 
