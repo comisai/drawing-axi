@@ -113,6 +113,11 @@ interface Seg {
 
 /** A point this close to ink of the same style still counts as that ink. */
 const COVER = 0.4;
+/**
+ * A line that only crosses the ink is not that ink. This is the angle
+ * `runs` allows between two edges of one pipe.
+ */
+const SAME_RUN = Math.sin((1.5 * Math.PI) / 180);
 /** Shorter than this, a difference is the cut at a region's edge, not a line. */
 const MIN_SPAN = 0.75;
 /** A new stroke with more vertices than this is reported as one line. */
@@ -154,6 +159,7 @@ function scopesOf(ops: readonly Op[]): Scope[] {
     if (
       (op.op === 'restyle_run' ||
         op.op === 'delete_run' ||
+        op.op === 'reroute' ||
         op.op === 'remove_annotations') &&
       op.region
     )
@@ -256,13 +262,28 @@ function covers(
   color: number,
   width: number,
   dash: string,
+  seg: Seg,
 ): boolean {
+  const sdx = seg.x1 - seg.x0;
+  const sdy = seg.y1 - seg.y0;
+  const slen = Math.hypot(sdx, sdy);
+  if (slen < 0.05) return false;
+  // A joint at a region's edge is short. A crossing may still explain it.
+  // A real run is long, and only ink along that run explains it.
+  const along = slen >= 2;
   let hit = false;
   index.near(x - 1, y - 1, x + 1, y + 1, (piece) => {
     if (hit) return;
     const stroke = sheet.strokes[piece.stroke];
     if (!stroke || stroke.color !== color || stroke.dash !== dash) return;
     if (Math.abs(stroke.width - width) > 0.08) return;
+    const pdx = piece.x1 - piece.x0;
+    const pdy = piece.y1 - piece.y0;
+    const plen = Math.hypot(pdx, pdy);
+    if (plen < 0.05) return;
+    // A new pipe may cross the run it replaces. That point is not the run.
+    if (along && Math.abs(sdx * pdy - sdy * pdx) / (slen * plen) > SAME_RUN)
+      return;
     if (distToSeg(x, y, piece.x0, piece.y0, piece.x1, piece.y1) <= COVER)
       hit = true;
   });
@@ -304,7 +325,7 @@ function uncoveredSpans(
     const t = i / n;
     const x = seg.x0 + (seg.x1 - seg.x0) * t;
     const y = seg.y0 + (seg.y1 - seg.y0) * t;
-    if (!covers(index, basis, x, y, color, width, dash)) bad.push(t);
+    if (!covers(index, basis, x, y, color, width, dash, seg)) bad.push(t);
   }
   if (!bad.length) return [];
   const spans: Array<[number, number]> = [];

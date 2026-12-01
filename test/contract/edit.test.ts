@@ -1076,6 +1076,218 @@ describe('edit: pipes', () => {
   });
 });
 
+describe('edit: reroute', () => {
+  const height = 400;
+  const ink = 0x0088cc;
+  const bend: [number, number] = [190, 203];
+
+  /** Sheet y to the user space of a page `height` points tall. */
+  const pdf = (x: number, y: number): string => `${x} ${height - y}`;
+
+  /**
+   * A double-line pipe, a round fixture drawn in that same path, and a
+   * rectangular frame whose long edges sit within 8 pt of the outlines.
+   */
+  function crossedSheet(): Buffer {
+    const cx = 260;
+    const cy = 203;
+    const r = 9;
+    const k = 0.5522847498 * r;
+    const content = new Content().pen(ink, 0.4);
+    content.ops.push({
+      kind: 'raw',
+      text: [
+        `${pdf(40, 200)} m ${pdf(520, 200)} l`,
+        `${pdf(40, 206)} m ${pdf(520, 206)} l`,
+        `${pdf(cx + r, cy)} m ${pdf(cx + r, cy + k)} ${pdf(cx + k, cy + r)} ${pdf(cx, cy + r)} c`,
+        `${pdf(cx, cy + r)} m ${pdf(cx - k, cy + r)} ${pdf(cx - r, cy + k)} ${pdf(cx - r, cy)} c`,
+        `${pdf(cx - r, cy)} m ${pdf(cx - r, cy - k)} ${pdf(cx - k, cy - r)} ${pdf(cx, cy - r)} c`,
+        `${pdf(cx, cy - r)} m ${pdf(cx + k, cy - r)} ${pdf(cx + r, cy - k)} ${pdf(cx + r, cy)} c`,
+        'S',
+      ].join('\n'),
+    });
+    content.polyline(
+      [
+        [230, 196],
+        [290, 196],
+        [290, 210],
+        [230, 210],
+      ],
+      's',
+    );
+    content.pen(0x444444, 0.5).line(30, 40, 90, 40);
+    return buildPdf([{ width: 640, height, content }]);
+  }
+
+  function covers(sheet: Sheet, y: number, x: number, color = ink): boolean {
+    for (const s of sheet.strokes) {
+      if (s.color !== color) continue;
+      for (let i = 0; i + 3 < s.pts.length; i += 2) {
+        const [x0, y0, x1, y1] = s.pts.slice(i, i + 4) as [
+          number,
+          number,
+          number,
+          number,
+        ];
+        if (Math.abs(y0 - y) > 0.15 || Math.abs(y1 - y) > 0.15) continue;
+        if (Math.min(x0, x1) <= x && Math.max(x0, x1) >= x) return true;
+      }
+    }
+    return false;
+  }
+
+  /** Bits of the round fixture, one per quarter, so a deleted chord fails it. */
+  function fixtureQuarters(sheet: Sheet): number {
+    let mask = 0;
+    for (const s of sheet.strokes) {
+      if (s.color !== ink) continue;
+      for (let i = 0; i < s.pts.length; i += 2) {
+        const x = s.pts[i] as number;
+        const y = s.pts[i + 1] as number;
+        const dist = Math.hypot(x - 260, y - 203);
+        if (dist < 6 || dist > 12) continue;
+        if (x >= 260 && y <= 203) mask |= 1;
+        if (x < 260 && y <= 203) mask |= 2;
+        if (x < 260 && y > 203) mask |= 4;
+        if (x >= 260 && y > 203) mask |= 8;
+      }
+    }
+    return mask;
+  }
+
+  const around = [
+    [40, 203],
+    [190, 203],
+    [190, 280],
+    [360, 280],
+    [360, 203],
+    [520, 203],
+  ];
+  const region = [160, 150, 390, 320];
+
+  it('deletes both outlines where a new bent pipe crosses them and keeps the fixture', async () => {
+    writeFileSync(join(dir, 'cross.pdf'), crossedSheet());
+    const { sheet } = await done(
+      [
+        { op: 'add_polyline', points: around, like: [80, 203] },
+        {
+          op: 'delete_run',
+          from: [190, 200],
+          to: [360, 200],
+          color: '#0088cc',
+          region,
+        },
+      ],
+      'cross.pdf',
+    );
+    for (const y of [200, 206]) {
+      assert.equal(covers(sheet, y, 80), true, `outside left ${y}`);
+      assert.equal(covers(sheet, y, 210), false, `removed ${y}`);
+      assert.equal(covers(sheet, y, 480), true, `outside right ${y}`);
+    }
+    assert.equal(covers(sheet, 196, 260), true, 'frame');
+    assert.equal(covers(sheet, 210, 260), true, 'frame');
+    assert.equal(fixtureQuarters(sheet), 15);
+    assert.equal(
+      sheet.strokes.some((s) => s.color === 0x444444),
+      true,
+    );
+    assert.ok(Math.abs(gapAcross(sheet, ink, [270, 280], true) - 6) < 0.08);
+    let onArc = 0;
+    for (const s of sheet.strokes) {
+      if (s.color !== ink) continue;
+      for (let i = 0; i < s.pts.length; i += 2) {
+        const x = s.pts[i] as number;
+        const y = s.pts[i + 1] as number;
+        if (Math.abs(x - bend[0]) > 8 || Math.abs(y - bend[1]) > 8) continue;
+        if (Math.abs(Math.hypot(x - bend[0], y - bend[1]) - 3) < 0.4) onArc++;
+      }
+    }
+    assert.ok(onArc >= 4, `arc samples ${onArc}`);
+  });
+
+  it('replaces a run in one operation and reports what the region lost and gained', async () => {
+    writeFileSync(join(dir, 'reroute.pdf'), crossedSheet());
+    const { doc, sheet } = await done(
+      [
+        {
+          op: 'reroute',
+          from: [190, 203],
+          to: [360, 203],
+          points: around.slice(1, 5),
+          like: [80, 203],
+          color: '#0088cc',
+          region,
+        },
+      ],
+      'reroute.pdf',
+      ['--check'],
+    );
+    for (const y of [200, 206]) {
+      assert.equal(covers(sheet, y, 80), true, `left outside ${y}`);
+      assert.equal(covers(sheet, y, 210), false, `removed ${y}`);
+      assert.equal(covers(sheet, y, 480), true, `right outside ${y}`);
+    }
+    assert.equal(covers(sheet, 196, 260), true);
+    assert.equal(covers(sheet, 210, 260), true);
+    assert.equal(fixtureQuarters(sheet), 15);
+    assert.ok(Math.abs(gapAcross(sheet, ink, [270, 280], true) - 6) < 0.08);
+    const check = doc.check as {
+      regions: unknown;
+      outside: { summary: string; added?: unknown; deleted?: unknown };
+    };
+    const scope = rows(check.regions)[0];
+    assert.ok(scope, JSON.stringify(check.regions));
+    assert.equal(scope.kind, 'region');
+    assert.equal(scope.where, '160,150,390,320');
+    const deleted = rows(scope.deleted);
+    const added = rows(scope.added);
+    assert.equal(deleted.length, 2, JSON.stringify(deleted));
+    assert.equal(added.length, 6, JSON.stringify(added));
+    const ends = (line: Record<string, unknown>): Array<[number, number]> =>
+      [String(line.from), String(line.to)].map((p) => {
+        const [x, y] = p.split(',').map(Number);
+        return [x as number, y as number];
+      });
+    const span = (line: Record<string, unknown>): string => {
+      const pair = ends(line)
+        .slice()
+        .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      return pair.map(([x, y]) => `${x},${y}`).join(' ');
+    };
+    assert.deepEqual(
+      deleted.map(span).sort(),
+      ['191.5,200 359.5,200', '191.5,206 359.5,206'],
+      JSON.stringify(deleted),
+    );
+    for (const line of deleted) {
+      assert.equal(line.color, '#0088cc');
+      assert.equal(line.dash, 'solid');
+      assert.equal(line.width_pt, 0.4);
+      assert.equal(line.points, 2);
+    }
+    assert.deepEqual(
+      added.map(span).sort(),
+      [
+        '187,203 187,280',
+        '190,277 360,277',
+        '190,283 360,283',
+        '193,203 193,280',
+        '357,203 357,280',
+        '363,203 363,280',
+      ].sort(),
+      JSON.stringify(added),
+    );
+    for (const line of added) {
+      assert.equal(line.color, '#0088cc');
+      assert.equal(line.dash, 'solid');
+      assert.equal(line.width_pt, 0.4);
+      assert.equal(line.points, 2);
+    }
+    assert.equal(check.outside.summary, 'none', JSON.stringify(check.outside));
+  });
+});
+
 describe('edit: markup', () => {
   it('adds a line and a cloud in a colour', async () => {
     const { sheet } = await done([
