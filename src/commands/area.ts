@@ -14,24 +14,25 @@ import {
   voidKind,
 } from '../drawing/area.ts';
 import {
+  BAND,
   colorHex,
   type Label,
   type Sheet,
   type Stroke,
   styleText,
-  widthKey,
+  WALL,
+  type WallBand,
 } from '../drawing/model.ts';
 import { MAX_PNG_SIDE, renderPng } from '../drawing/png.ts';
 import { PictureTooLarge, renderSvg } from '../drawing/svg.ts';
 import { AxiError, usage } from '../errors.ts';
 import { plural, type Row, recordOutput } from '../output/views.ts';
 import {
+  type Area,
   areaOf,
   clipStrokes,
   deadlineOf,
-  fillsOf,
   inArea,
-  type LayerPick,
   list,
   NO_LAYER,
   openSheet,
@@ -80,6 +81,14 @@ const SHEET_SHARE = 0.01;
 const CANDIDATES = 6;
 /** Cells for a trial outline. */
 const TRIAL_CELLS = 1_500_000;
+/**
+ * A filled band this thick, in metres on the ground, is a wall. Thinner
+ * bands are pipes; a painted floor is thicker.
+ */
+const WALL_MIN_M = 0.09;
+const WALL_MAX_M = 0.8;
+/** Filled wall styles tried on their own, besides the solid line styles. */
+const WALL_CANDIDATES = 3;
 
 interface Marker {
   kind: VoidKind | 'cross' | 'named';
@@ -118,22 +127,153 @@ function linesOf(strokes: readonly Stroke[]): Line[] {
   return strokes.map((s) => s.pts);
 }
 
+interface BandSample {
+  /** Thickness in sheet points. */
+  width: number;
+  /** Length of the band in sheet points, for weighing the thickness. */
+  length: number;
+}
+
+interface LineSource {
+  key: string;
+  strokes: Stroke[];
+  bands: BandSample[];
+  /** Wall: the lines are band edges. Solid: they are stroked lines. */
+  kind: 'solid' | 'wall';
+}
+
+/** Whether a band's width is a wall at this scale. */
+function isWallThickness(widthPt: number, ptPerM: number): boolean {
+  const metres = widthPt / ptPerM;
+  return metres >= WALL_MIN_M && metres <= WALL_MAX_M;
+}
+
+const layerLabel = (sheet: Sheet, layer: number): string =>
+  layer < 0 ? NO_LAYER : (sheet.layers[layer]?.name ?? NO_LAYER);
+
+/** "(no layer)@#808080 wall", the name --layer takes for a filled wall. */
+function wallStyleName(sheet: Sheet, layer: number, color: number): string {
+  return `${layerLabel(sheet, layer)}@${colorHex(color)} ${WALL}`;
+}
+
+function edgeStroke(band: WallBand): Stroke {
+  return {
+    layer: band.layer,
+    color: band.color,
+    width: 0,
+    dash: '',
+    pts: band.pts,
+  };
+}
+
+/** The first side of a band's rectangle: one face, as long as the band. */
+function longEdge(pts: readonly number[]): number {
+  if (pts.length < 4) return 0;
+  return Math.hypot(
+    (pts[2] as number) - (pts[0] as number),
+    (pts[3] as number) - (pts[1] as number),
+  );
+}
+
+/**
+ * A wall-thick band also has a centre line when it was read as a pipe. The
+ * room follows the band's edges, so that centre line is left out here.
+ */
+function omitWallCentres(
+  strokes: readonly Stroke[],
+  ptPerM: number,
+): { strokes: Stroke[]; stroked: boolean } {
+  const out: Stroke[] = [];
+  let stroked = false;
+  for (const s of strokes) {
+    if (s.dash === BAND && isWallThickness(s.width, ptPerM)) continue;
+    out.push(s);
+    stroked = true;
+  }
+  return { strokes: out, stroked };
+}
+
+/** Filled wall bands in the area, as closed edge rectangles. */
+function wallBandLines(
+  sheet: Sheet,
+  area: Area,
+  ptPerM: number,
+  pick: { layer: number; color: number | null } | null,
+): { strokes: Stroke[]; bands: BandSample[] } {
+  const strokes: Stroke[] = [];
+  const bands: BandSample[] = [];
+  for (const b of sheet.wallBands) {
+    if (pick && b.layer !== pick.layer) continue;
+    if (pick && pick.color !== null && b.color !== pick.color) continue;
+    if (!isWallThickness(b.width, ptPerM)) continue;
+    const clipped = clipStrokes([edgeStroke(b)], area);
+    for (const piece of clipped) {
+      strokes.push(piece);
+      bands.push({ width: b.width, length: longEdge(b.pts) });
+    }
+  }
+  return { strokes, bands };
+}
+
+/**
+ * Stroked walls and filled bands of one layer and colour are read together.
+ * The edges are not added twice: a wall source gains stroked lines, and a
+ * stroked source gains filled bands.
+ */
+function accompany(
+  sheet: Sheet,
+  area: Area,
+  ptPerM: number,
+  source: LineSource,
+): LineSource {
+  const first = source.strokes[0];
+  if (!first) return source;
+  const { layer, color } = first;
+  if (!source.strokes.every((s) => s.layer === layer && s.color === color))
+    return source;
+  if (source.kind === 'wall') {
+    const extra = clipStrokes(
+      sheet.strokes.filter(
+        (s) => s.dash === '' && s.layer === layer && s.color === color,
+      ),
+      area,
+    );
+    if (!extra.length) return source;
+    return { ...source, strokes: [...source.strokes, ...extra] };
+  }
+  const walls = wallBandLines(sheet, area, ptPerM, { layer, color });
+  if (!walls.strokes.length) return source;
+  return {
+    ...source,
+    strokes: [...source.strokes, ...walls.strokes],
+    bands: [...source.bands, ...walls.bands],
+  };
+}
+
+/** "200 mm", or "100–200 mm" when the bands are not one thickness. */
+function thicknessText(bands: readonly BandSample[], ptPerM: number): string {
+  let weight = 0;
+  let sum = 0;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const b of bands) {
+    const mm = (b.width / ptPerM) * 1000;
+    const w = Math.max(b.length, 1);
+    weight += w;
+    sum += mm * w;
+    if (mm < lo) lo = mm;
+    if (mm > hi) hi = mm;
+  }
+  const mean = sum / weight;
+  if (hi - lo <= Math.max(10, mean * 0.08)) return `${Math.round(mean)} mm`;
+  return `${Math.round(lo)}–${Math.round(hi)} mm`;
+}
+
 /** The style a stroke is listed under by `layers --by style`. */
 function styleName(sheet: Sheet, s: Stroke): string {
   const layer =
     s.layer < 0 ? NO_LAYER : (sheet.layers[s.layer]?.name ?? NO_LAYER);
   return `${layer}@${colorHex(s.color)} ${styleText(s)}`;
-}
-
-/** "(no layer)@#666666 w1.42 solid" as a pick. */
-function stylePick(s: Stroke, name: string): LayerPick {
-  return {
-    layer: s.layer,
-    name,
-    color: s.color,
-    width: widthKey(s.width),
-    dash: s.dash,
-  };
 }
 
 /** The total length of strokes, in points. */
@@ -196,35 +336,45 @@ export function area(input: CommandInput): string {
   const late = () =>
     deadline !== undefined && input.io.now().getTime() > deadline;
 
-  // The lines: the styles named, or the line style that closes the largest
-  // outline that is not the sheet's frame.
+  // The lines: the styles named, or the style that closes the largest
+  // outline that is not the sheet's frame. A filled wall band is read by
+  // its edges, with stroked walls of the same layer and colour.
   const specs = list(input.values, 'layer');
   let chosen: string[];
   let strokes: Stroke[];
-  let fillsLeft = 0;
+  let bandSamples: BandSample[] = [];
+  let withStrokes = false;
+  let wallKind = false;
   let candidates: Row[] = [];
   let auto = false;
   if (specs.length) {
     const picks = specs.flatMap((s) => pickLayers(sheet, s));
-    strokes = sheet.strokes.filter((s) => picks.some((p) => takes(p, s)));
-    // A filled wall keeps only its box: a box it fills is drawn as its edge.
-    for (const pick of picks)
-      for (const f of fillsOf(sheet, pick)) {
-        const boxArea = (f.x1 - f.x0) * (f.y1 - f.y0);
-        if (boxArea > 0 && f.area >= boxArea * 0.95)
-          strokes.push({
-            layer: f.layer,
-            color: f.color,
-            width: 0,
-            dash: '',
-            pts: [f.x0, f.y0, f.x1, f.y0, f.x1, f.y1, f.x0, f.y1, f.x0, f.y0],
-          });
-        else fillsLeft++;
-      }
+    const taken = omitWallCentres(
+      sheet.strokes.filter((s) => picks.some((p) => takes(p, s))),
+      ptPerM,
+    );
+    strokes = taken.strokes;
+    withStrokes = taken.stroked;
+    for (const pick of picks) {
+      // A solid or dashed style is stroked ink. A layer, a wall selector
+      // and a band selector take the filled bands of that colour.
+      if (pick.dash !== null && pick.dash !== WALL && pick.dash !== BAND)
+        continue;
+      if (pick.width !== null && pick.dash !== BAND) continue;
+      const walls = wallBandLines(sheet, area, ptPerM, {
+        layer: pick.layer,
+        color: pick.color,
+      });
+      strokes.push(...walls.strokes);
+      bandSamples.push(...walls.bands);
+    }
+    wallKind = bandSamples.length > 0;
     chosen = picks.map((p) => p.name);
-    if (picks.some((p) => p.color !== null || p.width !== null)) chosen = specs;
+    if (picks.some((p) => p.color !== null || p.width !== null || p.dash))
+      chosen = specs;
   } else {
     auto = true;
+    const sources: LineSource[] = [];
     const byStyle = new Map<string, Stroke[]>();
     for (const s of clipStrokes(sheet.strokes, area)) {
       if (s.dash !== '') continue;
@@ -233,15 +383,48 @@ export function area(input: CommandInput): string {
       if (bucket) bucket.push(s);
       else byStyle.set(key, [s]);
     }
-    const ranked = [...byStyle.entries()]
-      .filter(([, list]) => list.length >= 4)
-      .map(([key, list]) => ({ key, list, length: lengthOf(list) }))
+    for (const [key, list] of byStyle)
+      if (list.length >= 4)
+        sources.push({ key, strokes: list, bands: [], kind: 'solid' });
+    const walls = wallBandLines(sheet, area, ptPerM, null);
+    const byWall = new Map<string, LineSource>();
+    for (let i = 0; i < walls.strokes.length; i++) {
+      const part = walls.strokes[i] as Stroke;
+      const sample = walls.bands[i] as BandSample;
+      const key = wallStyleName(sheet, part.layer, part.color);
+      const had = byWall.get(key);
+      if (had) {
+        had.strokes.push(part);
+        had.bands.push(sample);
+      } else
+        byWall.set(key, {
+          key,
+          strokes: [part],
+          bands: [sample],
+          kind: 'wall',
+        });
+    }
+    for (const source of byWall.values())
+      if (source.strokes.length >= 4) sources.push(source);
+    const solidRanked = sources
+      .filter((s) => s.kind === 'solid')
+      .map((s) => ({ source: s, length: lengthOf(s.strokes) }))
       .sort((a, b) => b.length - a.length)
       .slice(0, CANDIDATES);
-    const tried: Array<{ key: string; area: number; onLine: number }> = [];
+    const wallRanked = sources
+      .filter((s) => s.kind === 'wall')
+      .map((s) => ({ source: s, length: lengthOf(s.strokes) }))
+      .sort((a, b) => b.length - a.length)
+      .slice(0, WALL_CANDIDATES);
+    const ranked = [...solidRanked, ...wallRanked];
+    const tried: Array<{
+      source: LineSource;
+      area: number;
+      onLine: number;
+    }> = [];
     for (const c of ranked) {
       if (late()) break;
-      const o = outlineOf(linesOf(c.list), {
+      const o = outlineOf(linesOf(c.source.strokes), {
         ...options,
         maxCells: TRIAL_CELLS,
       });
@@ -249,7 +432,11 @@ export function area(input: CommandInput): string {
       const frame =
         o.box.x1 - o.box.x0 >= sheet.width * FRAME_SHARE &&
         o.box.y1 - o.box.y0 >= sheet.height * FRAME_SHARE;
-      tried.push({ key: c.key, area: frame ? 0 : o.area, onLine: o.onLine });
+      tried.push({
+        source: c.source,
+        area: frame ? 0 : o.area,
+        onLine: o.onLine,
+      });
     }
     // Walls are drawn round the floor: an outline closed mostly by openings
     // is hatching or furniture, however large.
@@ -262,7 +449,7 @@ export function area(input: CommandInput): string {
         t.onLine >= 0.6 && t.area >= sheet.width * sheet.height * SHEET_SHARE,
     );
     candidates = tried.map((t) => ({
-      layer: t.key,
+      layer: t.source.key,
       gross_m2: t.area > 0 ? round(m2(t.area), 1) : 'frame',
       on_line: `${Math.round(t.onLine * 100)}%`,
     }));
@@ -270,7 +457,7 @@ export function area(input: CommandInput): string {
       return recordOutput(
         {
           summary:
-            'no line style closes a floor outline here: name the walls with --layer',
+            'no line style or filled wall band closes a floor outline here: name the walls with --layer',
           file: name,
           scale: scaleText,
           candidates,
@@ -283,10 +470,13 @@ export function area(input: CommandInput): string {
         ],
       );
     }
-    chosen = [best.key];
-    const first = byStyle.get(best.key)?.[0] as Stroke;
-    const pick = stylePick(first, best.key);
-    strokes = sheet.strokes.filter((s) => takes(pick, s));
+    const joined = accompany(sheet, area, ptPerM, best.source);
+    chosen = [joined.key];
+    strokes = joined.strokes;
+    bandSamples = joined.bands;
+    wallKind = joined.kind === 'wall';
+    withStrokes =
+      joined.kind === 'solid' || joined.strokes.some((s) => s.width > 0);
   }
   const clipped = clipStrokes(strokes, area);
   const outline = outlineOf(linesOf(clipped), options);
@@ -596,17 +786,21 @@ export function area(input: CommandInput): string {
     left.push(`${plural(areaLabelsOutside, 'area label')} outside the outline`);
   if (namedOutside)
     left.push(`${plural(namedOutside, '--void point')} outside the outline`);
-  if (fillsLeft)
-    left.push(
-      `${plural(fillsLeft, 'filled shape')} in these styles that are not boxes: the reader keeps no outline for them`,
-    );
   if (!wholeSheet(area))
     left.push(
       `ink outside ${area.region ? `the region ${boxText(area.region)}` : 'the sheet'}${area.exclude.length ? ` and in ${plural(area.exclude.length, 'excluded box', 'excluded boxes')}` : ''}`,
     );
 
   const widest = outline.openings[0];
-  const how = `${auto ? 'chosen as the solid line style that closes the largest outline along drawn lines: ' : ''}the largest shape closed by ${what}, measured to the middle of its outer lines; ${outline.openings.length ? `${plural(outline.openings.length, 'opening')} up to ${openingM} m closed${widest ? `, the widest ${round(widest.width / ptPerM, 2)} m at ${at(widest.x, widest.y)}` : ''}` : 'no opening closed'}; ${Math.round(outline.onLine * 100)}% of its ${round(outline.perimeter / ptPerM, 1)} m runs on a drawn line`;
+  const walls = bandSamples.length
+    ? `${withStrokes ? 'stroked lines and filled bands' : 'filled bands'} ${thicknessText(bandSamples, ptPerM)} thick; room outlines follow ${withStrokes ? 'the stroked lines and the band edges' : 'the band edges'}`
+    : null;
+  const measured = walls
+    ? withStrokes
+      ? 'measured to the stroked lines and the band edges'
+      : 'measured to the band edges'
+    : 'measured to the middle of its outer lines';
+  const how = `${auto ? `${wallKind ? 'chosen as the filled wall band' : 'chosen as the solid line style'} that closes the largest outline along drawn lines: ` : ''}the largest shape closed by ${what}, ${measured}; ${outline.openings.length ? `${plural(outline.openings.length, 'opening')} up to ${openingM} m closed${widest ? `, the widest ${round(widest.width / ptPerM, 2)} m at ${at(widest.x, widest.y)}` : ''}` : 'no opening closed'}; ${Math.round(outline.onLine * 100)}% of its ${round(outline.perimeter / ptPerM, 1)} m runs on a drawn line`;
   const precision = round(
     ((outline.perimeter / ptPerM) * outline.cell) / ptPerM / 2,
     1,
@@ -728,6 +922,7 @@ export function area(input: CommandInput): string {
     },
     gross_m2: round(gross, 2),
     net_m2: round(net, 2),
+    ...(walls ? { walls } : {}),
     outline_m2: round(withAttached, 2),
     attached: attached.map((p) => ({
       area_m2: round(m2(p.area), 2),
@@ -786,6 +981,7 @@ export function area(input: CommandInput): string {
     outline: how,
     gross_m2: round(gross, 1),
     net_m2: round(net, 1),
+    walls,
     precision: `about ±${precision} m², from cells of ${round(outline.cell, 2)} pt`,
     warnings: warnings.length ? warnings : null,
     stated_gross: grossText,

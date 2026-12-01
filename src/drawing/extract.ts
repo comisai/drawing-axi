@@ -25,6 +25,7 @@ import {
   type Layer,
   type Sheet,
   type Stroke,
+  type WallBand,
 } from './model.ts';
 import { decodeLabels, visualToLogical } from './shx.ts';
 
@@ -157,6 +158,13 @@ function dashText(dash: readonly number[], scale: number): string {
 
 /** A filled band this wide, in points, may be a pipe. */
 const BAND_WIDTH = { min: 0.15, max: 12 };
+/**
+ * A filled band this wide, in points, may be a wall. The upper end is a
+ * thick wall on a large-scale sheet; a room painted solid is wider.
+ */
+const WALL_WIDTH = { min: 0.4, max: 90 };
+/** A wall band is at least this many times as long as it is thick. */
+const WALL_ASPECT = 2;
 /** A band is at least this many times as long as it is wide. */
 const BAND_LENGTH = 6;
 /**
@@ -171,15 +179,28 @@ const BAND_CORNERS = 64;
 /** A band fills at least this share of the box along it: not a bend or a wedge. */
 const BAND_FULL = 0.75;
 
+interface BandGeometry {
+  width: number;
+  /** Length along the middle: the area divided by the thickness. */
+  length: number;
+  /** How much of the oriented box the shape fills. */
+  full: number;
+  short: boolean;
+  /** The centre line, as long as `length`. A mitred end counts to its middle. */
+  pts: number[];
+  /** The oriented rectangle, closed. The long sides are the band's faces. */
+  ring: number[];
+}
+
 /**
- * The line along the middle of a thin straight filled shape, the way some
- * programs export a pipe: as long as the band, and as wide as it. Null for
- * any other shape. A mitred end counts to its middle. A short band is a pipe
- * only as one of two halves; see `joinHalfBands`.
+ * The oriented box of a straight filled shape whose thickness is between
+ * `minWidth` and `maxWidth`, in points. Null for any other shape.
  */
-export function bandCentre(
+function bandGeometry(
   pts: readonly number[],
-): { width: number; pts: number[]; short: boolean } | null {
+  minWidth: number,
+  maxWidth: number,
+): BandGeometry | null {
   const xs: number[] = [];
   const ys: number[] = [];
   for (let i = 0; i + 1 < pts.length; i += 2) {
@@ -275,26 +296,69 @@ export function bandCentre(
   if (!best) return null;
   const { ux, uy, lo, hi, a, b } = best;
   const width = b - a;
-  if (!(width >= BAND_WIDTH.min && width <= BAND_WIDTH.max)) return null;
+  if (!(width >= minWidth && width <= maxWidth) || !(hi > lo)) return null;
   const full = area / ((hi - lo) * width);
-  if (full < BAND_FULL) return null;
   const length = area / width;
-  const short = length < BAND_LENGTH * width;
-  if (short && (length < width || full < SHORT_FULL)) return null;
+  const at = (t: number, s: number): [number, number] => [
+    t * ux - s * uy,
+    t * uy + s * ux,
+  ];
+  const corners = [at(lo, a), at(hi, a), at(hi, b), at(lo, b)];
+  const ring: number[] = [];
+  for (const [x, y] of corners) ring.push(x, y);
+  const [x0, y0] = corners[0] as [number, number];
+  ring.push(x0, y0);
   const t = (lo + hi) / 2;
   const s = (a + b) / 2;
   const mx = t * ux - s * uy;
   const my = t * uy + s * ux;
   return {
     width,
-    short,
+    length,
+    full,
+    short: length < BAND_LENGTH * width,
     pts: [
       mx - (ux * length) / 2,
       my - (uy * length) / 2,
       mx + (ux * length) / 2,
       my + (uy * length) / 2,
     ],
+    ring,
   };
+}
+
+/**
+ * The line along the middle of a thin straight filled shape, the way some
+ * programs export a pipe: as long as the band, and as wide as it. Null for
+ * any other shape. A mitred end counts to its middle. A short band is a pipe
+ * only as one of two halves; see `joinHalfBands`.
+ */
+export function bandCentre(
+  pts: readonly number[],
+): { width: number; pts: number[]; short: boolean } | null {
+  const band = bandGeometry(pts, BAND_WIDTH.min, BAND_WIDTH.max);
+  if (!band || band.full < BAND_FULL) return null;
+  if (band.short && (band.length < band.width || band.full < SHORT_FULL))
+    return null;
+  return { width: band.width, short: band.short, pts: band.pts };
+}
+
+/**
+ * A filled band `area` can use as a wall. Pale fills are tints. A thin
+ * coloured band is also a pipe, kept as a centre line; `area` uses these
+ * edges only when the thickness is a wall's. The ring is the band's edges,
+ * not its centre, and the width is the thickness as drawn.
+ */
+function wallBandFrom(
+  pts: readonly number[],
+  layer: number,
+  color: number,
+): WallBand | null {
+  if (isPale(color)) return null;
+  const band = bandGeometry(pts, WALL_WIDTH.min, WALL_WIDTH.max);
+  if (!band || band.full < BAND_FULL) return null;
+  if (!(band.length >= band.width * WALL_ASPECT)) return null;
+  return { layer, color, width: band.width, pts: band.ring };
 }
 
 /** Two half bands lie side by side to this share of their summed width. */
@@ -828,6 +892,8 @@ export function readSheet(
   /** Lines read from thin filled bands, joined in pairs at the end. */
   const bands: BandPiece[] = [];
   const fills: Fill[] = [];
+  /** Straight filled bands, kept as their edges for `area`. */
+  const wallBands: WallBand[] = [];
   const texts: Label[] = [];
   const textRuns: TextRun[] = [];
   let unreadableText = 0;
@@ -1028,6 +1094,8 @@ export function readSheet(
           fill && pts.length >= 8 && !isGrey(gs.fill) && !isPale(gs.fill)
             ? bandCentre(pts)
             : null;
+        const wall =
+          fill && pts.length >= 8 ? wallBandFrom(pts, layer, gs.fill) : null;
         // A band outlined in its own colour is drawn once, along its middle.
         if (stroke && !(band && !band.short && gs.stroke === gs.fill))
           strokes.push({
@@ -1073,6 +1141,11 @@ export function readSheet(
             pts: band.pts,
             short: band.short,
           });
+        }
+        if (wall) {
+          coords += wall.pts.length;
+          if (coords > MAX_COORDS) throw new DrawingTooLarge();
+          wallBands.push(wall);
         }
       }
       trace?.paint(
@@ -1574,6 +1647,7 @@ export function readSheet(
     layers,
     strokes,
     fills,
+    wallBands,
     labels: [...comments, ...texts],
     unreadableText,
     images,
