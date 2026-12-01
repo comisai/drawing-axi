@@ -38,10 +38,11 @@ import type {
   Layer,
   Sheet,
   Stroke,
+  WallBand,
 } from './model.ts';
 
 /** Raised when the layout of an entry, or what a sheet holds once read, changes. */
-const FORMAT = 4;
+const FORMAT = 5;
 const MAGIC = 0x53584144; // "DAXS" read little-endian.
 const HEADER = 48;
 /** All entries together stay under this many bytes by default. */
@@ -491,6 +492,38 @@ function writeSheet(sheet: Sheet, w: Writer): void {
     pictures.set([p.x0, p.y0, p.x1, p.y1], i * 4);
   });
   w.column(pictures);
+  const walls = sheet.wallBands;
+  const wallLayer = new Int32Array(walls.length);
+  const wallColor = new Uint32Array(walls.length);
+  const wallWidth = new Float64Array(walls.length);
+  const wallLengths = new Uint32Array(walls.length);
+  let wallPoints = 0;
+  for (let i = 0; i < walls.length; i++) {
+    const b = walls[i] as WallBand;
+    wallLayer[i] = b.layer;
+    wallColor[i] = b.color;
+    wallWidth[i] = b.width;
+    wallLengths[i] = b.pts.length;
+    wallPoints += b.pts.length;
+  }
+  for (const column of [wallLayer, wallColor, wallWidth, wallLengths])
+    w.column(column);
+  w.u32([wallPoints]);
+  const wallChunk = new Float64Array(
+    Math.min(Math.max(wallPoints, 1), 131_072),
+  );
+  let wallUsed = 0;
+  for (const b of walls) {
+    const p = b.pts;
+    for (let k = 0; k < p.length; k++) {
+      wallChunk[wallUsed++] = p[k] as number;
+      if (wallUsed === wallChunk.length) {
+        w.push(new Uint8Array(wallChunk.buffer));
+        wallUsed = 0;
+      }
+    }
+  }
+  if (wallUsed) w.push(new Uint8Array(wallChunk.buffer, 0, wallUsed * 8));
 }
 
 /** The key an entry was kept under, in hex. */
@@ -610,6 +643,28 @@ function readPayload(r: Reader): Sheet | null {
       x1: corners[i * 4 + 2] as number,
       y1: corners[i * 4 + 3] as number,
     });
+  const wallCount = r.peek();
+  const wallLayer = r.i32(wallCount);
+  const wallColor = r.ints(wallCount);
+  const wallWidth = r.f64(wallCount);
+  const wallLengths = r.ints(wallCount);
+  let wallTotal = 0;
+  for (const n of wallLengths) wallTotal += n;
+  const wallPts = r.f64(wallTotal);
+  const wallBands: WallBand[] = new Array(wallCount);
+  let wallAt = 0;
+  for (let i = 0; i < wallCount; i++) {
+    const n = wallLengths[i] as number;
+    const pts: number[] = new Array(n);
+    for (let k = 0; k < n; k++) pts[k] = wallPts[wallAt + k] as number;
+    wallAt += n;
+    wallBands[i] = {
+      layer: wallLayer[i] as number,
+      color: wallColor[i] as number,
+      width: wallWidth[i] as number,
+      pts,
+    };
+  }
   return {
     page: page as number,
     pages: pages as number,
@@ -621,6 +676,7 @@ function readPayload(r: Reader): Sheet | null {
     })),
     strokes,
     fills,
+    wallBands,
     labels,
     unreadableText: unreadableText as number,
     images: images as number,

@@ -4,7 +4,13 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import { areaPlan, PLAN_AREAS } from '../fixtures/area.ts';
+import {
+  areaPlan,
+  colouredWallPlan,
+  FILLED_AREAS,
+  filledWallPlan,
+  PLAN_AREAS,
+} from '../fixtures/area.ts';
 import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
 let dir: string;
@@ -18,6 +24,8 @@ const near = (actual: unknown, expected: number, within: number) =>
 before(() => {
   dir = tempDir();
   writeFileSync(join(dir, 'floor.pdf'), areaPlan());
+  writeFileSync(join(dir, 'filled.pdf'), filledWallPlan());
+  writeFileSync(join(dir, 'coloured.pdf'), colouredWallPlan());
 });
 
 describe('area', () => {
@@ -201,6 +209,31 @@ describe('area', () => {
       assert.equal(r.code, 2, args.join(' '));
       assert.equal(body(r.stdout).code, 'usage');
     }
+  });
+
+  it('measures every room of a plan whose walls are filled bands', async () => {
+    const doc = body((await run('area', 'filled.pdf')).stdout);
+    near(doc.gross_m2, FILLED_AREAS.gross, 2);
+    assert.match(String(doc.walls), /200 mm/);
+    assert.match(String(doc.walls), /band edges/);
+    const rooms = rowsOf(doc, 'room_labels');
+    assert.equal(rooms.length, 3);
+    for (const row of rooms) {
+      const stated =
+        FILLED_AREAS.rooms[String(row.room) as keyof typeof FILLED_AREAS.rooms];
+      assert.equal(row.stated_m2, stated);
+      near(row.measured_m2, stated, stated * 0.03);
+    }
+  });
+
+  it('measures rooms whose walls are coloured filled bands to the band edges', async () => {
+    const doc = body((await run('area', 'coloured.pdf')).stdout);
+    near(doc.gross_m2, 8.4 * 6.4, 2);
+    assert.match(String(doc.walls), /200 mm/);
+    assert.match(String(doc.walls), /band edges/);
+    const rooms = rowsOf(doc, 'room_labels');
+    assert.equal(rooms.length, 2);
+    for (const row of rooms) near(row.measured_m2, 23.4, 23.4 * 0.03);
   });
 
   it('says so when the chosen lines are not in the area', async () => {

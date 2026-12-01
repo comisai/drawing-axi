@@ -106,6 +106,78 @@ describe('the middle line of a thin band', () => {
   });
 });
 
+describe('filled wall bands', () => {
+  it('keeps a grey band as its edges, turned or not, and not as a pipe', () => {
+    const c = new Content();
+    c.ops.push({ kind: 'raw', text: '0.4 g' });
+    c.polyline(
+      [
+        [10, 40],
+        [110, 40],
+        [110, 48],
+        [10, 48],
+      ],
+      'f',
+    );
+    const a = Math.PI / 6;
+    const ux = Math.cos(a);
+    const uy = Math.sin(a);
+    const vx = -uy;
+    const vy = ux;
+    const at = (t: number, s: number): [number, number] => [
+      200 + ux * t + vx * s,
+      100 + uy * t + vy * s,
+    ];
+    c.polyline([at(0, -3), at(80, -3), at(80, 3), at(0, 3)], 'f');
+    const sheet = read(c);
+    assert.equal(sheet.strokes.filter((s) => s.dash === BAND).length, 0);
+    assert.equal(sheet.wallBands.length, 2);
+    const flat = sheet.wallBands[0];
+    const turned = sheet.wallBands[1];
+    assert.ok(flat && turned);
+    assert.ok(Math.abs(flat.width - 8) < 1e-6);
+    // The file rounds coordinates, so a turned edge is not exact.
+    assert.ok(Math.abs(turned.width - 6) < 1e-3);
+    const angle = Math.atan2(
+      (turned.pts[3] as number) - (turned.pts[1] as number),
+      (turned.pts[2] as number) - (turned.pts[0] as number),
+    );
+    assert.ok(Math.abs(angle - a) < 1e-6, `${angle}`);
+  });
+
+  it('keeps a coloured band too wide for a pipe as a wall, and a thin one as a pipe', () => {
+    const wide = new Content().pen(0xff0000, 0.1);
+    wide.polyline(
+      [
+        [0, 0],
+        [100, 0],
+        [100, 20],
+        [0, 20],
+      ],
+      'f',
+    );
+    const wideSheet = read(wide);
+    assert.equal(wideSheet.wallBands.length, 1);
+    assert.equal(wideSheet.strokes.filter((s) => s.dash === BAND).length, 0);
+    assert.ok(Math.abs((wideSheet.wallBands[0]?.width ?? 0) - 20) < 1e-6);
+    const thin = new Content().pen(0xff0000, 0.1);
+    thin.polyline(
+      [
+        [0, 0],
+        [100, 0],
+        [100, 4],
+        [0, 4],
+      ],
+      'f',
+    );
+    const thinSheet = read(thin);
+    // The edges are kept so area can judge the thickness; the centre line
+    // is still the pipe.
+    assert.equal(thinSheet.wallBands.length, 1);
+    assert.equal(thinSheet.strokes.filter((s) => s.dash === BAND).length, 1);
+  });
+});
+
 describe('reading filled bands', () => {
   it('adds a band line in the fill colour, and keeps the fill', () => {
     const c = new Content().pen(0xff7f00, 0.1);

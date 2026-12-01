@@ -347,7 +347,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       layer: {
         ...LAYER,
         summary:
-          'The walls: a layer, LAYER@#rrggbb or a --by style row; default: the solid style that closes most',
+          'The walls: a layer, LAYER@#rrggbb or a --by style row; default: the solid style or filled band that closes most',
       },
       opening: {
         type: 'string',
@@ -365,7 +365,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<x,y>',
-        summary: 'Take off the space round this point as a void',
+        summary: 'Space round this point is a void',
       },
       ...AREA_FLAGS,
       ...SCALE_FLAGS,
@@ -386,8 +386,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       full: FULL_FLAG,
       save: SAVE_FLAG,
     },
-    summary:
-      'Floor area: gross from the walls, net without the voids, checked against stated room areas',
+    summary: 'Floor area: gross, net of voids, checked against room areas',
     run: area,
   },
   {
