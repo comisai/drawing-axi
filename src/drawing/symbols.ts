@@ -66,7 +66,21 @@ export function groupSymbols(
     stroke: Stroke | null,
     fill: Fill | null,
   ) => {
-    if (x1 - x0 > options.maxPiece || y1 - y0 > options.maxPiece) return;
+    // A turned fill is as large as its own box, not the box square to it.
+    const turned = fill?.turned;
+    const side = turned
+      ? Math.max(
+          Math.hypot(
+            (turned[2] as number) - (turned[0] as number),
+            (turned[3] as number) - (turned[1] as number),
+          ),
+          Math.hypot(
+            (turned[4] as number) - (turned[2] as number),
+            (turned[5] as number) - (turned[3] as number),
+          ),
+        )
+      : Math.max(x1 - x0, y1 - y0);
+    if (side > options.maxPiece) return;
     boxes.push({ x0, y0, x1, y1, stroke, fill });
   };
   for (const stroke of strokes) {
@@ -366,13 +380,7 @@ function named(g: Joined): SymbolGroup {
     if (p.fill) fills.push(p.fill);
   }
   const corners: Pt[] = pointsOf(strokes);
-  for (const f of fills)
-    corners.push(
-      { x: f.x0, y: f.y0 },
-      { x: f.x1, y: f.y0 },
-      { x: f.x1, y: f.y1 },
-      { x: f.x0, y: f.y1 },
-    );
+  for (const f of fills) corners.push(...fillCorners(f));
   const [long, short] = smallestBox(hullOf(corners), g);
   return {
     x0: g.x0,
@@ -661,22 +669,85 @@ function fillOnly(all: readonly Fill[]): string {
   let x1 = -Infinity;
   let y1 = -Infinity;
   let area = 0;
+  const corners: Pt[] = [];
   for (const f of fills) {
     if (f.x0 < x0) x0 = f.x0;
     if (f.y0 < y0) y0 = f.y0;
     if (f.x1 > x1) x1 = f.x1;
     if (f.y1 > y1) y1 = f.y1;
     area += f.area;
+    corners.push(...fillCorners(f));
   }
-  const w = x1 - x0;
-  const h = y1 - y0;
-  if (!(w > 0) || !(h > 0)) return 'mark';
-  const ratio = area / (w * h);
-  const aspect = Math.min(w, h) / Math.max(w, h);
+  if (!(x1 > x0) || !(y1 > y0)) return 'mark';
+  // The smallest box at any turn, so a turned pit is still a rectangle.
+  const [long, short] = smallestBox(hullOf(corners), { x0, y0, x1, y1 });
+  if (!(long > 0) || !(short > 0)) return 'mark';
+  const ratio = area / (long * short);
+  const aspect = short / long;
   if (aspect >= 0.85 && ratio >= 0.6 && ratio < 0.92) return 'filled circle';
   if (aspect >= 0.85 && ratio >= 0.92) return 'filled square';
   if (ratio >= 0.8) return 'filled rectangle';
   return 'filled mark';
+}
+
+/** A fill's corners: those of its turned box when it has one, else its box's. */
+function fillCorners(f: Fill): Pt[] {
+  if (f.turned?.length === 8) return vertices(f.turned);
+  return [
+    { x: f.x0, y: f.y0 },
+    { x: f.x1, y: f.y0 },
+    { x: f.x1, y: f.y1 },
+    { x: f.x0, y: f.y1 },
+  ];
+}
+
+/** A turned box is kept when it is at most this share of the square box's area. */
+const TURNED_SMALLER = 0.97;
+
+/** A fill outline with more points than this keeps only its square box. */
+const TURNED_MOST_POINTS = 4000;
+
+/**
+ * The corners of the smallest box round an outline (x0, y0, x1, y1, ...),
+ * when that box is turned and clearly smaller than the box square to the
+ * sheet; else null. A shape drawn square to the sheet, or round, gets null.
+ */
+export function turnedCorners(pts: readonly number[]): number[] | null {
+  if (pts.length < 8 || pts.length > TURNED_MOST_POINTS) return null;
+  const hull = hullOf(vertices(pts));
+  if (hull.length < 3) return null;
+  const box = bounds(hull);
+  const square = box.w * box.h;
+  if (!(square > 0)) return null;
+  let best: number[] | null = null;
+  let area = square * TURNED_SMALLER;
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i] as Pt;
+    const b = hull[(i + 1) % hull.length] as Pt;
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (!(len > 0)) continue;
+    const ux = (b.x - a.x) / len;
+    const uy = (b.y - a.y) / len;
+    let lo = Infinity;
+    let hi = -Infinity;
+    let across = 0;
+    for (const p of hull) {
+      const along = (p.x - a.x) * ux + (p.y - a.y) * uy;
+      // The hull lies on one side of each of its edges.
+      const off = (p.x - a.x) * -uy + (p.y - a.y) * ux;
+      if (along < lo) lo = along;
+      if (along > hi) hi = along;
+      if (Math.abs(off) > Math.abs(across)) across = off;
+    }
+    if ((hi - lo) * Math.abs(across) >= area) continue;
+    area = (hi - lo) * Math.abs(across);
+    const nx = -uy * across;
+    const ny = ux * across;
+    const p0 = { x: a.x + ux * lo, y: a.y + uy * lo };
+    const p1 = { x: a.x + ux * hi, y: a.y + uy * hi };
+    best = [p0.x, p0.y, p1.x, p1.y, p1.x + nx, p1.y + ny, p0.x + nx, p0.y + ny];
+  }
+  return best;
 }
 
 function fillMark(

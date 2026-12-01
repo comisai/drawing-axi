@@ -23,6 +23,11 @@ import {
   styleText,
   widthKey,
 } from '../drawing/model.ts';
+import {
+  type DrawnPicture,
+  drawPicture,
+  MAX_PICTURE_BYTES,
+} from '../drawing/pictures.ts';
 import { MAX_PNG_SIDE, renderPng } from '../drawing/png.ts';
 import { PictureTooLarge, renderSvg } from '../drawing/svg.ts';
 import { groupSymbols, type SymbolGroup } from '../drawing/symbols.ts';
@@ -57,8 +62,48 @@ import {
   strokesOf,
 } from './common.ts';
 
-/** The most frequent kind is checked for copies with a fitting beside them from this count. */
-const JOINED_MIN = 10;
+/** A kind takes in odd sizes of its shape from this count. */
+const BASE_MIN = 5;
+
+/**
+ * Another size of a kind's shape is an odd one of that kind, not a kind of
+ * its own, while it has at most this share of the kind's count.
+ */
+const ODD_SHARE = 0.2;
+
+/** A smaller odd one is at least this share of the kind on each side. */
+const SMALLER_LEAST = 0.7;
+
+/** A longer or larger odd one is at most this many times the kind's length. */
+const LARGER_MOST = 3;
+
+/** A wider odd one is at most this many times the kind's width. */
+const WIDER_MOST = 1.5;
+
+/** Sizes are rounded to half a millimetre on paper: sides this close are one. */
+const SIZE_STEP = 0.5;
+
+/** Shapes too plain to tell one symbol from another by: never a kind's base. */
+const PLAIN = new Set([
+  'line',
+  'mark',
+  'hatch',
+  'polygon',
+  'filled mark',
+  'filled polygon',
+]);
+
+/** At most this many candidates are shown; --save writes all. */
+const CANDIDATES_SHOWN = 12;
+
+/** At most this many of the sheet's own pictures are drawn in one render. */
+const MAX_DRAWN_PICTURES = 200;
+
+/** Pictures holding this many times the detail drawn ask for a closer look. */
+const COARSER = 1.25;
+
+/** At most this many regions are listed as tiles. */
+const MAX_TILES = 40;
 
 /** The chamber kinds the head names, most named first. */
 const CHAMBER_KINDS = 4;
@@ -485,6 +530,7 @@ export function symbols(input: CommandInput): string {
   // In a split, a straight piece longer than two joins is a line.
   const lineMm = joinMm * 2;
   const reachMm = positiveNumber(input.values, 'depth-reach', 5, 100);
+  const attachedTimes = positiveNumber(input.values, 'attached', 2, 10);
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
   const area = areaOf(input.values);
@@ -512,6 +558,7 @@ export function symbols(input: CommandInput): string {
       parts: number;
       count: number;
       depth: number;
+      attached: number;
       x: number;
       y: number;
     }
@@ -587,6 +634,7 @@ export function symbols(input: CommandInput): string {
         parts: g.parts,
         count: 1,
         depth: depth === undefined ? 0 : 1,
+        attached: 0,
         x,
         y,
       });
@@ -612,7 +660,80 @@ export function symbols(input: CommandInput): string {
       into.depth += k.depth;
     } else merged.push({ ...k });
   }
-  const rows: Row[] = merged
+  // A symbol with a tag, a leader or a fitting set against it is a group of
+  // its kind's shape, as wide and somewhat longer: counted in that kind. A
+  // few of the shape in the same size are that kind drawn with stray pieces,
+  // and are counted in too. A few smaller ones, partly hidden, or larger
+  // ones are candidates to look at, never counted in.
+  type Kind = (typeof merged)[number];
+  /** How a kind relates to a base of its shape, or null when it does not. */
+  const oddOf = (k: Kind, base: Kind): string | null => {
+    if (
+      base.layer !== k.layer ||
+      base.shape !== k.shape ||
+      k.count > base.count * ODD_SHARE
+    )
+      return null;
+    if (k.w === base.w && k.h === base.h) return 'same';
+    const asWide = Math.abs(k.h - base.h) <= SIZE_STEP;
+    if (asWide && k.w > base.w && k.w <= base.w * LARGER_MOST)
+      return k.w <= base.w * attachedTimes + 1e-9
+        ? 'yes, attached'
+        : 'no, longer';
+    if (
+      k.w <= base.w &&
+      k.h <= base.h &&
+      k.w >= base.w * SMALLER_LEAST &&
+      k.h >= base.h * SMALLER_LEAST
+    )
+      return 'no, smaller';
+    if (
+      k.h > base.h &&
+      k.h <= base.h * WIDER_MOST &&
+      k.w >= base.w &&
+      k.w <= base.w * LARGER_MOST
+    )
+      return 'no, larger';
+    return null;
+  };
+  // The most frequent first: a kind an earlier base takes in is no base.
+  const bases: Kind[] = [];
+  const odd = new Map<Kind, { base: Kind; counted: string }>();
+  for (const k of [...merged].sort((a, b) => b.count - a.count)) {
+    let found: { base: Kind; counted: string } | null = null;
+    for (const base of bases) {
+      const counted = oddOf(k, base);
+      if (counted) {
+        found = { base, counted };
+        break;
+      }
+    }
+    if (found) odd.set(k, found);
+    else if (k.count >= BASE_MIN && !PLAIN.has(k.shape)) bases.push(k);
+  }
+  const absorbed = new Set<Kind>();
+  /** Candidates of one base, shape, size and verdict, as one row. */
+  const grouped = new Map<
+    string,
+    { k: Kind; base: Kind; counted: string; count: number }
+  >();
+  for (const [k, { base, counted }] of odd) {
+    if (counted === 'same' || counted === 'yes, attached') {
+      base.count += k.count;
+      base.depth += k.depth;
+      if (counted !== 'same') base.attached += k.count;
+      absorbed.add(k);
+    }
+    if (counted === 'same') continue;
+    const key = `${bases.indexOf(base)}|${k.w}|${k.h}|${counted}`;
+    const had = grouped.get(key);
+    if (had) had.count += k.count;
+    else grouped.set(key, { k, base, counted, count: k.count });
+  }
+  const candidates = [...grouped.values()];
+  const attachedCount = bases.reduce((n, b) => n + b.attached, 0);
+  const kept = merged.filter((k) => !absorbed.has(k));
+  const rows: Row[] = kept
     .sort(
       (a, b) =>
         b.count - a.count ||
@@ -624,7 +745,28 @@ export function symbols(input: CommandInput): string {
       size: sizeText(k.w, k.h),
       parts: k.parts,
       count: k.count,
+      ...(attachedCount ? { attached: k.attached } : {}),
       ...(depths.size ? { with_depth: k.depth } : {}),
+      first_at: `${Math.round(k.x)},${Math.round(k.y)}`,
+      layer: k.layer,
+    }));
+  const order = new Map<Kind, number>(
+    kept.map((k, i): [Kind, number] => [k, i]),
+  );
+  const candidateRows: Row[] = candidates
+    .sort(
+      (a, b) =>
+        (order.get(a.base) ?? 0) - (order.get(b.base) ?? 0) ||
+        Number(b.counted.startsWith('yes')) -
+          Number(a.counted.startsWith('yes')) ||
+        b.count - a.count,
+    )
+    .map(({ k, base, counted, count }) => ({
+      shape: k.shape,
+      size: sizeText(k.w, k.h),
+      count,
+      of: sizeText(base.w, base.h),
+      counted,
       first_at: `${Math.round(k.x)},${Math.round(k.y)}`,
       layer: k.layer,
     }));
@@ -637,6 +779,7 @@ export function symbols(input: CommandInput): string {
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
     symbols: rows,
+    ...(candidateRows.length ? { candidates: candidateRows } : {}),
     places,
     ...(levelTags.length ? { level_tags: levelPlaces } : {}),
   });
@@ -662,25 +805,17 @@ export function symbols(input: CommandInput): string {
         )
         .join('; ')
     : null;
-  // A symbol with a fitting or a bend set against it is one group of the
-  // same shape, as wide and somewhat longer: said, never counted in.
-  const top = merged[0];
-  let longer = 0;
-  if (top && top.count >= JOINED_MIN)
-    for (const k of merged)
-      if (
-        k !== top &&
-        k.layer === top.layer &&
-        k.shape === top.shape &&
-        Math.abs(k.h - top.h) <= 0.5 &&
-        k.w > top.w &&
-        k.w <= top.w * 2
-      )
-        longer += k.count;
-  const joinedLine =
-    top && longer
-      ? `${plural(longer, 'more symbol')} of the most frequent kind's shape (${top.shape}, ${sizeText(top.w, top.h)}) ${longer === 1 ? 'is' : 'are'} as wide and up to twice as long: often that kind with a fitting beside it. Render one before counting ${longer === 1 ? 'it' : 'them'} in`
-      : null;
+  const notCounted = candidates.filter((c) => !c.counted.startsWith('yes'));
+  const oddNote = notCounted.length
+    ? `candidates lists ${notCounted.reduce((n, c) => n + c.count, 0)} more of a kind's shape in another size, not counted in`
+    : null;
+  const attachedLine = candidates.length
+    ? `${
+        attachedCount
+          ? `${plural(attachedCount, 'symbol')} of a kind's shape, as wide and up to ${attachedTimes} times as long, ${attachedCount === 1 ? 'is' : 'are'} counted in that kind: the kind with a tag, leader or fitting attached. candidates lists ${attachedCount === 1 ? 'it' : 'them'}`
+          : `0 symbols counted in as attached (as wide and up to ${attachedTimes} times as long)`
+      }${oddNote ? `; ${oddNote}` : ''}. Render one at its first_at before delivering; --attached 1 keeps attached ones apart${!full && candidateRows.length > CANDIDATES_SHOWN ? `. The first ${CANDIDATES_SHOWN} of ${candidateRows.length} are shown; --save writes all` : ''}`
+    : null;
   const shown = full ? rows : rows.slice(0, limit);
   return listOutput({
     key: 'symbols',
@@ -692,19 +827,35 @@ export function symbols(input: CommandInput): string {
     head: {
       file: name,
       settings: `pieces within ${joinMm} mm on paper make one symbol; pieces over ${maxMm} mm on paper are lines and are left out; a group over ${symbolMm} mm is symbols joined by a line, split by leaving out its straight pieces over ${lineMm} mm`,
-      joined: joinedLine,
+      attached: attachedLine,
       level_tags: levelLine,
       depth_labels: depthLine,
       chambers: chamberLine,
       saved,
     },
     rows: shown,
+    tables: [
+      {
+        key: 'candidates',
+        rows: full ? candidateRows : candidateRows.slice(0, CANDIDATES_SHOWN),
+        columns: [
+          'shape',
+          'size',
+          'count',
+          'of',
+          'counted',
+          'first_at',
+          ...(byStyle || picks.length > 1 ? ['layer'] : []),
+        ],
+      },
+    ],
     // With one layer, every row is on it and the column would say nothing.
     // `--by style` names each row's style, so the column stays.
     columns: [
       ...(byStyle || picks.length > 1
         ? ['shape', 'size', 'count']
         : ['shape', 'size', 'parts', 'count']),
+      ...(attachedCount ? ['attached'] : []),
       ...(depths.size ? ['with_depth'] : []),
       ...(byStyle || picks.length > 1 ? ['first_at', 'layer'] : ['first_at']),
     ],
@@ -745,7 +896,8 @@ export function renderCommand(input: CommandInput): string {
       'A file is already at the --out path. Choose another name, or add --force to replace it.',
     );
   if (!force && existsSync(out)) throw alreadyExists();
-  const { sheet, name } = openSheet(input);
+  const opened = openSheet(input);
+  const { sheet, name } = opened;
   const picks = list(input.values, 'layer').map((s) => pickLayer(sheet, s));
   const regionFlag = str(input.values, 'region');
   const region =
@@ -756,7 +908,51 @@ export function renderCommand(input: CommandInput): string {
     throw usage(
       '--region coordinates must be within a billion points of the page origin.',
     );
-  const width = positiveInt(input.values, 'width', 1600, 8000);
+  const zoomed = str(input.values, 'zoom') !== undefined;
+  if (zoomed && str(input.values, 'width') !== undefined)
+    throw usage('Give --width or --zoom, not both.');
+  const zoom = positiveNumber(input.values, 'zoom', 1, 32);
+  const across = region.x1 - region.x0;
+  const tall = region.y1 - region.y0;
+  if (zoomed && png && Math.max(across, tall) * zoom > MAX_PNG_SIDE + 0.5)
+    throw usage(
+      `A PNG is at most ${MAX_PNG_SIDE} pixels a side, so at that zoom --region can be at most ${Math.floor(MAX_PNG_SIDE / zoom)} points on a side. Choose a smaller --region, or a lower --zoom.`,
+    );
+  const width = zoomed
+    ? Math.max(1, Math.min(8000, Math.round(across * zoom)))
+    : positiveInt(input.values, 'width', 1600, 8000);
+  // The sheet's own pictures in the region, drawn where they can be read.
+  const inRegion = sheet.pictures.filter(
+    (b) =>
+      b.x1 >= region.x0 &&
+      b.x0 <= region.x1 &&
+      b.y1 >= region.y0 &&
+      b.y0 <= region.y1,
+  );
+  const drawn: DrawnPicture[] = [];
+  const notDrawn: typeof inRegion = [];
+  let pictureBytes = 0;
+  // The detail of the picture that covers most of the region is the detail
+  // to read it at: a small logo drawn finely says nothing of the plan.
+  let holds = 0;
+  let widest = 0;
+  for (const p of inRegion) {
+    const one =
+      drawn.length < MAX_DRAWN_PICTURES
+        ? drawPicture(opened.doc, p, region)
+        : null;
+    if (one && pictureBytes + one.href.length <= MAX_PICTURE_BYTES) {
+      drawn.push(one);
+      pictureBytes += one.href.length;
+      const covers =
+        Math.max(0, Math.min(p.x1, region.x1) - Math.max(p.x0, region.x0)) *
+        Math.max(0, Math.min(p.y1, region.y1) - Math.max(p.y0, region.y0));
+      if (covers > widest) {
+        widest = covers;
+        holds = one.pxPerPt;
+      }
+    } else notDrawn.push(p);
+  }
   const strokes = picks.length
     ? picks.flatMap((p) => strokesOf(sheet, p))
     : sheet.strokes;
@@ -770,7 +966,8 @@ export function renderCommand(input: CommandInput): string {
   try {
     picture = renderSvg(strokes, shownLabels, {
       ...region,
-      pictures: sheet.pictures,
+      pictures: notDrawn,
+      images: drawn,
       width,
       ...(png ? { maxSide: MAX_PNG_SIDE } : {}),
       labels: input.values.labels === true,
@@ -802,14 +999,53 @@ export function renderCommand(input: CommandInput): string {
       `The --out file cannot be written (${code ?? 'unknown error'}).`,
     );
   }
+  // How finely the pictures are drawn against the detail they hold. When
+  // they hold more, the regions that read them at their own detail.
+  const draws = picture.width / across;
+  const picturesLine = inRegion.length
+    ? `${drawn.length} drawn${notDrawn.length ? `, ${notDrawn.length} not (an inline picture, or a format this reader does not decode), shown as crossed boxes` : ''}${drawn.length ? `; ${drawn.length === 1 ? 'it holds' : 'the largest holds'} ${round(holds, 2)} px per point, and this picture draws ${round(draws, 2)}` : ''}`
+    : null;
+  const coarse = png && drawn.length > 0 && holds > draws * COARSER;
+  const side = holds > 0 ? Math.floor(MAX_PNG_SIDE / holds) : 0;
+  const nx = coarse ? Math.ceil(across / side) : 0;
+  const ny = coarse ? Math.ceil(tall / side) : 0;
+  const tiles: Row[] = [];
+  if (coarse && nx * ny <= MAX_TILES)
+    for (let j = 0; j < ny; j++)
+      for (let i = 0; i < nx; i++)
+        tiles.push({
+          region: [
+            region.x0 + (across * i) / nx,
+            region.y0 + (tall * j) / ny,
+            region.x0 + (across * (i + 1)) / nx,
+            region.y0 + (tall * (j + 1)) / ny,
+          ]
+            .map((v) => Math.round(v))
+            .join(','),
+        });
+  const zoomText = round(Math.min(holds, 32), 2);
   const record: Row = {
     wrote: out,
     file: name,
     picture: `${picture.width} x ${picture.height} px, ${Buffer.byteLength(image)} bytes`,
     shows: `${picks.length ? plural(picks.length, 'layer') : 'every layer'}, ${plural(picture.strokes, 'stroke')}, ${plural(picture.labels, 'label')}`,
     region: `${Math.round(region.x0)},${Math.round(region.y0)},${Math.round(region.x1)},${Math.round(region.y1)}`,
+    pictures: picturesLine,
+    ...(coarse
+      ? {
+          detail: tiles.length
+            ? `The pictures hold more detail than this picture draws. Each region in tiles reads them at their own detail with --zoom ${zoomText}`
+            : `The pictures hold more detail than this picture draws. A region at most ${side} points on a side reads them at their own detail with --zoom ${zoomText}`,
+          tiles,
+        }
+      : {}),
   };
   return recordOutput(record, true, 'drawing-axi render', [
+    ...(coarse
+      ? [
+          `Run \`drawing-axi render <file.pdf> --region <x0,y0,x1,y1> --zoom ${zoomText} --out <file.png>\` ${tiles.length ? 'with a region from tiles' : `on a region at most ${side} points on a side`} to read the pictures`,
+        ]
+      : []),
     ...(png
       ? []
       : [

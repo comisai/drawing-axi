@@ -34,6 +34,13 @@ export interface Fill {
   y1: number;
   /** Enclosed area in square points. */
   area: number;
+  /**
+   * The four corners of the smallest box round the fill, as x0, y0, x1, y1,
+   * ..., when that box is turned on the sheet and clearly smaller than the
+   * box square to it: a pit drawn at an angle keeps its own size. Absent
+   * otherwise.
+   */
+  turned?: number[];
 }
 
 /**
@@ -82,6 +89,17 @@ export interface Box {
   y1: number;
 }
 
+/** Where a picture is drawn, and what draws it. */
+export interface Picture extends Box {
+  /**
+   * The image object's number in the file, and the matrix that takes its
+   * unit square to the sheet: enough to draw the picture itself. Absent for
+   * a picture written into the page's own content.
+   */
+  object?: number;
+  matrix?: number[];
+}
+
 export interface Sheet {
   page: number;
   pages: number;
@@ -101,7 +119,7 @@ export interface Sheet {
   unreadableText: number;
   images: number;
   /** Where pictures are drawn, clipped to the sheet; at most a few thousand. */
-  pictures: Box[];
+  pictures: Picture[];
   /** How much of the sheet pictures cover, from 0 to 1. */
   pictureShare: number;
   /** Content the reader had to skip, in plain words. */

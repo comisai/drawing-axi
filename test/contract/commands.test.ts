@@ -765,12 +765,12 @@ describe('symbols and render', () => {
     assert.match(String(doc.settings), /over 20 mm/);
   });
 
-  it('says how many groups are the most frequent kind with a fitting beside it', async () => {
+  it('counts a symbol with a fitting set against it under its kind, and lists odd sizes as candidates', async () => {
     const folder = tempDir();
     const drawing = new Content();
     drawing.layer('HEADS').pen(0xff80c0, 0.3);
-    /** A ring with four spikes out to the corners: a head that is a mark. */
-    const head = (cx: number, cy: number) => {
+    /** A ring with four spikes out to the corners: a head. */
+    const head = (cx: number, cy: number, reach = 4) => {
       drawing.polyline(ring(cx, cy, 2), 's');
       for (const [dx, dy] of [
         [1, 1],
@@ -778,29 +778,102 @@ describe('symbols and render', () => {
         [-1, 1],
         [-1, -1],
       ] as Array<[number, number]>)
-        drawing.line(cx + dx * 1.5, cy + dy * 1.5, cx + dx * 4, cy + dy * 4);
+        drawing.line(
+          cx + dx * 1.5,
+          cy + dy * 1.5,
+          cx + dx * reach,
+          cy + dy * reach,
+        );
     };
     for (const x of [40, 80, 120, 160, 200, 240, 280, 320, 360, 400, 440])
       head(x, 60);
-    // The last head has a coupling set against it on its pipe.
+    // One head has a coupling set against it on its pipe: as wide, longer.
     head(480, 60);
     drawing.polyline(ring(486, 60, 2), 's');
+    // One head is drawn smaller: a size to look at, not to count in.
+    head(520, 60, 3.2);
     drawing.end();
     drawing.text('SCALE 1:100', 20, 120, 10);
     writeFileSync(
       join(folder, 'fitted.pdf'),
-      buildPdf([{ width: 520, height: 140, content: drawing }]),
+      buildPdf([{ width: 560, height: 140, content: drawing }]),
     );
     const ran = await runBinary(
-      ['symbols', 'fitted.pdf', '--layer', 'HEADS'],
+      ['symbols', 'fitted.pdf', '--layer', 'HEADS', '--save', 'fitted.json'],
       folder,
     );
     assert.equal(ran.code, 0, ran.stdout);
     const doc = body(ran.stdout);
     const rows = rowsOf(doc, 'symbols');
-    assert.equal(rows[0]?.count, 11);
-    assert.equal(rows[0]?.shape, rows[1]?.shape);
-    assert.match(String(doc.joined), /^1 more symbol of the most frequent/);
+    assert.deepEqual(
+      [rows[0]?.shape, rows[0]?.count, rows[0]?.attached],
+      ['circle with rays', 12, 1],
+      ran.stdout,
+    );
+    assert.equal(rows.length, 2, ran.stdout);
+    assert.match(
+      String(doc.attached),
+      /^1 symbol of a kind's shape, as wide and up to 2 times as long, is counted in that kind: the kind with a tag, leader or fitting attached/,
+    );
+    const candidates = rowsOf(doc, 'candidates');
+    assert.deepEqual(
+      candidates.map((c) => [c.shape, c.of, c.count, c.counted]),
+      [
+        ['circle with rays', rows[0]?.size, 1, 'yes, attached'],
+        ['circle with rays', rows[0]?.size, 1, 'no, smaller'],
+      ],
+      ran.stdout,
+    );
+    assert.equal(candidates[0]?.first_at, '482,60');
+    const saved = JSON.parse(readFileSync(join(folder, 'fitted.json'), 'utf8'));
+    assert.equal(saved.candidates.length, 2);
+    assert.equal(saved.symbols[0].attached, 1);
+    // --attached 1 keeps them apart.
+    const apart = await runBinary(
+      ['symbols', 'fitted.pdf', '--layer', 'HEADS', '--attached', '1'],
+      folder,
+    );
+    const kept = body(apart.stdout);
+    assert.equal(rowsOf(kept, 'symbols')[0]?.count, 11, apart.stdout);
+    assert.deepEqual(
+      rowsOf(kept, 'candidates').map((c) => c.counted),
+      ['no, longer', 'no, smaller'],
+    );
+  });
+
+  it('keeps a turned pit drawn only as a fill the size of the others', async () => {
+    const folder = tempDir();
+    const drawing = new Content();
+    drawing.pen(0xce6700, 0.3);
+    /** A filled pit 74 by 50 points, turned by `turn` radians. */
+    const pit = (cx: number, cy: number, turn: number) =>
+      drawing.polyline(
+        rect(0, 0, 74, 50).map(([x, y]): [number, number] => [
+          cx + x * Math.cos(turn) - y * Math.sin(turn),
+          cy + x * Math.sin(turn) + y * Math.cos(turn),
+        ]),
+        'f',
+      );
+    pit(80, 80, 0);
+    pit(200, 80, 0);
+    pit(320, 80, Math.PI / 2);
+    pit(460, 90, Math.PI / 6);
+    drawing.text('SCALE 1:100', 20, 180, 10);
+    writeFileSync(
+      join(folder, 'turned.pdf'),
+      buildPdf([{ width: 560, height: 200, content: drawing }]),
+    );
+    const ran = await runBinary(
+      ['symbols', 'turned.pdf', '--layer', '(no layer)@#ce6700'],
+      folder,
+    );
+    assert.equal(ran.code, 0, ran.stdout);
+    const doc = body(ran.stdout);
+    assert.deepEqual(
+      rowsOf(doc, 'symbols').map((r) => [r.shape, r.size, r.count]),
+      [['filled rectangle', '2.6 x 1.75 m', 4]],
+      ran.stdout,
+    );
   });
 
   it('counts a filled disc at a pipe’s end as a symbol of its own, not with the bend beside it', async () => {
@@ -1818,7 +1891,7 @@ describe('a sheet whose drawing is a picture', () => {
     assert.equal(notes.length, 1);
     assert.match(
       notes[0] as string,
-      /^Pictures cover 100% of this page: the drawing is a picture\. A pipe drawn in a picture is not a line, so it is not measured, and `render` shows only where the pictures are\. Ask for the PDF plotted from the CAD file, not a print of it\.$/,
+      /^Pictures cover 100% of this page: the drawing is a picture\. A pipe drawn in a picture is not a line, so it is not measured\. `render` draws the pictures, and `render --region <x0,y0,x1,y1> --zoom <n>` reads part of one sharply\. Ask for the PDF plotted from the CAD file, not a print of it\.$/,
     );
     // The plan sheet has no pictures and no such line.
     const plan = await ok('info', 'plan.pdf');

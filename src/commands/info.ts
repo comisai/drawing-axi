@@ -77,7 +77,7 @@ export function info(input: CommandInput): string {
     );
   else if (pictured)
     notes.push(
-      `Pictures cover ${percent(sheet.pictureShare)} of this page: the drawing is a picture. A pipe drawn in a picture is not a line, so it is not measured, and \`render\` shows only where the pictures are. Ask for the PDF plotted from the CAD file, not a print of it.`,
+      `Pictures cover ${percent(sheet.pictureShare)} of this page: the drawing is a picture. A pipe drawn in a picture is not a line, so it is not measured. \`render\` draws the pictures, and \`render --region <x0,y0,x1,y1> --zoom <n>\` reads part of one sharply. Ask for the PDF plotted from the CAD file, not a print of it.`,
     );
   else if (!sheet.strokes.length) notes.push('This page holds no lines.');
   // With no layers to go by, systems are told apart by colour; on a sheet in

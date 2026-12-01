@@ -23,11 +23,13 @@ import {
   isPale,
   type Label,
   type Layer,
+  type Picture,
   type Sheet,
   type Stroke,
   type WallBand,
 } from './model.ts';
 import { decodeLabels, visualToLogical } from './shx.ts';
+import { turnedCorners } from './symbols.ts';
 
 export type Matrix = [number, number, number, number, number, number];
 
@@ -899,9 +901,9 @@ export function readSheet(
   let unreadableText = 0;
   const skipped = new Set<string>();
   let images = 0;
-  const pictures: Box[] = [];
+  const pictures: Picture[] = [];
   // A picture fills the unit square of its transform.
-  const picture = (ctm: Matrix) => {
+  const picture = (ctm: Matrix, object?: number) => {
     images++;
     if (pictures.length >= MAX_PICTURES) return;
     const xs = [
@@ -921,7 +923,13 @@ export function readSheet(
     const y0 = Math.max(0, Math.min(...ys));
     const y1 = Math.min(height, Math.max(...ys));
     if (x1 > x0 && y1 > y0 && Number.isFinite(x0 + x1 + y0 + y1))
-      pictures.push({ x0, y0, x1, y1 });
+      pictures.push({
+        x0,
+        y0,
+        x1,
+        y1,
+        ...(object === undefined ? {} : { object, matrix: [...ctm] }),
+      });
   };
   let coords = 0;
   const formCache = new Map<Stream, Uint8Array>();
@@ -1121,6 +1129,7 @@ export function readSheet(
             const j = (i + 2) % pts.length;
             twice += x * (pts[j + 1] as number) - (pts[j] as number) * y;
           }
+          const turned = turnedCorners(pts);
           fills.push({
             layer,
             color: gs.fill,
@@ -1129,6 +1138,7 @@ export function readSheet(
             x1,
             y1,
             area: Math.abs(twice) / 2,
+            ...(turned ? { turned } : {}),
           });
         }
         if (band) {
@@ -1496,14 +1506,13 @@ export function readSheet(
           break;
         case 'Do': {
           const xobjects = doc.dict(resources.get('XObject'));
-          const target =
-            a[0] instanceof Name
-              ? doc.resolve(xobjects?.get(a[0].name) ?? null)
-              : null;
+          const named =
+            a[0] instanceof Name ? (xobjects?.get(a[0].name) ?? null) : null;
+          const target = doc.resolve(named);
           if (!(target instanceof Stream)) break;
           const subtype = target.dict.get('Subtype');
           if (subtype instanceof Name && subtype.name === 'Image') {
-            picture(gs.ctm);
+            picture(gs.ctm, named instanceof Ref ? named.num : undefined);
             break;
           }
           if (!(subtype instanceof Name && subtype.name === 'Form')) break;
