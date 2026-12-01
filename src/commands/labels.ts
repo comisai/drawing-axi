@@ -134,7 +134,9 @@ export function labels(input: CommandInput): string {
       { code: string; size: string; slope: string; labels: number }
     >();
     for (const s of sizeLabels(picked)) {
-      const slope = /-\s*(\d+(?:\.\d+)?)\s*%/.exec(s.text)?.[1];
+      const slope =
+        /-\s*(\d+(?:\.\d+)?)\s*%/.exec(s.text)?.[1] ??
+        /%\s*(\d+(?:\.\d+)?)\s*-/.exec(s.text)?.[1];
       const key = `${s.code ?? ''}|${s.size}|${slope ?? ''}`;
       const e = kinds.get(key) ?? {
         code: s.code ?? '-',

@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { pickLayer, strokesOf } from '../../src/commands/common.ts';
 import { bandCentre, readSheet } from '../../src/drawing/extract.ts';
 import { BAND, type Sheet, styleText } from '../../src/drawing/model.ts';
+import { splitAtWidths } from '../../src/drawing/runs.ts';
 import { PdfDocument } from '../../src/pdf/document.ts';
 import { buildPdf, Content } from '../fixtures/pdf.ts';
 
@@ -347,5 +348,71 @@ describe('picking band lines', () => {
     assert.deepEqual(take('(no layer)@#ff7f00 solid'), ['']);
     assert.deepEqual(take('(no layer)@#ff7f00 dashed'), ['6-3']);
     assert.deepEqual(take('(no layer)@#ff7f00'), ['', '6-3', BAND]);
+  });
+});
+
+describe('a band run cut where its width changes', () => {
+  const runOf = (length: number) => ({
+    x0: 0,
+    y0: 0,
+    x1: length,
+    y1: 0,
+    length,
+    parts: 3,
+    drawn: [0, length],
+  });
+  const piece = (x0: number, x1: number, width: number) => ({
+    x0,
+    y0: 0,
+    x1,
+    y1: 0,
+    width,
+  });
+
+  it('keeps a run of one width whole, with that width', () => {
+    const parts = splitAtWidths(runOf(100), [piece(0, 100, 3)], 10);
+    assert.deepEqual(
+      parts.map((p) => [p.length, p.width]),
+      [[100, 3]],
+    );
+  });
+
+  it('cuts at a reducer, giving the gap to the nearer piece, and keeps the length', () => {
+    const parts = splitAtWidths(
+      runOf(200),
+      [piece(0, 118, 5), piece(122, 200, 3)],
+      10,
+    );
+    assert.deepEqual(
+      parts.map((p) => [p.x0, p.x1, p.width]),
+      [
+        [0, 120, 5],
+        [120, 200, 3],
+      ],
+    );
+    assert.equal(
+      parts.reduce((s, p) => s + p.length, 0),
+      200,
+    );
+  });
+
+  it('folds a sliver at a fitting into the pipe beside it', () => {
+    const parts = splitAtWidths(
+      runOf(200),
+      [piece(0, 98, 5), piece(98, 102, 0.4), piece(102, 200, 5)],
+      10,
+    );
+    assert.deepEqual(
+      parts.map((p) => [p.length, p.width]),
+      [[200, 5]],
+    );
+  });
+
+  it('leaves a run with no band along it as it is', () => {
+    const parts = splitAtWidths(runOf(100), [piece(0, 100, 3)].slice(1), 10);
+    assert.deepEqual(
+      parts.map((p) => [p.length, p.width]),
+      [[100, undefined]],
+    );
   });
 });

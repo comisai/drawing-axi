@@ -30,6 +30,7 @@ import {
   widthKey,
 } from '../drawing/model.ts';
 import { type Scale, ScaleUnknown, sheetScale } from '../drawing/scale.ts';
+import { type GroupedRun, labelAlong } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { plural } from '../output/views.ts';
 import { EncryptedPdf, NotPdf, PdfDocument } from '../pdf/document.ts';
@@ -560,17 +561,18 @@ export const percent = (share: number): string =>
 /** A break with a linetype letter in it is joined up to this many gaps wide. */
 export const LETTER_GAPS = 2;
 
+/** Whether a pick takes a stroke. */
+export const takes = (pick: LayerPick, s: Stroke): boolean =>
+  s.layer === pick.layer &&
+  (pick.color === null || s.color === pick.color) &&
+  (pick.width === null || widthKey(s.width) === pick.width) &&
+  (pick.dash === null ||
+    (pick.dash === 'dashed'
+      ? s.dash !== '' && s.dash !== BAND
+      : s.dash === pick.dash));
+
 export function strokesOf(sheet: Sheet, pick: LayerPick): Stroke[] {
-  return sheet.strokes.filter(
-    (s) =>
-      s.layer === pick.layer &&
-      (pick.color === null || s.color === pick.color) &&
-      (pick.width === null || widthKey(s.width) === pick.width) &&
-      (pick.dash === null ||
-        (pick.dash === 'dashed'
-          ? s.dash !== '' && s.dash !== BAND
-          : s.dash === pick.dash)),
-  );
+  return sheet.strokes.filter((s) => takes(pick, s));
 }
 
 /**
@@ -697,8 +699,32 @@ export function legendOf(
   );
 }
 
+/**
+ * The legend's rows that pair a filled swatch with a caption, read from the
+ * fills alone: quicker than the whole legend, which reads every line too.
+ */
+export function swatchLegend(sheet: Sheet): LegendEntry[] {
+  return readLegend(
+    [],
+    sheet.labels,
+    {
+      gap: paperMm(8),
+      minSample: paperMm(4),
+      maxSample: paperMm(60),
+      reach: paperMm(110),
+      aligned: true,
+      maxSwatch: paperMm(15),
+    },
+    sheet.fills,
+  );
+}
+
+/** What the legend's filled swatches call each colour. */
+export const swatchesOf = (sheet: Sheet): Map<number, string> =>
+  swatchNames(swatchLegend(sheet));
+
 /** A code such as SAN, DR-B or CW: what a legend names a system by. */
-const CODE = /^[A-Z][A-Z0-9]{0,5}(?:-[A-Z0-9]{1,5})?$/;
+export const CODE = /^[A-Z][A-Z0-9]{0,5}(?:-[A-Z0-9]{1,5})?$/;
 
 /** A legend of swatches shows at least this many colours. */
 const SWATCH_LEGEND = 3;
@@ -726,3 +752,98 @@ export function swatchNames(
 /** Band lines: pipes drawn as filled bands, read along their middle. */
 export const bandsOf = (strokes: readonly Stroke[]): Stroke[] =>
   strokes.filter((s) => s.dash === BAND);
+
+/** What a row says of a pipe colour the legend does not show. */
+export const NOT_IN_LEGEND = 'not in the legend';
+
+/** Hue in degrees, saturation and value from 0 to 1. */
+function hsv(color: number): [number, number, number] {
+  const r = ((color >> 16) & 255) / 255;
+  const g = ((color >> 8) & 255) / 255;
+  const b = (color & 255) / 255;
+  const max = Math.max(r, g, b);
+  const spread = max - Math.min(r, g, b);
+  let hue = 0;
+  if (spread > 0) {
+    if (max === r) hue = 60 * (((g - b) / spread + 6) % 6);
+    else if (max === g) hue = 60 * ((b - r) / spread + 2);
+    else hue = 60 * ((r - g) / spread + 4);
+  }
+  return [hue, max ? spread / max : 0, max];
+}
+
+/** How far apart two colours look, in degrees of hue, with greys apart. */
+function colourDistance(a: number, b: number): number {
+  const [ha, sa, va] = hsv(a);
+  const [hb, sb, vb] = hsv(b);
+  const turn = Math.abs(ha - hb) % 360;
+  return (
+    Math.min(turn, 360 - turn) + 60 * Math.abs(sa - sb) + 15 * Math.abs(va - vb)
+  );
+}
+
+/**
+ * The legend's name for the swatch nearest a colour by hue: "CW", or "CW or
+ * CW-D" when two are about as near. A hint for the owner, never a pairing.
+ */
+export function nearestSwatch(
+  color: number,
+  names: ReadonlyMap<number, string>,
+): string | null {
+  const ranked = [...names]
+    .map(([swatch, name]) => ({ name, d: colourDistance(color, swatch) }))
+    .sort((a, b) => a.d - b.d);
+  const first = ranked[0];
+  if (!first) return null;
+  const second = ranked.find((r) => r.name !== first.name);
+  return second && second.d - first.d <= 5
+    ? `${first.name} or ${second.name}`
+    : first.name;
+}
+
+/** Text that names something: letters, or a pipe size; not a bare number. */
+const NAMING = /\p{L}{2}|\u00d8\s*\d|\d\s*"/u;
+
+/**
+ * The labels written along runs as a pipe's label is, beside its edge within
+ * `reach` points: "SEWER 2 ×3; Ø2"", the most frequent first, at most `most`
+ * of them. Bare numbers, such as a room's height, and labels at `skip`
+ * (legend captions) are left out.
+ */
+export function labelsAlong(
+  runs: readonly GroupedRun[],
+  labels: readonly Label[],
+  reach: number,
+  most = 3,
+  skip: ReadonlySet<Label> = new Set(),
+): string | null {
+  const counts = new Map<string, number>();
+  for (const label of labels) {
+    if (skip.has(label)) continue;
+    const text = label.text.trim();
+    if (!NAMING.test(text)) continue;
+    const cx = (label.x0 + label.x1) / 2;
+    const cy = (label.y0 + label.y1) / 2;
+    for (const run of runs) {
+      // A cheap test first: the label's middle is near the run's box.
+      const pad =
+        reach + (run.edge ?? 0) + label.x1 - label.x0 + label.y1 - label.y0;
+      if (
+        cx < Math.min(run.x0, run.x1) - pad ||
+        cx > Math.max(run.x0, run.x1) + pad ||
+        cy < Math.min(run.y0, run.y1) - pad ||
+        cy > Math.max(run.y0, run.y1) + pad
+      )
+        continue;
+      if (!labelAlong(label, run, reach)) continue;
+      counts.set(text, (counts.get(text) ?? 0) + 1);
+      break;
+    }
+  }
+  if (!counts.size) return null;
+  return [...counts]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, most)
+    .map(([text, n]) => (n > 1 ? `${text} ×${n}` : text))
+    .join('; ');
+}

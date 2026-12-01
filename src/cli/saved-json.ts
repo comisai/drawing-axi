@@ -1,7 +1,7 @@
 // TypeScript-style shapes for --save files. A question mark marks a key that
 // may be absent. Coordinates are PDF points from the top-left of the sheet.
 const xy = 'x: number, y: number';
-const box = '{x0: number, y0: number, x1: number, y1: number}';
+const box = '{x0, y0, x1, y1: number}';
 const scale =
   "ratio: number, pt_per_m: number, basis: 'flag' | 'bar' | 'label'";
 const labelPage = 'file: string, text_status?: string';
@@ -35,14 +35,14 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'The from and to strings hold x,y coordinates.',
   ],
   measure: [
-    `{file: string, page: number, scale: {${scale}, text: string}, size_labels: string, pictures?: string, gaps?: string, colours?: string, settings_text: string,`,
-    ` settings: {gap_mm: number, min_mm: number, reach_mm: number, plain_size_labels: boolean, region: ${box} | null, exclude: ${box}[]},`,
-    ' groups: {group: string, length_m: number, runs: number, sized_m: number, unsized_m: number, layers: string[]}[],',
-    ` unplaced: {label: string, size: string, code: string | null, ${xy}}[],`,
-    ' sizes: {group: string, size: string, length_m: number, labelled_m: number | null, runs: number}[],',
-    ' labels: {group: string, size: string, label: string, labelled_m: number, runs: number}[],',
-    ' labels_apart: {group: string, size: string, label: string, labels: number}[],',
-    " runs: {group: string, layer?: string, size: string | null, basis: 'label' | 'neighbour' | 'none', label: string | null, length_m: number, from: [number, number], to: [number, number]}[]}",
+    `{file: string, page: number, scale: {${scale}, text: string}, size_labels: string, pictures?, gaps?, colours?, band_widths?, bands_left_out?, bands_note?, settings_text: string,`,
+    ` settings: {gap_mm, min_mm, reach_mm: number, plain_size_labels, bands: boolean, region: ${box} | null, exclude: ${box}[]},`,
+    ' groups: {group: string, length_m, runs, sized_m, unsized_m: number, layers: string[]}[],',
+    ' unplaced: {label, size: string, code: string | null, x, y: number}[],',
+    ' sizes: {group, size: string, length_m: number, labelled_m, width_m?, od_mm?: number | null, runs: number}[],',
+    ' labels: {group, size, label: string, labelled_m, runs: number}[], labels_apart: {group, size, label: string, labels: number}[],',
+    " runs: {group: string, layer?: string, size: string | null, basis: 'label' | 'width' | 'neighbour' | 'none', label: string | null, od_mm?, length_m: number, from: [number, number], to: [number, number]}[]}",
+    'Keys before one type share it.',
   ],
   symbols: [
     `{file: string, symbols: {shape: string, size: string, parts: number, count: number, first_at: string, layer: string}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}}[]}`,

@@ -24,7 +24,10 @@ import {
 import {
   codeOf,
   type GroupedRun,
+  nominalSize,
+  pipeSize,
   type SizeLabel,
+  sizeFamilies,
   sizeLabels,
   sizeOf,
   sizeRuns,
@@ -1223,5 +1226,94 @@ describe('picture', () => {
     assert.equal(parseColor('#ff00ff'), 0xff00ff);
     assert.equal(parseColor('0AF'), 0x00aaff);
     assert.equal(parseColor('magenta'), null);
+  });
+});
+
+describe('sizes written right to left', () => {
+  it('reads a size and a slope whose signs come after their numbers', () => {
+    // Text in a right-to-left script is stored in the order it is seen, so
+    // "Ø160 -1%" after a caption reads "%1- 160Ø".
+    assert.equal(sizeOf('SEWER  %1.0- 160Ø'), 'Ø160');
+    assert.equal(sizeOf('110Ø'), 'Ø110');
+    assert.equal(sizeOf('WATER 4"Ø'), '4"');
+    assert.equal(sizeOf('ROOM 12'), null);
+    const [slope, alone, inch] = sizeLabels([
+      label('SEWER  %1.0- 160Ø', 0, 0, 90, 10),
+      label('110Ø', 0, 20, 20, 30),
+      label('4"Ø', 0, 40, 20, 50),
+    ]);
+    assert.equal(slope?.onRun, true);
+    assert.equal(alone?.alone, true);
+    assert.equal(inch?.alone, true);
+  });
+});
+
+describe('sizes of band pipes', () => {
+  it('counts an inch size written with a diameter sign as a size alone', () => {
+    const [two, half] = sizeLabels([
+      label('Ø2"', 0, 0, 20, 10),
+      label('Ø1 1/2"', 0, 20, 40, 30),
+    ]);
+    assert.equal(two?.size, '2"');
+    assert.equal(two?.alone, true);
+    assert.equal(half?.size, '1 1/2"');
+    assert.equal(half?.alone, true);
+  });
+
+  it('names the standard pipe an outside diameter belongs to', () => {
+    const inch = sizeFamilies(sizeLabels([label('Ø2"', 0, 0, 20, 10)]));
+    assert.deepEqual(inch, ['inch']);
+    assert.equal(nominalSize(48, inch), '1 1/2"');
+    assert.equal(nominalSize(58, inch), '2"');
+    assert.equal(nominalSize(85, inch), '3"');
+    assert.equal(nominalSize(109, inch), '4"');
+    // Too far from any standard pipe: no size.
+    assert.equal(nominalSize(97, inch), null);
+    const metric = sizeFamilies(sizeLabels([label('Ø110', 0, 0, 20, 10)]));
+    assert.deepEqual(metric, ['metric']);
+    assert.equal(nominalSize(109, metric), 'Ø110');
+    assert.equal(nominalSize(161, metric), 'Ø160');
+    // Both written on the sheet: the nearer standard wins.
+    const both = ['inch', 'metric'] as const;
+    assert.equal(nominalSize(161, both), 'Ø160');
+    assert.equal(nominalSize(115, both), '4"');
+    assert.equal(nominalSize(60, both), '2"');
+    const dn = sizeFamilies(sizeLabels([label('DN100', 0, 0, 20, 10)]));
+    assert.equal(nominalSize(112, dn), 'DN100');
+    // A broken label such as Ø4 is no metric pipe.
+    assert.deepEqual(sizeFamilies(sizeLabels([label('Ø4', 0, 0, 9, 9)])), []);
+    assert.equal(pipeSize('Ø4'), false);
+    assert.equal(pipeSize('Ø16'), true);
+    assert.equal(pipeSize('1 1/2"'), true);
+  });
+
+  it('sizes a band run by its width where no label does, and a line run never', () => {
+    const band = { ...run(0, 0, 100, 0), edge: 1.5, width: 3 };
+    const line = run(0, 50, 100, 50);
+    const sized = sizeRuns([band, line], [], {
+      reach: 4,
+      bandSize: (width) => (width === 3 ? '2"' : null),
+    });
+    assert.deepEqual(
+      sized.map((r) => [r.size, r.basis]),
+      [
+        ['2"', 'width'],
+        [null, 'none'],
+      ],
+    );
+  });
+
+  it('pairs a label meant for band pipes with a band run only', () => {
+    const [plain] = sizeLabels([label('Ø2"', 30, -14, 50, -3)]);
+    assert.ok(plain);
+    const bandOnly = { ...plain, bandOnly: true };
+    const line = sizeRuns([run(0, 0, 100, 0)], [bandOnly], { reach: 4 });
+    assert.equal(line[0]?.size, null);
+    const band = sizeRuns(
+      [{ ...run(0, 0, 100, 0), edge: 1.5, width: 3 }],
+      [bandOnly],
+      { reach: 4 },
+    );
+    assert.deepEqual([band[0]?.size, band[0]?.basis], ['2"', 'label']);
   });
 });

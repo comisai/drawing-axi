@@ -13,14 +13,20 @@ import {
   buildRuns,
   collapseEdgePairs,
   dropShadows,
+  type Run,
   segmentsOf,
+  splitAtWidths,
+  type WidePiece,
 } from '../drawing/runs.ts';
 import {
   codeOf,
   followLeaders,
   type GroupedRun,
+  nominalSize,
+  pipeSize,
   type SizedRun,
   type SizeLabel,
+  sizeFamilies,
   sizeLabels,
   sizeRuns,
 } from '../drawing/sizes.ts';
@@ -37,6 +43,7 @@ import {
 import {
   type Area,
   areaOf,
+  bandsOf,
   clipStrokes,
   inArea,
   type LayerPick,
@@ -44,6 +51,9 @@ import {
   legendOf,
   linetypeLetters,
   list,
+  NO_LAYER,
+  NOT_IN_LEGEND,
+  nearestSwatch,
   openSheet,
   PICTURE_NOTE,
   paperMm,
@@ -57,6 +67,8 @@ import {
   scaleOf,
   str,
   strokesOf,
+  swatchesOf,
+  takes,
   wholeSheet,
 } from './common.ts';
 import { scaleLine } from './info.ts';
@@ -94,12 +106,134 @@ function groupsOf(input: CommandInput, sheet: Sheet): Group[] {
     const pick = pickLayer(sheet, spec);
     add(spec.trim(), [pick]);
   }
-  if (!groups.length)
+  if (!groups.length && input.values.bands !== true)
     throw usage(
-      'Name what to measure: --layer <layer>, or --group <name>=<layer>+<layer>. Run `drawing-axi layers <file.pdf>` for the layer names.',
+      'Name what to measure: --layer <layer>, --group <name>=<layer>+<layer>, or --bands for every pipe drawn as a filled band. Run `drawing-axi layers <file.pdf>` for the layer names.',
     );
-  if (groups.length > 60) throw usage('At most 60 groups in one command.');
+  if (groups.length > MAX_GROUPS)
+    throw usage(`At most ${MAX_GROUPS} groups in one command.`);
   return groups;
+}
+
+const MAX_GROUPS = 60;
+
+/** Band pipes of one layer and colour that no group takes. */
+interface Leftover {
+  layer: number;
+  color: number;
+  /** Run length, in points. */
+  pt: number;
+}
+
+/**
+ * The band pipes no group takes, by layer and colour, with their run length
+ * as measure would find it; longest first.
+ */
+function leftoverBands(
+  sheet: Sheet,
+  groups: readonly Group[],
+  settings: Settings,
+): Leftover[] {
+  const picks = groups.flatMap((g) => g.picks);
+  const left = new Map<string, Stroke[]>();
+  for (const stroke of bandsOf(clipStrokes(sheet.strokes, settings.area))) {
+    if (picks.some((p) => takes(p, stroke))) continue;
+    const key = `${stroke.layer}|${stroke.color}`;
+    const list = left.get(key);
+    if (list) list.push(stroke);
+    else left.set(key, [stroke]);
+  }
+  const min = paperMm(settings.minMm);
+  const letters = linetypeLetters(sheet);
+  const out: Leftover[] = [];
+  for (const strokes of left.values()) {
+    let pt = 0;
+    for (const run of buildRuns(segmentsOf(strokes), {
+      gap: paperMm(settings.gapMm),
+      letters,
+      letterGap: paperMm(settings.gapMm * LETTER_GAPS),
+    }))
+      if (run.length >= min) pt += run.length;
+    const first = strokes[0] as Stroke;
+    if (pt > 0) out.push({ layer: first.layer, color: first.color, pt });
+  }
+  return out.sort((a, b) => b.pt - a.pt);
+}
+
+/**
+ * `--bands`: a group for each band pipe colour no group takes. Colours the
+ * legend names join under its name; a colour it does not show is a group of
+ * its own, named as not in the legend.
+ */
+function bandGroups(
+  sheet: Sheet,
+  groups: Group[],
+  settings: Settings,
+  names: Map<number, string>,
+): void {
+  const named = new Map<string, Group & { pt: number }>();
+  const unnamed: Array<Group & { pt: number }> = [];
+  for (const left of leftoverBands(sheet, groups, settings)) {
+    const pick = {
+      layer: left.layer,
+      name:
+        left.layer < 0
+          ? NO_LAYER
+          : (sheet.layers[left.layer]?.name ?? NO_LAYER),
+      color: left.color,
+      width: null,
+      dash: BAND,
+    };
+    const where = left.layer < 0 ? '' : `${pick.name.slice(0, 30)}@`;
+    const legend = names.get(left.color);
+    if (legend === undefined) {
+      unnamed.push({
+        name: `${where}${colorHex(left.color)} ${NOT_IN_LEGEND}`,
+        picks: [pick],
+        pt: left.pt,
+      });
+      continue;
+    }
+    let name = `${where}${legend.slice(0, 30)}`;
+    if (groups.some((g) => g.name === name))
+      name = `${name} ${colorHex(left.color)}`;
+    const had = named.get(name);
+    if (had) {
+      had.picks.push(pick);
+      had.pt += left.pt;
+    } else named.set(name, { name, picks: [pick], pt: left.pt });
+  }
+  const byLength = (a: { pt: number }, b: { pt: number }) => b.pt - a.pt;
+  for (const g of [
+    ...[...named.values()].sort(byLength),
+    ...unnamed.sort(byLength),
+  ]) {
+    if (groups.length >= MAX_GROUPS) break;
+    groups.push({ name: g.name, picks: g.picks });
+  }
+}
+
+/** Band pipes left out of every group, in words, or null when none is. */
+function leftoverText(
+  left: readonly Leftover[],
+  names: Map<number, string>,
+  m: (pt: number) => number,
+): string | null {
+  if (!left.length) return null;
+  const shown = left.filter((l) => m(l.pt) >= 1).slice(0, 12);
+  const rest = left.length - shown.length;
+  const restM = left
+    .filter((l) => !shown.includes(l))
+    .reduce((s, l) => s + m(l.pt), 0);
+  const parts = shown.map((l) => {
+    const legend = names.get(l.color);
+    const why = legend
+      ? `${legend} in the legend`
+      : `${NOT_IN_LEGEND}${names.size ? `; nearest swatch ${nearestSwatch(l.color, names)}` : ''}`;
+    return `${colorHex(l.color)} ${round(m(l.pt), 1)} m (${why})`;
+  });
+  if (rest) parts.push(`${rest} more, ${round(restM, 1)} m`);
+  return `band pipes in no group: ${parts.join(', ')}. Each is pipe: add it to the group its labels name, or pass --bands to measure every band colour as its own group`;
 }
 
 interface Settings {
@@ -257,18 +391,25 @@ function runsOf(
         : [[null, strokes]];
       const tracked = new Map<number, number>();
       for (const [color, subset] of subsets) {
-        // A pipe drawn as a filled band: its labels sit beside its edge.
-        let edge = 0;
-        for (const s of subset)
-          if (s.dash === BAND && s.width / 2 > edge) edge = s.width / 2;
         const segs = segmentsOf(subset);
         const built = build(segs, gapMm);
+        // A pipe drawn as a filled band is as wide as the pipe: a run is cut
+        // where its width changes, and its labels sit beside its edge.
+        const pieces = widePieces(subset);
         let subsetPt = 0;
-        for (const run of built.edges.kept) {
-          out.push({ ...run, group: index, layer: pick.name, edge });
-          pt += run.length;
-          subsetPt += run.length;
-        }
+        for (const whole of built.edges.kept)
+          for (const run of pieces.length
+            ? splitAtWidths(whole, near(pieces, whole), min)
+            : [whole as Run & { width?: number }]) {
+            out.push({
+              ...run,
+              group: index,
+              layer: pick.name,
+              edge: (run.width ?? 0) / 2,
+            });
+            pt += run.length;
+            subsetPt += run.length;
+          }
         if (color !== null) tracked.set(color, subsetPt);
         if (notes && built.shadows.dropped) {
           notes.shadows += built.shadows.dropped;
@@ -303,6 +444,39 @@ function runsOf(
       notes.wider.push({ group: index, gapMm: gapMm * WIDER, pt, widerPt });
   });
   return out;
+}
+
+/** The straight pieces of the bands among strokes, each with its width. */
+function widePieces(strokes: readonly Stroke[]): WidePiece[] {
+  const out: WidePiece[] = [];
+  for (const s of strokes) {
+    if (s.dash !== BAND) continue;
+    const p = s.pts;
+    for (let i = 0; i + 3 < p.length; i += 2)
+      out.push({
+        x0: p[i] as number,
+        y0: p[i + 1] as number,
+        x1: p[i + 2] as number,
+        y1: p[i + 3] as number,
+        width: s.width,
+      });
+  }
+  return out;
+}
+
+/** The pieces whose box meets a run's, a point round. */
+function near(pieces: readonly WidePiece[], run: Run): WidePiece[] {
+  const x0 = Math.min(run.x0, run.x1) - 1;
+  const x1 = Math.max(run.x0, run.x1) + 1;
+  const y0 = Math.min(run.y0, run.y1) - 1;
+  const y1 = Math.max(run.y0, run.y1) + 1;
+  return pieces.filter(
+    (p) =>
+      Math.max(p.x0, p.x1) >= x0 &&
+      Math.min(p.x0, p.x1) <= x1 &&
+      Math.max(p.y0, p.y1) >= y0 &&
+      Math.min(p.y0, p.y1) <= y1,
+  );
 }
 
 /** The wider gap tried for the hint, as a share of the gap. */
@@ -394,6 +568,20 @@ export function measure(input: CommandInput): string {
   const { sheet, name } = openSheet(input);
   const groups = groupsOf(input, sheet);
   const settings = settingsOf(input);
+  let names: Map<number, string> | null = null;
+  const swatches = () => {
+    names ??= swatchesOf(sheet);
+    return names;
+  };
+  const named = groups.length;
+  if (input.values.bands === true)
+    bandGroups(sheet, groups, settings, swatches());
+  const noBands =
+    input.values.bands === true && groups.length === named
+      ? bandsOf(clipStrokes(sheet.strokes, settings.area)).length
+        ? 'every band pipe colour is in a group already, so --bands adds none'
+        : 'no pipe in the area is drawn as a filled band, so --bands adds no group: name the layers with --group or --layer'
+      : null;
   const reachMm = positiveNumber(input.values, 'reach', 1.5, 50);
   const plain = input.values.plain === true;
   const scale = scaleOf(input.values, sheet);
@@ -405,13 +593,28 @@ export function measure(input: CommandInput): string {
     inArea(settings.area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
   );
   // With --plain, a size written alone counts too, unless a riser tag
-  // claims it: that size is the riser's, not the pipe's beside it.
-  const tagged = plain
-    ? new Set(findTags(inside).map((t) => t.sizeLabel))
-    : new Set<Label>();
-  const labels = sizeLabels(inside.filter((l) => !tagged.has(l))).filter(
-    (l) => l.onRun || (plain && l.alone),
-  );
+  // claims it: that size is the riser's, not the pipe's beside it. Beside a
+  // pipe drawn as a filled band, one no tag claims always counts, alone or
+  // in a caption: a band is pipe, not a fixture.
+  const anyBand = found.some((r) => r.width);
+  const claimed =
+    plain || anyBand
+      ? new Set(findTags(inside).map((t) => t.sizeLabel))
+      : new Set<Label>();
+  const labels: SizeLabel[] = [];
+  for (const label of inside) {
+    if (plain && claimed.has(label)) continue;
+    const [size] = sizeLabels([label]);
+    if (!size) continue;
+    if (size.onRun || (plain && size.alone)) labels.push(size);
+    else if (anyBand && !claimed.has(label) && pipeSize(size.size))
+      labels.push({ ...size, bandOnly: true });
+  }
+  // A band run no label sizes takes the standard pipe its width is, among
+  // the kinds of size the sheet writes.
+  const families = sizeFamilies(sizeLabels(inside));
+  const odMm = (width: number) => (width / scale.ptPerM) * 1000;
+  const bandSize = (width: number) => nominalSize(odMm(width), families);
   // A group named by the code its labels carry (F, CW, HF) takes only those
   // labels, and gives them to no other group.
   const labelCodes = new Set(labels.map((l) => l.code));
@@ -424,7 +627,7 @@ export function measure(input: CommandInput): string {
   let sized = sizeRuns(
     found,
     labels,
-    { reach: paperMm(reachMm), codes },
+    { reach: paperMm(reachMm), codes, bandSize },
     placed,
   );
   // A label written away from its pipe, with a leader line drawn to it,
@@ -443,7 +646,7 @@ export function measure(input: CommandInput): string {
     sized = sizeRuns(
       found,
       [...labels.filter((l) => !missed.has(l)), ...led],
-      { reach: paperMm(reachMm), codes },
+      { reach: paperMm(reachMm), codes, bandSize },
       again,
     );
     byLeader = again.count - placed.count;
@@ -500,7 +703,10 @@ export function measure(input: CommandInput): string {
       size: string | null;
       length: number;
       labelled: number;
+      byWidth: number;
       runs: number;
+      /** Band length by outside diameter in mm. */
+      ods: Map<number, number>;
     }
   >();
   for (const run of sized) {
@@ -510,13 +716,23 @@ export function measure(input: CommandInput): string {
       size: run.size,
       length: 0,
       labelled: 0,
+      byWidth: 0,
       runs: 0,
+      ods: new Map<number, number>(),
     };
     e.length += run.length;
     if (run.basis === 'label') e.labelled += run.length;
+    if (run.basis === 'width') e.byWidth += run.length;
+    if (run.width) {
+      const od = Math.round(odMm(run.width));
+      e.ods.set(od, (e.ods.get(od) ?? 0) + run.length);
+    }
     e.runs++;
     bySize.set(key, e);
   }
+  /** The outside diameter most of a row's band length is drawn at. */
+  const odOf = (ods: Map<number, number>): number | null =>
+    [...ods].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   const sizeRows: Row[] = [...bySize.values()]
     .sort(
       (a, b) =>
@@ -529,8 +745,54 @@ export function measure(input: CommandInput): string {
       size: e.size ?? 'unsized',
       length_m: round(m(e.length), 3),
       labelled_m: e.size === null ? null : round(m(e.labelled), 3),
+      ...(anyBand
+        ? {
+            width_m: e.size === null ? null : round(m(e.byWidth), 3),
+            od_mm: odOf(e.ods),
+          }
+        : {}),
       runs: e.runs,
     }));
+  // How the band runs a label sizes agree with their own width.
+  const bandRuns = sized.filter((r) => r.width);
+  const disagree = new Map<string, { length: number; runs: number }>();
+  let agreePt = 0;
+  for (const run of bandRuns) {
+    if (run.basis !== 'label' || !run.size) continue;
+    const width = bandSize(run.width as number);
+    if (width === null || width === run.size) {
+      if (width !== null) agreePt += run.length;
+      continue;
+    }
+    const key = `label ${run.size} on a ${Math.round(odMm(run.width as number))} mm band`;
+    const e = disagree.get(key) ?? { length: 0, runs: 0 };
+    e.length += run.length;
+    e.runs++;
+    disagree.set(key, e);
+  }
+  const disagreePt = [...disagree.values()].reduce((s, e) => s + e.length, 0);
+  const widthPt = bandRuns
+    .filter((r) => r.basis === 'width')
+    .reduce((s, r) => s + r.length, 0);
+  const bandsLine = bandRuns.length
+    ? `a band pipe's width at the sheet's scale is its outside diameter (od_mm); ${round(m(widthPt), 1)} m of band runs no label sizes are sized by it, as the nearest standard pipe within 8% of the kinds of size the sheet writes (${(families.length ? families : ['inch', 'metric']).join(', ')})${
+        agreePt || disagreePt
+          ? `; on runs a label sizes, label and width agree on ${round(m(agreePt), 1)} m${
+              disagreePt
+                ? ` and disagree on ${round(m(disagreePt), 1)} m: ${[
+                    ...disagree,
+                  ]
+                    .sort((a, b) => b[1].length - a[1].length)
+                    .slice(0, 4)
+                    .map(([k, e]) => `${k}, ${round(m(e.length), 1)} m`)
+                    .join('; ')}`
+                : ''
+            }`
+          : ''
+      }`
+    : null;
+  const left = leftoverBands(sheet, groups, settings);
+  const leftLine = left.length ? leftoverText(left, swatches(), m) : null;
   // Which label sized what, so a wrong pairing can be seen.
   const byLabel = new Map<
     string,
@@ -607,12 +869,16 @@ export function measure(input: CommandInput): string {
     ...(picturesLine ? { pictures: picturesLine } : {}),
     ...(gapsLine ? { gaps: gapsLine } : {}),
     ...(coloursLine ? { colours: coloursLine } : {}),
+    ...(bandsLine ? { band_widths: bandsLine } : {}),
+    ...(leftLine ? { bands_left_out: leftLine } : {}),
+    ...(noBands ? { bands_note: noBands } : {}),
     settings_text: settingsText,
     settings: {
       gap_mm: settings.gapMm,
       min_mm: settings.minMm,
       reach_mm: reachMm,
       plain_size_labels: plain,
+      bands: input.values.bands === true,
       region: settings.area.region,
       exclude: settings.area.exclude,
     },
@@ -637,6 +903,7 @@ export function measure(input: CommandInput): string {
       size: r.size,
       basis: r.basis,
       label: r.label,
+      ...(r.width ? { od_mm: Math.round(odMm(r.width)) } : {}),
       length_m: round(m(r.length), 3),
       from: [round(r.x0, 1), round(r.y0, 1)],
       to: [round(r.x1, 1), round(r.y1, 1)],
@@ -656,7 +923,9 @@ export function measure(input: CommandInput): string {
     : [
         'Run `drawing-axi layers <file.pdf>` for the layers that hold long runs',
       ];
-  const columns = ['group', 'size', 'length_m', 'labelled_m', 'runs'];
+  const columns = anyBand
+    ? ['group', 'size', 'length_m', 'labelled_m', 'width_m', 'od_mm', 'runs']
+    : ['group', 'size', 'length_m', 'labelled_m', 'runs'];
   return bounded(
     {
       total: full ? sizeRows.length : Math.min(sizeRows.length, limit),
@@ -674,6 +943,9 @@ export function measure(input: CommandInput): string {
           ...(picturesLine ? { pictures: picturesLine } : {}),
           ...(gapsLine ? { gaps: gapsLine } : {}),
           ...(coloursLine ? { colours: coloursLine } : {}),
+          ...(bandsLine ? { band_widths: bandsLine } : {}),
+          ...(leftLine ? { bands_left_out: leftLine } : {}),
+          ...(noBands ? { bands_note: noBands } : {}),
           ...(saved ? { saved } : {}),
           groups: screen(groupRows).map((r) =>
             tableRow(

@@ -132,11 +132,11 @@ flowchart LR
 | `info <file.pdf>` | What does this sheet hold, and what is missing? |
 | `scale <file.pdf>` | What is the scale, and how was it found? |
 | `legend <file.pdf>` | Which layer and colour does each legend line stand for? |
-| `layers <file.pdf>` | Which layers carry long runs? `--split` shows each colour of a layer; `--split --by style` each colour, line width and dash, for a sheet in greys (F18); `--by fill` only the pipes drawn as filled bands, with their diameter and legend code. |
+| `layers <file.pdf>` | Which layers carry long runs? `--split` shows each colour of a layer; `--split --by style` each colour, line width and dash, for a sheet in greys (F18); `--by fill` only the pipes drawn as filled bands, with their diameter and legend code, and each colour the legend does not show with the labels along it. |
 | `labels <file.pdf>` | What does the sheet say? `--match`, `--each`, `--sizes`, `--source`. |
 | `tags <file.pdf>` | Which risers are tagged, with what size? |
 | `runs <file.pdf> --layer …` | Where is each run, and how long? |
-| `measure <file.pdf> --group name=LAYER+LAYER …` | How many metres of each size in each system? |
+| `measure <file.pdf> --group name=LAYER+LAYER …` | How many metres of each size in each system? `--bands` adds a group for each band pipe colour no group takes, in the legend or not; a band's width at scale is its outside diameter and sizes it where no label does. |
 | `symbols <file.pdf> --layer …` | How many symbols of each kind? |
 | `render <file.pdf> --out f.svg` | What does this part of the sheet look like? |
 | `help [<command>]` | Flags. |

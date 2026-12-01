@@ -1,0 +1,247 @@
+// Pipes drawn in colours the legend does not show are still pipes: they are
+// listed as not in the legend, with the labels along them and the nearest
+// swatch, measured as their own systems, and never left out of a takeoff
+// without a word. A band pipe's width at the sheet's scale is its outside
+// diameter, so it sizes a band run that no label sizes.
+
+import assert from 'node:assert/strict';
+import { realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { before, describe, it } from 'node:test';
+import { UNLISTED, unlistedDrawing } from '../fixtures/sample.ts';
+import {
+  body,
+  fixtureFolder,
+  type Ran,
+  rowsOf,
+  runBinary,
+} from '../helpers.ts';
+
+let dir: string;
+const run = (...args: string[]): Promise<Ran> => runBinary(args, dir);
+const ok = async (...args: string[]) => {
+  const r = await run(...args);
+  assert.equal(r.code, 0, `${args.join(' ')}: ${r.stdout}`);
+  assert.equal(r.stderr, '', args.join(' '));
+  return body(r.stdout);
+};
+const near = (actual: unknown, expected: number, what: string, within = 0.5) =>
+  assert.ok(
+    Math.abs(Number(actual) - expected) < within,
+    `${what}: ${actual}, expected ${expected}`,
+  );
+const band = (color: string) => `(no layer)@${color} band`;
+
+before(() => {
+  dir = realpathSync(fixtureFolder());
+  writeFileSync(join(dir, 'unlisted.pdf'), unlistedDrawing());
+});
+
+describe('band colours the legend does not show', () => {
+  it('names each band row by its legend code, or as not in the legend', async () => {
+    const doc = await ok('layers', 'unlisted.pdf', '--by', 'fill');
+    const legend = Object.fromEntries(
+      rowsOf(doc, 'layers').map((r) => [
+        /@(#[0-9a-f]{6})/.exec(String(r.layer))?.[1],
+        r.legend,
+      ]),
+    );
+    assert.deepEqual(legend, {
+      [UNLISTED.san.color]: UNLISTED.san.code,
+      [UNLISTED.green.color]: 'not in the legend',
+      [UNLISTED.blue.color]: 'not in the legend',
+      [UNLISTED.navy.color]: 'not in the legend',
+    });
+  });
+
+  it('lists each unlisted colour once, with its length, the labels along it and the nearest swatch', async () => {
+    const doc = await ok('layers', 'unlisted.pdf', '--by', 'fill');
+    const rows = rowsOf(doc, 'not_in_legend');
+    assert.deepEqual(
+      rows.map((r) => r.color),
+      [UNLISTED.green.color, UNLISTED.blue.color, UNLISTED.navy.color],
+    );
+    const [green, blue, navy] = rows;
+    near(green?.run_m, UNLISTED.green.metres, 'green');
+    near(blue?.run_m, UNLISTED.blue.metres, 'blue');
+    near(navy?.run_m, UNLISTED.navy.metres, 'navy');
+    assert.match(String(green?.labels_on), /SEWER 2/);
+    assert.match(String(blue?.labels_on), /Ø2"/);
+    assert.equal(navy?.labels_on, null);
+    // Both blues are nearest the legend's cold water by hue.
+    assert.equal(blue?.nearest, 'CW');
+    assert.equal(navy?.nearest, 'CW');
+    assert.match(String(doc.help), /--bands/);
+  });
+
+  it('says which band colours a measure leaves out', async () => {
+    const doc = await ok(
+      'measure',
+      'unlisted.pdf',
+      '--group',
+      `SAN=${band(UNLISTED.san.color)}`,
+    );
+    const left = String(doc.bands_left_out);
+    for (const colour of [
+      UNLISTED.green.color,
+      UNLISTED.blue.color,
+      UNLISTED.navy.color,
+    ])
+      assert.match(
+        left,
+        new RegExp(`${colour} \\d+(\\.\\d)? m \\(not in the legend`),
+      );
+    assert.match(left, /--bands/);
+    assert.doesNotMatch(left, new RegExp(UNLISTED.san.color));
+  });
+
+  it('says nothing is left out when every band colour is in a group', async () => {
+    const doc = await ok(
+      'measure',
+      'unlisted.pdf',
+      '--group',
+      `SAN=${band(UNLISTED.san.color)}`,
+      '--group',
+      `W=${band(UNLISTED.blue.color)}+${band(UNLISTED.navy.color)}`,
+      '--group',
+      `S2=${band(UNLISTED.green.color)}`,
+    );
+    assert.equal(doc.bands_left_out, undefined);
+  });
+
+  it('says when --bands has nothing to add', async () => {
+    const doc = await ok(
+      'measure',
+      'unlisted.pdf',
+      '--group',
+      `ALL=${band(UNLISTED.san.color)}+${band(UNLISTED.green.color)}+${band(UNLISTED.blue.color)}+${band(UNLISTED.navy.color)}`,
+      '--bands',
+    );
+    assert.match(String(doc.bands_note), /in a group already/);
+    assert.equal(rowsOf(doc, 'groups').length, 1);
+  });
+
+  it('measures every band colour as its own system with --bands', async () => {
+    const doc = await ok('measure', 'unlisted.pdf', '--bands');
+    const groups = Object.fromEntries(
+      rowsOf(doc, 'groups').map((r) => [r.group, r.length_m]),
+    );
+    assert.deepEqual(Object.keys(groups), [
+      UNLISTED.san.code,
+      `${UNLISTED.green.color} not in the legend`,
+      `${UNLISTED.blue.color} not in the legend`,
+      `${UNLISTED.navy.color} not in the legend`,
+    ]);
+    near(groups[UNLISTED.san.code], UNLISTED.san.metres, 'sewer');
+    near(
+      groups[`${UNLISTED.blue.color} not in the legend`],
+      UNLISTED.blue.metres,
+      'blue',
+    );
+    assert.equal(doc.bands_left_out, undefined);
+  });
+
+  it('adds the band colours no group takes with --bands beside named groups', async () => {
+    const doc = await ok(
+      'measure',
+      'unlisted.pdf',
+      '--group',
+      `CW=${band(UNLISTED.blue.color)}+${band(UNLISTED.navy.color)}`,
+      '--bands',
+    );
+    const groups = rowsOf(doc, 'groups').map((r) => r.group);
+    assert.deepEqual(groups, [
+      'CW',
+      UNLISTED.san.code,
+      `${UNLISTED.green.color} not in the legend`,
+    ]);
+    near(
+      rowsOf(doc, 'groups')[0]?.length_m,
+      UNLISTED.blue.metres + UNLISTED.navy.metres,
+      'water',
+    );
+  });
+});
+
+describe('--bands on a sheet of lines', () => {
+  it('adds no group, and says so', async () => {
+    const doc = await ok('measure', 'plan.pdf', '--bands');
+    assert.match(
+      String(doc.bands_note),
+      /no pipe in the area is drawn as a filled band/,
+    );
+    assert.deepEqual(doc.groups, []);
+  });
+});
+
+describe('a band pipe sized by its width', () => {
+  it('pairs a size written alone beside a band pipe, without --plain', async () => {
+    const doc = await ok(
+      'measure',
+      'unlisted.pdf',
+      '--group',
+      `W=${band(UNLISTED.blue.color)}`,
+    );
+    assert.deepEqual(rowsOf(doc, 'sized_by'), [
+      {
+        group: 'W',
+        size: UNLISTED.blue.size,
+        label: 'Ø2"',
+        labelled_m: UNLISTED.blue.metres,
+        runs: 1,
+      },
+    ]);
+  });
+
+  it('gives each band run its outside diameter, and a size from it where no label does', async () => {
+    const doc = await ok('measure', 'unlisted.pdf', '--bands');
+    const sizes = rowsOf(doc, 'sizes');
+    const of = (group: string) => sizes.find((r) => r.group === group);
+    const san = of(UNLISTED.san.code);
+    assert.equal(san?.size, 'Ø160');
+    near(san?.od_mm, UNLISTED.san.od, 'sewer OD', 3);
+    near(san?.labelled_m, UNLISTED.san.metres, 'sewer labelled');
+    const green = of(`${UNLISTED.green.color} not in the legend`);
+    assert.equal(green?.size, 'Ø110');
+    near(green?.od_mm, UNLISTED.green.od, 'green OD', 3);
+    near(green?.width_m, UNLISTED.green.metres, 'green by width');
+    assert.equal(green?.labelled_m, 0);
+    const navy = of(`${UNLISTED.navy.color} not in the legend`);
+    assert.equal(navy?.size, UNLISTED.navy.size);
+    near(navy?.od_mm, UNLISTED.navy.od, 'navy OD', 3);
+    near(navy?.width_m, UNLISTED.navy.metres, 'navy by width');
+    assert.ok(
+      sizes.every((r) => r.size !== 'unsized'),
+      JSON.stringify(sizes),
+    );
+    assert.match(String(doc.band_widths), /outside diameter/);
+  });
+
+  it('keeps each run’s diameter and basis in the saved copy', async () => {
+    const out = join(dir, 'unlisted-measure.json');
+    await ok('measure', 'unlisted.pdf', '--bands', '--save', out);
+    const { readFileSync } = await import('node:fs');
+    const saved = JSON.parse(readFileSync(out, 'utf8'));
+    const navy = saved.runs.find(
+      (r: { group: string }) =>
+        r.group === `${UNLISTED.navy.color} not in the legend`,
+    );
+    assert.equal(navy.basis, 'width');
+    assert.equal(navy.size, UNLISTED.navy.size);
+    near(navy.od_mm, UNLISTED.navy.od, 'navy OD', 3);
+  });
+});
+
+describe('line colours the legend does not show', () => {
+  it('marks a coloured line in no legend colour when layers are split by colour', async () => {
+    const doc = await ok('layers', 'unlisted.pdf', '--split');
+    const rows = rowsOf(doc, 'layers');
+    const magenta = rows.find((r) => r.color === UNLISTED.line.color);
+    const san = rows.find((r) => r.color === UNLISTED.san.color);
+    assert.ok(magenta && san, JSON.stringify(rows));
+    assert.equal(magenta.legend, 'not in the legend');
+    assert.equal(san.legend, UNLISTED.san.code);
+    const grey = rows.find((r) => r.color === '#666666');
+    assert.equal(grey?.legend ?? null, null);
+  });
+});

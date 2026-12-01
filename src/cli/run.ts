@@ -224,6 +224,10 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'boolean',
         summary: 'Include sizes written alone and unclaimed by a riser tag',
       },
+      bands: {
+        type: 'boolean',
+        summary: 'A group per band colour no group takes',
+      },
       ...AREA_FLAGS,
       ...SCALE_FLAGS,
       page: PAGE_FLAG,
