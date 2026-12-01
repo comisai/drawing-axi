@@ -50,6 +50,8 @@ const RECORDS: string[][] = [
   ['info', 'plan.pdf'],
   ['scale', 'plan.pdf'],
   ['render', 'plan.pdf', '--out', 'p.svg', '--force'],
+  ['area', 'plan.pdf'],
+  ['area', 'plan.pdf', '--layer', 'TITLE', '--out', 'a.svg', '--force'],
 ];
 const ERRORS: string[][] = [
   ['info', 'missing.pdf'],

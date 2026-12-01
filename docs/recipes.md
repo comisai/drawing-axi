@@ -86,6 +86,27 @@ Symbols drawn in the same style as the pipe they sit on, such as sprinkler heads
 
 `--by style` lists every line style in one call, and each row's `layer` is the selector `--layer` takes, such as `RISERS@#111111 w0.70 solid`. Use it when the symbols you want are not on the layer you already named: columns, risers and chutes are often different styles. `--region` counts only the symbols in that box. Pass a row's `layer` back to `symbols` or `render` to look at one style; quote it, since it holds spaces.
 
+## How large is the floor?
+
+```sh
+drawing-axi area plan.pdf --out area.png --save area.json
+drawing-axi layers plan.pdf --page 2 --split --by style
+drawing-axi area plan.pdf --page 2 --layer '(no layer)@#000000 w1.00 solid' --out area.svg
+drawing-axi area plan.pdf --layer TITLE --region 1050,210,1400,330 --void 1200,280 --opening 2
+```
+
+`area` gives the gross floor area that the walls close, measured to the middle of their outer lines. It also gives the net area with the voids taken off. Never refuse an area: run `area`, look at its picture, and report what it says it left out.
+
+- **The walls.** Without `--layer`, it tries the solid line styles with the most ink. It takes the one that closes the largest outline along drawn lines, not across gaps, and lists the others under `candidates`. A closed frame as large as the sheet is never a floor. Pass `--layer` to name the walls yourself, as `layers --split --by style` prints them. Name several with `+` or repeat the flag when the outer walls, columns or glazing are drawn in different styles.
+- **Openings.** A door or window is a gap in a wall. A straight line goes on past its end until it meets another line within `--opening` (3 m by default), and that closes the gap. A line that turns at a corner onto a long line is a corner of the building, and does not go on. `outline` says how many openings were closed, the widest, and how much of the outline runs on a drawn line. Below 60% the outline is mostly made of closed gaps: look at the picture.
+- **Look.** `--out area.png` draws the chosen lines in grey, the outline in red, voids in blue, recesses in orange and attached spaces in purple. If the outline crosses a gap it should not, lower `--opening`. If it leaks inside, the gap is wider than `--opening`: raise it, or add the style that draws the glazing.
+- **One building of several.** `--region` takes the box round it; `others` in `left_out` lists the other closed shapes.
+- **Voids.** A space inside the floor is a void when the sheet marks it: a label that says void, shaft, courtyard, atrium or light well (also חלל, פיר, חצר), a cross drawn corner to corner, or a `--void x,y` you name. The space round the mark is measured. Where the label states an area and the lines close something else, the stated area is used, and `basis` says so. Voids under `--min-void` (1 m²) stay in the net area. A lift shaft is a shaft: take it back into the net area if the owner counts it.
+- **Recesses.** A notch closed on three sides and open to the outside, such as the gap between two wings, is not in the gross area. `recesses` gives its area and `with_m2`, the area with the notch closed across its mouth. Report both, and ask the owner which one they mean.
+- **Attached spaces.** A stair, ramp or yard drawn against the building with single lines is left out of the gross area; walls are drawn with two lines. `left_out` gives its area and the area with it. When such spaces would be a quarter of the floor or more, the walls are taken to be single lines, and nothing is left out.
+- **The rooms check the scale.** Labels that state an area (`12.50 m²`, `12.5 מ"ר`) are read inside the outline and summed under `rooms`, and each is compared with the room it sits in. When three or more rooms match their label, the scale is confirmed. When most rooms measure one factor off their labels, `warnings` names the scale that factor implies. A label that states the floor's gross area is compared directly.
+- **Precision.** The outline is found on cells of about half a point, and `precision` gives the error that may come from that. Report the area to the nearest square metre.
+
 ## What does the sheet say about …?
 
 ```sh

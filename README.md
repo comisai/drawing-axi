@@ -4,7 +4,7 @@
 [![npm](https://img.shields.io/npm/v/drawing-axi.svg)](https://www.npmjs.com/package/drawing-axi)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-A command-line tool that lets AI agents read CAD drawings saved as PDF: the layers, the labels, the scale, the length of pipe on each layer by size, riser tags, symbols and the legend. It is built for quantity takeoff: turning a plumbing, fire or drainage plan into the rows of a bill of quantities.
+A command-line tool that lets AI agents read CAD drawings saved as PDF: the layers, the labels, the scale, the length of pipe on each layer by size, riser tags, symbols, the legend and floor areas. It is built for quantity takeoff: turning a plumbing, fire or drainage plan into the rows of a bill of quantities.
 
 A PDF plotted from a CAD program keeps much more than a picture. It keeps the drawing's named layers, one per system. It keeps every label as hidden text with its position. A text extractor and a rendered image show neither, so an agent that reads the sheet that way measures by colour and counts by eye. drawing-axi reads what the file really holds.
 
@@ -51,6 +51,9 @@ drawing-axi measure <file.pdf> --bands    every band pipe colour, in the legend 
 drawing-axi symbols <file.pdf> --layer L  symbols counted by shape, size and make-up
 drawing-axi symbols <file.pdf> --by style
                                           shape kinds in every line style; add --region to one box
+drawing-axi area <file.pdf>               gross floor area from the walls' outline, voids taken off for a net area
+drawing-axi area <file.pdf> --layer L --out f.png
+                                          the walls named, and the outline drawn over them
 drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area
 drawing-axi edit <file.pdf> --ops ops.json --out new.pdf --check
                                           change labels, pipe widths, lines, clouds and comments
@@ -157,6 +160,36 @@ sized_by[3]{group,size,label,labelled_m,runs}:
 - **Unsized.** What no label sizes is reported as `unsized`. The tool never guesses a size. `size_labels` says how many more labels a reach twice as wide would place, for an office that writes its sizes a few millimetres off the pipe. `--plain` adds sizes written alone, such as `Ø63`, that no riser tag claims.
 - **Not on a plan.** Vertical lengths, fittings, hangers and insulation are not drawn to scale on a plan. `tags` and `symbols` count what the sheet marks; the rest needs rules or a person.
 
+### Floor areas
+
+The output below is shortened.
+
+```sh
+drawing-axi area plan.pdf --out area.png --save area.json
+```
+
+```text
+summary: "gross 520 m², net 498.2 m² after 2 voids; 1 recess left out"
+outline: "chosen as the solid line style that closes the largest outline along drawn lines: the largest shape closed by (no layer)@#666666 w0.70 solid, measured to the middle of its outer lines; 6 openings up to 3 m closed, the widest 2.79 m at 530,150; 92% of its 120.4 m runs on a drawn line"
+gross_m2: 520
+net_m2: 498.2
+stated_gross: "\"GROSS AREA 520.00 m2\" states 520 m²; the measured gross is 0% more"
+rooms: "3 area labels inside the outline state 30 m², 6% of the gross area; 3 of 3 rooms found closed by the lines match their label within 3%, which confirms the scale"
+voids[2]{kind,area_m2,basis,at,label}:
+  courtyard,20,closed by the lines,"573,330",COURTYARD
+  shaft,1.8,closed by the lines,"851,252",SHAFT
+recesses[1]{area_m2,with_m2,at}:
+  80.1,600.1,"575,604"
+```
+
+This is the made-up plan in `test/fixtures/area.ts`. `area` takes the walls from `--layer`, or tries the solid line styles with the most ink and lists them under `candidates`. A door or window is a gap in a wall: a straight line goes on past its end until it meets another line within `--opening` (3 m), and that closes the gap. A strip open at its ends, such as a neighbour's wall beside the building, stays open. The gross area is what the outside cannot reach, measured to the middle of the outer lines.
+
+- **Voids** are spaces the sheet marks: a label that says void, shaft, courtyard, atrium or light well (also חלל, פיר, חצר), a cross drawn corner to corner, or a point given with `--void`. Each is measured from the lines round it, or taken from the area its label states. Voids from `--min-void` (1 m²) up are taken off for `net_m2`.
+- **Recesses** are notches closed on three sides and open to the outside, such as the gap between two wings. They are not in the gross area. `with_m2` is the area with the notch closed across its mouth.
+- **Attached spaces**, such as a stair or ramp drawn against the building with single lines, are left out. `left_out` says how much, and what the area is with them.
+- **Room labels** that state an area are summed, and each is compared with the room it sits in. When rooms match their labels, the scale is confirmed. When they all measure one factor off, the warning names the scale that factor implies.
+- `--out` draws the outline in red over the chosen lines, voids in blue, recesses in orange and attached spaces in purple. Look at it before reporting a figure.
+
 ### Hebrew and PDF font text
 
 CAD stroke fonts keep text in the file as the keys the drafter typed. drawing-axi turns `%%C` into Ø, reads Hebrew typed on Latin keys, puts digits stored back to front in reading order, and leaves Latin text alone. `labels --each --full` adds the stored text wherever decoding changed it.
@@ -177,7 +210,7 @@ Text runs on one baseline are joined when the gap is at most 0.3 em, and only th
 | `too_large`, `timed_out` | More than the tool reads at once, or than the caller's deadline allows |
 | `no_page`, `unknown_layer` | The page or layer does not exist; the message lists what does |
 | `scale_unknown` | The sheet states no scale; pass `--scale` |
-| `exists` | `render --out` would replace a file; add `--force`. `edit --out` never replaces one |
+| `exists` | `render --out` or `area --out` would replace a file; add `--force`. `edit --out` never replaces one |
 | `invalid_ops` | The `edit` operations file is not valid; `field` names the wrong entry |
 | `no_target`, `not_editable` | An `edit` operation finds nothing at its place, or names something it cannot change safely; `op` is its number |
 | `verify_failed` | The edited file did not match what was asked when read again; nothing was written |
