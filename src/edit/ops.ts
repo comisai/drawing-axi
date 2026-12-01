@@ -47,12 +47,20 @@ export type Op =
   | {
       op: 'add_polyline';
       points: Pt[];
-      color: number;
-      width: number;
+      /** Omitted when `like` supplies the run's colour. */
+      color?: number;
+      /** Omitted when `like` supplies the stroke width. */
+      width?: number;
       closed: boolean;
-      dash: number[];
-      /** Distance between two outlines. Null draws the one line through `points`. */
-      gap: number | null;
+      /** Omitted when `like` supplies the dash. Empty draws a solid line. */
+      dash?: number[];
+      /**
+       * Distance between two outlines. Null draws the one line through
+       * `points`. Omitted when `like` supplies the run's gap.
+       */
+      gap?: number | null;
+      /** A point on the run whose colour, width, dash and gap are copied. */
+      like?: Pt;
     }
   | {
       op: 'add_cloud';
@@ -335,12 +343,25 @@ function checkOp(item: unknown, field: string): Op {
     case 'add_polyline': {
       only(
         item,
-        ['op', 'points', 'color', 'width_pt', 'closed', 'dash_pt', 'gap_pt'],
+        [
+          'op',
+          'points',
+          'color',
+          'width_pt',
+          'closed',
+          'dash_pt',
+          'gap_pt',
+          'like',
+        ],
         field,
       );
+      const like =
+        item.like === undefined ? undefined : point(item.like, `${field}.like`);
+      if (item.color === undefined && !like)
+        throw invalid(field, 'needs color, or like [x, y] on the run to copy.');
       const dash =
         item.dash_pt === undefined
-          ? []
+          ? undefined
           : Array.isArray(item.dash_pt) &&
               item.dash_pt.length >= 2 &&
               item.dash_pt.length <= 8
@@ -358,17 +379,22 @@ function checkOp(item: unknown, field: string): Op {
       return {
         op: kind,
         points: points(item.points, `${field}.points`, 2),
-        color: color(item.color, `${field}.color`),
-        width:
-          item.width_pt === undefined
-            ? 0.5
-            : positive(item.width_pt, `${field}.width_pt`, 100),
+        ...(item.color === undefined
+          ? {}
+          : { color: color(item.color, `${field}.color`) }),
+        ...(item.width_pt === undefined
+          ? like
+            ? {}
+            : { width: 0.5 }
+          : { width: positive(item.width_pt, `${field}.width_pt`, 100) }),
         closed: item.closed === true,
-        dash,
-        gap:
-          item.gap_pt === undefined
-            ? null
-            : positive(item.gap_pt, `${field}.gap_pt`, 60),
+        ...(dash === undefined ? (like ? {} : { dash: [] }) : { dash }),
+        ...(item.gap_pt === undefined
+          ? like
+            ? {}
+            : { gap: null }
+          : { gap: positive(item.gap_pt, `${field}.gap_pt`, 60) }),
+        ...(like ? { like } : {}),
       };
     }
     case 'add_cloud': {

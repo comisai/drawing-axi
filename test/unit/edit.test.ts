@@ -206,6 +206,55 @@ describe('writing objects', () => {
   });
 });
 
+describe('checking operations', () => {
+  it('accepts like on a polyline without a colour, and refuses a line with neither', () => {
+    const copied = checkOps([
+      {
+        op: 'add_polyline',
+        points: [
+          [0, 0],
+          [1, 1],
+        ],
+        like: [2, 3],
+      },
+    ]);
+    assert.equal(copied[0]?.op, 'add_polyline');
+    if (copied[0]?.op !== 'add_polyline') return;
+    assert.deepEqual(copied[0].like, [2, 3]);
+    assert.equal(copied[0].color, undefined);
+    assert.equal(copied[0].gap, undefined);
+    assert.throws(
+      () =>
+        checkOps([
+          {
+            op: 'add_polyline',
+            points: [
+              [0, 0],
+              [1, 1],
+            ],
+          },
+        ]),
+      (e: Error & { fields?: { field?: string } }) =>
+        e.fields?.field === 'ops[0]',
+    );
+    assert.throws(
+      () =>
+        checkOps([
+          {
+            op: 'add_polyline',
+            points: [
+              [0, 0],
+              [1, 1],
+            ],
+            like: [1],
+          },
+        ]),
+      (e: Error & { fields?: { field?: string } }) =>
+        e.fields?.field === 'ops[0].like',
+    );
+  });
+});
+
 describe('checking a written file', () => {
   it('refuses a file where ink no operation names has moved', () => {
     const doc = PdfDocument.open(editDrawing());

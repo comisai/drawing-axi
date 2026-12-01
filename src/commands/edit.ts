@@ -14,6 +14,7 @@ import {
 import { dirname, join } from 'node:path';
 import type { CommandInput } from '../cli/table.ts';
 import { plan, readTraced, verify } from '../edit/apply.ts';
+import { editCheck } from '../edit/check.ts';
 import { readOps } from '../edit/ops.ts';
 import { AxiError, usage } from '../errors.ts';
 import { recordOutput } from '../output/views.ts';
@@ -24,6 +25,7 @@ import {
   positiveInt,
   readerError,
   resolvePath,
+  save,
   str,
 } from './common.ts';
 
@@ -57,6 +59,7 @@ export function edit(input: CommandInput): string {
   let written: Uint8Array;
   let result: ReturnType<typeof plan>;
   let checked: ReturnType<typeof verify>;
+  let check: ReturnType<typeof editCheck> | undefined;
   try {
     const pages = doc.pages();
     if (pageNo > pages.length)
@@ -77,6 +80,8 @@ export function edit(input: CommandInput): string {
     result = plan(doc, page, traced, ops);
     written = rewrite(doc, result.changes).bytes;
     checked = verify(traced, written, pageNo - 1, result, pages.length);
+    if (input.values.check === true)
+      check = editCheck(traced.sheet, checked.sheet, ops);
   } catch (error) {
     throw readerError(error);
   }
@@ -106,27 +111,27 @@ export function edit(input: CommandInput): string {
     warnings.push(
       `the file is ${written.length} bytes, over the ${SEND_LIMIT}-byte limit for sending it back`,
     );
-  return recordOutput(
-    {
-      written: name,
-      source: opened.name,
-      page: pageNo,
-      bytes: written.length,
-      sha256: createHash('sha256').update(written).digest('hex'),
-      operations: ops.length,
-      changes: result.done.map((d) => ({
-        op: d.op + 1,
-        kind: d.kind,
-        did: d.did,
-      })),
-      checked: `read again and compared with the source: ${checked.strokes} strokes, ${checked.fills} fills and ${checked.labels} labels no operation names are unchanged; every change was found where it was asked; ${checked.comments} comments left`,
-      warnings,
-    },
-    true,
-    'drawing-axi edit',
-    [
-      `Run \`drawing-axi render ${name} --region <x0,y0,x1,y1> --labels --out <check.png>\` to look at a change`,
-      `Run \`drawing-axi labels ${name} --each --region <x0,y0,x1,y1>\` to read the labels there`,
-    ],
-  );
+  const record: Record<string, unknown> = {
+    written: name,
+    source: opened.name,
+    page: pageNo,
+    bytes: written.length,
+    sha256: createHash('sha256').update(written).digest('hex'),
+    operations: ops.length,
+    changes: result.done.map((d) => ({
+      op: d.op + 1,
+      kind: d.kind,
+      did: d.did,
+    })),
+    checked: `read again and compared with the source: ${checked.strokes} strokes, ${checked.fills} fills and ${checked.labels} labels no operation names are unchanged; every change was found where it was asked; ${checked.comments} comments left`,
+    warnings,
+  };
+  if (check) record.check = check;
+  const saved = save(input.io, str(input.values, 'save'), record);
+  if (saved) record.saved = saved;
+  return recordOutput(record, true, 'drawing-axi edit', [
+    `Run \`drawing-axi edit <file.pdf> --ops <ops.json> --out <new.pdf> --check --save <check.json>\` to read what changed without a picture`,
+    `Run \`drawing-axi render ${name} --region <x0,y0,x1,y1> --labels --out <check.png>\` to look at a change`,
+    `Run \`drawing-axi labels ${name} --each --region <x0,y0,x1,y1>\` to read the labels there`,
+  ]);
 }
