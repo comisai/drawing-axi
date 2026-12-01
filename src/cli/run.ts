@@ -263,6 +263,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<mm>',
         summary: 'Pieces larger than this on paper are lines, default 30',
       },
+      'max-symbol': {
+        type: 'string',
+        value: '<mm>',
+        summary:
+          'A group larger than this on paper is symbols joined by a line, such as heads on a pipe, and is split; default 20',
+      },
       ...AREA_FLAGS,
       ...SCALE_FLAGS,
       page: PAGE_FLAG,

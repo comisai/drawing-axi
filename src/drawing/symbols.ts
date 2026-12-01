@@ -9,6 +9,12 @@ export interface SymbolGroup {
   y0: number;
   x1: number;
   y1: number;
+  /**
+   * The sides of the smallest rectangle round the group at any turn, longer
+   * first, in points: a symbol turned a few degrees keeps its size.
+   */
+  long: number;
+  short: number;
   /** Strokes and fills in the group. */
   parts: number;
   /**
@@ -23,6 +29,15 @@ export interface SymbolOptions {
   join: number;
   /** A piece larger than this is a line, not part of a symbol, in points. */
   maxPiece: number;
+  /**
+   * A group larger than this is symbols joined by the lines between them,
+   * such as sprinkler heads on their pipe's outline, in points. It is split:
+   * its straight pieces longer than `line` are left out, and the rest is
+   * grouped again. Default: no split.
+   */
+  maxSymbol?: number;
+  /** A straight piece longer than this is a line in a split, in points. */
+  line?: number;
 }
 
 interface Piece {
@@ -68,7 +83,58 @@ export function groupSymbols(
     add(x0, y0, x1, y1, stroke, null);
   }
   for (const f of fills) add(f.x0, f.y0, f.x1, f.y1, null, f);
-  boxes.sort((a, b) => a.x0 - b.x0);
+  const out: SymbolGroup[] = [];
+  const maxSymbol = options.maxSymbol ?? Infinity;
+  const line = options.line ?? Infinity;
+  for (const group of joined(boxes, options.join)) {
+    const big =
+      group.x1 - group.x0 > maxSymbol || group.y1 - group.y0 > maxSymbol;
+    if (!big) {
+      out.push(named(group));
+      continue;
+    }
+    // Symbols on a line drawn in their own style touch it, and through it
+    // each other: leave out the straight pieces that make up long lines and
+    // group again.
+    const lines = linePieces(group.pieces, line, options.join);
+    if (!lines.size) {
+      out.push(named(group));
+      continue;
+    }
+    const kept = group.pieces.filter((p) => !lines.has(p));
+    // What is left of the line itself, bits of straight stroke or of its
+    // hatching, is no symbol: a symbol there is longer than the join, and is
+    // wide too, or has a bend, a fill, or chords that turn.
+    for (const part of joined(kept, options.join * SPLIT_JOIN)) {
+      const long = Math.max(part.x1 - part.x0, part.y1 - part.y0);
+      const short = Math.min(part.x1 - part.x0, part.y1 - part.y0);
+      if (
+        long > options.join &&
+        (short >= options.join / 2 || symbolLike(part.pieces))
+      )
+        out.push(named(part));
+    }
+  }
+  return out;
+}
+
+/**
+ * In a split, pieces join at this share of the join: symbols set close along
+ * a line, such as a head beside a coupling, stay apart.
+ */
+const SPLIT_JOIN = 1 / 10;
+
+interface Joined {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  pieces: Piece[];
+}
+
+/** Pieces grouped with every piece within `join` of them, box to box. */
+function joined(pieces: readonly Piece[], join: number): Joined[] {
+  const boxes = [...pieces].sort((a, b) => a.x0 - b.x0);
   const parent = boxes.map((_, i) => i);
   const find = (i: number): number => {
     let r = i;
@@ -80,7 +146,6 @@ export function groupSymbols(
     }
     return r;
   };
-  const join = options.join;
   for (let i = 0; i < boxes.length; i++) {
     const a = boxes[i] as Piece;
     for (let j = i + 1; j < boxes.length; j++) {
@@ -92,18 +157,7 @@ export function groupSymbols(
       if (ra !== rb) parent[ra] = rb;
     }
   }
-  const groups = new Map<
-    number,
-    {
-      x0: number;
-      y0: number;
-      x1: number;
-      y1: number;
-      parts: number;
-      strokes: Stroke[];
-      fills: Fill[];
-    }
-  >();
+  const groups = new Map<number, Joined>();
   boxes.forEach((box, i) => {
     const r = find(i);
     const g = groups.get(r);
@@ -113,28 +167,201 @@ export function groupSymbols(
         y0: box.y0,
         x1: box.x1,
         y1: box.y1,
-        parts: 1,
-        strokes: box.stroke ? [box.stroke] : [],
-        fills: box.fill ? [box.fill] : [],
+        pieces: [box],
       });
     else {
       g.x0 = Math.min(g.x0, box.x0);
       g.y0 = Math.min(g.y0, box.y0);
       g.x1 = Math.max(g.x1, box.x1);
       g.y1 = Math.max(g.y1, box.y1);
-      g.parts++;
-      if (box.stroke) g.strokes.push(box.stroke);
-      if (box.fill) g.fills.push(box.fill);
+      g.pieces.push(box);
     }
   });
-  return [...groups.values()].map((g) => ({
+  return [...groups.values()];
+}
+
+function named(g: Joined): SymbolGroup {
+  const strokes: Stroke[] = [];
+  const fills: Fill[] = [];
+  for (const p of g.pieces) {
+    if (p.stroke) strokes.push(p.stroke);
+    if (p.fill) fills.push(p.fill);
+  }
+  const corners: Pt[] = pointsOf(strokes);
+  for (const f of fills)
+    corners.push(
+      { x: f.x0, y: f.y0 },
+      { x: f.x1, y: f.y0 },
+      { x: f.x1, y: f.y1 },
+      { x: f.x0, y: f.y1 },
+    );
+  const [long, short] = smallestBox(hullOf(corners), g);
+  return {
     x0: g.x0,
     y0: g.y0,
     x1: g.x1,
     y1: g.y1,
-    parts: g.parts,
-    shape: symbolShape(g.strokes, g.fills),
-  }));
+    long,
+    short,
+    parts: g.pieces.length,
+    shape: symbolShape(strokes, fills),
+  };
+}
+
+/**
+ * The sides of the smallest rectangle round a hull, longer first: one of its
+ * sides lies along an edge of the hull. The box's own sides when that is as
+ * small, so a symbol drawn square to the sheet keeps its box.
+ */
+function smallestBox(
+  hull: readonly Pt[],
+  box: { x0: number; y0: number; x1: number; y1: number },
+): [number, number] {
+  const w = box.x1 - box.x0;
+  const h = box.y1 - box.y0;
+  let best: [number, number] = [Math.max(w, h), Math.min(w, h)];
+  let area = w * h;
+  for (let i = 0; i < hull.length; i++) {
+    const a = hull[i] as Pt;
+    const b = hull[(i + 1) % hull.length] as Pt;
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (!(len > 0)) continue;
+    const ux = (b.x - a.x) / len;
+    const uy = (b.y - a.y) / len;
+    let lo = Infinity;
+    let hi = -Infinity;
+    let across = 0;
+    for (const p of hull) {
+      const along = (p.x - a.x) * ux + (p.y - a.y) * uy;
+      const off = Math.abs((p.x - a.x) * uy - (p.y - a.y) * ux);
+      if (along < lo) lo = along;
+      if (along > hi) hi = along;
+      if (off > across) across = off;
+    }
+    const sides: [number, number] = [hi - lo, across];
+    // Smaller by more than rounding: a box square to the sheet wins a tie.
+    if (sides[0] * sides[1] < area * 0.97) {
+      area = sides[0] * sides[1];
+      best = [Math.max(...sides), Math.min(...sides)];
+    }
+  }
+  return best;
+}
+
+/** Straight pieces in at least this many directions draw a curve. */
+const TURNS = 3;
+
+/** Pieces with a bend, a fill, or straight pieces that turn round. */
+function symbolLike(pieces: readonly Piece[]): boolean {
+  const directions = new Set<number>();
+  for (const p of pieces) {
+    if (p.fill) return true;
+    if (!p.stroke) continue;
+    const seg = straightOf(p.stroke);
+    if (!seg) return true;
+    directions.add(Math.round(undirected(seg.a, seg.b) / (Math.PI / 12)) % 12);
+    if (directions.size >= TURNS) return true;
+  }
+  return false;
+}
+
+/** Lines within this angle, in radians, and this far apart, in points, are one. */
+const SAME_ANGLE = 0.02;
+const SAME_OFFSET = 0.3;
+
+/**
+ * The straight pieces that lie on one line with others, end to end within
+ * `join`, for more than `length` in all: a line drawn in pieces, such as a
+ * pipe's outline, and not part of a symbol.
+ */
+function linePieces(
+  pieces: readonly Piece[],
+  length: number,
+  join: number,
+): Set<Piece> {
+  const straight: Array<{
+    piece: Piece;
+    angle: number;
+    offset: number;
+    from: number;
+    to: number;
+  }> = [];
+  for (const piece of pieces) {
+    const seg = piece.stroke ? straightOf(piece.stroke) : null;
+    if (!seg) continue;
+    const angle = undirected(seg.a, seg.b);
+    const ux = Math.cos(angle);
+    const uy = Math.sin(angle);
+    const a = seg.a.x * ux + seg.a.y * uy;
+    const b = seg.b.x * ux + seg.b.y * uy;
+    straight.push({
+      piece,
+      angle,
+      offset: seg.a.y * ux - seg.a.x * uy,
+      from: Math.min(a, b),
+      to: Math.max(a, b),
+    });
+  }
+  // Pieces of one line: sorted by direction and place across it, a line's
+  // pieces sit side by side in the list.
+  straight.sort((p, q) => p.angle - q.angle || p.offset - q.offset);
+  const out = new Set<Piece>();
+  const taken = new Array<boolean>(straight.length).fill(false);
+  for (let i = 0; i < straight.length; i++) {
+    if (taken[i]) continue;
+    const head = straight[i] as (typeof straight)[number];
+    const same: number[] = [i];
+    for (let j = i + 1; j < straight.length; j++) {
+      const q = straight[j] as (typeof straight)[number];
+      if (q.angle - head.angle > SAME_ANGLE) break;
+      if (!taken[j] && Math.abs(q.offset - head.offset) <= SAME_OFFSET)
+        same.push(j);
+    }
+    for (const k of same) taken[k] = true;
+    // Along the line, pieces within `join` end to end are one stretch.
+    const sorted = same
+      .map((k) => straight[k] as (typeof straight)[number])
+      .sort((p, q) => p.from - q.from);
+    let start = 0;
+    let end = -Infinity;
+    let stretch: Piece[] = [];
+    const close = () => {
+      if (end - start > length) for (const p of stretch) out.add(p);
+    };
+    for (const p of sorted) {
+      if (p.from > end + join) {
+        close();
+        start = p.from;
+        end = p.to;
+        stretch = [p.piece];
+      } else {
+        end = Math.max(end, p.to);
+        stretch.push(p.piece);
+      }
+    }
+    close();
+  }
+  return out;
+}
+
+/** A stroke's ends when it runs straight from end to end, else null. */
+function straightOf(stroke: Stroke): Seg | null {
+  const p = stroke.pts;
+  const n = p.length;
+  if (n < 4) return null;
+  const a = { x: p[0] as number, y: p[1] as number };
+  const b = { x: p[n - 2] as number, y: p[n - 1] as number };
+  const span = Math.hypot(b.x - a.x, b.y - a.y);
+  if (!(span > 0)) return null;
+  for (let i = 2; i < n - 2; i += 2) {
+    const off =
+      Math.abs(
+        ((p[i] as number) - a.x) * (b.y - a.y) -
+          ((p[i + 1] as number) - a.y) * (b.x - a.x),
+      ) / span;
+    if (off > Math.max(0.2, span * 0.01)) return null;
+  }
+  return { a, b };
 }
 
 interface Pt {
@@ -453,6 +680,9 @@ function angleBetween(a: number, b: number): number {
   return Math.min(d, Math.PI - d);
 }
 
+/** How far off a hull's side a point may sit and still be on it, in points. */
+const ON_LINE = 0.02;
+
 function hullOf(points: Pt[]): Pt[] {
   const sorted = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
   const uniq: Pt[] = [];
@@ -466,11 +696,17 @@ function hullOf(points: Pt[]): Pt[] {
   const build = (list: Pt[]): Pt[] => {
     const h: Pt[] = [];
     for (const p of list) {
-      while (
-        h.length >= 2 &&
-        cross(h[h.length - 2] as Pt, h[h.length - 1] as Pt, p) <= 0
-      )
+      while (h.length >= 2) {
+        const o = h[h.length - 2] as Pt;
+        // A corner less than ON_LINE off the line on is no corner: a turned
+        // side keeps the points the file rounded on it.
+        if (
+          cross(o, h[h.length - 1] as Pt, p) >
+          ON_LINE * Math.hypot(p.x - o.x, p.y - o.y)
+        )
+          break;
         h.pop();
+      }
       h.push(p);
     }
     return h;

@@ -16,6 +16,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     '{file: string, scale: string, ink?: string, layers: {layer: string, run_m: number | null, strokes: number, color: string}[]}',
     '--by style: each layer is named as --layer takes it, such as (no layer)@#666666 w0.70 solid, and has no color key.',
     '--by fill: only pipes drawn as filled bands, each named as --layer takes it, such as (no layer)@#ff7f00 w9.10 band, with diameter_mm: number | null and legend: string | null (the code or caption beside the legend swatch of its colour) and no color key.',
+    '--by fill, when a band colour is not in the legend: not_in_legend: {layer?: string, color: string, run_m: number | null, nearest: string | null, labels_on: string | null, named: string | null}[]. labels_on is the pipe labels written on the colour, most frequent first; named is the legend system they name, with how many say so.',
     'The ink key is present when the ink is all or almost all greys and the split is not by style.',
   ],
   legend: [

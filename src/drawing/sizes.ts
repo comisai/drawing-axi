@@ -48,7 +48,7 @@ const DN = /\bDN\s*(\d{2,4})\b/i;
  * numbers: "Ø160 -1%" reads "%1- 160Ø".
  */
 const METRIC_MIRRORED = /(?<![\d.])(\d{2,4})\s*\u00d8/;
-const SLOPE = /\d\s*-\s*\d+(?:\.\d+)?\s*%|\d\s*%|%\s*\d+(?:\.\d+)?\s*-/;
+export const SLOPE = /\d\s*-\s*\d+(?:\.\d+)?\s*%|\d\s*%|%\s*\d+(?:\.\d+)?\s*-/;
 const PREFIX = /^[A-Za-z][A-Za-z0-9.]{0,5}\s*-/;
 /** A size and nothing else: Ø63, 4", Ø2", 3/4", Ø1 1/2", DN100. */
 const ALONE =
@@ -380,8 +380,13 @@ export function labelAlong(
   run: GroupedRun,
   reach: number,
 ): boolean {
+  return alongFit(shapeOf(label), run, reach) < Infinity;
+}
+
+/** Any label, shaped as a size label for fitting it to runs. */
+export function shapeOf(label: Label): SizeLabel {
   const text = label.text.trim();
-  const shaped: SizeLabel = {
+  return {
     size: '',
     text,
     code: null,
@@ -394,11 +399,21 @@ export function labelAlong(
     vertical: label.vertical,
     short: text.length <= 1,
   };
-  return (
-    fit(shaped, (label.x0 + label.x1) / 2, (label.y0 + label.y1) / 2, run, {
-      reach,
-    }) < Infinity
-  );
+}
+
+/**
+ * How well a label fits a run as a pipe's label: lower is better, Infinity
+ * is no fit. A label moved to the end of its leader line fits the run that
+ * end lies on.
+ */
+export function alongFit(
+  label: SizeLabel,
+  run: GroupedRun,
+  reach: number,
+): number {
+  return fit(label, (label.x0 + label.x1) / 2, (label.y0 + label.y1) / 2, run, {
+    reach,
+  });
 }
 
 export interface LeaderOptions {
@@ -408,6 +423,11 @@ export interface LeaderOptions {
   longest: number;
   /** Its far end lies this close to a run's edge, in points. */
   reach: number;
+  /**
+   * Its far end may stop this far past a run's end, in points, as a leader
+   * to a riser drawn at the end of its pipe does. Default: `near`.
+   */
+  past?: number;
 }
 
 /**
@@ -415,15 +435,16 @@ export interface LeaderOptions {
  * label to the pipe: for each, the label moved to the far end of the leader
  * that ends nearest a run. Labels with no such leader are left out.
  */
-export function followLeaders(
-  labels: readonly SizeLabel[],
+export function followLeaders<T extends SizeLabel>(
+  labels: readonly T[],
   strokes: readonly Stroke[],
   runs: readonly GroupedRun[],
   options: LeaderOptions,
-): SizeLabel[] {
+): T[] {
   if (!labels.length || !runs.length) return [];
   const cell = 64;
   const near = options.near;
+  const past = options.past ?? near;
   const boxes = new Map<number, number[]>();
   const keyOf = (gx: number, gy: number) => gx * 1_000_003 + gy;
   labels.forEach((l, i) => {
@@ -442,7 +463,7 @@ export function followLeaders(
         else boxes.set(keyOf(gx, gy), [i]);
       }
   });
-  const inside = (l: SizeLabel, x: number, y: number, pad: number) =>
+  const inside = (l: T, x: number, y: number, pad: number) =>
     x >= l.x0 - pad && x <= l.x1 + pad && y >= l.y0 - pad && y <= l.y1 + pad;
   /** How far a point is from the nearest run's edge, in points. */
   const clearance = (x: number, y: number): number => {
@@ -452,9 +473,10 @@ export function followLeaders(
       const ux = (run.x1 - run.x0) / run.length;
       const uy = (run.y1 - run.y0) / run.length;
       const along = (x - run.x0) * ux + (y - run.y0) * uy;
-      if (along < -near || along > run.length + near) continue;
+      if (along < -past || along > run.length + past) continue;
       const off = Math.abs((x - run.x0) * uy - (y - run.y0) * ux);
-      const d = Math.max(0, off - (run.edge ?? 0));
+      const beyond = Math.max(0, -along, along - run.length);
+      const d = Math.max(0, Math.hypot(off, beyond) - (run.edge ?? 0));
       if (d < best) best = d;
     }
     return best;
@@ -483,7 +505,7 @@ export function followLeaders(
         for (const i of boxes.get(
           keyOf(Math.floor(ax / cell), Math.floor(ay / cell)),
         ) ?? []) {
-          const label = labels[i] as SizeLabel;
+          const label = labels[i] as T;
           if (!inside(label, ax, ay, near) || inside(label, bx, by, near))
             continue;
           const d = clearance(bx, by);
@@ -494,9 +516,9 @@ export function followLeaders(
       }
     }
   }
-  const out: SizeLabel[] = [];
+  const out: T[] = [];
   for (const [i, at] of found) {
-    const label = labels[i] as SizeLabel;
+    const label = labels[i] as T;
     out.push({
       ...label,
       x0: at.x - 0.5,

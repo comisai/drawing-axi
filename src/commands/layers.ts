@@ -24,14 +24,17 @@ import {
   inkOf,
   inkText,
   LETTER_GAPS,
-  labelsAlong,
-  legendOf,
+  labelsText,
+  legendSystems,
   linetypeLetters,
   NO_LAYER,
   NOT_IN_LEGEND,
+  namedByLabels,
   nearestSwatch,
   openSheet,
   paperMm,
+  pipeLabel,
+  pipeLabelsOn,
   positiveInt,
   positiveNumber,
   round,
@@ -183,7 +186,7 @@ export function layers(input: CommandInput): string {
     const names = swatchNames(entries);
     const pending = new Map<
       string,
-      { row: Row; length: number; runs: GroupedRun[] }
+      { row: Row; color: number; length: number }
     >();
     for (const row of rows) {
       // A band is as wide as the pipe: its width on the ground is the
@@ -205,25 +208,44 @@ export function layers(input: CommandInput): string {
           color: colorHex(color),
           nearest: nearestSwatch(color, names),
         },
+        color,
         length: 0,
-        runs: [],
       };
       had.length += row._sort as number;
-      had.runs.push(...(runsByRow.get(row) ?? []));
       pending.set(key, had);
     }
+    // A pipe's own labels: a size, a slope or a system's name, each given to
+    // the one colour it is written on, at the end of its leader line if it
+    // has one. A room's name along a pipe is not the pipe's label.
     const skip = captionsOf(entries, sheet.labels);
-    const labels = sheet.labels.filter((l) =>
-      within(area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
+    const systems = legendSystems(entries);
+    const labels = sheet.labels.filter(
+      (l) =>
+        !skip.has(l) &&
+        within(area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2) &&
+        pipeLabel(l.text, systems),
     );
-    for (const { row, length, runs } of [...pending.values()].sort(
+    const byColor = new Map<number, GroupedRun[]>();
+    for (const [row, runs] of runsByRow) {
+      const color = row._color as number;
+      const list = byColor.get(color);
+      if (list) list.push(...runs);
+      else byColor.set(color, [...runs]);
+    }
+    const placed = pending.size
+      ? pipeLabelsOn(byColor, labels, inArea, paperMm(ALONG_MM))
+      : new Map<number, Label[]>();
+    for (const { row, color, length } of [...pending.values()].sort(
       (a, b) => b.length - a.length,
-    ))
+    )) {
+      const on = placed.get(color) ?? [];
       unlisted.push({
         ...row,
         run_m: ptPerM === null ? null : round(length / ptPerM, 1),
-        labels_on: labelsAlong(runs, labels, paperMm(ALONG_MM), 3, skip),
+        labels_on: labelsText(on),
+        named: namedByLabels(on, systems),
       });
+    }
   }
   // Split by colour, on a sheet whose legend is filled swatches: what the
   // legend calls each colour, or that it does not show it; a grey is blank.
@@ -257,6 +279,7 @@ export function layers(input: CommandInput): string {
     'run_m',
     'nearest',
     'labels_on',
+    'named',
   ];
   const unlistedM = unlisted.reduce((s, r) => s + Number(r.run_m ?? 0), 0);
   const unlistedLine = unlisted.length
