@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | `drawing-axi` 0.2.1 is on npm with signed provenance. Version 0.2.2 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
+| Status | `drawing-axi` 0.2.2 is on npm with signed provenance. Version 0.2.3 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Implementation plan | `drawing-axi-implementation-plan.md` (tasks T1 to T30, test plan) |
@@ -49,7 +49,8 @@ Updated 2026-11-20.
 | Release 0.1.4 | **Released** | Recovers PDF labels with missing or unusable font text maps, including legacy Hebrew fonts. `labels` and its saved JSON report text the reader still cannot decode |
 | Release 0.2.0 | **Released** | Splits and selects strokes by width and dash pattern, reports discrepancies between the scale bar and stated ratio, renders PNG previews directly, and adds the complete CLI help and output reference |
 | Release 0.2.1 | **Released** | Caches parsed geometry by file hash and speeds up `layers --split` on sheets with dense hatching |
-| Release 0.2.2 | **Prepared** | Reads the title block's scale over inch sizes and template bar captions, measures pipes drawn as filled bands, keeps a split Hebrew caption whole and flags a broken font map, tells symbol kinds of one size apart by their shape, measures a pipe's two edges once and rejects an unlabelled scale bar, and adds `edit`, which writes a new file only after reading it again |
+| Release 0.2.2 | **Released** | Reads the title block's scale over inch sizes and template bar captions, measures pipes drawn as filled bands, keeps a split Hebrew caption whole and flags a broken font map, tells symbol kinds of one size apart by their shape, measures a pipe's two edges once and rejects an unlabelled scale bar, and adds `edit`, which writes a new file only after reading it again |
+| Release 0.2.3 | **Prepared** | Measures pipe colours the legend does not show as their own systems, sizes band pipes by their width and pairs size labels with those runs, reads a legend on a turned page, counts symbol kinds in every line style, and keeps a graphic-bar caption and a smaller section from setting the plan's scale |
 
 ## 3. Workstreams
 
