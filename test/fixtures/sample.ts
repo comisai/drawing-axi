@@ -400,7 +400,7 @@ export const BANDS = {
 };
 
 /** A filled band from one point to another, `width` points across. */
-function band(
+export function band(
   c: Content,
   x0: number,
   y0: number,
