@@ -282,6 +282,9 @@ interface RunNotes {
   shadowPt: number;
   /** Pairs of pipe edges collapsed to one centre line. */
   joined: number;
+  /** Band pipe stubs kept below the shortest run, and their length. */
+  stubs: number;
+  stubPt: number;
   /** Groups whose runs grow by much at 1.5 times the gap. */
   wider: Array<{ group: number; gapMm: number; pt: number; widerPt: number }>;
   /** A group measured on a layer of more than one colour. */
@@ -292,6 +295,8 @@ const emptyNotes = (): RunNotes => ({
   shadows: 0,
   shadowPt: 0,
   joined: 0,
+  stubs: 0,
+  stubPt: 0,
   wider: [],
   colours: [],
 });
@@ -342,11 +347,26 @@ function coloursText(
   return clauses.join('. ');
 }
 
+/**
+ * A band pipe stub under the shortest run is kept when it is at least this
+ * many times as long as it is wide: shorter, it is a piece of a fitting.
+ */
+const STUB_WIDTHS = 3;
+
+/**
+ * The runs of each group. With `pipeWidth`, a run shorter than `--min` that
+ * is drawn as a band is kept as a stub of pipe, such as the short length
+ * from a wall to a riser, when its band's width is a pipe's (`pipeWidth`
+ * says whether a width in points is a standard pipe size) and it is at least
+ * `STUB_WIDTHS` times as long as it is wide. Thin arms and short pieces of a
+ * fitting drawn in the pipe's colour stay out.
+ */
 export function runsOf(
   sheet: Sheet,
   groups: Group[],
   settings: Settings,
   notes?: RunNotes,
+  pipeWidth?: (width: number) => boolean,
 ): NamedRun[] {
   for (const name of settings.groupGaps.keys())
     if (!groups.some((g) => g.name === name))
@@ -358,13 +378,19 @@ export function runsOf(
   const letters = linetypeLetters(sheet);
   // Runs of one layer at a gap, with the runs that ride along others left out.
   const build = (segs: Float64Array, gapMm: number) => {
-    const all = buildRuns(segs, {
+    const found = buildRuns(segs, {
       gap: paperMm(gapMm),
       letters,
       letterGap: paperMm(gapMm * LETTER_GAPS),
-    }).filter((r) => r.length >= min);
+    });
+    const all = found.filter((r) => r.length >= min);
     const shadows = dropShadows(all);
-    return { all, shadows, edges: collapseEdgePairs(shadows.kept) };
+    return {
+      all,
+      shadows,
+      edges: collapseEdgePairs(shadows.kept),
+      short: found.filter((r) => r.length < min),
+    };
   };
   let legend: Map<number, number[]> | null = null;
   const namedByLegend = (layer: number): number[] => {
@@ -410,6 +436,28 @@ export function runsOf(
             pt += run.length;
             subsetPt += run.length;
           }
+        if (pipeWidth && pieces.length)
+          for (const short of built.short)
+            for (const run of splitAtWidths(short, near(pieces, short), min)) {
+              if (
+                !run.width ||
+                run.length < STUB_WIDTHS * run.width ||
+                !pipeWidth(run.width)
+              )
+                continue;
+              out.push({
+                ...run,
+                group: index,
+                layer: pick.name,
+                edge: run.width / 2,
+              });
+              pt += run.length;
+              subsetPt += run.length;
+              if (notes) {
+                notes.stubs++;
+                notes.stubPt += run.length;
+              }
+            }
         if (color !== null) tracked.set(color, subsetPt);
         if (notes && built.shadows.dropped) {
           notes.shadows += built.shadows.dropped;
@@ -504,7 +552,25 @@ const settingsLine = (
     .map(([name, mm]) => `; group ${name} joins pieces up to ${mm} mm apart`)
     .join(
       '',
-    )}; runs under ${s.minMm} mm on paper are left out${notes?.shadows && m ? `; ${notes.shadows} run${notes.shadows === 1 ? '' : 's'} that ride${notes.shadows === 1 ? 's' : ''} along another, ${round(m(notes.shadowPt), 1)} m, left out as linetype lettering` : ''}${notes?.joined ? `; edge pairs: ${notes.joined} joined` : ''}${extra}; ${areaText(s.area)}`;
+    )}; runs under ${s.minMm} mm on paper are left out${notes?.stubs && m ? `, except ${plural(notes.stubs, 'band pipe stub')}, ${round(m(notes.stubPt), 1)} m, each a standard size and at least ${STUB_WIDTHS} times as long as it is wide` : ''}${notes?.shadows && m ? `; ${notes.shadows} run${notes.shadows === 1 ? '' : 's'} that ride${notes.shadows === 1 ? 's' : ''} along another, ${round(m(notes.shadowPt), 1)} m, left out as linetype lettering` : ''}${notes?.joined ? `; edge pairs: ${notes.joined} joined` : ''}${extra}; ${areaText(s.area)}`;
+
+/** The labels whose middle lies in the area. */
+const labelsIn = (sheet: Sheet, area: Area): Label[] =>
+  sheet.labels.filter((l) =>
+    inArea(area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
+  );
+
+/**
+ * Whether a band's width in points is a standard pipe at the sheet's scale,
+ * among the kinds of size the labels write.
+ */
+function pipeWidthOf(
+  labels: readonly Label[],
+  ptPerM: number,
+): (width: number) => boolean {
+  const families = sizeFamilies(sizeLabels(labels));
+  return (width) => nominalSize((width / ptPerM) * 1000, families) !== null;
+}
 
 const point = (x: number, y: number): string =>
   `${Math.round(x)},${Math.round(y)}`;
@@ -517,9 +583,13 @@ export function runs(input: CommandInput): string {
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
   const notes = emptyNotes();
-  const found = runsOf(sheet, groups, settings, notes).sort(
-    (a, b) => b.length - a.length,
-  );
+  const found = runsOf(
+    sheet,
+    groups,
+    settings,
+    notes,
+    pipeWidthOf(labelsIn(sheet, settings.area), scale.ptPerM),
+  ).sort((a, b) => b.length - a.length);
   const rows: Row[] = found.map((r) => ({
     group: (groups[r.group] as Group).name,
     length_m: round(r.length / scale.ptPerM, 2),
@@ -588,9 +658,18 @@ export function measure(input: CommandInput): string {
   const limit = positiveInt(input.values, 'limit', 40);
   const full = input.values.full === true;
   const notes = emptyNotes();
-  const found = runsOf(sheet, groups, settings, notes);
-  const inside = sheet.labels.filter((l) =>
-    inArea(settings.area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
+  const inside = labelsIn(sheet, settings.area);
+  // A band run no label sizes takes the standard pipe its width is, among
+  // the kinds of size the sheet writes.
+  const families = sizeFamilies(sizeLabels(inside));
+  const odMm = (width: number) => (width / scale.ptPerM) * 1000;
+  const bandSize = (width: number) => nominalSize(odMm(width), families);
+  const found = runsOf(
+    sheet,
+    groups,
+    settings,
+    notes,
+    (width) => bandSize(width) !== null,
   );
   // With --plain, a size written alone counts too, unless a riser tag
   // claims it: that size is the riser's, not the pipe's beside it. Beside a
@@ -610,11 +689,6 @@ export function measure(input: CommandInput): string {
     else if (anyBand && !claimed.has(label) && pipeSize(size.size))
       labels.push({ ...size, bandOnly: true });
   }
-  // A band run no label sizes takes the standard pipe its width is, among
-  // the kinds of size the sheet writes.
-  const families = sizeFamilies(sizeLabels(inside));
-  const odMm = (width: number) => (width / scale.ptPerM) * 1000;
-  const bandSize = (width: number) => nominalSize(odMm(width), families);
   // A group named by the code its labels carry (F, CW, HF) takes only those
   // labels, and gives them to no other group.
   const labelCodes = new Set(labels.map((l) => l.code));

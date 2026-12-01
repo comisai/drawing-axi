@@ -11,7 +11,9 @@ import {
   BANDS,
   bandDrawing,
   bandLegend,
+  STUBS,
   SWATCH,
+  stubDrawing,
   swatchDrawing,
 } from '../fixtures/sample.ts';
 import {
@@ -41,6 +43,7 @@ before(() => {
   writeFileSync(join(dir, 'bands.pdf'), bandDrawing());
   writeFileSync(join(dir, 'band-legend.pdf'), bandLegend());
   writeFileSync(join(dir, 'swatch.pdf'), swatchDrawing());
+  writeFileSync(join(dir, 'stubs.pdf'), stubDrawing());
 });
 
 describe('pipes drawn as filled bands', () => {
@@ -197,5 +200,49 @@ describe('pipes drawn as two half bands, with a legend of swatches', () => {
       String(doc.size_labels),
       /^2 of 2 size labels .* \(1 at the end of a leader line\)/,
     );
+  });
+});
+
+describe('short stubs of band pipe, in three small sizes', () => {
+  it('measures the stubs to the risers, though each is under 6 mm on paper', async () => {
+    // The fitting in the same colour stays out: 0.2 m of body under three
+    // widths long, and arms too thin for any pipe size.
+    const doc = await ok('measure', 'stubs.pdf', '--bands');
+    const groups = rowsOf(doc, 'groups');
+    assert.equal(groups.length, 1, JSON.stringify(groups));
+    const stubs = STUBS.sizes.reduce((n, s) => n + s.stubs.length, 0);
+    assert.equal(groups[0]?.runs, STUBS.sizes.length + stubs);
+    assert.ok(
+      Math.abs(Number(groups[0]?.length_m) - STUBS.metres) < 0.1,
+      `all of the pipe: ${groups[0]?.length_m}, expected ${STUBS.metres}`,
+    );
+    assert.equal(groups[0]?.unsized_m, 0);
+    const sizes = rowsOf(doc, 'sizes');
+    for (const s of STUBS.sizes) {
+      const row = sizes.find((r) => r.size === s.size);
+      const metres = s.run + s.stubs.reduce((a, b) => a + b, 0);
+      assert.ok(
+        row && Math.abs(Number(row.length_m) - metres) < 0.06,
+        `${s.size}: ${row?.length_m}, expected ${metres}`,
+      );
+      assert.equal(row?.runs, 1 + s.stubs.length);
+    }
+    assert.match(
+      String(doc.settings),
+      /runs under 6 mm on paper are left out, except 6 band pipe stubs, 2\.[45] m, each a standard size and at least 3 times as long as it is wide/,
+    );
+  });
+
+  it('lists the same stubs as runs', async () => {
+    const doc = await ok(
+      'runs',
+      'stubs.pdf',
+      '--layer',
+      `(no layer)@${STUBS.color}`,
+    );
+    const rows = rowsOf(doc, 'runs');
+    assert.equal(rows.length, 9, JSON.stringify(rows));
+    const total = rows.reduce((s, r) => s + Number(r.length_m), 0);
+    assert.ok(Math.abs(total - STUBS.metres) < 0.1, `runs: ${total}`);
   });
 });

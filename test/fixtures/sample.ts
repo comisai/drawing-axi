@@ -623,6 +623,80 @@ export function swatchDrawing(): Buffer {
 }
 
 /**
+ * What the sheet of short stubs holds, at 1:100: one pressure sewer in three
+ * small sizes, each drawn as two filled half bands. Beside each long run sit
+ * short stubs from a wall to a riser, each shorter than 6 mm on paper.
+ */
+export const STUBS = {
+  color: '#998800',
+  /** Size, its long run in metres, and its stubs' lengths in metres. */
+  sizes: [
+    { size: 'Ø110', od: 110, run: 8, stubs: [0.45, 0.45, 0.45] },
+    { size: 'Ø75', od: 75, run: 3, stubs: [0.4, 0.4] },
+    { size: 'Ø50', od: 50, run: 2, stubs: [0.3] },
+  ],
+  /** All of the pipe: the long runs and the stubs. */
+  metres: 15.45,
+};
+
+/**
+ * A sheet with no layers at 1:100 whose pressure sewer is drawn as two
+ * filled half bands in three sizes, with short stubs from a wall to a riser
+ * beside each long run. A fitting drawn in the same colour stays out: its
+ * arms are bands too thin to be a pipe, and a piece of its body is under
+ * three times as long as it is wide.
+ */
+export function stubDrawing(): Buffer {
+  const c = new Content();
+  const comments: Comment[] = [];
+  const width = 1800;
+  const height = 1200;
+  const metre = ((72 / 25.4) * 1000) / 100;
+  const color = Number.parseInt(STUBS.color.slice(1), 16);
+  /** A pipe from (x0, y) to (x1, y), `od` mm across, as two halves. */
+  const pipe = (x0: number, x1: number, y: number, od: number) => {
+    const w = (od / 1000) * metre;
+    c.pen(color, 0.1);
+    band(c, x0, y - w / 4, x1, y - w / 4, w / 2);
+    band(c, x0, y + w / 4, x1, y + w / 4, w / 2);
+  };
+  // Grey walls.
+  c.grey(0.4, 0.5);
+  for (let k = 0; k < 4; k++) c.line(300, 150 + k * 250, 1700, 150 + k * 250);
+  STUBS.sizes.forEach((s, k) => {
+    const y = 250 + k * 250;
+    pipe(400, 400 + s.run * metre, y, s.od);
+    // The size, written beside the long run.
+    const edge = (s.od / 1000) * metre * 0.5;
+    comments.push({
+      text: `%%C${s.od}`,
+      x0: 500,
+      y0: y - edge - 2 - 8,
+      x1: 530,
+      y1: y - edge - 2,
+    });
+    // Stubs below the run, 80 points apart, each ending at a riser.
+    s.stubs.forEach((m, j) => {
+      const x = 450 + j * 80;
+      pipe(x, x + m * metre, y + 60, s.od);
+      c.pen(0, 0.25);
+      c.line(x + m * metre + 3, y + 57, x + m * metre + 3, y + 63);
+    });
+  });
+  // A fitting in the pipe's colour: a body 0.2 m long, and two thin arms.
+  const fx = 1300;
+  const fy = 900;
+  pipe(fx, fx + 0.2 * metre, fy, 110);
+  c.pen(color, 0.1);
+  band(c, fx + 10, fy - 2.5, fx + 15, fy - 2.5, 0.3);
+  band(c, fx + 10, fy + 2.5, fx + 15, fy + 2.5, 0.3);
+  c.text('SCALE 1:100', 1600, 1150, 12);
+  return buildPdf([{ width, height, content: c, comments }], {
+    compress: true,
+  });
+}
+
+/**
  * What the sheet of unlisted colours holds, at its stated 1:50. The legend
  * names three swatches; three of the four band pipes are drawn in colours it
  * does not show, as an office does when it draws a pipe in another blue.
