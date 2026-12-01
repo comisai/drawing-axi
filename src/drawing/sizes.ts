@@ -428,6 +428,11 @@ export interface LeaderOptions {
    * to a riser drawn at the end of its pipe does. Default: `near`.
    */
   past?: number;
+  /**
+   * Its far end lies at least this far from the label's box, in points, so
+   * a frame drawn round the label is not a leader. Default: `near`.
+   */
+  away?: number;
 }
 
 /**
@@ -445,6 +450,7 @@ export function followLeaders<T extends SizeLabel>(
   const cell = 64;
   const near = options.near;
   const past = options.past ?? near;
+  const away = options.away ?? near;
   const boxes = new Map<number, number[]>();
   const keyOf = (gx: number, gy: number) => gx * 1_000_003 + gy;
   labels.forEach((l, i) => {
@@ -506,7 +512,7 @@ export function followLeaders<T extends SizeLabel>(
           keyOf(Math.floor(ax / cell), Math.floor(ay / cell)),
         ) ?? []) {
           const label = labels[i] as T;
-          if (!inside(label, ax, ay, near) || inside(label, bx, by, near))
+          if (!inside(label, ax, ay, near) || inside(label, bx, by, away))
             continue;
           const d = clearance(bx, by);
           if (d > options.reach) continue;
