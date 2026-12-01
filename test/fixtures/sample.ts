@@ -809,3 +809,116 @@ export function namedDrawing(): Buffer {
     compress: true,
   });
 }
+
+/**
+ * Band colours on one made-up sheet at 1:50, some named by the legend or by
+ * a label and some not. Both cold-water colours cover the same first
+ * `cw.metres` of the unnamed purple, so that stretch counts once. The sewer
+ * covers `san.metres` of it. A vent covers only `vent.metres`, and a hot-water
+ * pipe stays a clear gap away. The pink runs beside a blue the legend does
+ * not show, whose label names the cold water.
+ */
+export const BUNDLE = {
+  /** Both legend colours named CW, covering the same first stretch. */
+  cw: { color: '#0040c0', metres: 15 },
+  cwAgain: { color: '#6699ff', metres: 15 },
+  /** Legend sewer beside the purple, closer than the hot water and farther than the vent. */
+  san: { color: '#ff7f00', metres: 10 },
+  /** Legend vent beside the purple for too short a stretch to suggest. */
+  vent: { color: '#ffbf00', metres: 1 },
+  /** Legend hot water, parallel to the purple but outside the beside gap. */
+  hw: { color: '#e07020', metres: 20 },
+  /**
+   * Unnamed. `along` metres sit in the bundle; `apart` metres run clear of
+   * every named pipe. Cold water covers the first `cw.metres` of `along`.
+   */
+  purple: { color: '#a020f0', along: 20, apart: 5 },
+  /** Unnamed, parallel to the bundle and a clear gap away. */
+  red: { color: '#cc3333', metres: 14 },
+  /** Unnamed, crossing the bundle at a right angle. */
+  teal: { color: '#008888', metres: 8 },
+  /** Not in the legend. Its label names cold water, so it is not unnamed. */
+  blue: { color: '#2266aa', metres: 12, label: 'COLD WATER 2"' },
+  /** Unnamed. `along` metres beside the blue, then `apart` metres clear of it. */
+  pink: { color: '#ff66cc', along: 9, apart: 1 },
+};
+
+/**
+ * A sheet at 1:50 of filled band pipes and a swatch legend (SAN, CW, VENT,
+ * HW). Two colours the legend calls CW run side by side. An unnamed purple
+ * runs with them and with the sewer, then continues alone. A hot-water pipe
+ * stays a clear gap off that bundle, a vent touches it for a metre, a red
+ * pipe runs parallel and well clear, and a teal pipe crosses it. Farther
+ * down, an unnamed pink runs beside a blue the legend does not show.
+ */
+export function bundleDrawing(): Buffer {
+  const c = new Content();
+  const comments: Comment[] = [];
+  const metre = ((72 / 25.4) * 1000) / 50;
+  const od = (110 / 1000) * metre;
+  const x0 = 400;
+  const pipe = (color: number, y: number, metres: number) => {
+    c.pen(color, 0.1);
+    band(c, x0, y, x0 + metres * metre, y, od);
+  };
+  // Centres, in points. Eight points is about 3 mm on paper: one bundle.
+  // Twenty points still has under 8 mm of clear paper between the edges.
+  // Forty points leaves more than 8 mm clear, so it is not beside.
+  const yCw = 400;
+  const yCwAgain = 392;
+  const yPurple = 408;
+  const yVent = 416;
+  const ySan = 428;
+  const yHw = 448;
+  const yRed = 640;
+  const yPurpleApart = 800;
+  const yBlue = 1100;
+  const yPink = 1108;
+  const yPinkApart = 1320;
+  pipe(0x0040c0, yCw, BUNDLE.cw.metres);
+  pipe(0x6699ff, yCwAgain, BUNDLE.cwAgain.metres);
+  pipe(0xa020f0, yPurple, BUNDLE.purple.along);
+  pipe(0xa020f0, yPurpleApart, BUNDLE.purple.apart);
+  pipe(0xffbf00, yVent, BUNDLE.vent.metres);
+  pipe(0xff7f00, ySan, BUNDLE.san.metres);
+  pipe(0xe07020, yHw, BUNDLE.hw.metres);
+  pipe(0xcc3333, yRed, BUNDLE.red.metres);
+  pipe(0x2266aa, yBlue, BUNDLE.blue.metres);
+  pipe(0xff66cc, yPink, BUNDLE.pink.along);
+  pipe(0xff66cc, yPinkApart, BUNDLE.pink.apart);
+  // Crosses the bundle. A right angle is not "beside".
+  c.pen(0x008888, 0.1);
+  band(c, 900, 200, 900, 200 + BUNDLE.teal.metres * metre, od);
+  const edge = od / 2;
+  comments.push({
+    text: BUNDLE.blue.label,
+    x0: 520,
+    y0: yBlue - edge - 2 - 12,
+    x1: 520 + BUNDLE.blue.label.length * 6,
+    y1: yBlue - edge - 2,
+  });
+  const row = (y: number, color: number, code: string, caption: string) => {
+    c.pen(color, 0.1);
+    c.polyline(
+      [
+        [50, y],
+        [71.3, y],
+        [71.3, y + 21.3],
+        [50, y + 21.3],
+      ],
+      'f',
+    );
+    c.pen(0, 0.1);
+    c.text(code, 80, y + 14, 8);
+    c.text(caption, 130, y + 14, 8);
+  };
+  row(40, 0xff7f00, 'SAN', 'SEWER PIPE');
+  row(75, 0x0040c0, 'CW', 'COLD WATER');
+  row(110, 0x6699ff, 'CW', 'COLD WATER');
+  row(145, 0xffbf00, 'VENT', 'VENT PIPE');
+  row(180, 0xe07020, 'HW', 'HOT WATER');
+  c.text('SCALE 1:50', 1600, 1400, 12);
+  return buildPdf([{ width: 2000, height: 1500, content: c, comments }], {
+    compress: true,
+  });
+}

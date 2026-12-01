@@ -41,7 +41,7 @@ drawing-axi legend <file.pdf>             legend lines paired with the layer and
 drawing-axi layers <file.pdf>             layers with the length of straight runs drawn on each
 drawing-axi layers <file.pdf> --split --by style
                                           one row per colour, line width and dash: a sheet in greys
-drawing-axi layers <file.pdf> --by fill   pipes drawn as filled bands, by colour and width
+drawing-axi layers <file.pdf> --by fill   band pipes by colour; an unnamed colour says which named system runs beside it
 drawing-axi labels <file.pdf>             the text on the sheet: legend, notes, sizes
 drawing-axi tags <file.pdf>               riser tags with the size written beside each
 drawing-axi runs <file.pdf> --layer L     the straight runs on chosen layers, with their ends

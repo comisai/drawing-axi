@@ -2,6 +2,7 @@
 // layers that carry pipes stand out: long runs, one colour. Split by colour,
 // or by colour and line style where one grey holds more than one system, or
 // list only the pipes drawn as filled bands, named by the legend's swatches.
+// An unnamed band colour says which named system runs beside it.
 
 import type { CommandInput } from '../cli/table.ts';
 import type { LegendEntry } from '../drawing/legend.ts';
@@ -18,7 +19,9 @@ import type { GroupedRun } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { countLine, listOutput, type Row } from '../output/views.ts';
 import {
+  alongsideShare,
   areaOf,
+  BESIDE_MM,
   bandsOf,
   clipStrokes,
   inkOf,
@@ -38,6 +41,7 @@ import {
   positiveInt,
   positiveNumber,
   round,
+  runsWithText,
   STYLE_SPLIT,
   save,
   scaleOf,
@@ -45,6 +49,7 @@ import {
   swatchesOf,
   swatchLegend,
   swatchNames,
+  systemOfLabels,
   inArea as within,
 } from './common.ts';
 import { scaleLine } from './info.ts';
@@ -186,7 +191,7 @@ export function layers(input: CommandInput): string {
     const names = swatchNames(entries);
     const pending = new Map<
       string,
-      { row: Row; color: number; length: number }
+      { row: Row; color: number; length: number; runs: GroupedRun[] }
     >();
     for (const row of rows) {
       // A band is as wide as the pipe: its width on the ground is the
@@ -210,8 +215,10 @@ export function layers(input: CommandInput): string {
         },
         color,
         length: 0,
+        runs: [],
       };
       had.length += row._sort as number;
+      had.runs.push(...(runsByRow.get(row) ?? []));
       pending.set(key, had);
     }
     // A pipe's own labels: a size, a slope or a system's name, each given to
@@ -235,15 +242,44 @@ export function layers(input: CommandInput): string {
     const placed = pending.size
       ? pipeLabelsOn(byColor, labels, inArea, paperMm(ALONG_MM))
       : new Map<number, Label[]>();
-    for (const { row, color, length } of [...pending.values()].sort(
+    // A named colour is one the legend shows, or one its own labels name.
+    // An unnamed colour can say which of those run beside it. That is a
+    // suggestion for the owner, not an assignment.
+    const beside = paperMm(BESIDE_MM);
+    const runsOfSystem = new Map<string, GroupedRun[]>();
+    const addSystem = (system: string, runs: readonly GroupedRun[]) => {
+      if (!system || !runs.length) return;
+      const list = runsOfSystem.get(system);
+      if (list) list.push(...runs);
+      else runsOfSystem.set(system, [...runs]);
+    };
+    for (const [color, runs] of byColor) {
+      const legendName = names.get(color);
+      if (legendName) {
+        addSystem(legendName, runs);
+        continue;
+      }
+      const answer = systemOfLabels(placed.get(color) ?? [], systems);
+      if (answer) addSystem(answer, runs);
+    }
+    for (const { row, color, length, runs } of [...pending.values()].sort(
       (a, b) => b.length - a.length,
     )) {
       const on = placed.get(color) ?? [];
+      const named = namedByLabels(on, systems);
       unlisted.push({
         ...row,
         run_m: ptPerM === null ? null : round(length / ptPerM, 1),
         labels_on: labelsText(on),
-        named: namedByLabels(on, systems),
+        named,
+        runs_with: named
+          ? null
+          : runsWithText(
+              [...runsOfSystem].map(([system, withRuns]) => ({
+                name: system,
+                share: alongsideShare(runs, withRuns, beside),
+              })),
+            ),
       });
     }
   }
@@ -280,10 +316,14 @@ export function layers(input: CommandInput): string {
     'nearest',
     'labels_on',
     'named',
+    ...(unlisted.some((r) => r.runs_with) ? ['runs_with'] : []),
   ];
   const unlistedM = unlisted.reduce((s, r) => s + Number(r.run_m ?? 0), 0);
+  const besideNote = unlisted.some((r) => r.runs_with)
+    ? ' Where named is empty, runs_with says which named system runs beside that colour and for what share of its length. It is a suggestion for the owner, not an assignment.'
+    : '';
   const unlistedLine = unlisted.length
-    ? `${unlisted.length} band colour${unlisted.length === 1 ? ' is' : 's are'} not in the legend${ptPerM === null ? '' : `, ${round(unlistedM, 1)} m of runs`}: each is pipe all the same. Measure it under the system its labels name, or as a system of its own; never leave it out${unlisted.length > UNLISTED_SHOWN ? `. The first ${UNLISTED_SHOWN} are shown; --save writes all` : ''}`
+    ? `${unlisted.length} band colour${unlisted.length === 1 ? ' is' : 's are'} not in the legend${ptPerM === null ? '' : `, ${round(unlistedM, 1)} m of runs`}: each is pipe all the same. Measure it under the system its labels name, or as a system of its own; never leave it out.${besideNote}${unlisted.length > UNLISTED_SHOWN ? ` The first ${UNLISTED_SHOWN} are shown; --save writes all.` : ''}`
     : null;
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,

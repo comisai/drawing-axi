@@ -1041,17 +1041,18 @@ export function labelsText(labels: readonly Label[], most = 3): string | null {
     .join('; ');
 }
 
+/** A label names at most this many systems alike. */
+const NAMED_AT_MOST = 4;
+
 /**
- * The legend system a colour's own pipe labels name: "CW, 6 of 7 labels".
- * Labels whose words fit a few systems alike, such as "sewer" beside three
- * kinds of sewer, name them all: "SAN, SAN-G or SN-B, …". Null when no label
- * names a system, or when they disagree: no one answer holds more than half
- * of the labels that name a system.
+ * The system a colour's own pipe labels agree on, and how many of the labels
+ * that name a system say so. Null when no label names a system, or when they
+ * disagree: no one answer holds more than half of those labels.
  */
-export function namedByLabels(
+function agreedSystem(
   labels: readonly Label[],
   systems: readonly LegendSystem[],
-): string | null {
+): { answer: string; held: number } | null {
   const answers = new Map<string, number>();
   let naming = 0;
   for (const label of labels) {
@@ -1069,8 +1070,191 @@ export function namedByLabels(
   const [answer, held] = [...answers].sort((a, b) => b[1] - a[1])[0] ?? [];
   if (answer === undefined || held === undefined || held * 2 <= naming)
     return null;
-  return `${answer}, ${held} of ${labels.length} label${labels.length === 1 ? '' : 's'}`;
+  return { answer, held };
 }
 
-/** A label names at most this many systems alike. */
-const NAMED_AT_MOST = 4;
+/**
+ * The legend system a colour's own pipe labels name, without the count.
+ * Null when `namedByLabels` would be null: the two answers cannot disagree.
+ */
+export function systemOfLabels(
+  labels: readonly Label[],
+  systems: readonly LegendSystem[],
+): string | null {
+  return agreedSystem(labels, systems)?.answer ?? null;
+}
+
+/**
+ * The legend system a colour's own pipe labels name: "CW, 6 of 7 labels".
+ * Labels whose words fit a few systems alike, such as "sewer" beside three
+ * kinds of sewer, name them all: "SAN, SAN-G or SN-B, …". Null when no label
+ * names a system, or when they disagree: no one answer holds more than half
+ * of the labels that name a system.
+ */
+export function namedByLabels(
+  labels: readonly Label[],
+  systems: readonly LegendSystem[],
+): string | null {
+  const found = agreedSystem(labels, systems);
+  if (!found) return null;
+  const n = labels.length;
+  return `${found.answer}, ${found.held} of ${n} label${n === 1 ? '' : 's'}`;
+}
+
+/** Clear paper, in mm, still counts as one pipe running beside another. */
+export const BESIDE_MM = 8;
+
+/** Directions within this many degrees still run as one bundle. */
+const BESIDE_DEG = 6;
+
+/** A system is named only when it runs beside at least this share. */
+const BESIDE_SHARE = 0.1;
+
+/** How many systems `runs_with` names, the longest share first. */
+const BESIDE_SHOWN = 3;
+
+/**
+ * The share of `runs` that lies beside `others`: parallel, and at most `gap`
+ * points of clear paper past both edges. Companions over the same stretch
+ * count once. The share is of `runs`, from 0 to 1, and 0 when `runs` is empty.
+ * A pipe is not beside itself.
+ */
+export function alongsideShare(
+  runs: readonly GroupedRun[],
+  others: readonly GroupedRun[],
+  gap: number,
+): number {
+  let total = 0;
+  let covered = 0;
+  const sinMax = Math.sin((BESIDE_DEG * Math.PI) / 180);
+  for (const run of runs) {
+    if (!(run.length > 0)) continue;
+    total += run.length;
+    const spans: Array<[number, number]> = [];
+    for (const other of others) {
+      if (other === run) continue;
+      const span = besideSpan(run, other, gap, sinMax);
+      if (span) spans.push(span);
+    }
+    covered += unionLength(spans);
+  }
+  return total > 0 ? Math.min(1, covered / total) : 0;
+}
+
+/** The part of `run`, in points from its start, that `other` runs beside. */
+function besideSpan(
+  run: GroupedRun,
+  other: GroupedRun,
+  gap: number,
+  sinMax: number,
+): [number, number] | null {
+  const len = other.length;
+  if (!(len > 0)) return null;
+  const ux = (run.x1 - run.x0) / run.length;
+  const uy = (run.y1 - run.y0) / run.length;
+  const vx = (other.x1 - other.x0) / len;
+  const vy = (other.y1 - other.y0) / len;
+  // A branch that turns away is not in the bundle, even where the two meet.
+  if (Math.abs(ux * vy - uy * vx) > sinMax) return null;
+  const limit = (run.edge ?? 0) + (other.edge ?? 0) + Math.max(0, gap);
+  const minX = Math.min(run.x0, run.x1) - limit;
+  const maxX = Math.max(run.x0, run.x1) + limit;
+  const minY = Math.min(run.y0, run.y1) - limit;
+  const maxY = Math.max(run.y0, run.y1) + limit;
+  if (
+    Math.max(other.x0, other.x1) < minX ||
+    Math.min(other.x0, other.x1) > maxX ||
+    Math.max(other.y0, other.y1) < minY ||
+    Math.min(other.y0, other.y1) > maxY
+  )
+    return null;
+  const d0 = (other.x0 - run.x0) * uy - (other.y0 - run.y0) * ux;
+  const d1 = (other.x1 - run.x0) * uy - (other.y1 - run.y0) * ux;
+  const t0 = (other.x0 - run.x0) * ux + (other.y0 - run.y0) * uy;
+  const t1 = (other.x1 - run.x0) * ux + (other.y1 - run.y0) * uy;
+  const clipped = clipLateral(d0, d1, t0, t1, limit);
+  if (!clipped) return null;
+  const lo = Math.max(0, clipped[0]);
+  const hi = Math.min(run.length, clipped[1]);
+  return hi - lo > 1e-6 ? [lo, hi] : null;
+}
+
+/**
+ * Where a straight companion stays within `limit` of this pipe's line, as a
+ * span along this pipe. The companion may run either way.
+ */
+function clipLateral(
+  d0: number,
+  d1: number,
+  t0: number,
+  t1: number,
+  limit: number,
+): [number, number] | null {
+  const dd = d1 - d0;
+  const points = [0, 1];
+  if (Math.abs(dd) > 1e-12) {
+    for (const target of [limit, -limit]) {
+      const s = (target - d0) / dd;
+      if (s > 0 && s < 1) points.push(s);
+    }
+  }
+  points.sort((a, b) => a - b);
+  let slo = 1;
+  let shi = 0;
+  let any = false;
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i] as number;
+    const b = points[i + 1] as number;
+    if (b - a < 1e-12) continue;
+    const d = d0 + dd * ((a + b) / 2);
+    if (Math.abs(d) <= limit + 1e-6) {
+      any = true;
+      if (a < slo) slo = a;
+      if (b > shi) shi = b;
+    }
+  }
+  if (!any || shi <= slo) return null;
+  const ta = t0 + (t1 - t0) * slo;
+  const tb = t0 + (t1 - t0) * shi;
+  return ta <= tb ? [ta, tb] : [tb, ta];
+}
+
+/** The length of a set of spans, overlaps counted once. */
+function unionLength(spans: Array<[number, number]>): number {
+  if (!spans.length) return 0;
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let total = 0;
+  let lo = spans[0]?.[0] as number;
+  let hi = spans[0]?.[1] as number;
+  for (let i = 1; i < spans.length; i++) {
+    const a = spans[i]?.[0] as number;
+    const b = spans[i]?.[1] as number;
+    if (a <= hi) {
+      if (b > hi) hi = b;
+    } else {
+      total += hi - lo;
+      lo = a;
+      hi = b;
+    }
+  }
+  return total + (hi - lo);
+}
+
+/**
+ * What to tell the owner about an unnamed colour: "runs with CW for 82% of
+ * its length". A second system follows after a semicolon. Systems beside less
+ * than a tenth of the colour are left out, and at most three are named, the
+ * longest share first. Null when none qualify. A suggestion, not a pairing.
+ */
+export function runsWithText(
+  shares: readonly { name: string; share: number }[],
+): string | null {
+  const shown = shares
+    .filter((s) => s.name !== '' && s.share >= BESIDE_SHARE)
+    .sort((a, b) => b.share - a.share || a.name.localeCompare(b.name))
+    .slice(0, BESIDE_SHOWN);
+  if (!shown.length) return null;
+  return `runs with ${shown
+    .map((s) => `${s.name} for ${Math.round(s.share * 100)}% of its length`)
+    .join('; ')}`;
+}
