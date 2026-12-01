@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.1, the Comis pack and the live scenario. Version 0.2.2 is prepared for release. §7.3 lists follow-up work. |
+| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.2, the Comis pack and the live scenario. Version 0.2.3 is prepared for release. §7.3 lists follow-up work. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Master plan | `drawing-axi-master-plan.md` (milestones, gates, owner actions) |
@@ -225,6 +225,11 @@ A fresh worker drafted a bill of quantities from a real level (a ceiling sheet a
 | Text | A Hebrew caption split across runs became two labels, and a font map that disagrees with the encoding was trusted | In 0.2.2, join runs on one baseline before reordering, and flag the map as unreliable |
 | Symbols | A circle and a square of one size and one part were one kind | In 0.2.2, the kind key includes the outline and any mark inside it |
 | Editing | The tool could read a drawing but not change it | In 0.2.2, `edit` writes a new file and keeps it only when a second read matches the operations |
+| Pipes | A colour the legend does not show was left out of a takeoff, and a band's width was not read as its size | In 0.2.3, measure each missing colour as its own system, and size a band by its width where no label does |
+| Pipes | A size written alone or in a caption did not pair with a band run | In 0.2.3, pair those labels with band runs, including a size and slope stored right to left |
+| Legend | A page turned without redrawing the content made a horizontal legend read down the sheet | In 0.2.3, follow captions that read down the page and report boxes in the page's own coordinates |
+| Symbols | Columns and risers drawn in other line styles were left out of a count of one named layer | In 0.2.3, `symbols --by style` lists every line style, and `--region` limits the count to a box |
+| Scale | A graphic-bar caption, or a smaller view, could set the plan's ratio | In 0.2.3, a graphic-bar caption is never the stated ratio, and when captions disagree the one nearest the largest view is used |
 
 Three more workers took real levels from two offices in 0.1.1, blind to the people's bills. Their notes led to 0.1.2:
 
