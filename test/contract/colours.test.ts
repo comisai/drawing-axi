@@ -9,6 +9,8 @@ import { realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import {
+  BUNDLE,
+  bundleDrawing,
   NAMED,
   namedDrawing,
   UNLISTED,
@@ -41,6 +43,7 @@ before(() => {
   dir = realpathSync(fixtureFolder());
   writeFileSync(join(dir, 'unlisted.pdf'), unlistedDrawing());
   writeFileSync(join(dir, 'named.pdf'), namedDrawing());
+  writeFileSync(join(dir, 'bundle.pdf'), bundleDrawing());
 });
 
 describe('band colours the legend does not show', () => {
@@ -74,6 +77,9 @@ describe('band colours the legend does not show', () => {
     assert.match(String(green?.labels_on), /SEWER 2/);
     assert.match(String(blue?.labels_on), /Ø2"/);
     assert.equal(navy?.labels_on, null);
+    // Nothing on this sheet runs beside another pipe, so there is no suggestion.
+    assert.equal(navy?.runs_with ?? null, null);
+    assert.equal(green?.runs_with ?? null, null);
     // Both blues are nearest the legend's cold water by hue.
     assert.equal(blue?.nearest, 'CW');
     assert.equal(navy?.nearest, 'CW');
@@ -199,6 +205,93 @@ describe('the system an unlisted colour’s own labels name', () => {
     assert.match(String(brown.labels_on), /VENT Ø110/);
     assert.match(String(brown.labels_on), /FIRE MAIN 3"/);
     assert.equal(brown.named, null);
+    assert.equal(brown.runs_with ?? null, null);
+  });
+});
+
+describe('an unnamed band colour running beside a named one', () => {
+  const share = (part: number, total: number) =>
+    Math.round((100 * part) / total);
+  const purpleM = BUNDLE.purple.along + BUNDLE.purple.apart;
+  const pinkM = BUNDLE.pink.along + BUNDLE.pink.apart;
+  // Both CW colours cover the same first stretch, so it counts once.
+  const purpleWith =
+    `runs with CW for ${share(BUNDLE.cw.metres, purpleM)}% of its length; ` +
+    `SAN for ${share(BUNDLE.san.metres, purpleM)}% of its length`;
+  const pinkWith = `runs with CW for ${share(BUNDLE.pink.along, pinkM)}% of its length`;
+
+  const rows = async () => {
+    const doc = await ok('layers', 'bundle.pdf', '--by', 'fill');
+    return { doc, list: rowsOf(doc, 'not_in_legend') };
+  };
+  const row = (
+    list: Array<Record<string, unknown>>,
+    color: string,
+  ): Record<string, unknown> => {
+    const found = list.find((r) => r.color === color);
+    assert.ok(found, color);
+    return found;
+  };
+
+  it('says which named systems an unnamed colour runs beside, and the share of its length', async () => {
+    const { doc, list } = await rows();
+    const purple = row(list, BUNDLE.purple.color);
+    near(purple.run_m, purpleM, 'purple', 0.05);
+    assert.equal(purple.named, null);
+    assert.equal(purple.labels_on, null);
+    assert.equal(purple.runs_with, purpleWith);
+    assert.match(String(doc.unlisted), /suggestion/);
+    assert.match(String(doc.unlisted), /not an assignment/);
+  });
+
+  it('counts two colours of one system once when they cover the same stretch', async () => {
+    const { list } = await rows();
+    const purple = row(list, BUNDLE.purple.color);
+    assert.equal(purple.runs_with, purpleWith);
+    assert.doesNotMatch(String(purple.runs_with), /100%/);
+  });
+
+  it('names the system a label gives the colour beside it, not the nearest swatch', async () => {
+    const { list } = await rows();
+    const pink = row(list, BUNDLE.pink.color);
+    const blue = row(list, BUNDLE.blue.color);
+    near(pink.run_m, pinkM, 'pink', 0.05);
+    near(blue.run_m, BUNDLE.blue.metres, 'blue', 0.05);
+    assert.equal(pink.named, null);
+    assert.equal(pink.nearest, 'HW');
+    assert.equal(pink.runs_with, pinkWith);
+    assert.equal(blue.named, 'CW, 1 of 1 label');
+    // Already named: no suggestion, even though the pink runs beside it.
+    assert.equal(blue.runs_with, null);
+  });
+
+  it('says nothing when a colour is parallel but clear of the bundle, or crosses it', async () => {
+    const { list } = await rows();
+    const red = row(list, BUNDLE.red.color);
+    const teal = row(list, BUNDLE.teal.color);
+    near(red.run_m, BUNDLE.red.metres, 'red', 0.05);
+    near(teal.run_m, BUNDLE.teal.metres, 'teal', 0.05);
+    assert.equal(red.named, null);
+    assert.equal(teal.named, null);
+    // Nearest by hue is not a reason to suggest a system: the red is parallel
+    // but clear of the hot water, and the teal crosses the cold water.
+    assert.equal(red.nearest, 'HW');
+    assert.equal(teal.nearest, 'CW');
+    assert.equal(red.runs_with, null);
+    assert.equal(teal.runs_with, null);
+  });
+
+  it('keeps the suggestion in the saved copy', async () => {
+    const out = join(dir, 'bundle-layers.json');
+    await ok('layers', 'bundle.pdf', '--by', 'fill', '--save', out);
+    const { readFileSync } = await import('node:fs');
+    const saved = JSON.parse(readFileSync(out, 'utf8')) as {
+      not_in_legend: Array<{ color: string; runs_with: string | null }>;
+    };
+    const purple = saved.not_in_legend.find(
+      (r) => r.color === BUNDLE.purple.color,
+    );
+    assert.equal(purple?.runs_with, purpleWith);
   });
 });
 
