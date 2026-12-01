@@ -289,7 +289,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       save: SAVE_FLAG,
     },
     summary:
-      'Place detail sheets on the general sheet from shared lines, and net per system the pipe drawn on both',
+      'Net per system the pipe detail sheets share with the general sheet',
     run: overlap,
   },
   {
