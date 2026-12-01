@@ -63,6 +63,17 @@ export class Content {
     | { kind: 'layer'; name: string }
     | { kind: 'end' }
     | { kind: 'text'; text: string; x: number; y: number; size: number }
+    | {
+        kind: 'bezier';
+        x0: number;
+        y0: number;
+        x1: number;
+        y1: number;
+        x2: number;
+        y2: number;
+        x3: number;
+        y3: number;
+      }
   > = [];
   readonly layers: string[] = [];
 
@@ -133,6 +144,21 @@ export class Content {
       const at = Math.max(length - dash / 2, drawn - dash / 2);
       this.line(x0 + ux * at, y0 + uy * at, x1, y1);
     }
+    return this;
+  }
+
+  /** One cubic from (x0, y0) to (x3, y3), in sheet points. */
+  bezier(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    x3: number,
+    y3: number,
+  ): this {
+    this.ops.push({ kind: 'bezier', x0, y0, x1, y1, x2, y2, x3, y3 });
     return this;
   }
 
@@ -257,7 +283,15 @@ export function buildPdf(pages: PageSpec[], options: PdfOptions = {}): Buffer {
       else if (op.kind === 'layer')
         lines.push(`/OC /L${layerNames.indexOf(op.name)} BDC`);
       else if (op.kind === 'end') lines.push('EMC');
-      else if (op.kind === 'path') {
+      else if (op.kind === 'bezier') {
+        const at = (x: number, y: number) => {
+          const [px, py] = toPdf(x, y);
+          return `${num(px)} ${num(py)}`;
+        };
+        lines.push(
+          `${at(op.x0, op.y0)} m ${at(op.x1, op.y1)} ${at(op.x2, op.y2)} ${at(op.x3, op.y3)} c S`,
+        );
+      } else if (op.kind === 'path') {
         const parts = op.points.map(([x, y], i) => {
           const [px, py] = toPdf(x, y);
           return `${num(px)} ${num(py)} ${i ? 'l' : 'm'}`;

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { readSheet } from '../../src/drawing/extract.ts';
 import type { Sheet, Stroke } from '../../src/drawing/model.ts';
-import { PdfDocument } from '../../src/pdf/document.ts';
+import { type Page, PdfDocument } from '../../src/pdf/document.ts';
 import { EDIT, editDrawing } from '../fixtures/edit.ts';
 import { buildPdf, Content } from '../fixtures/pdf.ts';
 import { body, type Ran, rowsOf, runBinary, tempDir } from '../helpers.ts';
@@ -109,6 +109,38 @@ function handMade(objects: string[]): Buffer {
   return Buffer.from(out, 'latin1');
 }
 
+/** The text matrix written just before `hex`, and the font operator above it. */
+function textMatrix(
+  src: string,
+  hex: string,
+): { font: string; a: number; b: number; c: number; d: number } | null {
+  const at = src.toLowerCase().indexOf(hex.toLowerCase());
+  if (at < 0) return null;
+  const window = src.slice(Math.max(0, at - 400), at);
+  const fonts = [...window.matchAll(/\/F\d+ [-\d.]+ Tf/g)];
+  const tms = [
+    ...window.matchAll(
+      /([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+) [-\d.]+ [-\d.]+ Tm/g,
+    ),
+  ];
+  const tm = tms.at(-1);
+  if (!tm) return null;
+  return {
+    font: fonts.at(-1)?.[0] ?? '',
+    a: Number(tm[1]),
+    b: Number(tm[2]),
+    c: Number(tm[3]),
+    d: Number(tm[4]),
+  };
+}
+
+function pageSource(file: string): string {
+  const doc = PdfDocument.open(readFileSync(join(dir, file)));
+  return Buffer.from(doc.pageContent(doc.pages()[0] as Page)).toString(
+    'latin1',
+  );
+}
+
 const strokeKey = (s: Stroke) =>
   `${s.layer}|${s.color}|${s.width.toFixed(3)}|${s.pts.map((v) => v.toFixed(3)).join(',')}`;
 
@@ -139,6 +171,62 @@ describe('edit: labels', () => {
     const before = sheetOf('plan.pdf').labels.find((l) => l.text === 'D110');
     const after = sheet.labels.find((l) => l.text === 'D110');
     assert.deepEqual(after, before);
+  });
+
+  it('adds a vertical label in the original font, size and direction', async () => {
+    writeFileSync(
+      join(dir, 'upright.pdf'),
+      handMade([
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>',
+        stream(
+          'BT /F2 11 Tf 0 -1 1 0 80 250 Tm (V160) Tj ET BT /F1 8 Tf 40 40 Td (KEEP) Tj ET',
+        ),
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>',
+      ]),
+    );
+    writeFileSync(
+      join(dir, 'mirrored.pdf'),
+      handMade([
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>',
+        stream('BT /F2 11 Tf 0 -1 -1 0 80 250 Tm (V160) Tj ET'),
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+        '<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>',
+      ]),
+    );
+    const like = await labelAt('upright.pdf', 'V160');
+    const { out } = await done(
+      [{ op: 'add_text', at: [140, like[1]], value: 'V250', like }],
+      'upright.pdf',
+    );
+    const written = textMatrix(pageSource(out), '56323530');
+    assert.ok(written);
+    assert.match(written.font, /\/F2 11 Tf/);
+    assert.equal(written.font.includes('/F1'), false);
+    assert.ok(Math.abs(written.a) < 0.05, 'baseline x');
+    assert.ok(written.b < -0.9, 'reads down the sheet');
+    assert.ok(written.c > 0.9, 'not mirrored');
+    assert.ok(Math.abs(written.d) < 0.05);
+    const replaced = await done(
+      [{ op: 'set_text', at: like, value: 'V200' }],
+      'upright.pdf',
+    );
+    const kept = pageSource(replaced.out);
+    assert.match(kept, /\/F2 11 Tf/);
+    assert.match(kept, /0 -1 1 0/);
+    const flipped = await labelAt('mirrored.pdf', 'V160');
+    const again = await done(
+      [{ op: 'add_text', at: [140, flipped[1]], value: 'V250', like: flipped }],
+      'mirrored.pdf',
+    );
+    const written2 = textMatrix(pageSource(again.out), '56323530');
+    assert.ok(written2);
+    assert.ok(written2.b < -0.9);
+    assert.ok(written2.c > 0.9, `mirrored source wrote ${written2.c}`);
   });
 
   it('adds a label in the look of another', async () => {
@@ -555,6 +643,226 @@ describe('edit: pipes', () => {
       .map(strokeKey)
       .sort();
     assert.deepEqual(kept, old);
+  });
+
+  it('draws an arc at each bend of a double-line pipe', async () => {
+    const { sheet } = await done([
+      {
+        op: 'add_polyline',
+        points: [
+          [80, 300],
+          [200, 300],
+          [200, 420],
+        ],
+        color: '#cc4400',
+        width_pt: 0.4,
+        gap_pt: 10,
+      },
+    ]);
+    const added = sheet.strokes.filter((s) => s.color === 0xcc4400);
+    assert.equal(added.length, 2);
+    assert.ok(
+      Math.abs(gapAcross(sheet, 0xcc4400, [120, 300], true) - 10) < 0.05,
+    );
+    assert.ok(
+      Math.abs(gapAcross(sheet, 0xcc4400, [200, 360], false) - 10) < 0.05,
+    );
+    // Both outlines turn on a circle of radius half the gap, centred on the bend.
+    let onArc = 0;
+    let miter = 0;
+    for (const s of added)
+      for (let i = 0; i < s.pts.length; i += 2) {
+        const x = s.pts[i] as number;
+        const y = s.pts[i + 1] as number;
+        if (x < 190 || x > 210 || y < 290 || y > 310) continue;
+        const dist = Math.hypot(x - 200, y - 300);
+        if (Math.abs(dist - 5) < 0.35) onArc++;
+        if (Math.abs(dist - 5 * Math.SQRT2) < 0.35) miter++;
+      }
+    assert.ok(onArc >= 6, `arc samples ${onArc}`);
+    assert.equal(miter, 0);
+  });
+
+  /** A 90° elbow: centreline radius 40, outlines 10 apart, centre (200, 320). */
+  function elbowPdf(): Buffer {
+    const cx = 200;
+    const cy = 320;
+    const arc = (radius: number) => {
+      const a0 = -Math.PI / 2;
+      const a1 = 0;
+      const k = (4 / 3) * Math.tan((a1 - a0) / 4);
+      const at = (a: number): [number, number] => [
+        cx + radius * Math.cos(a),
+        cy + radius * Math.sin(a),
+      ];
+      const p0 = at(a0);
+      const p3 = at(a1);
+      const t0: [number, number] = [-Math.sin(a0), Math.cos(a0)];
+      const t1: [number, number] = [-Math.sin(a1), Math.cos(a1)];
+      return [
+        p0[0],
+        p0[1],
+        p0[0] + t0[0] * k * radius,
+        p0[1] + t0[1] * k * radius,
+        p3[0] - t1[0] * k * radius,
+        p3[1] - t1[1] * k * radius,
+        p3[0],
+        p3[1],
+      ] as [number, number, number, number, number, number, number, number];
+    };
+    const content = new Content()
+      .pen(0x336699, 0.35)
+      .line(40, cy - 45, cx, cy - 45)
+      .bezier(...arc(45))
+      .line(cx + 45, cy, cx + 45, 480)
+      .line(40, cy - 35, cx, cy - 35)
+      .bezier(...arc(35))
+      .line(cx + 35, cy, cx + 35, 480)
+      .pen(0x111111, 0.3)
+      .line(30, 40, 90, 40)
+      .text('KEEP', 30, 55)
+      .text('SIDE', 30, 250);
+    return buildPdf([{ width: 800, height: 600, content }]);
+  }
+
+  function radiiNear(
+    sheet: Sheet,
+    cx: number,
+    cy: number,
+  ): { outer: number; inner: number; other: number } {
+    let outer = 0;
+    let inner = 0;
+    let other = 0;
+    for (const s of sheet.strokes) {
+      if (s.color !== 0x336699) continue;
+      for (let i = 0; i < s.pts.length; i += 2) {
+        const x = s.pts[i] as number;
+        const y = s.pts[i + 1] as number;
+        if (x < 202 || x > 250 || y < 272 || y > 318) continue;
+        const dist = Math.hypot(x - cx, y - cy);
+        if (dist < 20 || dist > 60) continue;
+        if (Math.abs(dist - 48) < 0.7 || Math.abs(dist - 45) < 0.7) {
+          if (Math.abs(dist - 48) <= Math.abs(dist - 45)) outer++;
+          else other++;
+        } else if (Math.abs(dist - 32) < 0.7 || Math.abs(dist - 35) < 0.7) {
+          if (Math.abs(dist - 32) <= Math.abs(dist - 35)) inner++;
+          else other++;
+        } else other++;
+      }
+    }
+    return { outer, inner, other };
+  }
+
+  it('widens both outlines of an elbow and keeps the arc bends', async () => {
+    writeFileSync(join(dir, 'elbow.pdf'), elbowPdf());
+    const { sheet } = await done(
+      [{ op: 'restyle_run', at: [120, 280], width_pt: 16 }],
+      'elbow.pdf',
+    );
+    assert.ok(
+      Math.abs(gapAcross(sheet, 0x336699, [120, 280], true) - 16) < 0.08,
+    );
+    assert.ok(
+      Math.abs(gapAcross(sheet, 0x336699, [240, 400], false) - 16) < 0.08,
+      'the leg past the bend stays joined at the new width',
+    );
+    const seen = radiiNear(sheet, 200, 320);
+    assert.ok(seen.outer >= 4, `outer arc ${seen.outer}`);
+    assert.ok(seen.inner >= 4, `inner arc ${seen.inner}`);
+    assert.equal(seen.other, 0);
+    const keep = sheet.labels.find((l) => l.text === 'KEEP');
+    assert.ok(keep);
+    assert.ok(Math.abs(keep.x0 - 30) < 1);
+  });
+
+  it('splits an elbow at a region and leaves the bend outside it', async () => {
+    writeFileSync(join(dir, 'elbow-box.pdf'), elbowPdf());
+    const { sheet } = await done(
+      [
+        {
+          op: 'restyle_run',
+          at: [120, 280],
+          width_pt: 16,
+          region: [60, 260, 150, 300],
+        },
+      ],
+      'elbow-box.pdf',
+    );
+    assert.ok(
+      Math.abs(gapAcross(sheet, 0x336699, [100, 280], true) - 16) < 0.08,
+    );
+    assert.ok(
+      Math.abs(gapAcross(sheet, 0x336699, [180, 280], true) - 10) < 0.08,
+    );
+    assert.ok(
+      Math.abs(gapAcross(sheet, 0x336699, [240, 400], false) - 10) < 0.08,
+    );
+    let oldArc = 0;
+    for (const s of sheet.strokes) {
+      if (s.color !== 0x336699) continue;
+      for (let i = 0; i < s.pts.length; i += 2) {
+        const x = s.pts[i] as number;
+        const y = s.pts[i + 1] as number;
+        if (x < 210 || y > 310) continue;
+        const dist = Math.hypot(x - 200, y - 320);
+        if (Math.abs(dist - 45) < 0.6 || Math.abs(dist - 35) < 0.6) oldArc++;
+      }
+    }
+    assert.ok(oldArc >= 4, `outside bend ${oldArc}`);
+    const before = sheetOf('elbow-box.pdf').labels.find(
+      (l) => l.text === 'SIDE',
+    );
+    const side = sheet.labels.find((l) => l.text === 'SIDE');
+    assert.ok(before && side);
+    assert.ok(Math.abs(side.x0 - before.x0) < 0.05);
+    assert.ok(Math.abs(side.y0 - before.y0) < 0.05);
+  });
+
+  it('splits an arc on the region edge and leaves the outside radius', async () => {
+    writeFileSync(join(dir, 'elbow-cut.pdf'), elbowPdf());
+    const { sheet } = await done(
+      [
+        {
+          op: 'restyle_run',
+          at: [120, 280],
+          width_pt: 16,
+          region: [60, 250, 220, 340],
+        },
+      ],
+      'elbow-cut.pdf',
+    );
+    assert.ok(
+      Math.abs(gapAcross(sheet, 0x336699, [100, 280], true) - 16) < 0.08,
+    );
+    let insideNew = 0;
+    let insideOld = 0;
+    let outsideNew = 0;
+    let outsideOld = 0;
+    const near = (dist: number, radius: number) =>
+      Math.abs(dist - radius) < 0.55;
+    for (const s of sheet.strokes) {
+      if (s.color !== 0x336699) continue;
+      for (let i = 0; i < s.pts.length; i += 2) {
+        const x = s.pts[i] as number;
+        const y = s.pts[i + 1] as number;
+        const dist = Math.hypot(x - 200, y - 320);
+        if (x > 206 && x < 216 && y > 268 && y < 305) {
+          if (near(dist, 48) || near(dist, 32)) insideNew++;
+          if (near(dist, 45) || near(dist, 35)) insideOld++;
+        }
+        if (x > 234 && x < 250 && y > 300 && y < 318) {
+          if (near(dist, 45) || near(dist, 35)) outsideOld++;
+          if (near(dist, 48) || near(dist, 32)) outsideNew++;
+        }
+      }
+    }
+    assert.ok(insideNew >= 2, `inside the cut ${insideNew}`);
+    assert.equal(insideOld, 0);
+    assert.ok(outsideOld >= 2, `outside the cut ${outsideOld}`);
+    assert.equal(outsideNew, 0);
+    assert.ok(
+      Math.abs(gapAcross(sheet, 0x336699, [240, 400], false) - 10) < 0.08,
+    );
   });
 
   it('drops the straight part of a path and keeps the curve that leaves it', async () => {
