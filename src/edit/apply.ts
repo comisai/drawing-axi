@@ -53,12 +53,15 @@ import {
   across,
   along,
   type Band,
+  centreEdges,
   crossings,
+  endCaps,
   findBand,
   inRegion,
   type Line,
   labelsAt,
   layerName,
+  mateOutline,
   type Piece,
   piecesInRegion,
   piecesOnRun,
@@ -626,6 +629,16 @@ export function plan(
                 band.b,
                 along(band.centre, band.b.line.px, band.b.line.py),
               ),
+              ...endCaps(
+                sheet,
+                band.a.line,
+                band.b.line,
+                band.centre,
+                band.width,
+                band.from,
+                band.to,
+                band.style,
+              ),
             ];
             what = `a ${colorHex(band.color)} band ${band.width.toFixed(2)} pt wide, ${(band.to - band.from).toFixed(1)} pt long`;
           } else if (op.from && op.to) {
@@ -639,39 +652,107 @@ export function plan(
               ux: (op.to[0] - fx) / len,
               uy: (op.to[1] - fy) / len,
             };
-            const on = (ax: number, ay: number, bx: number, by: number) =>
-              Math.abs(across(line, ax, ay)) <= 0.5 &&
-              Math.abs(across(line, bx, by)) <= 0.5;
+            // One side of a pipe takes its one partner within 8 pt, and the
+            // caps that close the two outlines. The centre line `runs` prints
+            // has no ink of its own; naming it takes both edges.
+            const cutLines: Line[] = [];
+            const seen = new Set<string>();
+            let mates = 0;
+            let caps = 0;
+            const whole = new Set<string>();
+            const take = (p: Piece, cap: boolean) => {
+              const key = segKey(p.x0, p.y0, p.x1, p.y1);
+              if (seen.has(key)) return;
+              seen.add(key);
+              if (cap) {
+                whole.add(key);
+                caps++;
+              }
+              pieces.push(p);
+            };
+            if (pieces.length) {
+              cutLines.push(line);
+              for (const p of pieces) seen.add(segKey(p.x0, p.y0, p.x1, p.y1));
+              const styles = new Set(
+                pieces.map((p) => styleKey(sheet.strokes[p.stroke] as Stroke)),
+              );
+              for (const style of styles) {
+                const mate = mateOutline(sheet, line, 0, len, style);
+                if (!mate) continue;
+                mates++;
+                cutLines.push(mate.line);
+                for (const p of mate.pieces) take(p, false);
+                for (const p of endCaps(
+                  sheet,
+                  line,
+                  mate.line,
+                  mate.centre,
+                  mate.width,
+                  0,
+                  len,
+                  style,
+                ))
+                  take(p, true);
+              }
+            } else {
+              const edges = centreEdges(sheet, line, 0, len, op, op.region);
+              if (!edges)
+                throw fail(
+                  index,
+                  'no_target',
+                  `no stroked ink lies on ${what}.`,
+                );
+              mates++;
+              cutLines.push(...edges.lines);
+              for (const p of edges.pieces) take(p, false);
+              for (const p of endCaps(
+                sheet,
+                edges.lines[0],
+                edges.lines[1],
+                edges.centre,
+                edges.width,
+                0,
+                len,
+                edges.style,
+              ))
+                take(p, true);
+            }
             if (!pieces.length)
               throw fail(index, 'no_target', `no stroked ink lies on ${what}.`);
+            const onSome = (ax: number, ay: number, bx: number, by: number) =>
+              cutLines.find(
+                (l) =>
+                  Math.abs(across(l, ax, ay)) <= 0.5 &&
+                  Math.abs(across(l, bx, by)) <= 0.5,
+              );
             // Pieces that run past an end are cut there; what lies between goes.
             removePieces(index, pieces, {
               test: (ax, ay, bx, by) => {
-                if (!on(ax, ay, bx, by)) return false;
-                const a = along(line, ax, ay);
-                const b = along(line, bx, by);
+                if (whole.has(segKey(ax, ay, bx, by))) return true;
+                const l = onSome(ax, ay, bx, by);
+                if (!l) return false;
+                const a = along(l, ax, ay);
+                const b = along(l, bx, by);
                 return Math.min(a, b) >= -0.5 && Math.max(a, b) <= len + 0.5;
               },
               split: (ax, ay, bx, by) => {
-                if (!on(ax, ay, bx, by)) return [];
-                const a = along(line, ax, ay);
-                const b = along(line, bx, by);
+                const l = onSome(ax, ay, bx, by);
+                if (!l) return [];
+                const a = along(l, ax, ay);
+                const b = along(l, bx, by);
                 if (a === b) return [];
                 return [0, len].map((t) => (t - a) / (b - a));
               },
             });
-            expect.runs.push({
-              op: index,
-              line,
-              len,
-              colors: new Set(
-                pieces.map((p) => (sheet.strokes[p.stroke] as Stroke).color),
-              ),
-            });
+            const colors = new Set(
+              pieces.map((p) => (sheet.strokes[p.stroke] as Stroke).color),
+            );
+            for (const watched of cutLines)
+              expect.runs.push({ op: index, line: watched, len, colors });
             done.push({
               op: index,
               kind: op.op,
-              did: `deleted ${what}, cutting ${pieces.length} piece${pieces.length === 1 ? '' : 's'} at its ends`,
+              did: `deleted ${what}, cutting ${pieces.length} piece${pieces.length === 1 ? '' : 's'} at its ends${mates ? `, with the other outline${caps ? ' and its end caps' : ''}` : ''}`,
             });
             break;
           } else {
@@ -842,17 +923,25 @@ export function plan(
           `${numberText(op.width / unit)} w`,
           '1 J 1 j',
         ];
+        let drawn: Pt[] = op.points;
         if (op.op === 'add_polyline') {
           parts.push(
             op.dash.length
               ? `[${op.dash.map((d) => numberText(d / unit)).join(' ')}] 0 d`
               : '[] 0 d',
           );
-          const path = op.points.map(
-            ([x, y], i) => `${user(x, y)} ${i ? 'l' : 'm'}`,
-          );
-          parts.push(`${path.join(' ')}${op.closed ? ' h' : ''} S`);
-          for (const [x, y] of op.points) grow(x, y, op.width);
+          const tracks =
+            op.gap === null
+              ? [op.points]
+              : offsetTracks(op.points, op.gap, op.closed);
+          drawn = tracks[0] as Pt[];
+          for (const pts of tracks) {
+            const path = pts.map(
+              ([x, y], i) => `${user(x, y)} ${i ? 'l' : 'm'}`,
+            );
+            parts.push(`${path.join(' ')}${op.closed ? ' h' : ''} S`);
+            for (const [x, y] of pts) grow(x, y, op.width + (op.gap ?? 0));
+          }
         } else {
           parts.push('[] 0 d');
           const bumps = cloudPath(op.points, op.arc);
@@ -873,12 +962,17 @@ export function plan(
         expect.added.push({
           op: index,
           color: op.color,
-          first: op.points[0] as Pt,
+          first: (op.op === 'add_polyline' ? drawn : op.points)[0] as Pt,
         });
         done.push({
           op: index,
           kind: op.op,
-          did: `${op.op === 'add_cloud' ? 'cloud' : `${op.points.length}-point line`} in ${colorHex(op.color)}, ${op.width} pt wide`,
+          did:
+            op.op === 'add_cloud'
+              ? `cloud in ${colorHex(op.color)}, ${op.width} pt wide`
+              : op.gap === null
+                ? `${op.points.length}-point line in ${colorHex(op.color)}, ${op.width} pt wide`
+                : `two outlines ${op.gap.toFixed(2)} pt apart along ${op.points.length} points, stroke ${op.width} pt, in ${colorHex(op.color)}`,
         });
         break;
       }
@@ -1151,6 +1245,43 @@ export function plan(
 }
 
 /**
+ * Both outlines of a pipe whose centre is `points`, `gap` points apart.
+ * A corner stays that far from both of the lines that meet there.
+ */
+function offsetTracks(points: Pt[], gap: number, closed: boolean): Pt[][] {
+  const d = gap / 2;
+  const n = points.length;
+  const at = (i: number): Pt => points[((i % n) + n) % n] as Pt;
+  const left: Pt[] = [];
+  const right: Pt[] = [];
+  for (let i = 0; i < n; i++) {
+    const here = points[i] as Pt;
+    const prev = closed || i > 0 ? at(i - 1) : null;
+    const next = closed || i + 1 < n ? at(i + 1) : null;
+    let nx = 0;
+    let ny = 0;
+    let count = 0;
+    const add = (a: Pt, b: Pt) => {
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-6) return;
+      nx += -dy / len;
+      ny += dx / len;
+      count++;
+    };
+    if (prev) add(prev, here);
+    if (next) add(here, next);
+    const len = Math.hypot(nx, ny);
+    const scale =
+      !count || len < 1e-6 ? 0 : count === 1 ? d / len : (2 * d) / (len * len);
+    left.push([here[0] + nx * scale, here[1] + ny * scale]);
+    right.push([here[0] - nx * scale, here[1] - ny * scale]);
+  }
+  return [left, right];
+}
+
+/**
  * One move for a corner that lies on several moved outlines: each shift
  * pushes the corner along its outline's normal by its length, so the corner
  * goes where the moved outlines meet. Shifts along one normal, as where a
@@ -1243,6 +1374,108 @@ export interface Checked {
   fills: number;
   labels: number;
   comments: number;
+}
+
+/**
+ * How far a restyled band may remeasure from the width that was asked for.
+ * A jointed run reads about a percent narrow, and a stroked outline is only
+ * located to half its own width. 0.05 pt is the floor the check always had.
+ */
+function bandAllowance(width: number, stroke: number): number {
+  return Math.max(0.05, width * 0.02, stroke / 2);
+}
+
+function outlineStroke(sheet: Sheet, band: Band): number {
+  let stroke = 0;
+  for (const piece of [...band.a.pieces, ...band.b.pieces]) {
+    const s = sheet.strokes[piece.stroke];
+    if (s && s.width > stroke) stroke = s.width;
+  }
+  return stroke;
+}
+
+/** Whether a segment overlaps the open middle of a deleted run. */
+function runInterior(
+  line: Line,
+  len: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): boolean {
+  if (Math.abs(across(line, ax, ay)) > 0.5) return false;
+  if (Math.abs(across(line, bx, by)) > 0.5) return false;
+  if (Math.hypot(bx - ax, by - ay) <= 0.05) return false;
+  const a = along(line, ax, ay);
+  const b = along(line, bx, by);
+  return Math.max(a, b) > 0.5 && Math.min(a, b) < len - 0.5;
+}
+
+/**
+ * How far `ab` sits from the segment, when it lies along that segment.
+ * Null when it does not.
+ */
+function alongPiece(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number | null {
+  const len = Math.hypot(x1 - x0, y1 - y0);
+  if (len < 0.05) return null;
+  const ux = (x1 - x0) / len;
+  const uy = (y1 - y0) / len;
+  const off = (x: number, y: number) =>
+    Math.abs((x - x0) * -uy + (y - y0) * ux);
+  const oa = off(ax, ay);
+  const ob = off(bx, by);
+  if (oa > 0.5 || ob > 0.5) return null;
+  const proj = (x: number, y: number) => (x - x0) * ux + (y - y0) * uy;
+  const lo = Math.min(proj(ax, ay), proj(bx, by));
+  const hi = Math.max(proj(ax, ay), proj(bx, by));
+  if (hi < -0.5 || lo > len + 0.5) return null;
+  return Math.max(oa, ob);
+}
+
+/**
+ * `deleted` when the segment is the run that was removed, `kept` when it
+ * belongs to other ink the delete did not take, `new` when nothing explains it.
+ */
+function runInk(
+  was: Sheet,
+  before: Traced,
+  plan: Plan,
+  colors: Set<number>,
+  taken: Set<string>,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): 'deleted' | 'kept' | 'new' {
+  let deleted = false;
+  let kept = false;
+  was.strokes.forEach((s, i) => {
+    if (!colors.has(s.color) || s.dash === BAND) return;
+    const paint = before.strokePaint[i] as number;
+    for (let k = 0; k + 3 < s.pts.length; k += 2) {
+      const x0 = s.pts[k] as number;
+      const y0 = s.pts[k + 1] as number;
+      const x1 = s.pts[k + 2] as number;
+      const y1 = s.pts[k + 3] as number;
+      const off = alongPiece(x0, y0, x1, y1, ax, ay, bx, by);
+      if (off === null) continue;
+      const took = taken.has(segKey(x0, y0, x1, y1));
+      if (took && plan.touched.has(paint) && off <= 0.15) deleted = true;
+      else if (!took || !plan.touched.has(paint)) kept = true;
+    }
+  });
+  if (deleted) return 'deleted';
+  if (kept) return 'kept';
+  return 'new';
 }
 
 /** Read the written file and compare it with the source; throw on any difference not asked for. */
@@ -1431,55 +1664,45 @@ export function verify(
         `operation ${r.op + 1}: ${left - allowed} pieces to delete are still drawn`,
       );
   }
-  // Nothing of a deleted run's colours is left between its ends, beyond
-  // what untouched paths draw there.
+  // Nothing of a deleted run is left between its ends. Ink of a run this
+  // delete did not take may share the corridor, including when the two runs
+  // were drawn in one path.
   for (const r of p.expect.runs) {
-    const count = (
-      strokes: readonly Stroke[],
-      keep: (i: number) => boolean,
-    ) => {
-      let n = 0;
-      strokes.forEach((s, i) => {
-        if (!r.colors.has(s.color) || s.dash === BAND || !keep(i)) return;
-        for (let k = 0; k + 3 < s.pts.length; k += 2) {
-          const ax = s.pts[k] as number;
-          const ay = s.pts[k + 1] as number;
-          const bx = s.pts[k + 2] as number;
-          const by = s.pts[k + 3] as number;
-          if (
-            Math.abs(across(r.line, ax, ay)) > 0.5 ||
-            Math.abs(across(r.line, bx, by)) > 0.5
-          )
-            continue;
-          const a = along(r.line, ax, ay);
-          const b = along(r.line, bx, by);
-          if (
-            Math.max(a, b) > 0.5 &&
-            Math.min(a, b) < r.len - 0.5 &&
-            Math.hypot(bx - ax, by - ay) > 0.05
-          )
-            n++;
-        }
-      });
-      return n;
-    };
-    const allowed = count(
-      was.strokes,
-      (i) => !p.touched.has(before.strokePaint[i] as number),
-    );
-    const left = count(sheet.strokes, () => true);
-    if (left > allowed)
+    const taken = new Set<string>();
+    for (const removed of p.expect.removedKeys)
+      if (removed.op === r.op) for (const key of removed.keys) taken.add(key);
+    let left = 0;
+    for (const s of sheet.strokes) {
+      if (!r.colors.has(s.color) || s.dash === BAND) continue;
+      for (let k = 0; k + 3 < s.pts.length; k += 2) {
+        const ax = s.pts[k] as number;
+        const ay = s.pts[k + 1] as number;
+        const bx = s.pts[k + 2] as number;
+        const by = s.pts[k + 3] as number;
+        if (!runInterior(r.line, r.len, ax, ay, bx, by)) continue;
+        const where = runInk(was, before, p, r.colors, taken, ax, ay, bx, by);
+        if (where === 'deleted' || where === 'new') left++;
+      }
+    }
+    if (left)
       problems.push(
         `operation ${r.op + 1}: ink is still drawn along the deleted run`,
       );
   }
-  // Each restyled band now has its outlines at the new distance.
+  // Each restyled band now has its outlines at the new distance, within the
+  // allowance a jointed run and a stroked outline actually measure to.
   for (const { op, band, width, at } of p.expect.bands) {
     const measured = bandWidth(sheet, band, at);
-    if (measured === null || Math.abs(measured - width) > 0.05)
-      problems.push(
-        `operation ${op + 1}: the band measures ${measured === null ? 'nothing' : `${measured.toFixed(2)} pt`} after writing, not ${width.toFixed(2)} pt`,
-      );
+    const stroke = outlineStroke(was, band);
+    const allow = bandAllowance(width, stroke);
+    if (measured !== null && Math.abs(measured - width) <= allow) continue;
+    const gap =
+      measured === null
+        ? ''
+        : `, ${Math.abs(measured - width).toFixed(2)} pt from ${width.toFixed(2)} pt. The check allows ${allow.toFixed(2)} pt (at least 0.05 pt, or 2% of the width, or half the ${stroke.toFixed(2)} pt outline)`;
+    problems.push(
+      `operation ${op + 1}: the band measures ${measured === null ? 'nothing' : `${measured.toFixed(2)} pt`} after writing${measured === null ? `, not ${width.toFixed(2)} pt` : gap}`,
+    );
   }
   for (const { op, color, first } of p.expect.added) {
     const found = sheet.strokes.some(
