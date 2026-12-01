@@ -242,7 +242,17 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'symbols',
     args: FILE,
     flags: {
-      layer: { ...LAYER, required: true },
+      layer: {
+        ...LAYER,
+        summary:
+          'Layer, colour or line style to count. Omit it with --by style to count every style',
+      },
+      by: {
+        type: 'string',
+        value: '<style>',
+        summary:
+          'style: list shape kinds in every line style, without naming each one',
+      },
       join: {
         type: 'string',
         value: '<mm>',
@@ -260,7 +270,8 @@ export const COMMANDS: readonly CommandSpec[] = [
       full: FULL_FLAG,
       save: SAVE_FLAG,
     },
-    summary: 'Symbols on chosen layers, counted by shape, size and make-up',
+    summary:
+      'Symbols counted by shape, size and make-up; --by style lists every line style',
     run: symbols,
   },
   {

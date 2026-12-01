@@ -162,6 +162,21 @@ export class Content {
   }
 }
 
+/**
+ * Set each page's `/Rotate` without redrawing its content, as a tool does
+ * when it turns the page key alone. The sheet then shows the drawing on its side.
+ */
+export function turnPage(pdf: Buffer, rotate: 90 | 180 | 270): Buffer {
+  const from = '<< /Type /Page /Parent';
+  const text = pdf.toString('latin1');
+  if (!text.includes(from))
+    throw new Error('turnPage: the file has no page dictionary');
+  return Buffer.from(
+    text.replaceAll(from, `<< /Type /Page /Rotate ${rotate} /Parent`),
+    'latin1',
+  );
+}
+
 const num = (v: number): string => {
   const s = v.toFixed(3);
   return s.includes('.') ? s.replace(/\.?0+$/, '') : s;

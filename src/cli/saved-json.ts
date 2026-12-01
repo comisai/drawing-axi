@@ -9,7 +9,8 @@ const tag = `{tag: string, series: string, size: string, ${xy}}`;
 
 export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   scale: [
-    '{file: string, scale: string, pt_per_m: number, basis: string, scale_bar: string | null, plotted_at: string | null, stated: string, sheet_covers: string, one_metre: string}',
+    '{file: string, scale: string, pt_per_m: number, basis: string, scale_bar: string | null, plotted_at: string | null, stated: string, conflict?: string, sheet_covers: string, one_metre: string}',
+    'conflict is present when the sheet states another ratio. The ratio used is the one nearest the largest view. A caption that names a graphic bar (visual or graphic scale) is not a stated ratio.',
   ],
   layers: [
     '{file: string, scale: string, ink?: string, layers: {layer: string, run_m: number | null, strokes: number, color: string}[]}',
@@ -46,5 +47,6 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   ],
   symbols: [
     `{file: string, symbols: {shape: string, size: string, parts: number, count: number, first_at: string, layer: string}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}}[]}`,
+    '--by style: layer is the line style, as --layer takes it, such as MARKS@#111111 w0.70 solid. Omit --layer to list every style.',
   ],
 };

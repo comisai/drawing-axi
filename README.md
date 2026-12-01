@@ -49,6 +49,8 @@ drawing-axi measure <file.pdf> --group name=LAYER[+LAYER]...
                                           run length by group and pipe size
 drawing-axi measure <file.pdf> --bands    every band pipe colour, in the legend or not, by size
 drawing-axi symbols <file.pdf> --layer L  symbols counted by shape, size and make-up
+drawing-axi symbols <file.pdf> --by style
+                                          shape kinds in every line style; add --region to one box
 drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area
 drawing-axi edit <file.pdf> --ops ops.json --out new.pdf
                                           change labels, pipe widths, lines, clouds and comments

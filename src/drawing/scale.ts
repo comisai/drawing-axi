@@ -27,8 +27,13 @@ export interface Scale {
   basis: 'flag' | 'bar' | 'label';
   /** Whether the ratio came from the caller instead of the sheet. */
   given: boolean;
-  /** Every ratio the sheet states, most likely first. */
+  /** Every ratio the sheet states, the one used first. */
   stated: number[];
+  /**
+   * Set when the sheet states another ratio. The one used is the nearest to
+   * the largest view.
+   */
+  conflict?: string;
   /** The detected bar and its evidence, even when the nominal ratio is used. */
   bar?: ScaleBar;
 }
@@ -44,17 +49,45 @@ const RATIO = /(?:^|[^\d./])1\s*[:/]\s*(\d{1,5})(?![\d./"'\u201d\u2033\u05f4])/;
 // still the caption.
 const KEYWORD =
   /scale|sc\.|^\s*\u05e7\u05e0\s*$|\u05e7\u05e0["\u05f4]\u05de|\u05e7\u05e0''\u05de|\u05e7\u05e0\u05d4\s*\u05de\u05d9\u05d3\u05d4|[\u00e9e]chelle|ma(?:ss|\u00df)stab|escala/i;
-// "VISUAL SCALE 1:50" captions a graphic bar that a sheet template carries
-// whatever the view's scale; the bar itself is checked on its own.
+// "VISUAL SCALE 1:50" or "GRAPHIC SCALE 1:50" names the template's bar, which
+// a sheet carries whatever the view's scale. That ratio is never the sheet's.
 const BAR_CAPTION = /\b(?:visual|graphic|bar)\b/i;
 
 const scaleCaption = (text: string): boolean =>
   KEYWORD.test(text) && !BAR_CAPTION.test(text);
 
-/** Ratios the sheet states, with how strongly each looks like the sheet's own. */
-export function statedRatios(sheet: Sheet): number[] {
-  const score = new Map<number, number>();
+interface Mention {
+  ratio: number;
+  x: number;
+  y: number;
+  points: number;
+  /** This ratio belongs to a graphic-bar caption, not to a view. */
+  bar: boolean;
+  /**
+   * The caption is a scale caption, or it sits beside one. A bare ratio in a
+   * detail does not decide the sheet when a scale caption is present.
+   */
+  keyed: boolean;
+  text: string;
+}
+
+const BESIDE_X = 200;
+const BESIDE_Y = 60;
+
+function beside(label: Label, other: Label): boolean {
+  if (label === other) return false;
+  const cx = (label.x0 + label.x1) / 2;
+  const cy = (label.y0 + label.y1) / 2;
+  return (
+    Math.abs((other.x0 + other.x1) / 2 - cx) < BESIDE_X &&
+    Math.abs((other.y0 + other.y1) / 2 - cy) < BESIDE_Y
+  );
+}
+
+function ratioMentions(sheet: Sheet): Mention[] {
   const keywords = sheet.labels.filter((l) => scaleCaption(l.text));
+  const bars = sheet.labels.filter((l) => BAR_CAPTION.test(l.text));
+  const mentions: Mention[] = [];
   for (const label of sheet.labels) {
     const m = RATIO.exec(label.text);
     if (!m) continue;
@@ -62,23 +95,176 @@ export function statedRatios(sheet: Sheet): number[] {
     if (!(ratio >= 1 && ratio <= 50000)) continue;
     // 1/2 or 1/8 with a slash is a fraction; a scale that small has a colon.
     if (m[0].includes('/') && ratio < 10) continue;
+    const named = scaleCaption(label.text);
+    const keyed = named || keywords.some((caption) => beside(label, caption));
+    // A bare "1:50" printed on the bar caption is the bar's ratio too.
+    const bar =
+      BAR_CAPTION.test(label.text) ||
+      (!named &&
+        bars.some((caption) => beside(label, caption)) &&
+        !keywords.some((caption) => beside(label, caption)));
     let points = 1;
-    if (scaleCaption(label.text)) points += 10;
-    // A bare ratio beside a "scale" caption is the title block's.
+    if (named) points += 10;
     const cx = (label.x0 + label.x1) / 2;
     const cy = (label.y0 + label.y1) / 2;
-    if (
-      keywords.some(
-        (k) =>
-          Math.abs((k.x0 + k.x1) / 2 - cx) < 200 &&
-          Math.abs((k.y0 + k.y1) / 2 - cy) < 60,
-      )
-    )
-      points += 10;
+    if (keywords.some((caption) => beside(label, caption))) points += 10;
     if (/^\s*1\s*[:/]\s*\d+\s*$/.test(label.text)) points += 2;
-    score.set(ratio, (score.get(ratio) ?? 0) + points);
+    mentions.push({
+      ratio,
+      x: cx,
+      y: cy,
+      points,
+      bar,
+      keyed,
+      text: label.text.trim(),
+    });
   }
-  return [...score].sort((a, b) => b[1] - a[1]).map(([ratio]) => ratio);
+  return mentions;
+}
+
+interface ViewBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+const VIEW_CELL = 48;
+
+/**
+ * The box of the drawing's largest view: the connected ink that is not a
+ * line long enough to be the sheet border. Null when the page has no short
+ * ink to cluster.
+ */
+function largestView(sheet: Sheet): ViewBox | null {
+  const cols = Math.max(1, Math.ceil(sheet.width / VIEW_CELL));
+  const rows = Math.max(1, Math.ceil(sheet.height / VIEW_CELL));
+  if (cols * rows > 2_000_000) return null;
+  const weight = new Float64Array(cols * rows);
+  const limit = Math.min(sheet.width, sheet.height) * 0.55;
+  const add = (x: number, y: number, part: number) => {
+    if (!(x >= 0 && y >= 0 && x < sheet.width && y < sheet.height)) return;
+    const i = Math.floor(y / VIEW_CELL) * cols + Math.floor(x / VIEW_CELL);
+    weight[i] = (weight[i] as number) + part;
+  };
+  for (const stroke of sheet.strokes) {
+    const p = stroke.pts;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const x0 = p[i] as number;
+      const y0 = p[i + 1] as number;
+      const x1 = p[i + 2] as number;
+      const y1 = p[i + 3] as number;
+      const length = Math.hypot(x1 - x0, y1 - y0);
+      if (!(length >= 1) || length > limit) continue;
+      const n = Math.max(1, Math.ceil(length / (VIEW_CELL / 2)));
+      for (let k = 0; k <= n; k++) {
+        const t = k / n;
+        add(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, length / n);
+      }
+    }
+  }
+  const seen = new Uint8Array(weight.length);
+  const stack: number[] = [];
+  let best: (ViewBox & { ink: number }) | null = null;
+  for (let start = 0; start < weight.length; start++) {
+    if (seen[start] || !((weight[start] as number) > 0)) continue;
+    seen[start] = 1;
+    stack.push(start);
+    let ink = 0;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    while (stack.length) {
+      const i = stack.pop() as number;
+      ink += weight[i] as number;
+      const gx = i % cols;
+      const gy = Math.floor(i / cols);
+      x0 = Math.min(x0, gx * VIEW_CELL);
+      y0 = Math.min(y0, gy * VIEW_CELL);
+      x1 = Math.max(x1, (gx + 1) * VIEW_CELL);
+      y1 = Math.max(y1, (gy + 1) * VIEW_CELL);
+      const neighbours = [gx > 0 ? i - 1 : -1, gx < cols - 1 ? i + 1 : -1];
+      if (gy > 0) neighbours.push(i - cols);
+      if (gy < rows - 1) neighbours.push(i + cols);
+      for (const n of neighbours) {
+        if (n < 0 || seen[n] || !((weight[n] as number) > 0)) continue;
+        seen[n] = 1;
+        stack.push(n);
+      }
+    }
+    if (!best || ink > best.ink) best = { ink, x0, y0, x1, y1 };
+  }
+  return best;
+}
+
+function distToBox(x: number, y: number, box: ViewBox): number {
+  const dx = x < box.x0 ? box.x0 - x : x > box.x1 ? x - box.x1 : 0;
+  const dy = y < box.y0 ? box.y0 - y : y > box.y1 ? y - box.y1 : 0;
+  return Math.hypot(dx, dy);
+}
+
+/** Captions this close count as equally near the view, and the wording wins. */
+const NEAR_VIEW = 48;
+
+interface ChosenRatios {
+  ratios: number[];
+  conflict?: string;
+  bar?: string;
+}
+
+function chooseRatios(sheet: Sheet): ChosenRatios {
+  const mentions = ratioMentions(sheet);
+  const bar = mentions.find((mention) => mention.bar)?.text;
+  const real = mentions.filter((mention) => !mention.bar);
+  // A scale caption outranks a bare ratio printed on a detail. Distance then
+  // chooses among those captions, so the plan view beats the sections.
+  const keyed = real.filter((mention) => mention.keyed);
+  const pool = keyed.length ? keyed : real;
+  if (!pool.length) return { ratios: [], ...(bar ? { bar } : {}) };
+  const groups = new Map<
+    number,
+    { points: number; places: Array<{ x: number; y: number }> }
+  >();
+  for (const mention of pool) {
+    const group = groups.get(mention.ratio);
+    if (group) {
+      group.points += mention.points;
+      group.places.push({ x: mention.x, y: mention.y });
+    } else
+      groups.set(mention.ratio, {
+        points: mention.points,
+        places: [{ x: mention.x, y: mention.y }],
+      });
+  }
+  const ranked = [...groups].sort((a, b) => b[1].points - a[1].points);
+  if (ranked.length > 1) {
+    const view = largestView(sheet);
+    if (view) {
+      const distance = (places: Array<{ x: number; y: number }>) =>
+        Math.min(...places.map((place) => distToBox(place.x, place.y, view)));
+      ranked.sort((a, b) => {
+        const gap = distance(a[1].places) - distance(b[1].places);
+        if (Math.abs(gap) > NEAR_VIEW) return gap;
+        return b[1].points - a[1].points;
+      });
+    }
+  }
+  const ratios = ranked.map(([ratio]) => ratio);
+  const rest = ratios
+    .slice(1)
+    .map((ratio) => `1:${ratio}`)
+    .join(', ');
+  return {
+    ratios,
+    ...(rest ? { conflict: `the sheet also states ${rest}` } : {}),
+    ...(bar ? { bar } : {}),
+  };
+}
+
+/** Ratios the sheet states, the one nearest the largest view first. */
+export function statedRatios(sheet: Sheet): number[] {
+  return chooseRatios(sheet).ratios;
 }
 
 const ROUND_METRES = [
@@ -635,10 +821,13 @@ function barCells(ink: InkIndex, a: Edge, b: Edge): number {
 
 export class ScaleUnknown extends Error {
   readonly stated: number[];
-  constructor(stated: number[]) {
+  /** The graphic-bar caption, when that is all the sheet gives. */
+  readonly bar?: string;
+  constructor(stated: number[], bar?: string) {
     super('the scale is not known');
     this.name = 'ScaleUnknown';
     this.stated = stated;
+    if (bar !== undefined) this.bar = bar;
   }
 }
 
@@ -650,7 +839,9 @@ export interface ScaleOptions {
 }
 
 export function sheetScale(sheet: Sheet, options: ScaleOptions = {}): Scale {
-  const stated = statedRatios(sheet);
+  const chosen = chooseRatios(sheet);
+  const stated = chosen.ratios;
+  const conflict = chosen.conflict;
   if (options.ptPerM !== undefined) {
     return {
       ratio: options.ratio ?? Math.round(nominalPtPerM(1) / options.ptPerM),
@@ -658,10 +849,11 @@ export function sheetScale(sheet: Sheet, options: ScaleOptions = {}): Scale {
       basis: 'flag',
       given: true,
       stated,
+      ...(conflict ? { conflict } : {}),
     };
   }
   const ratio = options.ratio ?? stated[0];
-  if (ratio === undefined) throw new ScaleUnknown(stated);
+  if (ratio === undefined) throw new ScaleUnknown(stated, chosen.bar);
   const given = options.ratio !== undefined;
   const bar = findScaleBar(sheet, ratio);
   const useBar =
@@ -674,6 +866,7 @@ export function sheetScale(sheet: Sheet, options: ScaleOptions = {}): Scale {
     basis: useBar ? 'bar' : given ? 'flag' : 'label',
     given,
     stated,
+    ...(conflict ? { conflict } : {}),
     ...(bar && { bar }),
   };
 }

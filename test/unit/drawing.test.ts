@@ -272,10 +272,63 @@ describe('scale', () => {
       label('1 : 100', 950, 800, 990, 810),
       label('GRAPHIC SCALE 1:50', 330, 760, 400, 770),
     ];
-    assert.equal(statedRatios({ ...sheet, labels: bare })[0], 100);
-    // The bar caption still counts when the sheet states nothing else.
+    assert.deepEqual(statedRatios({ ...sheet, labels: bare }), [100]);
+    // A graphic bar is not a scale, even when the sheet states nothing else.
     const alone = [label('VISUAL SCALE 1:50', 200, 760, 270, 770)];
-    assert.deepEqual(statedRatios({ ...sheet, labels: alone }), [50]);
+    assert.deepEqual(statedRatios({ ...sheet, labels: alone }), []);
+    assert.throws(
+      () => sheetScale({ ...sheet, labels: alone }),
+      (error: unknown) => {
+        assert.ok(error instanceof ScaleUnknown);
+        assert.equal(error.bar, 'VISUAL SCALE 1:50');
+        return true;
+      },
+    );
+    // The ratio printed beside the bar caption, not in it, is still the bar's.
+    const split = [
+      label('VISUAL SCALE', 200, 760, 270, 770),
+      label('1:50', 280, 760, 310, 770),
+      label('SCALE', 900, 800, 940, 810),
+      label('1:100', 950, 800, 990, 810),
+    ];
+    assert.deepEqual(statedRatios({ ...sheet, labels: split }), [100]);
+  });
+
+  it('prefers the ratio nearest the largest view and reports the others', () => {
+    const hatch = (x0: number, y0: number, x1: number, y1: number) => {
+      const strokes: Stroke[] = [];
+      for (let y = y0; y <= y1; y += 24)
+        for (let x = x0; x < x1; x += 36)
+          strokes.push(stroke([x, y, Math.min(x + 24, x1), y]));
+      return strokes;
+    };
+    const labels = [
+      label('SCALE 1:50', 280, 494, 360, 506),
+      label('SCALE 1:25', 980, 224, 1060, 236),
+      label('SCALE 1:25', 980, 424, 1060, 436),
+      label('VISUAL SCALE 1:10', 1080, 734, 1200, 746),
+      label('As indicated', 880, 754, 980, 766),
+    ];
+    const drawn: Sheet = {
+      ...sheet,
+      width: 1400,
+      height: 900,
+      fills: [],
+      labels,
+      strokes: [
+        ...hatch(80, 80, 680, 460),
+        ...hatch(1000, 80, 1180, 200),
+        ...hatch(1000, 280, 1180, 400),
+        stroke([30, 30, 1330, 30]),
+        stroke([1330, 30, 1330, 800]),
+        stroke([1330, 800, 30, 800]),
+        stroke([30, 800, 30, 30]),
+      ],
+    };
+    const scale = sheetScale(drawn);
+    assert.equal(scale.ratio, 50);
+    assert.deepEqual(scale.stated, [50, 25]);
+    assert.equal(scale.conflict, 'the sheet also states 1:25');
   });
 
   it('does not take a field of paving hatch for the scale bar', () => {
@@ -1165,6 +1218,50 @@ describe('tags, symbols and the legend', () => {
         ['COLD SUPPLY', 'COLD', 0x00ffff],
         ['FIRE SUPPLY', 'FIRE', 0xff0000],
         ['WARM SUPPLY', 'WARM', 0x0000ff],
+      ],
+    );
+  });
+
+  it('reads a two-swatch legend whose rows run down a turned page', () => {
+    // Display coordinates after /Rotate 90. The swatches are tall and the
+    // captions read downward. Three short horizontal captions sit on line
+    // samples; those were vertical pipe labels before the page was turned.
+    const swatch = (x: number, y: number, color: number): Fill => ({
+      layer: 0,
+      color,
+      x0: x,
+      y0: y,
+      x1: x + 14,
+      y1: y + 60,
+      area: 14 * 60,
+    });
+    const fills = [swatch(100, 40, 0x3366cc), swatch(140, 40, 0xcc6633)];
+    const labels = [
+      label('COLD WATER PIPE', 96, 120, 118, 250),
+      label('STORM DRAIN PIPE', 136, 120, 158, 260),
+      label('PIPE', 300, 40, 340, 52),
+      label('MARK', 300, 70, 340, 82),
+      label('NOTE', 300, 100, 340, 112),
+    ];
+    const strokes = [40, 70, 100].map((y) => stroke([300, y + 6, 360, y + 6]));
+    const entries = readLegend(
+      strokes,
+      labels,
+      {
+        gap: 8 * MM,
+        minSample: 4 * MM,
+        maxSample: 60 * MM,
+        reach: 110 * MM,
+        aligned: true,
+        maxSwatch: 15 * MM,
+      },
+      fills,
+    );
+    assert.deepEqual(
+      entries.map((entry) => [entry.text, entry.color, entry.swatch]),
+      [
+        ['COLD WATER PIPE', 0x3366cc, true],
+        ['STORM DRAIN PIPE', 0xcc6633, true],
       ],
     );
   });
