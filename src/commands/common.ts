@@ -363,11 +363,16 @@ export function scaleOf(values: Values, sheet: Sheet): Scale {
       ...(ptPerM === undefined ? {} : { ptPerM }),
     });
   } catch (error) {
-    if (error instanceof ScaleUnknown)
+    if (error instanceof ScaleUnknown) {
+      const caption = error.bar ? [...error.bar].slice(0, 80).join('') : '';
+      const bar = caption
+        ? ` Its graphic bar is captioned "${caption}", and that caption is not the view's scale.`
+        : '';
       throw new AxiError(
         'scale_unknown',
-        'The sheet states no scale. Read it from the title block and pass --scale 1:N, or measure a known length and pass --pt-per-m.',
+        `The sheet states no scale.${bar} Read it from the title block and pass --scale 1:N, or measure a known length and pass --pt-per-m.`,
       );
+    }
     throw error;
   }
 }

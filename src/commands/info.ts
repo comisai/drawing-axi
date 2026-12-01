@@ -25,16 +25,21 @@ import {
 
 /** How the scale was found, in words. */
 function basisText(scale: Scale): string {
+  let text: string;
   if (scale.basis === 'flag' && !scale.bar)
-    return scale.given && scale.ptPerM !== nominalPtPerM(scale.ratio)
-      ? 'points per metre given by flag'
-      : 'given ratio; no scale bar found';
-  const ratio = scale.given ? 'given ratio' : 'stated ratio';
-  if (scale.basis === 'bar')
-    return `${ratio}, refined by the scale bar${scale.bar?.dimensionLabel ? ' and confirmed by a dimension' : ''}`;
-  if (scale.bar)
-    return `${ratio} used because the bar differs by more than 2% and has no confirming dimension`;
-  return `${ratio}; no scale bar found`;
+    text =
+      scale.given && scale.ptPerM !== nominalPtPerM(scale.ratio)
+        ? 'points per metre given by flag'
+        : 'given ratio; no scale bar found';
+  else {
+    const ratio = scale.given ? 'given ratio' : 'stated ratio';
+    if (scale.basis === 'bar')
+      text = `${ratio}, refined by the scale bar${scale.bar?.dimensionLabel ? ' and confirmed by a dimension' : ''}`;
+    else if (scale.bar)
+      text = `${ratio} used because the bar differs by more than 2% and has no confirming dimension`;
+    else text = `${ratio}; no scale bar found`;
+  }
+  return scale.conflict ? `${text}; ${scale.conflict}` : text;
 }
 
 /** "1:100, 27.98 pt per m (stated ratio, refined by the scale bar)". */
@@ -159,6 +164,7 @@ export function scale(input: CommandInput): string {
         ? `${round(factor * 100, 1)}% of the ${found.given ? 'given' : 'stated'} scale`
         : null,
     stated: found.stated.map((r) => `1:${r}`).join(', ') || 'none',
+    ...(found.conflict ? { conflict: found.conflict } : {}),
     sheet_covers: `${round(sheet.width / found.ptPerM, 1)} x ${round(sheet.height / found.ptPerM, 1)} m`,
     one_metre: `${round(found.ptPerM * MM_PER_PT, 2)} mm on paper`,
   };

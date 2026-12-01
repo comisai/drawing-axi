@@ -3,7 +3,15 @@
 
 import { existsSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
-import { MM_PER_PT } from '../drawing/model.ts';
+import {
+  colorHex,
+  type Fill,
+  MM_PER_PT,
+  type Sheet,
+  type Stroke,
+  styleText,
+  widthKey,
+} from '../drawing/model.ts';
 import { MAX_PNG_SIDE, renderPng } from '../drawing/png.ts';
 import { PictureTooLarge, renderSvg } from '../drawing/svg.ts';
 import { groupSymbols } from '../drawing/symbols.ts';
@@ -21,7 +29,9 @@ import {
   deadlineOf,
   fillsOf,
   inArea,
+  type LayerPick,
   list,
+  NO_LAYER,
   openSheet,
   paperMm,
   parseBox,
@@ -36,14 +46,97 @@ import {
   strokesOf,
 } from './common.ts';
 
+interface StyleBucket {
+  name: string;
+  strokes: Stroke[];
+  fills: Fill[];
+}
+
+/** Every layer, including ink on no layer, for `--by style` with no `--layer`. */
+function allPicks(sheet: Sheet): LayerPick[] {
+  const picks: LayerPick[] = sheet.layers.map((layer, index) => ({
+    layer: index,
+    name: layer.name,
+    color: null,
+    width: null,
+    dash: null,
+  }));
+  if (
+    sheet.strokes.some((stroke) => stroke.layer < 0) ||
+    sheet.fills.some((fill) => fill.layer < 0)
+  )
+    picks.push({
+      layer: -1,
+      name: NO_LAYER,
+      color: null,
+      width: null,
+      dash: null,
+    });
+  return picks;
+}
+
+/**
+ * One bucket per line style. Fills of a colour join that colour's only stroke
+ * style; with several stroke styles they are counted on their own.
+ */
+function styleBuckets(
+  pick: LayerPick,
+  strokes: Stroke[],
+  fills: Fill[],
+): StyleBucket[] {
+  const byKey = new Map<string, StyleBucket>();
+  for (const stroke of strokes) {
+    const key = `${stroke.color}|${widthKey(stroke.width)}|${stroke.dash}`;
+    const bucket = byKey.get(key);
+    if (bucket) bucket.strokes.push(stroke);
+    else
+      byKey.set(key, {
+        name: `${pick.name}@${colorHex(stroke.color)} ${styleText(stroke)}`,
+        strokes: [stroke],
+        fills: [],
+      });
+  }
+  const byColor = new Map<number, StyleBucket[]>();
+  for (const bucket of byKey.values()) {
+    const color = bucket.strokes[0]?.color;
+    if (color === undefined) continue;
+    const list = byColor.get(color);
+    if (list) list.push(bucket);
+    else byColor.set(color, [bucket]);
+  }
+  for (const fill of fills) {
+    const list = byColor.get(fill.color);
+    if (list?.length === 1) {
+      list[0]?.fills.push(fill);
+      continue;
+    }
+    const key = `fill|${fill.color}`;
+    const bucket = byKey.get(key);
+    if (bucket) bucket.fills.push(fill);
+    else
+      byKey.set(key, {
+        name: `${pick.name}@${colorHex(fill.color)}`,
+        strokes: [],
+        fills: [fill],
+      });
+  }
+  return [...byKey.values()];
+}
+
 export function symbols(input: CommandInput): string {
   const { sheet, name } = openSheet(input);
+  const by = str(input.values, 'by')?.toLowerCase();
+  if (by !== undefined && by !== 'style')
+    throw usage('--by takes style, to list shape kinds in every line style.');
+  const byStyle = by === 'style';
   const specs = list(input.values, 'layer');
-  if (!specs.length)
+  if (!specs.length && !byStyle)
     throw usage(
-      'Name the layers to look at: --layer <layer>. Run `drawing-axi layers <file.pdf>` for the names.',
+      'Name the layers to look at with --layer <layer>, or pass --by style to list every line style. Run `drawing-axi layers <file.pdf>` for the names.',
     );
-  const picks = specs.map((s) => pickLayer(sheet, s));
+  const picks = specs.length
+    ? specs.map((s) => pickLayer(sheet, s))
+    : allPicks(sheet);
   const joinMm = positiveNumber(input.values, 'join', 1.5, 50);
   const maxMm = positiveNumber(input.values, 'max-piece', 30, 2000);
   const limit = positiveInt(input.values, 'limit', 20);
@@ -57,7 +150,8 @@ export function symbols(input: CommandInput): string {
       throw error;
   }
   // Each layer is grouped on its own: a symbol is drawn on one layer, and
-  // pieces of two layers that touch are two things.
+  // pieces of two layers that touch are two things. `--by style` splits a
+  // layer again, so two line styles on it are two kinds.
   const sizeText = (w: number, h: number): string =>
     ptPerM === null
       ? `${w} x ${h} mm on paper`
@@ -78,46 +172,52 @@ export function symbols(input: CommandInput): string {
   const places: Row[] = [];
   let total = 0;
   for (const pick of picks) {
-    const groups = groupSymbols(
-      clipStrokes(strokesOf(sheet, pick), area),
-      fillsOf(sheet, pick).filter((f) =>
-        inArea(area, (f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2),
-      ),
-      { join: paperMm(joinMm), maxPiece: paperMm(maxMm) },
+    const strokes = clipStrokes(strokesOf(sheet, pick), area);
+    const fills = fillsOf(sheet, pick).filter((f) =>
+      inArea(area, (f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2),
     );
-    total += groups.length;
-    for (const g of groups) {
-      const a = Math.round((g.x1 - g.x0) * MM_PER_PT * 2) / 2;
-      const b = Math.round((g.y1 - g.y0) * MM_PER_PT * 2) / 2;
-      // A quarter turn is the same kind: the longer side is named first, and
-      // the shape name does not change. The shape keeps a circle, a crossed
-      // circle, a hatched circle and a square of one size apart.
-      const w = Math.max(a, b);
-      const h = Math.min(a, b);
-      const x = (g.x0 + g.x1) / 2;
-      const y = (g.y0 + g.y1) / 2;
-      places.push({
-        layer: pick.name,
-        shape: g.shape,
-        size: sizeText(w, h),
-        parts: g.parts,
-        x: Math.round(x),
-        y: Math.round(y),
+    const buckets = byStyle
+      ? styleBuckets(pick, strokes, fills)
+      : [{ name: pick.name, strokes, fills }];
+    for (const bucket of buckets) {
+      const groups = groupSymbols(bucket.strokes, bucket.fills, {
+        join: paperMm(joinMm),
+        maxPiece: paperMm(maxMm),
       });
-      const key = `${pick.name}|${w}|${h}|${g.parts}|${g.shape}`;
-      const k = kinds.get(key);
-      if (k) k.count++;
-      else
-        kinds.set(key, {
-          layer: pick.name,
+      total += groups.length;
+      for (const g of groups) {
+        const a = Math.round((g.x1 - g.x0) * MM_PER_PT * 2) / 2;
+        const b = Math.round((g.y1 - g.y0) * MM_PER_PT * 2) / 2;
+        // A quarter turn is the same kind: the longer side is named first, and
+        // the shape name does not change. The shape keeps a circle, a crossed
+        // circle, a hatched circle and a square of one size apart.
+        const w = Math.max(a, b);
+        const h = Math.min(a, b);
+        const x = (g.x0 + g.x1) / 2;
+        const y = (g.y0 + g.y1) / 2;
+        places.push({
+          layer: bucket.name,
           shape: g.shape,
-          w,
-          h,
+          size: sizeText(w, h),
           parts: g.parts,
-          count: 1,
-          x,
-          y,
+          x: Math.round(x),
+          y: Math.round(y),
         });
+        const key = `${bucket.name}|${w}|${h}|${g.parts}|${g.shape}`;
+        const k = kinds.get(key);
+        if (k) k.count++;
+        else
+          kinds.set(key, {
+            layer: bucket.name,
+            shape: g.shape,
+            w,
+            h,
+            parts: g.parts,
+            count: 1,
+            x,
+            y,
+          });
+      }
     }
   }
   const rows: Row[] = [...kinds.values()]
@@ -146,7 +246,9 @@ export function symbols(input: CommandInput): string {
     key: 'symbols',
     summary: rows.length
       ? `${plural(total, 'symbol')} in ${countLine(shown.length, rows.length, 'kind')}, most frequent first`
-      : '0 symbols: the layers hold no small group of strokes',
+      : byStyle
+        ? '0 symbols: no small group of strokes in these styles'
+        : '0 symbols: the layers hold no small group of strokes',
     head: {
       file: name,
       settings: `pieces within ${joinMm} mm on paper make one symbol; pieces over ${maxMm} mm on paper are lines and are left out`,
@@ -154,18 +256,30 @@ export function symbols(input: CommandInput): string {
     },
     rows: shown,
     // With one layer, every row is on it and the column would say nothing.
+    // `--by style` names each row's style, so the column stays.
     columns:
-      picks.length > 1
+      byStyle || picks.length > 1
         ? ['shape', 'size', 'count', 'first_at', 'layer']
         : ['shape', 'size', 'parts', 'count', 'first_at'],
     full,
-    narrower:
-      'drawing-axi symbols <file.pdf> --layer <layer> --region <x0,y0,x1,y1>',
+    narrower: byStyle
+      ? 'drawing-axi symbols <file.pdf> --by style --region <x0,y0,x1,y1>'
+      : 'drawing-axi symbols <file.pdf> --layer <layer> --region <x0,y0,x1,y1>',
     help: rows.length
-      ? [
-          'Run `drawing-axi render <file.pdf> --layer <layer> --region <x0,y0,x1,y1> --out <file.png>` around first_at to see what a kind is',
-        ]
-      : ['Run `drawing-axi layers <file.pdf>` for the layers with ink'],
+      ? byStyle
+        ? [
+            "Run `drawing-axi render <file.pdf> --layer '<layer>' --region <x0,y0,x1,y1> --out <file.png>` with a row's layer to see that style",
+            "Run `drawing-axi symbols <file.pdf> --layer '<layer>' --region <x0,y0,x1,y1>` to count one row's style in a box",
+          ]
+        : [
+            'Run `drawing-axi render <file.pdf> --layer <layer> --region <x0,y0,x1,y1> --out <file.png>` around first_at to see what a kind is',
+            'Run `drawing-axi symbols <file.pdf> --by style` to list shape kinds in every line style',
+          ]
+      : byStyle
+        ? [
+            'Run `drawing-axi symbols <file.pdf> --by style --region <x0,y0,x1,y1>` on the box where the symbols are drawn',
+          ]
+        : ['Run `drawing-axi layers <file.pdf>` for the layers with ink'],
   });
 }
 

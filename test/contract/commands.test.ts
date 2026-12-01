@@ -629,6 +629,70 @@ describe('symbols and render', () => {
     );
   });
 
+  it('lists shape kinds in every line style, and a region keeps one cluster', async () => {
+    const folder = tempDir();
+    const drawing = new Content();
+    drawing.pen(0xcc3300, 0.5).square(240, 40, 12);
+    drawing.layer('RISERS').pen(0x111111, 0.7);
+    for (const x of [40, 80, 120]) drawing.polyline(ring(x, 40, 4), 's');
+    drawing.end();
+    drawing.layer('COLUMNS').pen(0x888888, 0.35);
+    hatched(drawing, 80, 160, 16);
+    hatched(drawing, 140, 160, 16);
+    drawing.end();
+    drawing.text('SCALE 1:100', 20, 240, 10);
+    writeFileSync(
+      join(folder, 'kinds.pdf'),
+      buildPdf([{ width: 320, height: 260, content: drawing }]),
+    );
+    const ran = await runBinary(
+      ['symbols', 'kinds.pdf', '--by', 'style', '--save', 'kinds.json'],
+      folder,
+    );
+    assert.equal(ran.code, 0, ran.stdout);
+    assert.equal(ran.stderr, '');
+    const doc = body(ran.stdout);
+    assert.equal(doc.summary, '6 symbols in 3 kinds, most frequent first');
+    assert.deepEqual(rowsOf(doc, 'symbols'), [
+      {
+        shape: 'circle',
+        size: '0.3 x 0.3 m',
+        count: 3,
+        first_at: '40,40',
+        layer: 'RISERS@#111111 w0.70 solid',
+      },
+      {
+        shape: 'hatched circle',
+        size: '1.15 x 1.15 m',
+        count: 2,
+        first_at: '80,160',
+        layer: 'COLUMNS@#888888 w0.35 solid',
+      },
+      {
+        shape: 'square',
+        size: '0.4 x 0.4 m',
+        count: 1,
+        first_at: '240,40',
+        layer: '(no layer)@#cc3300 w0.50 solid',
+      },
+    ]);
+    for (const row of rowsOf(doc, 'symbols'))
+      assert.equal(Object.keys(row).length, 5);
+    const region = await runBinary(
+      ['symbols', 'kinds.pdf', '--by', 'style', '--region', '0,0,180,90'],
+      folder,
+    );
+    assert.equal(region.code, 0, region.stdout);
+    const kept = rowsOf(body(region.stdout), 'symbols');
+    assert.deepEqual(
+      kept.map((row) => [row.shape, row.count, row.layer]),
+      [['circle', 3, 'RISERS@#111111 w0.70 solid']],
+    );
+    const saved = JSON.parse(readFileSync(join(folder, 'kinds.json'), 'utf8'));
+    assert.equal(saved.places.length, 6);
+    assert.equal(saved.symbols[0].parts, 1);
+  });
+
   it('counts symbols by kind', async () => {
     const doc = await ok('symbols', 'plan.pdf', '--layer', 'SYMBOLS');
     assert.equal(doc.summary, '6 symbols in 2 kinds, most frequent first');
@@ -824,6 +888,7 @@ describe('errors', () => {
       'big',
     );
     await fails('usage', 2, 'symbols', 'plan.pdf');
+    await fails('usage', 2, 'symbols', 'plan.pdf', '--by', 'color');
     await fails('usage', 2, 'render', 'plan.pdf');
     await fails('usage', 2, 'render', 'plan.pdf', '--out', 'picture.jpg');
     await fails(

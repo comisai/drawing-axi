@@ -2,7 +2,9 @@
 // sample is drawn on the layer it stands for. Pairing each caption with the
 // sample on its row says which layer and colour carries which system, in the
 // drawing's own words. Where pipes are drawn as filled bands, the sample is
-// a filled swatch in the pipe's colour instead.
+// a filled swatch in the pipe's colour instead. A turned page draws those
+// rows down the sheet; the search follows the captions' direction and then
+// reports the boxes in the sheet's own coordinates.
 
 import { type Fill, isGrey, type Label, type Stroke } from './model.ts';
 import { buildRuns, segmentsOf } from './runs.ts';
@@ -135,11 +137,107 @@ function compositeSample(
   };
 }
 
+/** How many letters a caption contributes to the direction of the rows. */
+function letterWeight(text: string): number {
+  let letters = 0;
+  for (const c of text) if (/\p{L}/u.test(c)) letters++;
+  return letters;
+}
+
+/**
+ * The long captions read down the sheet, so the rows do too. A page whose
+ * `/Rotate` turns an upright drawing puts its legend that way. Short tags
+ * along a pipe do not decide it.
+ */
+function rowsReadDown(labels: readonly Label[]): boolean {
+  let across = 0;
+  let down = 0;
+  for (const label of labels) {
+    const letters = letterWeight(label.text);
+    if (letters < 2) continue;
+    if (label.vertical) down += letters;
+    else across += letters;
+  }
+  return down > across;
+}
+
+function turnStrokes(strokes: readonly Stroke[]): Stroke[] {
+  return strokes.map((stroke) => {
+    const pts = new Array<number>(stroke.pts.length);
+    for (let i = 0; i + 1 < stroke.pts.length; i += 2) {
+      pts[i] = stroke.pts[i + 1] as number;
+      pts[i + 1] = stroke.pts[i] as number;
+    }
+    return { ...stroke, pts };
+  });
+}
+
+function turnFills(fills: readonly Fill[]): Fill[] {
+  return fills.map((fill) => ({
+    ...fill,
+    x0: fill.y0,
+    y0: fill.x0,
+    x1: fill.y1,
+    y1: fill.x1,
+  }));
+}
+
+function turnLabels(labels: readonly Label[]): Label[] {
+  return labels.map((label) => {
+    const x0 = label.y0;
+    const y0 = label.x0;
+    const x1 = label.y1;
+    const y1 = label.x1;
+    return {
+      ...label,
+      x0,
+      y0,
+      x1,
+      y1,
+      vertical: y1 - y0 > (x1 - x0) * 1.2,
+    };
+  });
+}
+
+function unturn(entries: LegendEntry[]): LegendEntry[] {
+  for (const entry of entries) {
+    const x = entry.x;
+    entry.x = entry.y;
+    entry.y = x;
+    const x0 = entry.x0;
+    entry.x0 = entry.y0;
+    entry.y0 = x0;
+    const x1 = entry.x1;
+    entry.x1 = entry.y1;
+    entry.y1 = x1;
+  }
+  entries.sort((a, b) => a.y - b.y || a.x - b.x);
+  return entries;
+}
+
 export function readLegend(
   strokes: readonly Stroke[],
   labels: readonly Label[],
   options: LegendOptions,
   fills: readonly Fill[] = [],
+): LegendEntry[] {
+  if (!rowsReadDown(labels))
+    return searchLegend(strokes, labels, options, fills);
+  return unturn(
+    searchLegend(
+      turnStrokes(strokes),
+      turnLabels(labels),
+      options,
+      turnFills(fills),
+    ),
+  );
+}
+
+function searchLegend(
+  strokes: readonly Stroke[],
+  labels: readonly Label[],
+  options: LegendOptions,
+  fills: readonly Fill[],
 ): LegendEntry[] {
   const buckets = new Map<string, Stroke[]>();
   for (const stroke of strokes) {
@@ -277,6 +375,8 @@ export function readLegend(
       kinds: Set<string>;
       x0: number;
       length: number;
+      /** Every sample so far is a filled swatch. */
+      swatch: boolean;
     }
     const fits = (column: Column, sample: Sample) =>
       Math.abs(sample.x0 - column.x0) <= 6 &&
@@ -289,12 +389,14 @@ export function readLegend(
       if (column) {
         column.labels.add(label);
         column.kinds.add(kind);
+        column.swatch &&= sample.swatch;
       } else
         columns.push({
           labels: new Set([label]),
           kinds: new Set([kind]),
           x0: sample.x0,
           length: sample.x1 - sample.x0,
+          swatch: sample.swatch,
         });
     }
     // A legend shows many systems, so its samples differ; a table of notes
@@ -308,7 +410,11 @@ export function readLegend(
           column.labels.size > best.labels.size)
       )
         best = column;
-    if (!best || best.labels.size < 3 || best.kinds.size < 2) return [];
+    // Two filled swatches of different colours are a legend. A line sample
+    // needs a third row, so two ruled lines of a notes table are not one.
+    if (!best || best.kinds.size < 2) return [];
+    const minRows = best.swatch ? 2 : 3;
+    if (best.labels.size < minRows) return [];
     const column = best;
     // Its captions line up on one edge: the left for Latin text, the right
     // for Hebrew. A row whose caption lines up there belongs to the legend

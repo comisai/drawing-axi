@@ -61,3 +61,41 @@ export function templateBarSheet(): Buffer {
   c.text('1 : 100', 3150, 2300, 10);
   return buildPdf([{ width: W, height: H, content: c }]);
 }
+
+/**
+ * A large plan titled 1:50, two smaller sections titled SCALE 1:25, and a
+ * template bar captioned VISUAL SCALE 1:10. The title block says "As indicated".
+ * A border runs round the sheet and must not join the plan to the sections.
+ */
+export function viewRatioSheet(): Buffer {
+  const c = new Content();
+  c.grey(0, 0.4);
+  // The plan is the largest view. The sections sit clear of it.
+  for (let y = 200; y <= 1400; y += 36)
+    for (let x = 200; x < 2000; x += 48) c.line(x, y, x + 28, y);
+  for (let y = 200; y <= 480; y += 36)
+    for (let x = 2500; x < 2900; x += 48) c.line(x, y, x + 28, y);
+  for (let y = 700; y <= 980; y += 36)
+    for (let x = 2500; x < 2900; x += 48) c.line(x, y, x + 28, y);
+  // Longer than a view, so it is not ink that joins the plan to the sections.
+  c.line(40, 40, 3300, 40)
+    .line(3300, 40, 3300, 2300)
+    .line(3300, 2300, 40, 2300)
+    .line(40, 2300, 40, 40);
+  c.text('SCALE 1:50', 900, 1480, 12);
+  c.text('SCALE 1:25', 2500, 520, 10);
+  c.text('SCALE 1:25', 2500, 1020, 10);
+  c.text('VISUAL SCALE 1:10', 2800, 2100, 10);
+  c.text('As indicated', 2600, 2200, 12);
+  return buildPdf([{ width: W, height: H, content: c }]);
+}
+
+/** A title block that says "As indicated" and a template bar at 1:50. */
+export function barOnlySheet(): Buffer {
+  const c = new Content();
+  c.grey(0, 0.5);
+  c.line(100, 300, 500, 300);
+  c.text('As indicated', 400, 80, 12);
+  c.text('VISUAL SCALE 1:50', 80, 200, 10);
+  return buildPdf([{ width: 800, height: 500, content: c }]);
+}

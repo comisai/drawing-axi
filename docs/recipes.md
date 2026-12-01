@@ -75,10 +75,14 @@ A tag is an identifier with a size beside it. What a series letter means is in t
 
 ```sh
 drawing-axi symbols plan.pdf --layer SYMBOLS
+drawing-axi symbols plan.pdf --by style
+drawing-axi symbols plan.pdf --by style --region 380,300,600,400
 drawing-axi render plan.pdf --layer SYMBOLS --region 380,300,600,400 --out symbols.png
 ```
 
 `symbols` counts groups of the same shape, size and make-up, each layer on its own. A circle, a circle with a cross and a hatched circle of one size are different kinds, and so are a square and a filled square. It does not know what they mean: render one `first_at` and look. `--save` writes the place and shape of every symbol.
+
+`--by style` lists every line style in one call, and each row's `layer` is the selector `--layer` takes, such as `RISERS@#111111 w0.70 solid`. Use it when the symbols you want are not on the layer you already named: columns, risers and chutes are often different styles. `--region` counts only the symbols in that box. Pass a row's `layer` back to `symbols` or `render` to look at one style; quote it, since it holds spaces.
 
 ## What does the sheet say about …?
 
@@ -103,6 +107,8 @@ drawing-axi measure plan.pdf --layer SEWER --pt-per-m 27.78
 ```
 
 `pt_per_m` is the factor the measuring commands use. Compare it with `scale_bar_pt_per_m`, which comes from the bar's measured length in `scale_bar_length_pt` and its distance in metres. `scale_bar_label` shows the printed label when found. If the bar has no readable label with units, the distance in metres is inferred from the nominal ratio and the measured length. A bar that differs by more than 2% needs a separate drawn dimension to confirm it. The check looks for a horizontal or vertical dimension with a label in m, cm, or mm and a line crossing each end. Its factor must agree with the bar within 1%.
+
+A caption that names a graphic bar, such as `VISUAL SCALE 1:50` or `GRAPHIC SCALE`, is the template's bar and is never the sheet's scale. When that is the only ratio, `scale` fails with `scale_unknown` and names the caption. When the sheet states more than one ratio, the one nearest the largest view is used and `conflict` names the others.
 
 To measure the factor yourself, take two points a known distance apart from `runs` or `labels --each`: points between them, divided by the metres, is `--pt-per-m`.
 
