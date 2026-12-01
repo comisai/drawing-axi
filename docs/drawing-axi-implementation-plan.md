@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.4, the Comis pack and the live scenario. Version 0.2.5 is prepared for release. §7.3 lists follow-up work. |
+| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.5, the Comis pack and the live scenario. Version 0.2.6 is prepared for release. §7.3 lists follow-up work. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Master plan | `drawing-axi-master-plan.md` (milestones, gates, owner actions) |
@@ -237,7 +237,11 @@ A fresh worker drafted a bill of quantities from a real level (a ceiling sheet a
 | Editing | A restyle a fraction of a point off was refused, a delete of one edge left its pair, and redrawing a pipe drew one line | In 0.2.4, the re-read allows a small gap, a delete of one edge or of the centre takes the pair and its caps, and `gap_pt` draws both outlines |
 | Editing | A resize or a delete of a marked area changed the whole run | In 0.2.4, `region` splits the run at the area's edge and the re-read checks that the outside is unchanged |
 | Pipes | A band colour no label names offered only the nearest legend hue, so a takeoff could not suggest the system that runs beside it | In 0.2.5, `runs_with` says which named systems run beside that colour and for what share of its length |
-| Editing | Checking an edit meant rendering it, and a rerouted two-line pipe had to be styled by hand | `edit --check` lists the labels, outline gaps and lines changed in each region or cloud, and anything changed outside them, in the output and in `--save`. `add_polyline` takes `like` to copy the colour, stroke width, dash and outline gap of the run at a point |
+| Editing | Checking an edit meant rendering it, and a rerouted two-line pipe had to be styled by hand | In 0.2.6, `edit --check` lists the labels, outline gaps and lines changed in each region or cloud, and `add_polyline` takes `like` to copy the colour, stroke width, dash and outline gap of the run at a point |
+| Editing | Widening a two-line pipe dropped its circular bends, a corner was mitred, and a new label could mirror the source | In 0.2.6, `restyle_run` widens both outlines of a bend in place and keeps the arcs, `gap_pt` turns a corner on an arc, and `add_text` reuses the source font and direction without mirroring |
+| Areas | A floor area had no command, so a takeoff could not measure the walls' outline | In 0.2.6, `area` gives the gross area the walls close, takes marked voids off for the net, and checks room labels against the rooms they sit in |
+| Pipes | A building drawn again on its own sheet was counted twice when both sheets were measured | In 0.2.6, `overlap` places each detail sheet on the general sheet and nets the pipe both draw |
+| Symbols | Level tags were counted as manholes, and sprinkler heads on a band of their own colour had no kind of their own | In 0.2.6, `level_tags` reports those pairs as pipe levels, a depth label names its chamber, and a head is named by its shape |
 
 Three more workers took real levels from two offices in 0.1.1, blind to the people's bills. Their notes led to 0.1.2:
 
