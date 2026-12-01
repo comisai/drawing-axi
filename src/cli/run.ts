@@ -329,6 +329,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary:
           'A depth label (H=) names an outline this close on paper, default 5',
       },
+      attached: {
+        type: 'string',
+        value: '<n>',
+        summary:
+          'Count a symbol as wide as a kind, up to n times as long, in it; default 2',
+      },
       ...AREA_FLAGS,
       ...SCALE_FLAGS,
       page: PAGE_FLAG,
@@ -411,6 +417,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<px>',
         summary:
           'Picture width in pixels, default 1600. PNG fits within 1568 px on both sides',
+      },
+      zoom: {
+        type: 'string',
+        value: '<n>',
+        summary:
+          "Pixels per sheet point instead of --width: a sharp crop of a region, such as a scanned schematic's",
       },
       force: {
         type: 'boolean',

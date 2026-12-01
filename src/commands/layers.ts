@@ -186,12 +186,21 @@ export function layers(input: CommandInput): string {
   // What the legend's swatches call each colour; a colour they do not show
   // is still a pipe, listed once with the labels along it.
   const unlisted: Row[] = [];
+  /** The same rows as --save writes them: sizes and labels as lists. */
+  const unlistedSaved: Row[] = [];
   if (byFill && rows.length) {
     const entries = swatchLegend(sheet);
     const names = swatchNames(entries);
     const pending = new Map<
       string,
-      { row: Row; color: number; length: number; runs: GroupedRun[] }
+      {
+        row: Row;
+        color: number;
+        length: number;
+        runs: GroupedRun[];
+        /** Length by the band's diameter in mm; null when unknown. */
+        sizes: Map<number | null, number>;
+      }
     >();
     for (const row of rows) {
       // A band is as wide as the pipe: its width on the ground is the
@@ -216,8 +225,14 @@ export function layers(input: CommandInput): string {
         color,
         length: 0,
         runs: [],
+        sizes: new Map<number | null, number>(),
       };
       had.length += row._sort as number;
+      const diameter = (row.diameter_mm as number | null) ?? null;
+      had.sizes.set(
+        diameter,
+        (had.sizes.get(diameter) ?? 0) + (row._sort as number),
+      );
       had.runs.push(...(runsByRow.get(row) ?? []));
       pending.set(key, had);
     }
@@ -262,14 +277,36 @@ export function layers(input: CommandInput): string {
       const answer = systemOfLabels(placed.get(color) ?? [], systems);
       if (answer) addSystem(answer, runs);
     }
-    for (const { row, color, length, runs } of [...pending.values()].sort(
-      (a, b) => b.length - a.length,
-    )) {
+    for (const { row, color, length, runs, sizes } of [
+      ...pending.values(),
+    ].sort((a, b) => b.length - a.length)) {
       const on = placed.get(color) ?? [];
       const named = namedByLabels(on, systems);
-      unlisted.push({
+      // Its length by pipe size, the longest first, as a workbook row needs.
+      const bySize = [...sizes]
+        .filter(([, pt]) => pt > 0)
+        .sort((a, b) => b[1] - a[1])
+        .map(([diameter, pt]) => ({
+          diameter_mm: diameter,
+          run_m: ptPerM === null ? null : round(pt / ptPerM, 1),
+        }));
+      const counts = new Map<string, number>();
+      for (const label of on) {
+        const text = label.text.trim();
+        counts.set(text, (counts.get(text) ?? 0) + 1);
+      }
+      const shown: Row = {
         ...row,
         run_m: ptPerM === null ? null : round(length / ptPerM, 1),
+        sizes:
+          ptPerM === null
+            ? null
+            : bySize
+                .map(
+                  (z) =>
+                    `${z.diameter_mm === null ? 'unsized' : `Ø${z.diameter_mm}`} ${z.run_m} m`,
+                )
+                .join('; '),
         labels_on: labelsText(on),
         named,
         runs_with: named
@@ -280,6 +317,14 @@ export function layers(input: CommandInput): string {
                 share: alongsideShare(runs, withRuns, beside),
               })),
             ),
+      };
+      unlisted.push(shown);
+      unlistedSaved.push({
+        ...shown,
+        sizes: bySize,
+        labels: [...counts]
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .map(([text, count]) => ({ text, count })),
       });
     }
   }
@@ -313,6 +358,7 @@ export function layers(input: CommandInput): string {
     ...(unlisted.some((r) => r.layer !== undefined) ? ['layer'] : []),
     'color',
     'run_m',
+    'sizes',
     'nearest',
     'labels_on',
     'named',
@@ -322,8 +368,15 @@ export function layers(input: CommandInput): string {
   const besideNote = unlisted.some((r) => r.runs_with)
     ? ' Where named is empty, runs_with says which named system runs beside that colour and for what share of its length. It is a suggestion for the owner, not an assignment.'
     : '';
+  // Colours with no label of their own: the set's other sheets, such as the
+  // floor sheet under a ceiling sheet, may label the same colour.
+  const bare = unlisted.filter((r) => r.labels_on === null);
+  const bareM = bare.reduce((s, r) => s + Number(r.run_m ?? 0), 0);
+  const bareNote = bare.length
+    ? ` ${bare.length} of them${ptPerM === null ? '' : `, ${round(bareM, 1)} m,`} ${bare.length === 1 ? 'has' : 'have'} no label of its own on this sheet: look for the same colour on the set's other sheets before naming ${bare.length === 1 ? 'it' : 'them'} by runs_with or nearest.`
+    : '';
   const unlistedLine = unlisted.length
-    ? `${unlisted.length} band colour${unlisted.length === 1 ? ' is' : 's are'} not in the legend${ptPerM === null ? '' : `, ${round(unlistedM, 1)} m of runs`}: each is pipe all the same. Measure it under the system its labels name, or as a system of its own; never leave it out.${besideNote}${unlisted.length > UNLISTED_SHOWN ? ` The first ${UNLISTED_SHOWN} are shown; --save writes all.` : ''}`
+    ? `${unlisted.length} band colour${unlisted.length === 1 ? ' is' : 's are'} not in the legend${ptPerM === null ? '' : `, ${round(unlistedM, 1)} m of runs`}: each is pipe all the same. Measure it under the system its labels name, or as a system of its own; never leave it out.${besideNote}${bareNote}${unlisted.length > UNLISTED_SHOWN ? ` The first ${UNLISTED_SHOWN} are shown; --save writes all.` : ''}`
     : null;
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
@@ -342,7 +395,7 @@ export function layers(input: CommandInput): string {
           ? { layer: row.layer, run_m: row.run_m, strokes: row.strokes }
           : row,
     ),
-    ...(unlisted.length ? { not_in_legend: unlisted } : {}),
+    ...(unlisted.length ? { not_in_legend: unlistedSaved } : {}),
   });
   const shown = input.values.full === true ? rows : rows.slice(0, limit);
   const what = byFill

@@ -21,7 +21,7 @@ It was built to run inside Comis, and it also works on its own.
 ## Requirements
 
 - Node.js 22.18 or later.
-- Drawings plotted to PDF from the CAD file (vector PDF), one sheet a page; a file that joins several sheets works too, `--page` picks one. A scan or a photo holds no lines to measure, and the tool says so. So does a print of the drawing through a PDF printer, where the drawing becomes picture tiles under a few real lines such as the column grid: `info` says how much of the page pictures cover, `measure` warns, and `render` shows where the pictures are.
+- Drawings plotted to PDF from the CAD file (vector PDF), one sheet a page; a file that joins several sheets works too, `--page` picks one. A scan or a photo holds no lines to measure, and the tool says so. So does a print of the drawing through a PDF printer, where the drawing becomes picture tiles under a few real lines such as the column grid: `info` says how much of the page pictures cover, `measure` warns, and `render` draws the pictures, so you can read them: `--zoom` gives a crop at the detail they hold, and a coarse picture lists the regions (`tiles`) that read them at that detail. It draws JPEG pictures and plain grey, colour and palette pixels; a picture in another format (fax, JBIG2, JPEG 2000) stays a crossed box.
 
 ## Install
 
@@ -41,14 +41,15 @@ drawing-axi legend <file.pdf>             legend lines paired with the layer and
 drawing-axi layers <file.pdf>             layers with the length of straight runs drawn on each
 drawing-axi layers <file.pdf> --split --by style
                                           one row per colour, line width and dash: a sheet in greys
-drawing-axi layers <file.pdf> --by fill   band pipes by colour; an unnamed colour says which named system runs beside it
+drawing-axi layers <file.pdf> --by fill   band pipes by colour; a colour the legend does not show, with its length by size and its labels
 drawing-axi labels <file.pdf>             the text on the sheet: legend, notes, sizes
 drawing-axi tags <file.pdf>               riser tags with the size written beside each
 drawing-axi runs <file.pdf> --layer L     the straight runs on chosen layers, with their ends
 drawing-axi measure <file.pdf> --group name=LAYER[+LAYER]...
                                           run length by group and pipe size
 drawing-axi measure <file.pdf> --bands    every band pipe colour, in the legend or not, by size
-drawing-axi symbols <file.pdf> --layer L  symbols counted by shape (circle with rays, star, octagon...), size and make-up
+drawing-axi symbols <file.pdf> --layer L  symbols counted by shape (circle with rays, star, octagon...), size and make-up;
+                                          a symbol with a tag or fitting attached counts in its kind, odd sizes are candidates
 drawing-axi symbols <file.pdf> --by style
                                           shape kinds in every line style; add --region to one box
 drawing-axi area <file.pdf>               gross floor area from the walls' outline, voids taken off for a net area
@@ -56,7 +57,9 @@ drawing-axi area <file.pdf> --layer L --out f.png
                                           the walls named, and the outline drawn over them
 drawing-axi overlap <general.pdf> <detail.pdf>...
                                           place detail sheets on the general sheet; net the pipe drawn on both
-drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area
+drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area, the page's pictures too
+drawing-axi render <file.pdf> --region x0,y0,x1,y1 --zoom 2 --out f.png
+                                          a sharp crop: 2 pixels a sheet point, to read part of a scanned schematic
 drawing-axi edit <file.pdf> --ops ops.json --out new.pdf --check
                                           change labels, pipe widths, lines, arrows, clouds and comments
 drawing-axi help <command>                flags and saved JSON shape for one command
@@ -65,7 +68,7 @@ drawing-axi help --all                    detailed help for every command in one
 
 Positions are `x,y` in points from the top-left corner of the sheet, x to the right and y down. 72 points are one inch on paper.
 
-PNG previews preserve the region's aspect ratio within 1568 pixels on the long side. Use `--width` for a smaller image or `--out f.svg` for an SVG export. PNG text in `--labels` and `--grid` uses installed fonts.
+PNG previews preserve the region's aspect ratio within 1568 pixels on the long side. Use `--width` for a smaller image or `--out f.svg` for an SVG export. `--zoom <n>` instead of `--width` draws n pixels a sheet point, for a region small enough to fit. PNG text in `--labels` and `--grid` uses installed fonts.
 
 For commands with `--save`, the `saved_json` section of help lists the fields and types for each saved file. A `?` marks a field that can be absent.
 

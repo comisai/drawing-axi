@@ -31,18 +31,18 @@ import { crc32 } from 'node:zlib';
 import { usage } from '../errors.ts';
 import { VERSION } from '../version.ts';
 import type {
-  Box,
   Fill,
   Label,
   LabelSource,
   Layer,
+  Picture,
   Sheet,
   Stroke,
   WallBand,
 } from './model.ts';
 
 /** Raised when the layout of an entry, or what a sheet holds once read, changes. */
-const FORMAT = 5;
+const FORMAT = 6;
 const MAGIC = 0x53584144; // "DAXS" read little-endian.
 const HEADER = 48;
 /** All entries together stay under this many bytes by default. */
@@ -477,6 +477,16 @@ function writeSheet(sheet: Sheet, w: Writer): void {
     fillBox.set([f.x0, f.y0, f.x1, f.y1, f.area], i * 5);
   });
   for (const column of [fillLayer, fillColor, fillBox]) w.column(column);
+  // The few fills turned on the sheet keep the corners of their own box.
+  const turnedAt: number[] = [];
+  const turnedCorners: number[] = [];
+  fills.forEach((f, i) => {
+    if (f.turned?.length !== 8) return;
+    turnedAt.push(i);
+    turnedCorners.push(...f.turned);
+  });
+  w.column(Int32Array.from(turnedAt));
+  w.column(Float64Array.from(turnedCorners));
   const labels = sheet.labels;
   const labelLayer = new Int32Array(labels.length);
   const vertical = new Uint8Array(labels.length);
@@ -492,6 +502,16 @@ function writeSheet(sheet: Sheet, w: Writer): void {
     pictures.set([p.x0, p.y0, p.x1, p.y1], i * 4);
   });
   w.column(pictures);
+  // What draws each picture: its image object, or -1, and its matrix.
+  const objects = new Int32Array(sheet.pictures.length);
+  const matrices = new Float64Array(sheet.pictures.length * 6);
+  sheet.pictures.forEach((p, i) => {
+    const ok = p.object !== undefined && p.matrix?.length === 6;
+    objects[i] = ok ? (p.object as number) : -1;
+    if (ok) matrices.set(p.matrix as number[], i * 6);
+  });
+  w.column(objects);
+  w.column(matrices);
   const walls = sheet.wallBands;
   const wallLayer = new Int32Array(walls.length);
   const wallColor = new Uint32Array(walls.length);
@@ -603,6 +623,13 @@ function readPayload(r: Reader): Sheet | null {
       y1: box[i * 5 + 3] as number,
       area: box[i * 5 + 4] as number,
     };
+  const turnedAt = r.i32(r.peek());
+  const turnedCorners = r.f64(turnedAt.length * 8);
+  for (let k = 0; k < turnedAt.length; k++) {
+    const fill = fills[turnedAt[k] as number];
+    if (!fill) return null;
+    fill.turned = Array.from(turnedCorners.subarray(k * 8, k * 8 + 8));
+  }
   const labelCount = text.labels.length;
   const labelLayer = r.i32(labelCount);
   const vertical = r.bytes(labelCount);
@@ -635,14 +662,24 @@ function readPayload(r: Reader): Sheet | null {
   }
   const pictureCount = Math.floor(r.peek() / 4);
   const corners = r.f64(pictureCount * 4);
-  const pictures: Box[] = [];
-  for (let i = 0; i < pictureCount; i++)
+  const pictureObjects = r.i32(pictureCount);
+  const matrices = r.f64(pictureCount * 6);
+  const pictures: Picture[] = [];
+  for (let i = 0; i < pictureCount; i++) {
+    const object = pictureObjects[i] as number;
     pictures.push({
       x0: corners[i * 4] as number,
       y0: corners[i * 4 + 1] as number,
       x1: corners[i * 4 + 2] as number,
       y1: corners[i * 4 + 3] as number,
+      ...(object >= 0
+        ? {
+            object,
+            matrix: Array.from(matrices.subarray(i * 6, i * 6 + 6)),
+          }
+        : {}),
     });
+  }
   const wallCount = r.peek();
   const wallLayer = r.i32(wallCount);
   const wallColor = r.ints(wallCount);

@@ -9,8 +9,10 @@ export interface SvgOptions {
   y0: number;
   x1: number;
   y1: number;
-  /** Where the sheet's own pictures are; drawn as outlined boxes. */
+  /** Where the sheet's own pictures are that are not drawn: outlined boxes. */
   pictures?: readonly Box[];
+  /** The sheet's own pictures, drawn under the lines. */
+  images?: readonly { href: string; matrix: readonly number[] }[];
   /** Width of the picture in pixels. */
   width: number;
   /** Fit both dimensions within this many pixels for raster previews. */
@@ -129,8 +131,13 @@ export function renderSvg(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${x0} ${y0} ${w} ${h}">`,
     `<rect x="${x0}" y="${y0}" width="${w}" height="${h}" fill="#ffffff"/>`,
   ];
-  // The sheet's own pictures are not drawn; a box with a cross shows where
-  // each one is, so lines missing from the picture are not taken for absent.
+  // The sheet's own pictures, under the lines, each on its unit square.
+  for (const image of options.images ?? [])
+    out.push(
+      `<image width="1" height="1" preserveAspectRatio="none" transform="matrix(${image.matrix.map((v) => Number(v.toPrecision(10))).join(' ')})" href="${image.href}"/>`,
+    );
+  // A picture that is not drawn shows as a box with a cross, so lines
+  // missing from the picture are not taken for absent.
   const inside = (options.pictures ?? []).filter(
     (b) => b.x1 >= x0 && b.x0 <= x1 && b.y1 >= y0 && b.y0 <= y1,
   );

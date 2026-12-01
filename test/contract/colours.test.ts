@@ -5,7 +5,7 @@
 // diameter, so it sizes a band run that no label sizes.
 
 import assert from 'node:assert/strict';
-import { realpathSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import {
@@ -84,6 +84,33 @@ describe('band colours the legend does not show', () => {
     assert.equal(blue?.nearest, 'CW');
     assert.equal(navy?.nearest, 'CW');
     assert.match(String(doc.help), /--bands/);
+    // Each colour's length by pipe size, read from the band's width.
+    assert.match(String(green?.sizes), /^Ø1[01]\d 15 m$/);
+    assert.match(String(blue?.sizes), /^Ø6\d 12 m$/);
+    assert.match(String(navy?.sizes), /^Ø(8\d|9\d) 10 m$/);
+    // The navy pipe has no label of its own to name it by.
+    assert.match(
+      String(doc.unlisted),
+      /1 of them, 10 m, has no label of its own on this sheet/,
+    );
+  });
+
+  it('saves every label along an unlisted colour, and its length by size', async () => {
+    await ok('layers', 'unlisted.pdf', '--by', 'fill', '--save', 'fill.json');
+    const saved = JSON.parse(readFileSync(join(dir, 'fill.json'), 'utf8'));
+    const green = saved.not_in_legend.find(
+      (r: { color: string }) => r.color === UNLISTED.green.color,
+    );
+    assert.deepEqual(green.labels, [
+      { text: UNLISTED.green.caption, count: 1 },
+    ]);
+    assert.equal(green.sizes.length, 1);
+    assert.equal(green.sizes[0].run_m, UNLISTED.green.metres);
+    assert.ok(Math.abs(green.sizes[0].diameter_mm - UNLISTED.green.od) <= 5);
+    const navy = saved.not_in_legend.find(
+      (r: { color: string }) => r.color === UNLISTED.navy.color,
+    );
+    assert.deepEqual(navy.labels, []);
   });
 
   it('says which band colours a measure leaves out', async () => {

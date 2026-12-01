@@ -15,8 +15,8 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   layers: [
     '{file: string, scale: string, ink?: string, layers: {layer: string, run_m: number | null, strokes: number, color: string}[]}',
     '--by style: each layer is named as --layer takes it, such as (no layer)@#666666 w0.70 solid, and has no color key.',
-    '--by fill: only pipes drawn as filled bands, each named as --layer takes it, such as (no layer)@#ff7f00 w9.10 band, with diameter_mm: number | null and legend: string | null (the code or caption beside the legend swatch of its colour) and no color key.',
-    '--by fill, when a band colour is not in the legend: not_in_legend: {layer?: string, color: string, run_m: number | null, nearest: string | null, labels_on: string | null, named: string | null, runs_with: string | null}[]. labels_on is the pipe labels written on the colour, most frequent first; named is the legend system they name, with how many say so. runs_with suggests which named system an unnamed colour runs beside, or is null.',
+    '--by fill: only pipes drawn as filled bands, each named as --layer takes it, such as (no layer)@#ff7f00 w9.10 band, with diameter_mm: number | null and legend: string | null (the code or caption beside the swatch of its colour), no color key.',
+    '--by fill, when a band colour is not in the legend: not_in_legend: {layer?: string, color: string, run_m: number | null, sizes: {diameter_mm: number | null, run_m: number | null}[], nearest: string | null, labels_on: string | null, labels: {text: string, count: number}[], named: string | null, runs_with: string | null}[]. sizes: length by diameter. labels_on: its pipe labels, most frequent first; labels: all. named: the legend system they name. runs_with: a named system it runs beside.',
     'The ink key is present when the ink is all or almost all greys and the split is not by style.',
   ],
   legend: [
@@ -65,8 +65,9 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     "Unmarked values are numbers; scale, region and exclude are as in measure. from, to, at_from and at_to are [x, y]: the ends on the detail sheet, then on the general sheet. transform takes a detail point to the general sheet: x' = a x - b y + tx, y' = b x + a y + ty. A sheet not placed has null fit values, at_from, at_to and shared_m, and is left out of totals and systems.",
   ],
   symbols: [
-    `{file: string, symbols: {shape: string, size: string, parts: number, count: number, with_depth?: number, first_at: string, layer: string}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}, depth?: string}[], level_tags?: {levels: string, ${xy}}[]}`,
-    'with_depth is present when the sheet has depth labels (H=): how many of the kind a depth label names. depth is that label. level_tags lists the T.L./I.L. tags; a box or mask drawn round one is not in places.',
+    `{file: string, symbols: {shape: string, size: string, parts: number, count: number, attached?: number, with_depth?: number, first_at: string, layer: string}[], candidates?: {shape: string, size: string, count: number, of: string, counted: string, first_at: string, layer: string}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}, depth?: string}[], level_tags?: {levels: string, ${xy}}[]}`,
+    'with_depth, when the sheet has depth labels (H=): how many of the kind one names; depth is that label. level_tags: the T.L./I.L. tags, whose boxes are not in places.',
+    "attached: how many of the count carry a tag, leader or fitting. candidates: other sizes of a kind's shape (of); counted says if in it.",
     '--by style: layer is the line style, as --layer takes it, such as MARKS@#111111 w0.70 solid. Omit --layer to list every style.',
   ],
 };

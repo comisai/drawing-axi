@@ -24,6 +24,12 @@ export interface PageSpec {
   /** Content in sheet coordinates; see `Content`. */
   content: Content;
   comments?: Comment[];
+  /**
+   * Image objects the content can draw with `/<name> Do`: the stream's
+   * dictionary entries after /Type /XObject /Subtype /Image /Length, and its
+   * bytes as stored.
+   */
+  images?: Array<{ name: string; dict: string; data: Uint8Array }>;
 }
 
 export interface PdfOptions {
@@ -330,9 +336,18 @@ export function buildPdf(pages: PageSpec[], options: PdfOptions = {}): Buffer {
     const properties = layerNames
       .map((name, i) => `/L${i} ${layerObj.get(name)} 0 R`)
       .join(' ');
+    const xobjects: string[] = [];
+    for (const image of page.images ?? []) {
+      const n = next++;
+      objects.set(n, {
+        dict: `<< /Type /XObject /Subtype /Image /Length ${image.data.length} ${image.dict} >>`,
+        data: image.data,
+      });
+      xobjects.push(`/${image.name} ${n} 0 R`);
+    }
     objects.set(
       pageNum,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [${box.map(num).join(' ')}]${rotate ? ` /Rotate ${rotate}` : ''}${unit !== 1 ? ` /UserUnit ${num(unit)}` : ''} /Resources << /Font << /F1 3 0 R >>${layerNames.length ? ` /Properties << ${properties} >>` : ''} >> /Contents ${contentNum} 0 R${annots.length ? ` /Annots [${annots.map((n) => `${n} 0 R`).join(' ')}]` : ''} >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [${box.map(num).join(' ')}]${rotate ? ` /Rotate ${rotate}` : ''}${unit !== 1 ? ` /UserUnit ${num(unit)}` : ''} /Resources << /Font << /F1 3 0 R >>${layerNames.length ? ` /Properties << ${properties} >>` : ''}${xobjects.length ? ` /XObject << ${xobjects.join(' ')} >>` : ''} >> /Contents ${contentNum} 0 R${annots.length ? ` /Annots [${annots.map((n) => `${n} 0 R`).join(' ')}]` : ''} >>`,
     );
     pageRefs.push(pageNum);
   }
