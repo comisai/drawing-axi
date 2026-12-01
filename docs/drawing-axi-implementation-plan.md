@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.5, the Comis pack and the live scenario. Version 0.2.6 is prepared for release. §7.3 lists follow-up work. |
+| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.6, the Comis pack and the live scenario. Version 0.2.7 is prepared for release. §7.3 lists follow-up work. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Master plan | `drawing-axi-master-plan.md` (milestones, gates, owner actions) |
@@ -242,6 +242,9 @@ A fresh worker drafted a bill of quantities from a real level (a ceiling sheet a
 | Areas | A floor area had no command, so a takeoff could not measure the walls' outline | In 0.2.6, `area` gives the gross area the walls close, takes marked voids off for the net, and checks room labels against the rooms they sit in |
 | Pipes | A building drawn again on its own sheet was counted twice when both sheets were measured | In 0.2.6, `overlap` places each detail sheet on the general sheet and nets the pipe both draw |
 | Symbols | Level tags were counted as manholes, and sprinkler heads on a band of their own colour had no kind of their own | In 0.2.6, `level_tags` reports those pairs as pipe levels, a depth label names its chamber, and a head is named by its shape |
+| Pipes | A run shorter than the minimum length was always left out, so the short stubs of a small band pipe were missing from the total | In 0.2.7, `runs` and `measure` keep a band stub when its width is a standard pipe size and it is at least 3 times as long as it is wide |
+| Areas | Walls drawn as filled bands closed no rooms, so `area` found no floor | In 0.2.7, a filled band about 90 mm to 800 mm thick is a wall, and room outlines follow the band edges |
+| Editing | A new pipe run could be drawn and labelled, but not given the sheet's flow arrow | In 0.2.7, `add_arrow` copies an arrow's direction, size and style onto a point or along a run, and `help edit` lists `add_text` and `add_arrow` |
 
 Three more workers took real levels from two offices in 0.1.1, blind to the people's bills. Their notes led to 0.1.2:
 
