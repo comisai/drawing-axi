@@ -721,12 +721,18 @@ export const NAMED = {
   },
   /** 9 m of green whose labels along it name the sewer. */
   green: { color: '#66cc33', metres: 9, label: 'SEWER FLOOR1 %%C160-1%' },
-  /** 6 m of brown with a sewer label and a vent label along it. */
+  /**
+   * 6 m of brown with a sewer label and a vent label along it, and a fire
+   * label that sits beside the green but has a leader to the brown's end.
+   */
   brown: {
     color: '#996633',
     metres: 6,
     labels: ['SEWER %%C110-1%', 'VENT %%C110'],
+    led: 'FIRE MAIN 3"',
   },
+  /** A ramp's slope written along the blue: a slope alone is no pipe label. */
+  ramp: '5%(L=8.50)',
 };
 
 /**
@@ -773,6 +779,11 @@ export function namedDrawing(): Buffer {
   pipe(0x996633, 800, NAMED.brown.metres);
   above(NAMED.brown.labels[0] as string, 420, 800);
   above(NAMED.brown.labels[1] as string, 560, 800);
+  above(NAMED.ramp, 300 + 400, 400);
+  // Beside the green, with a leader from its box down to the brown's end.
+  above(NAMED.brown.led, 800, 600);
+  c.pen(0, 0.25);
+  c.line(801, 600 - edge - 1.5, 741, 801);
   // The legend: swatch, code, caption.
   const row = (y: number, color: number, code: string, caption: string) => {
     c.pen(color, 0.1);

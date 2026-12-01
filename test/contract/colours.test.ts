@@ -182,6 +182,7 @@ describe('the system an unlisted colour’s own labels name', () => {
     near(blue.run_m, NAMED.blue.metres, 'blue');
     assert.match(String(blue.labels_on), /WATER FROM MAIN METER 4"/);
     assert.doesNotMatch(String(blue.labels_on), /STORE ROOM/);
+    assert.doesNotMatch(String(blue.labels_on), /L=/);
     assert.equal(blue.named, 'CW, 1 of 1 label');
   });
 
@@ -189,12 +190,14 @@ describe('the system an unlisted colour’s own labels name', () => {
     const green = await rowOf(NAMED.green.color);
     assert.match(String(green.labels_on), /SEWER FLOOR1 Ø160-1% ×2/);
     assert.equal(green.named, 'SAN, 2 of 2 labels');
+    assert.doesNotMatch(String(green.labels_on), /FIRE/);
   });
 
   it('names no system when the labels disagree, and shows both', async () => {
     const brown = await rowOf(NAMED.brown.color);
     assert.match(String(brown.labels_on), /SEWER Ø110-1%/);
     assert.match(String(brown.labels_on), /VENT Ø110/);
+    assert.match(String(brown.labels_on), /FIRE MAIN 3"/);
     assert.equal(brown.named, null);
   });
 });

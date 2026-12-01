@@ -35,7 +35,6 @@ import {
   followLeaders,
   type GroupedRun,
   type SizeLabel,
-  SLOPE,
   shapeOf,
   sizeOf,
 } from '../drawing/sizes.ts';
@@ -930,18 +929,15 @@ export function systemsNamed(
 }
 
 /**
- * Text written as a pipe's label: a size, a slope, or the name of a system
- * the legend shows. A room's name or a bare number is none of these.
+ * Text written as a pipe's label: a size, or the name of a system the legend
+ * shows. A room's name, a bare number or a slope alone, such as a ramp's, is
+ * none of these.
  */
 export function pipeLabel(
   text: string,
   systems: readonly LegendSystem[],
 ): boolean {
-  return (
-    sizeOf(text) !== null ||
-    SLOPE.test(text) ||
-    systemsNamed(text, systems).length > 0
-  );
+  return sizeOf(text) !== null || systemsNamed(text, systems).length > 0;
 }
 
 /**
@@ -949,6 +945,9 @@ export function pipeLabel(
  * paper, in mm: a label for a riser in a shaft may stand well away from it.
  */
 const LABEL_LEADER_MM = 80;
+
+/** A leader's far end is at least this far from its label, in mm: a frame round it is not one. */
+const LEADER_AWAY_MM = 3;
 
 /**
  * Each pipe label given to the one band colour it is written on: along a
@@ -995,21 +994,31 @@ export function pipeLabelsOn(
     }
     return color;
   };
-  const missed: Array<SizeLabel & { source: Label }> = [];
-  for (const label of labels) {
-    const shaped = shapeOf(label);
-    const color = bestOf(shaped);
-    if (color === null) missed.push({ ...shaped, source: label });
-    else give(color, label);
-  }
+  // A label with a leader line drawn from it names the pipe the leader ends
+  // on, even where it sits beside another pipe: a framed label set in a row
+  // of others, with a leader to a riser, often does.
+  const led = new Set<Label>();
   for (const moved of followLeaders(
-    missed,
+    labels.map((label) => ({ ...shapeOf(label), source: label })),
     strokes,
     all.map((a) => a.run),
-    { near: 2, longest: paperMm(LABEL_LEADER_MM), reach, past: reach },
+    {
+      near: 2,
+      longest: paperMm(LABEL_LEADER_MM),
+      reach,
+      past: reach,
+      away: paperMm(LEADER_AWAY_MM),
+    },
   )) {
     const color = bestOf(moved);
-    if (color !== null) give(color, moved.source);
+    if (color === null) continue;
+    give(color, moved.source);
+    led.add(moved.source);
+  }
+  for (const label of labels) {
+    if (led.has(label)) continue;
+    const color = bestOf(shapeOf(label));
+    if (color !== null) give(color, label);
   }
   return out;
 }

@@ -46,6 +46,9 @@ import {
   strokesOf,
 } from './common.ts';
 
+/** The most frequent kind is checked for copies with a fitting beside them from this count. */
+const JOINED_MIN = 10;
+
 /** Kinds whose parts differ by at most this share are one kind. */
 const PARTS_ALIKE = 0.05;
 
@@ -267,6 +270,25 @@ export function symbols(input: CommandInput): string {
     symbols: rows,
     places,
   });
+  // A symbol with a fitting or a bend set against it is one group of the
+  // same shape, as wide and somewhat longer: said, never counted in.
+  const top = merged[0];
+  let longer = 0;
+  if (top && top.count >= JOINED_MIN)
+    for (const k of merged)
+      if (
+        k !== top &&
+        k.layer === top.layer &&
+        k.shape === top.shape &&
+        Math.abs(k.h - top.h) <= 0.5 &&
+        k.w > top.w &&
+        k.w <= top.w * 2
+      )
+        longer += k.count;
+  const joinedLine =
+    top && longer
+      ? `${plural(longer, 'more symbol')} of the most frequent kind's shape (${top.shape}, ${sizeText(top.w, top.h)}) ${longer === 1 ? 'is' : 'are'} as wide and up to twice as long: often that kind with a fitting beside it. Render one before counting ${longer === 1 ? 'it' : 'them'} in`
+      : null;
   const shown = full ? rows : rows.slice(0, limit);
   return listOutput({
     key: 'symbols',
@@ -278,6 +300,7 @@ export function symbols(input: CommandInput): string {
     head: {
       file: name,
       settings: `pieces within ${joinMm} mm on paper make one symbol; pieces over ${maxMm} mm on paper are lines and are left out; a group over ${symbolMm} mm is symbols joined by a line, split by leaving out its straight pieces over ${lineMm} mm`,
+      joined: joinedLine,
       saved,
     },
     rows: shown,

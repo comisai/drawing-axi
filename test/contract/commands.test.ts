@@ -765,6 +765,80 @@ describe('symbols and render', () => {
     assert.match(String(doc.settings), /over 20 mm/);
   });
 
+  it('says how many groups are the most frequent kind with a fitting beside it', async () => {
+    const folder = tempDir();
+    const drawing = new Content();
+    drawing.layer('HEADS').pen(0xff80c0, 0.3);
+    /** A ring with four spikes out to the corners: a head that is a mark. */
+    const head = (cx: number, cy: number) => {
+      drawing.polyline(ring(cx, cy, 2), 's');
+      for (const [dx, dy] of [
+        [1, 1],
+        [1, -1],
+        [-1, 1],
+        [-1, -1],
+      ] as Array<[number, number]>)
+        drawing.line(cx + dx * 1.5, cy + dy * 1.5, cx + dx * 4, cy + dy * 4);
+    };
+    for (const x of [40, 80, 120, 160, 200, 240, 280, 320, 360, 400, 440])
+      head(x, 60);
+    // The last head has a coupling set against it on its pipe.
+    head(480, 60);
+    drawing.polyline(ring(486, 60, 2), 's');
+    drawing.end();
+    drawing.text('SCALE 1:100', 20, 120, 10);
+    writeFileSync(
+      join(folder, 'fitted.pdf'),
+      buildPdf([{ width: 520, height: 140, content: drawing }]),
+    );
+    const ran = await runBinary(
+      ['symbols', 'fitted.pdf', '--layer', 'HEADS'],
+      folder,
+    );
+    assert.equal(ran.code, 0, ran.stdout);
+    const doc = body(ran.stdout);
+    const rows = rowsOf(doc, 'symbols');
+    assert.equal(rows[0]?.count, 11);
+    assert.equal(rows[0]?.shape, rows[1]?.shape);
+    assert.match(String(doc.joined), /^1 more symbol of the most frequent/);
+  });
+
+  it('counts a filled disc at a pipe’s end as a symbol of its own, not with the bend beside it', async () => {
+    const folder = tempDir();
+    const drawing = new Content();
+    drawing.pen(0xff7f00, 0.1);
+    for (const y of [40, 80, 120]) {
+      // A band pipe, a riser disc at its end, and the bend's wedge beside it.
+      drawing.polyline(rect(120, y, 160, 4), 'f');
+      drawing.polyline(ring(203, y, 3), 'f');
+      if (y === 80) drawing.polyline(ring(203, y, 3), 'f');
+      drawing.polyline(
+        [
+          [205.5, y - 2],
+          [212, y - 2],
+          [205.5, y + 4],
+        ],
+        'f',
+      );
+    }
+    drawing.text('SCALE 1:100', 20, 170, 10);
+    writeFileSync(
+      join(folder, 'discs.pdf'),
+      buildPdf([{ width: 260, height: 190, content: drawing }]),
+    );
+    const ran = await runBinary(
+      ['symbols', 'discs.pdf', '--layer', '(no layer)@#ff7f00'],
+      folder,
+    );
+    assert.equal(ran.code, 0, ran.stdout);
+    const doc = body(ran.stdout);
+    const disc = rowsOf(doc, 'symbols').find(
+      (r) => r.shape === 'filled circle',
+    );
+    assert.equal(disc?.count, 3, ran.stdout);
+    assert.equal(disc?.size, '0.2 x 0.2 m');
+  });
+
   it('counts symbols by kind', async () => {
     const doc = await ok('symbols', 'plan.pdf', '--layer', 'SYMBOLS');
     assert.equal(doc.summary, '6 symbols in 2 kinds, most frequent first');

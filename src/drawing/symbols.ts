@@ -146,11 +146,29 @@ function joined(pieces: readonly Piece[], join: number): Joined[] {
     }
     return r;
   };
+  // A filled disc is a symbol of its own, such as a riser at a pipe's end:
+  // it takes what lies on it, and nothing beside it, such as the bend's fill.
+  const claimed = new Array<boolean>(boxes.length).fill(false);
+  boxes.forEach((disc, i) => {
+    if (!roundFill(disc)) return;
+    claimed[i] = true;
+    for (let j = 0; j < boxes.length; j++) {
+      const b = boxes[j] as Piece;
+      if (b.x0 > disc.x1 + ROUNDING) break;
+      if (j === i || !within(b, disc)) continue;
+      claimed[j] = true;
+      const ra = find(i);
+      const rb = find(j);
+      if (ra !== rb) parent[rb] = ra;
+    }
+  });
   for (let i = 0; i < boxes.length; i++) {
+    if (claimed[i]) continue;
     const a = boxes[i] as Piece;
     for (let j = i + 1; j < boxes.length; j++) {
       const b = boxes[j] as Piece;
       if (b.x0 > a.x1 + join) break;
+      if (claimed[j]) continue;
       if (b.y0 > a.y1 + join || b.y1 < a.y0 - join) continue;
       const ra = find(i);
       const rb = find(j);
@@ -180,6 +198,29 @@ function joined(pieces: readonly Piece[], join: number): Joined[] {
   return [...groups.values()];
 }
 
+/** A filled disc: as tall as wide, filling about a circle's share of its box. */
+function roundFill(p: Piece): boolean {
+  const f = p.fill;
+  if (!f) return false;
+  const w = f.x1 - f.x0;
+  const h = f.y1 - f.y0;
+  if (!(w > 0) || !(h > 0)) return false;
+  const share = f.area / (w * h);
+  return (
+    Math.min(w, h) / Math.max(w, h) >= 0.85 && share >= 0.6 && share < 0.92
+  );
+}
+
+/** Piece `a` lies on piece `b`: inside its box, give or take a rounding. */
+const within = (a: Piece, b: Piece): boolean =>
+  a.x0 >= b.x0 - ROUNDING &&
+  a.y0 >= b.y0 - ROUNDING &&
+  a.x1 <= b.x1 + ROUNDING &&
+  a.y1 <= b.y1 + ROUNDING;
+
+/** Coordinates within this many points are the same, as a plot rounds them. */
+const ROUNDING = 0.5;
+
 function named(g: Joined): SymbolGroup {
   const strokes: Stroke[] = [];
   const fills: Fill[] = [];
@@ -203,7 +244,8 @@ function named(g: Joined): SymbolGroup {
     y1: g.y1,
     long,
     short,
-    parts: g.pieces.length,
+    // A fill drawn twice in one place is one part.
+    parts: strokes.length + distinctFills(fills).length,
     shape: symbolShape(strokes, fills),
   };
 }
@@ -426,7 +468,25 @@ function symbolShape(
 }
 
 /** A fill with no stroke: a circle's area is about 0.79 of its box, a square's is 1. */
-function fillOnly(fills: readonly Fill[]): string {
+/** Fills less any drawn twice in one place, as some plots do. */
+function distinctFills(all: readonly Fill[]): Fill[] {
+  return all.filter(
+    (f, i) =>
+      !all
+        .slice(0, i)
+        .some(
+          (g) =>
+            Math.abs(g.x0 - f.x0) <= ROUNDING &&
+            Math.abs(g.y0 - f.y0) <= ROUNDING &&
+            Math.abs(g.x1 - f.x1) <= ROUNDING &&
+            Math.abs(g.y1 - f.y1) <= ROUNDING &&
+            Math.abs(g.area - f.area) <= 0.05 * f.area,
+        ),
+  );
+}
+
+function fillOnly(all: readonly Fill[]): string {
+  const fills = distinctFills(all);
   if (!fills.length) return 'mark';
   let x0 = Infinity;
   let y0 = Infinity;
