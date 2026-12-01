@@ -1,7 +1,7 @@
 // What an edit changed, read off the sheet before and the sheet after, so a
 // worker can confirm it without rendering. Each named region and each
-// revision cloud gets the labels, pipe gaps and lines that fall inside it.
-// Anything else is outside.
+// revision cloud gets the labels, pipe gaps, lines and arrows that fall
+// inside it. Anything else is outside.
 
 import {
   BAND,
@@ -12,6 +12,12 @@ import {
   type Stroke,
 } from '../drawing/model.ts';
 import { plural } from '../output/views.ts';
+import {
+  type Arrow,
+  addedArrows,
+  arrowSize,
+  strokeDrawsArrow,
+} from './arrow.ts';
 import type { Op, Pt, Region } from './ops.ts';
 import {
   across,
@@ -43,12 +49,24 @@ export interface LineChange {
   points: number;
 }
 
+export interface ArrowChange {
+  color: string;
+  /** The middle of the base. */
+  from: string;
+  /** The tip. The head points from `from` to `to`. */
+  to: string;
+  length_pt: number;
+  width_pt: number;
+  filled: boolean;
+}
+
 export interface CheckBucket {
   summary: string;
   labels: LabelChange[];
   widths: WidthChange[];
   added: LineChange[];
   deleted: LineChange[];
+  arrows: ArrowChange[];
 }
 
 export interface CheckRegion extends CheckBucket {
@@ -69,6 +87,7 @@ interface Scope {
   widths: WidthChange[];
   added: Draft[];
   deleted: Draft[];
+  arrows: ArrowChange[];
 }
 
 interface Draft {
@@ -127,6 +146,7 @@ function scopesOf(ops: readonly Op[]): Scope[] {
       widths: [],
       added: [],
       deleted: [],
+      arrows: [],
     });
   };
   for (const op of ops) {
@@ -306,10 +326,15 @@ function at(seg: Seg, t: number): [number, number] {
 }
 
 /** Lines present on `changed` and not on `basis`. */
-function changedLines(changed: Sheet, basis: Sheet): Draft[] {
+function changedLines(
+  changed: Sheet,
+  basis: Sheet,
+  skip: (stroke: Stroke) => boolean,
+): Draft[] {
   const index = segIndex(basis);
   const out: Draft[] = [];
   for (const { stroke } of unmatched(changed, basis)) {
+    if (skip(stroke)) continue;
     const segs = segmentsOf(stroke);
     if (!segs.length) continue;
     const spans = segs.map((seg) => ({
@@ -545,12 +570,14 @@ function summaryOf(
   widths: readonly unknown[],
   added: readonly unknown[],
   deleted: readonly unknown[],
+  arrows: readonly unknown[],
 ): string {
   const parts: string[] = [];
   if (labels.length) parts.push(plural(labels.length, 'label'));
   if (widths.length) parts.push(plural(widths.length, 'pipe gap'));
   if (added.length) parts.push(`${plural(added.length, 'line')} added`);
   if (deleted.length) parts.push(`${plural(deleted.length, 'line')} deleted`);
+  if (arrows.length) parts.push(`${plural(arrows.length, 'arrow')} added`);
   return parts.join(', ') || 'none';
 }
 
@@ -559,17 +586,32 @@ function bucket(
   widths: WidthChange[],
   added: readonly Draft[],
   deleted: readonly Draft[],
+  arrows: ArrowChange[],
 ): CheckBucket {
   const addedLines = linesOf(added);
   const deletedLines = linesOf(deleted);
   labels.sort((a, b) => `${a.at}|${a.old}`.localeCompare(`${b.at}|${b.old}`));
   widths.sort((a, b) => a.at.localeCompare(b.at));
+  arrows.sort((a, b) => `${a.to}|${a.from}`.localeCompare(`${b.to}|${b.from}`));
   return {
-    summary: summaryOf(labels, widths, addedLines, deletedLines),
+    summary: summaryOf(labels, widths, addedLines, deletedLines, arrows),
     labels,
     widths,
     added: addedLines,
     deleted: deletedLines,
+    arrows,
+  };
+}
+
+function arrowRow(arrow: Arrow): ArrowChange {
+  const size = arrowSize(arrow);
+  return {
+    color: colorHex(arrow.color),
+    from: place(...size.from),
+    to: place(...arrow.tip),
+    length_pt: Math.round(size.length * 100) / 100,
+    width_pt: Math.round(size.width * 100) / 100,
+    filled: arrow.filled,
   };
 }
 
@@ -595,6 +637,9 @@ export function editCheck(
   const outsideWidths: WidthChange[] = [];
   const outsideAdded: Draft[] = [];
   const outsideDeleted: Draft[] = [];
+  const outsideArrows: ArrowChange[] = [];
+  const appeared = addedArrows(before, after);
+  const skipArrow = (stroke: Stroke) => strokeDrawsArrow(stroke, appeared);
   const holding = (x: number, y: number) =>
     scopes
       .map((scope, index) => (inRegion(scope.region, x, y) ? index : -1))
@@ -627,11 +672,20 @@ export function editCheck(
     };
     put(scopes, outsideWidths, holding(...op.at), row, (scope) => scope.widths);
   }
-  for (const draft of changedLines(after, before))
+  for (const arrow of appeared) {
+    put(
+      scopes,
+      outsideArrows,
+      holding(...arrow.tip),
+      arrowRow(arrow),
+      (scope) => scope.arrows,
+    );
+  }
+  for (const draft of changedLines(after, before, skipArrow))
     for (const part of assign(draft, scopes))
       if (part.scope < 0) outsideAdded.push(part.draft);
       else (scopes[part.scope] as Scope).added.push(part.draft);
-  for (const draft of changedLines(before, after))
+  for (const draft of changedLines(before, after, () => false))
     for (const part of assign(draft, scopes))
       if (part.scope < 0) outsideDeleted.push(part.draft);
       else (scopes[part.scope] as Scope).deleted.push(part.draft);
@@ -640,8 +694,20 @@ export function editCheck(
     regions: scopes.map((scope) => ({
       kind: scope.kind,
       where: scope.where,
-      ...bucket(scope.labels, scope.widths, scope.added, scope.deleted),
+      ...bucket(
+        scope.labels,
+        scope.widths,
+        scope.added,
+        scope.deleted,
+        scope.arrows,
+      ),
     })),
-    outside: bucket(outsideLabels, outsideWidths, outsideAdded, outsideDeleted),
+    outside: bucket(
+      outsideLabels,
+      outsideWidths,
+      outsideAdded,
+      outsideDeleted,
+      outsideArrows,
+    ),
   };
 }

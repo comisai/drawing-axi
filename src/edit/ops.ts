@@ -63,6 +63,15 @@ export type Op =
       like?: Pt;
     }
   | {
+      op: 'add_arrow';
+      /** The tip, when the head is copied in place with its own direction. */
+      at?: Pt;
+      /** A point on the run the head follows. The tip sits on that run. */
+      along?: Pt;
+      /** A point on the arrow whose direction, size and style are copied. */
+      like: Pt;
+    }
+  | {
       op: 'add_cloud';
       points: Pt[];
       color: number;
@@ -83,6 +92,7 @@ export const OP_NAMES = [
   'restyle_run',
   'delete_run',
   'add_polyline',
+  'add_arrow',
   'add_cloud',
   'remove_annotations',
 ] as const;
@@ -395,6 +405,29 @@ function checkOp(item: unknown, field: string): Op {
             : { gap: null }
           : { gap: positive(item.gap_pt, `${field}.gap_pt`, 60) }),
         ...(like ? { like } : {}),
+      };
+    }
+    case 'add_arrow': {
+      only(item, ['op', 'at', 'along', 'like'], field);
+      const at =
+        item.at === undefined ? undefined : point(item.at, `${field}.at`);
+      const along =
+        item.along === undefined
+          ? undefined
+          : point(item.along, `${field}.along`);
+      if (at && along) throw invalid(field, 'takes at or along, not both.');
+      if (!at && !along)
+        throw invalid(
+          field,
+          'needs at (the tip) or along (a point on the run).',
+        );
+      if (item.like === undefined)
+        throw invalid(field, 'needs like [x, y] on the arrow to copy.');
+      return {
+        op: kind,
+        ...(at ? { at } : {}),
+        ...(along ? { along } : {}),
+        like: point(item.like, `${field}.like`),
       };
     }
     case 'add_cloud': {

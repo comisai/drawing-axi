@@ -1466,7 +1466,247 @@ describe('edit: check and copied runs', () => {
     const flags = JSON.stringify(help.flags);
     assert.match(flags, /--check/);
     assert.match(flags, /like/);
+    assert.match(flags, /add_text/);
+    assert.match(flags, /add_arrow/);
     assert.match(JSON.stringify(help.saved_json), /old_gap/);
     assert.match(JSON.stringify(help.saved_json), /outside/);
+    assert.match(JSON.stringify(help.saved_json), /length_pt/);
+  });
+});
+
+describe('edit: arrows', () => {
+  /** A filled head, an open head, a line, a two-line pipe, and a fill-only head. */
+  function arrowSheet(rotate: 0 | 90 = 0): Buffer {
+    return buildPdf(
+      [
+        {
+          width: 500,
+          height: 500,
+          content: new Content()
+            .pen(0xcc0000, 0.7)
+            .polyline(
+              [
+                [30, 100],
+                [18, 96],
+                [18, 104],
+              ],
+              'b',
+            )
+            .pen(0x222222, 0.5)
+            .line(50, 400, 62, 396)
+            .line(50, 400, 62, 404)
+            .pen(0x336699, 0.4)
+            .line(40, 200, 320, 200)
+            .pen(0x228822, 0.6)
+            .line(40, 300, 320, 300)
+            .line(40, 306, 320, 306)
+            .pen(0x884400, 0.5)
+            .polyline(
+              [
+                [40, 40],
+                [28, 34],
+                [28, 46],
+              ],
+              'f',
+            ),
+        },
+      ],
+      { rotate },
+    );
+  }
+
+  /** The drawn head of `color` whose tip is nearest `at`. */
+  function headNear(
+    sheet: Sheet,
+    color: number,
+    at: [number, number],
+  ): { tip: [number, number]; back: [number, number]; width: number } | null {
+    const near = (p: [number, number]) =>
+      Math.hypot(p[0] - at[0], p[1] - at[1]);
+    const wings: Array<[number, number]> = [];
+    let best: {
+      d: number;
+      tip: [number, number];
+      back: [number, number];
+      width: number;
+    } | null = null;
+    for (const s of sheet.strokes) {
+      if (s.color !== color) continue;
+      const pts: Array<[number, number]> = [];
+      for (let i = 0; i + 1 < s.pts.length; i += 2) {
+        const p: [number, number] = [
+          s.pts[i] as number,
+          s.pts[i + 1] as number,
+        ];
+        if (pts.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < 0.2))
+          continue;
+        pts.push(p);
+      }
+      if (pts.length === 2) {
+        const [a, b] = pts as [[number, number], [number, number]];
+        const tip = near(a) <= near(b) ? a : b;
+        const end = tip === a ? b : a;
+        if (near(tip) <= 0.8) wings.push(end);
+        continue;
+      }
+      if (pts.length !== 3) continue;
+      let tip = pts[0] as [number, number];
+      for (const p of pts) if (near(p) < near(tip)) tip = p;
+      if (near(tip) > 0.8) continue;
+      const rest = pts.filter((p) => p !== tip);
+      const back: [number, number] = [
+        ((rest[0] as [number, number])[0] + (rest[1] as [number, number])[0]) /
+          2,
+        ((rest[0] as [number, number])[1] + (rest[1] as [number, number])[1]) /
+          2,
+      ];
+      const width = Math.hypot(
+        (rest[0] as [number, number])[0] - (rest[1] as [number, number])[0],
+        (rest[0] as [number, number])[1] - (rest[1] as [number, number])[1],
+      );
+      const d = near(tip);
+      if (!best || d < best.d) best = { d, tip, back, width };
+    }
+    if (best) return best;
+    const wingA = wings[0];
+    const wingB = wings[1];
+    if (!wingA || !wingB) return null;
+    const back: [number, number] = [
+      (wingA[0] + wingB[0]) / 2,
+      (wingA[1] + wingB[1]) / 2,
+    ];
+    return {
+      tip: [at[0], at[1]],
+      back,
+      width: Math.hypot(wingA[0] - wingB[0], wingA[1] - wingB[1]),
+    };
+  }
+
+  before(() => {
+    writeFileSync(join(dir, 'arrows.pdf'), arrowSheet());
+    writeFileSync(join(dir, 'arrows-turned.pdf'), arrowSheet(90));
+  });
+
+  it('copies a head to a point, keeping its direction, size and fill', async () => {
+    const { sheet, doc } = await done(
+      [{ op: 'add_arrow', at: [90, 50], like: [24, 100] }],
+      'arrows.pdf',
+      ['--check'],
+    );
+    const copy = headNear(sheet, 0xcc0000, [90, 50]);
+    assert.ok(copy, 'no copied head');
+    assert.ok(Math.abs(copy.back[0] - 78) < 0.3, `back ${copy.back}`);
+    assert.ok(Math.abs(copy.back[1] - 50) < 0.3, `back ${copy.back}`);
+    assert.ok(Math.abs(copy.width - 8) < 0.3, `width ${copy.width}`);
+    const drawn = sheet.strokes.find(
+      (s) =>
+        s.color === 0xcc0000 &&
+        Math.hypot((s.pts[0] as number) - 90, (s.pts[1] as number) - 50) < 0.3,
+    );
+    assert.ok(drawn);
+    assert.ok(Math.abs(drawn.width - 0.7) < 0.05, `stroke ${drawn.width}`);
+    assert.ok(
+      sheet.fills.some(
+        (f) =>
+          f.color === 0xcc0000 &&
+          f.x0 < 90 &&
+          f.x1 > 78 &&
+          f.y0 < 54 &&
+          f.y1 > 46,
+      ),
+    );
+    assert.ok(headNear(sheet, 0xcc0000, [30, 100]), 'source head removed');
+    const check = doc.check as {
+      outside: { summary: string; arrows?: unknown; added?: unknown };
+    };
+    const arrows = rows(check.outside.arrows);
+    assert.equal(arrows.length, 1, JSON.stringify(check.outside));
+    assert.equal(arrows[0]?.color, '#cc0000');
+    assert.equal(arrows[0]?.filled, true);
+    assert.equal(arrows[0]?.to, '90,50');
+    assert.equal(arrows[0]?.from, '78,50');
+    assert.ok(Math.abs(Number(arrows[0]?.length_pt) - 12) < 0.15);
+    assert.ok(Math.abs(Number(arrows[0]?.width_pt) - 8) < 0.15);
+    assert.match(String(check.outside.summary), /1 arrow added/);
+    assert.equal(
+      rows(check.outside.added).some((l) => l.color === '#cc0000'),
+      false,
+    );
+    assert.match(
+      String(doc.changes && JSON.stringify(doc.changes)),
+      /add_arrow/,
+    );
+  });
+
+  it('points a copied head along a run, the same way as the source', async () => {
+    const right = await done(
+      [{ op: 'add_arrow', along: [180, 200], like: [24, 100] }],
+      'arrows.pdf',
+    );
+    const east = headNear(right.sheet, 0xcc0000, [180, 200]);
+    assert.ok(east, 'no head on the line');
+    assert.ok(east.back[0] < 180, `should point right, back ${east.back}`);
+    assert.ok(Math.abs(east.back[1] - 200) < 0.3);
+    assert.ok(Math.abs(east.width - 8) < 0.3);
+    const between = await done(
+      [{ op: 'add_arrow', along: [180, 303], like: [22, 98] }],
+      'arrows.pdf',
+    );
+    const onPipe = headNear(between.sheet, 0xcc0000, [180, 303]);
+    assert.ok(onPipe, 'no head on the pipe centre');
+    assert.ok(Math.abs(onPipe.tip[1] - 303) < 0.3, `tip ${onPipe.tip}`);
+    assert.ok(onPipe.back[0] < onPipe.tip[0]);
+    const left = await done(
+      [{ op: 'add_arrow', along: [180, 200.4], like: [54, 400] }],
+      'arrows.pdf',
+    );
+    const west = headNear(left.sheet, 0x222222, [180, 200]);
+    assert.ok(west, 'no open head');
+    assert.ok(west.back[0] > 180, `should point left, back ${west.back}`);
+    assert.ok(Math.abs(west.width - 8) < 0.4, `width ${west.width}`);
+    assert.equal(
+      left.sheet.fills.some((f) => f.color === 0x222222),
+      false,
+    );
+  });
+
+  it('copies a head that is only filled', async () => {
+    const { sheet } = await done(
+      [{ op: 'add_arrow', at: [120, 70], like: [34, 40] }],
+      'arrows.pdf',
+    );
+    const copy = headNear(sheet, 0x884400, [120, 70]);
+    assert.ok(copy, 'filled head was not copied');
+    assert.ok(Math.abs(copy.back[0] - 108) < 0.4, `back ${copy.back}`);
+    assert.ok(Math.abs(copy.width - 12) < 0.4, `width ${copy.width}`);
+    assert.ok(
+      sheet.fills.some((f) => f.color === 0x884400 && f.x1 > 110 && f.x0 < 120),
+    );
+  });
+
+  it('copies a head on a turned page in sheet points', async () => {
+    const { sheet } = await done(
+      [{ op: 'add_arrow', at: [90, 50], like: [24, 100] }],
+      'arrows-turned.pdf',
+    );
+    const copy = headNear(sheet, 0xcc0000, [90, 50]);
+    assert.ok(copy, 'turned page lost the head');
+    assert.ok(Math.abs(copy.back[0] - 78) < 0.4, `back ${copy.back}`);
+    assert.ok(Math.abs(copy.back[1] - 50) < 0.4);
+  });
+
+  it('refuses a point that is not an arrow, and a point that is not on a run', async () => {
+    const miss = await edit(
+      [{ op: 'add_arrow', at: [90, 50], like: [10, 10] }],
+      'arrows.pdf',
+    );
+    assert.equal(miss.doc.code, 'no_target');
+    assert.equal(existsSync(join(dir, miss.out)), false);
+    const off = await edit(
+      [{ op: 'add_arrow', along: [10, 10], like: [24, 100] }],
+      'arrows.pdf',
+    );
+    assert.equal(off.doc.code, 'no_target');
+    assert.equal(existsSync(join(dir, off.out)), false);
   });
 });

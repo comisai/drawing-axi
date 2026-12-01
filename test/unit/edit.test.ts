@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { readSheet } from '../../src/drawing/extract.ts';
+import type { Sheet } from '../../src/drawing/model.ts';
 import {
   cloudPath,
   combineShifts,
@@ -11,6 +12,7 @@ import {
   readTraced,
   verify,
 } from '../../src/edit/apply.ts';
+import { arrowNear, placeArrow, runThrough } from '../../src/edit/arrow.ts';
 import {
   readShowOp,
   rebuildPath,
@@ -290,6 +292,106 @@ describe('checking operations', () => {
       (e: Error & { fields?: { field?: string } }) =>
         e.fields?.field === 'ops[0].like',
     );
+  });
+
+  it('accepts an arrow at a point or along a run, and refuses a mix', () => {
+    const at = checkOps([{ op: 'add_arrow', at: [10, 20], like: [1, 2] }]);
+    assert.equal(at[0]?.op, 'add_arrow');
+    if (at[0]?.op !== 'add_arrow') return;
+    assert.deepEqual(at[0].at, [10, 20]);
+    assert.deepEqual(at[0].like, [1, 2]);
+    const along = checkOps([
+      { op: 'add_arrow', along: [10, 20], like: [3, 4] },
+    ]);
+    assert.equal(along[0]?.op, 'add_arrow');
+    if (along[0]?.op !== 'add_arrow') return;
+    assert.deepEqual(along[0].along, [10, 20]);
+    for (const [ops, field] of [
+      [[{ op: 'add_arrow', like: [1, 2] }], 'ops[0]'],
+      [
+        [{ op: 'add_arrow', at: [1, 2], along: [3, 4], like: [5, 6] }],
+        'ops[0]',
+      ],
+      [[{ op: 'add_arrow', at: [1, 2], like: [5] }], 'ops[0].like'],
+      [
+        [{ op: 'add_arrow', at: [1, 2], like: [5, 6], extra: 1 }],
+        'ops[0].extra',
+      ],
+    ] as const) {
+      assert.throws(
+        () => checkOps(ops),
+        (e: Error & { fields?: { field?: string } }) =>
+          e.fields?.field === field,
+        JSON.stringify(ops),
+      );
+    }
+  });
+});
+
+describe('copying an arrow', () => {
+  const sheet = {
+    width: 500,
+    height: 500,
+    strokes: [
+      {
+        layer: -1,
+        color: 0xcc0000,
+        width: 0.7,
+        dash: '',
+        pts: [30, 100, 18, 96, 18, 104, 30, 100],
+      },
+      {
+        layer: -1,
+        color: 0x336699,
+        width: 0.4,
+        dash: '',
+        pts: [40, 200, 320, 200],
+      },
+    ],
+    fills: [
+      {
+        layer: -1,
+        color: 0xcc0000,
+        x0: 18,
+        y0: 96,
+        x1: 30,
+        y1: 104,
+        area: 48,
+      },
+    ],
+  } as Sheet;
+
+  it('reads the tip, length and width of a triangular head', () => {
+    const arrow = arrowNear(sheet, [30, 100]);
+    assert.ok(arrow);
+    assert.equal(arrow.filled, true);
+    assert.deepEqual(
+      arrow.tip.map((v) => Math.round(v)),
+      [30, 100],
+    );
+    assert.ok(Math.hypot(arrow.tip[0] - 18, arrow.tip[1] - 100) > 10);
+    const placed = placeArrow(arrow, [90, 50], [1, 0]);
+    assert.ok(Math.abs(placed.tip[0] - 90) < 1e-6);
+    assert.ok(Math.abs(placed.tip[1] - 50) < 1e-6);
+    const backX = (placed.left[0] + placed.right[0]) / 2;
+    const backY = (placed.left[1] + placed.right[1]) / 2;
+    assert.ok(Math.abs(backX - 78) < 0.05, `back x ${backX}`);
+    assert.ok(Math.abs(backY - 50) < 0.05, `back y ${backY}`);
+    assert.equal(arrowNear(sheet, [400, 400]), null);
+  });
+
+  it('turns the copied head to point along a run', () => {
+    const arrow = arrowNear(sheet, [24, 100]);
+    assert.ok(arrow);
+    const run = runThrough(sheet, [180, 200]);
+    assert.ok(run);
+    assert.ok(Math.abs(run.at[0] - 180) < 0.05);
+    assert.ok(Math.abs(run.at[1] - 200) < 0.05);
+    const down = placeArrow(arrow, [0, 0], [0, 1]);
+    const backX = (down.left[0] + down.right[0]) / 2;
+    const backY = (down.left[1] + down.right[1]) / 2;
+    assert.ok(Math.abs(backX) < 0.05, `turned back x ${backX}`);
+    assert.ok(backY < -10, `turned back y ${backY}`);
   });
 });
 
