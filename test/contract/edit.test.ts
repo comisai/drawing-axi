@@ -21,18 +21,23 @@ let n = 0;
 async function edit(
   ops: unknown,
   file = 'plan.pdf',
+  flags: readonly string[] = [],
 ): Promise<{ ran: Ran; doc: Record<string, unknown>; out: string }> {
   n++;
   const opsFile = join(dir, `ops-${n}.json`);
   writeFileSync(opsFile, JSON.stringify(ops));
   const out = `new-${n}.pdf`;
-  const ran = await run('edit', file, '--ops', opsFile, '--out', out);
+  const ran = await run('edit', file, '--ops', opsFile, '--out', out, ...flags);
   assert.equal(ran.stderr, '');
   return { ran, doc: body(ran.stdout), out };
 }
 
-async function done(ops: unknown, file = 'plan.pdf') {
-  const r = await edit(ops, file);
+async function done(
+  ops: unknown,
+  file = 'plan.pdf',
+  flags: readonly string[] = [],
+) {
+  const r = await edit(ops, file, flags);
   assert.equal(r.ran.code, 0, r.ran.stdout);
   return { ...r, sheet: sheetOf(r.out) };
 }
@@ -937,5 +942,223 @@ describe('edit: files', () => {
     r = await run('edit', 'plan.pdf', '--ops', 'ok.json');
     assert.equal(body(r.stdout).code, 'usage');
     assert.equal(existsSync(join(dir, 'never.pdf')), false);
+  });
+});
+
+/** One row, or the only object TOON may return for a single-row table. */
+function rows(value: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(value)) return value as Array<Record<string, unknown>>;
+  if (value && typeof value === 'object')
+    return [value as Record<string, unknown>];
+  return [];
+}
+
+describe('edit: check and copied runs', () => {
+  const region = [80, 170, 250, 230];
+  const cloud = [400, 380, 560, 480];
+
+  function pipeSheet(): Buffer {
+    return buildPdf([
+      {
+        width: 800,
+        height: 600,
+        content: new Content()
+          .pen(0x336699, 0.8)
+          .dash([9, 4])
+          .line(40, 100, 400, 100)
+          .line(40, 106.5, 400, 106.5)
+          .pen(0xaa3311, 0.35)
+          .dash([5, 2])
+          .line(40, 300, 400, 300),
+      },
+    ]);
+  }
+
+  it('reports labels, pipe gaps and lines per region or cloud, and what changed outside', async () => {
+    const at = await labelAt('plan.pdf', 'D160');
+    const keep = await labelAt('plan.pdf', 'KEEP');
+    const { doc, out } = await done(
+      [
+        { op: 'set_text', at, value: 'D250' },
+        { op: 'set_text', at: keep, value: 'GONE' },
+        { op: 'restyle_run', at: [150, 202], width_pt: 8, region },
+        {
+          op: 'add_polyline',
+          points: [
+            [12, 30],
+            [40, 30],
+          ],
+          color: '#cc0000',
+          width_pt: 0.4,
+        },
+        { op: 'add_cloud', region: cloud, color: '#ff0000' },
+      ],
+      'plan.pdf',
+      ['--check', '--save', 'edit-check.json'],
+    );
+    const check = doc.check as {
+      regions: unknown;
+      outside: {
+        summary: string;
+        labels?: unknown;
+        added?: unknown;
+        deleted?: unknown;
+      };
+    };
+    assert.equal(doc.check !== undefined, true, out);
+    const scopes = rows(check.regions);
+    const marked = scopes.find((s) => s.kind === 'region');
+    const drawn = scopes.find((s) => s.kind === 'cloud');
+    assert.ok(marked, JSON.stringify(scopes));
+    assert.equal(marked.where, '80,170,250,230');
+    assert.ok(
+      rows(marked.labels).some((l) => l.old === 'D160' && l.new === 'D250'),
+    );
+    const width = rows(marked.widths)[0];
+    assert.ok(width, JSON.stringify(marked));
+    assert.ok(Math.abs(Number(width.old_gap) - 4.5) < 0.05, `${width.old_gap}`);
+    assert.ok(Math.abs(Number(width.new_gap) - 8) < 0.15, `${width.new_gap}`);
+    assert.ok(rows(marked.added).some((l) => l.color === '#008000'));
+    assert.ok(rows(marked.deleted).some((l) => l.color === '#008000'));
+    assert.ok(drawn, JSON.stringify(scopes));
+    assert.ok(rows(drawn.added).some((l) => l.color === '#ff0000'));
+    assert.equal(
+      rows(check.outside.added).some((l) => l.color === '#ff0000'),
+      false,
+    );
+    assert.equal(
+      rows(check.outside.added).some((l) => l.color === '#008000'),
+      false,
+    );
+    assert.equal(
+      rows(check.outside.deleted).some((l) => l.color === '#008000'),
+      false,
+    );
+    assert.ok(
+      rows(check.outside.labels).some(
+        (l) => l.old === 'KEEP' && l.new === 'GONE',
+      ),
+    );
+    assert.ok(rows(check.outside.added).some((l) => l.color === '#cc0000'));
+    assert.notEqual(check.outside.summary, 'none');
+    const saved = JSON.parse(
+      readFileSync(join(dir, 'edit-check.json'), 'utf8'),
+    ) as { check: typeof check };
+    const savedRegion = (saved.check.regions as Array<{ labels: unknown }>)[0];
+    assert.ok(
+      rows(savedRegion?.labels).some(
+        (l) => l.old === 'D160' && l.new === 'D250',
+      ),
+    );
+    assert.equal(
+      (saved.check.outside.added as Array<{ color: string }>).some(
+        (l) => l.color === '#cc0000',
+      ),
+      true,
+    );
+  });
+
+  it('copies the colour, width, dash and outline gap of the run at like', async () => {
+    writeFileSync(join(dir, 'styled.pdf'), pipeSheet());
+    const { sheet } = await done(
+      [
+        {
+          op: 'add_polyline',
+          points: [
+            [50, 220],
+            [250, 220],
+            [250, 360],
+          ],
+          like: [200, 103.25],
+        },
+        {
+          op: 'add_polyline',
+          points: [
+            [50, 400],
+            [250, 400],
+          ],
+          like: [80, 300],
+        },
+      ],
+      'styled.pdf',
+    );
+    const pair = sheet.strokes.filter(
+      (s) => s.color === 0x336699 && (s.pts[1] as number) > 150,
+    );
+    assert.equal(pair.length, 2);
+    for (const s of pair) {
+      assert.ok(Math.abs(s.width - 0.8) < 0.02, `width ${s.width}`);
+      assert.equal(s.dash, '9-4');
+    }
+    const gap = gapAcross(sheet, 0x336699, [150, 220], true);
+    assert.ok(Math.abs(gap - 6.5) < 0.05, `gap ${gap}`);
+    assert.ok(
+      sheet.strokes.some(
+        (s) =>
+          s.color === 0x336699 && Math.abs((s.pts[1] as number) - 100) < 0.05,
+      ),
+    );
+    const single = sheet.strokes.filter((s) => s.color === 0xaa3311);
+    assert.equal(single.length, 2);
+    const added = single.find((s) => (s.pts[1] as number) > 350);
+    assert.ok(added);
+    assert.ok(Math.abs(added.width - 0.35) < 0.02);
+    assert.equal(added.dash, '5-2');
+  });
+
+  it('lets an explicit colour replace the copied one and keeps the run’s width, dash and gap', async () => {
+    writeFileSync(join(dir, 'styled-over.pdf'), pipeSheet());
+    const { sheet } = await done(
+      [
+        {
+          op: 'add_polyline',
+          points: [
+            [50, 220],
+            [280, 220],
+          ],
+          like: [200, 103.25],
+          color: '#010101',
+        },
+      ],
+      'styled-over.pdf',
+    );
+    const added = sheet.strokes.filter((s) => s.color === 0x010101);
+    assert.equal(added.length, 2);
+    for (const s of added) {
+      assert.ok(Math.abs(s.width - 0.8) < 0.02);
+      assert.equal(s.dash, '9-4');
+    }
+    assert.ok(
+      Math.abs(gapAcross(sheet, 0x010101, [150, 220], true) - 6.5) < 0.05,
+    );
+    assert.equal(sheet.strokes.filter((s) => s.color === 0x336699).length, 2);
+  });
+
+  it('refuses like when no run passes through that point', async () => {
+    writeFileSync(join(dir, 'styled-miss.pdf'), pipeSheet());
+    const r = await edit(
+      [
+        {
+          op: 'add_polyline',
+          points: [
+            [10, 10],
+            [20, 10],
+          ],
+          like: [10, 10],
+        },
+      ],
+      'styled-miss.pdf',
+    );
+    assert.equal(r.doc.code, 'no_target');
+    assert.equal(existsSync(join(dir, r.out)), false);
+  });
+
+  it('names --check, like and the saved check in help', async () => {
+    const help = body((await run('edit', '--help')).stdout);
+    const flags = JSON.stringify(help.flags);
+    assert.match(flags, /--check/);
+    assert.match(flags, /like/);
+    assert.match(JSON.stringify(help.saved_json), /old_gap/);
+    assert.match(JSON.stringify(help.saved_json), /outside/);
   });
 });

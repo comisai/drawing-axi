@@ -321,7 +321,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         required: true,
         value: '<ops.json>',
         summary:
-          'The changes: set_text, restyle_run, delete_run, add_polyline, add_cloud, remove_annotations',
+          'The changes: set_text, restyle_run, delete_run, add_polyline, add_cloud, remove_annotations. like copies the run at a point',
       },
       out: {
         type: 'string',
@@ -329,6 +329,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<new.pdf>',
         summary: 'The new file; an existing file is never replaced',
       },
+      check: {
+        type: 'boolean',
+        summary:
+          'List labels, pipe gaps and lines changed in each region or cloud, and anything changed outside them',
+      },
+      save: SAVE_FLAG,
       page: PAGE_FLAG,
     },
     summary:

@@ -65,6 +65,7 @@ import {
   type Piece,
   piecesInRegion,
   piecesOnRun,
+  runAt,
   segIndex,
   segKey,
   segmentMeetsRegion,
@@ -1021,64 +1022,82 @@ export function plan(
         });
         break;
       }
-      case 'add_polyline':
+      case 'add_polyline': {
+        const style = polylineOf(sheet, op, index);
+        const parts: string[] = [
+          'q',
+          `${rgb(style.color)} RG`,
+          `${numberText(style.width / unit)} w`,
+          '1 J 1 j',
+          style.dash.length
+            ? `[${style.dash.map((d) => numberText(d / unit)).join(' ')}] 0 d`
+            : '[] 0 d',
+        ];
+        const tracks =
+          style.gap === null
+            ? [op.points]
+            : offsetTracks(op.points, style.gap, op.closed);
+        const drawn = tracks[0] as Pt[];
+        for (const pts of tracks) {
+          const path = pts.map(([x, y], i) => `${user(x, y)} ${i ? 'l' : 'm'}`);
+          parts.push(`${path.join(' ')}${op.closed ? ' h' : ''} S`);
+          for (const [x, y] of pts) grow(x, y, style.width + (style.gap ?? 0));
+        }
+        parts.push('Q');
+        additions.push(parts.join('\n'));
+        addColors.add(style.color);
+        expect.added.push({
+          op: index,
+          color: style.color,
+          first: drawn[0] as Pt,
+        });
+        const drawnAs =
+          style.gap === null
+            ? `${op.points.length}-point line in ${colorHex(style.color)}, ${style.width} pt wide`
+            : `two outlines ${style.gap.toFixed(2)} pt apart along ${op.points.length} points, stroke ${style.width} pt, in ${colorHex(style.color)}`;
+        const dashNote = style.dash.length
+          ? `, dash ${style.dash.join('-')}`
+          : '';
+        done.push({
+          op: index,
+          kind: op.op,
+          did: op.like
+            ? `copied from ${pt(...op.like)}: ${drawnAs}${dashNote}`
+            : drawnAs,
+        });
+        break;
+      }
       case 'add_cloud': {
         const parts: string[] = [
           'q',
           `${rgb(op.color)} RG`,
           `${numberText(op.width / unit)} w`,
           '1 J 1 j',
+          '[] 0 d',
         ];
-        let drawn: Pt[] = op.points;
-        if (op.op === 'add_polyline') {
-          parts.push(
-            op.dash.length
-              ? `[${op.dash.map((d) => numberText(d / unit)).join(' ')}] 0 d`
-              : '[] 0 d',
+        const bumps = cloudPath(op.points, op.arc);
+        const first = bumps[0] as number[];
+        const path = [`${user(first[0] as number, first[1] as number)} m`];
+        for (const b of bumps) {
+          path.push(
+            `${user(b[2] as number, b[3] as number)} ${user(b[4] as number, b[5] as number)} ${user(b[6] as number, b[7] as number)} c`,
           );
-          const tracks =
-            op.gap === null
-              ? [op.points]
-              : offsetTracks(op.points, op.gap, op.closed);
-          drawn = tracks[0] as Pt[];
-          for (const pts of tracks) {
-            const path = pts.map(
-              ([x, y], i) => `${user(x, y)} ${i ? 'l' : 'm'}`,
-            );
-            parts.push(`${path.join(' ')}${op.closed ? ' h' : ''} S`);
-            for (const [x, y] of pts) grow(x, y, op.width + (op.gap ?? 0));
-          }
-        } else {
-          parts.push('[] 0 d');
-          const bumps = cloudPath(op.points, op.arc);
-          const first = bumps[0] as number[];
-          const path = [`${user(first[0] as number, first[1] as number)} m`];
-          for (const b of bumps) {
-            path.push(
-              `${user(b[2] as number, b[3] as number)} ${user(b[4] as number, b[5] as number)} ${user(b[6] as number, b[7] as number)} c`,
-            );
-            for (let k = 0; k < 8; k += 2)
-              grow(b[k] as number, b[k + 1] as number, op.width + op.arc);
-          }
-          parts.push(`${path.join(' ')} h S`);
+          for (let k = 0; k < 8; k += 2)
+            grow(b[k] as number, b[k + 1] as number, op.width + op.arc);
         }
+        parts.push(`${path.join(' ')} h S`);
         parts.push('Q');
         additions.push(parts.join('\n'));
         addColors.add(op.color);
         expect.added.push({
           op: index,
           color: op.color,
-          first: (op.op === 'add_polyline' ? drawn : op.points)[0] as Pt,
+          first: op.points[0] as Pt,
         });
         done.push({
           op: index,
           kind: op.op,
-          did:
-            op.op === 'add_cloud'
-              ? `cloud in ${colorHex(op.color)}, ${op.width} pt wide`
-              : op.gap === null
-                ? `${op.points.length}-point line in ${colorHex(op.color)}, ${op.width} pt wide`
-                : `two outlines ${op.gap.toFixed(2)} pt apart along ${op.points.length} points, stroke ${op.width} pt, in ${colorHex(op.color)}`,
+          did: `cloud in ${colorHex(op.color)}, ${op.width} pt wide`,
         });
         break;
       }
@@ -1350,6 +1369,30 @@ export function plan(
   };
 }
 
+/** Colour, stroke, dash and outline gap for a new line, copied from `like` when set. */
+function polylineOf(
+  sheet: Sheet,
+  op: Extract<Op, { op: 'add_polyline' }>,
+  index: number,
+): { color: number; width: number; dash: number[]; gap: number | null } {
+  const copied = op.like ? runAt(sheet, op.like) : null;
+  if (op.like && !copied)
+    throw fail(
+      index,
+      'no_target',
+      `no line or two-line pipe runs through ${pt(...op.like)}. Give a point on the line, or between its two outlines.`,
+    );
+  const color = op.color ?? copied?.color;
+  if (color === undefined)
+    throw fail(index, 'not_editable', 'the line has no colour to draw with.');
+  return {
+    color,
+    width: op.width ?? (copied && copied.width > 0 ? copied.width : 0.5),
+    dash: op.dash ?? copied?.dash ?? [],
+    gap: op.gap !== undefined ? op.gap : (copied?.gap ?? null),
+  };
+}
+
 /**
  * Both outlines of a pipe whose centre is `points`, `gap` points apart.
  * A corner stays that far from both of the lines that meet there.
@@ -1480,6 +1523,8 @@ export interface Checked {
   fills: number;
   labels: number;
   comments: number;
+  /** The written page, read again. */
+  sheet: Sheet;
 }
 
 /**
@@ -1955,6 +2000,7 @@ export function verify(
     fills: keptFills,
     labels: keptLabels,
     comments: annotsAfter.length,
+    sheet,
   };
 }
 

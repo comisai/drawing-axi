@@ -46,6 +46,11 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     " runs: {group: string, layer?: string, size: string | null, basis: 'label' | 'width' | 'neighbour' | 'none', label: string | null, od_mm?, length_m: number, from: [number, number], to: [number, number]}[]}",
     'Keys before one type share it.',
   ],
+  edit: [
+    '{written, source: string, page, bytes, operations: number, sha256: string, changes: {op: number, kind, did: string}[], checked: string, warnings: string[], saved?: string}',
+    '--check adds check: {regions: {kind: "region" | "cloud", where, summary: string, labels?: {old, new, at: string}[], widths?: {old_gap, new_gap: number, at: string}[], added?: Line[], deleted?: Line[]}[], outside: {summary: string, labels?, widths?, added?, deleted?}}',
+    'Line is {color, dash: string, width_pt: number, from, to: string, points: number}. where is the box or the cloud polygon. summary is "none" when nothing in that place changed. A removed label has new "none"; an added label has old "none". outside holds changes that fall in no named region or cloud.',
+  ],
   symbols: [
     `{file: string, symbols: {shape: string, size: string, parts: number, count: number, first_at: string, layer: string}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}}[]}`,
     '--by style: layer is the line style, as --layer takes it, such as MARKS@#111111 w0.70 solid. Omit --layer to list every style.',

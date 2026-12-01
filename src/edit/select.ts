@@ -2,7 +2,7 @@
 // outlines of a pipe band through a point, or the ink along a run.
 
 import type { Label, Sheet, Stroke } from '../drawing/model.ts';
-import { BAND, widthKey } from '../drawing/model.ts';
+import { BAND, MM_PER_PT, widthKey } from '../drawing/model.ts';
 import type { Filter, Pt, Region } from './ops.ts';
 
 /** A label's centre may be this far from `at`: `labels --each` rounds to whole points. */
@@ -613,6 +613,86 @@ export function findBand(
     style,
     color: si.color,
     layer: si.layer,
+  };
+}
+
+/** How a run is drawn: what `add_polyline` copies from a point on it. */
+export interface RunLook {
+  color: number;
+  /** Stroke width in points. */
+  width: number;
+  /** Dash lengths in points. Empty is a solid line. */
+  dash: number[];
+  /** Distance between the two outlines, or null when the run is one line. */
+  gap: number | null;
+}
+
+/** "6-3" back into lengths. A band marker and a solid line are both empty. */
+function dashLengths(dash: string): number[] {
+  if (!dash || dash === BAND) return [];
+  const parts = dash.split('-').map(Number);
+  if (parts.some((n) => !(n > 0))) return [];
+  return parts.slice(0, 8);
+}
+
+/**
+ * The run at `at`: a two-line pipe when the point lies on one outline or
+ * between them, otherwise the nearest line within a label's reach.
+ * Null when nothing is drawn there.
+ */
+export function runAt(sheet: Sheet, at: Pt): RunLook | null {
+  const [x, y] = at;
+  const band = findBand(sheet, at, {}, undefined, 3 / MM_PER_PT);
+  const found: { d: number; piece: Piece }[] = [];
+  segIndex(sheet).near(
+    x - LABEL_REACH,
+    y - LABEL_REACH,
+    x + LABEL_REACH,
+    y + LABEL_REACH,
+    (piece) => {
+      const s = sheet.strokes[piece.stroke];
+      if (!s || s.dash === BAND) return;
+      const d = distToSeg(x, y, piece.x0, piece.y0, piece.x1, piece.y1);
+      const have = found[0];
+      if (d <= LABEL_REACH && (!have || d < have.d)) found[0] = { d, piece };
+    },
+  );
+  const nearest = found[0];
+  const nearestStroke = nearest
+    ? (sheet.strokes[nearest.piece.stroke] as Stroke)
+    : undefined;
+  const nearestIsBand =
+    !!band &&
+    !!nearestStroke &&
+    nearestStroke.color === band.color &&
+    styleKey(nearestStroke) === band.style;
+  const between =
+    !!band && Math.abs(across(band.centre, x, y)) <= band.width / 2 + 0.35;
+  // A foreign line the point sits on wins over a pipe it happens to cross.
+  if (nearestStroke && nearest && !nearestIsBand && nearest.d <= 0.5)
+    return {
+      color: nearestStroke.color,
+      width: nearestStroke.width,
+      dash: dashLengths(nearestStroke.dash),
+      gap: null,
+    };
+  if (band && (between || nearestIsBand)) {
+    const piece = band.a.pieces[0];
+    const stroke = piece ? sheet.strokes[piece.stroke] : nearestStroke;
+    if (stroke && stroke.dash !== BAND)
+      return {
+        color: stroke.color,
+        width: stroke.width,
+        dash: dashLengths(stroke.dash),
+        gap: band.width,
+      };
+  }
+  if (!nearestStroke) return null;
+  return {
+    color: nearestStroke.color,
+    width: nearestStroke.width,
+    dash: dashLengths(nearestStroke.dash),
+    gap: null,
   };
 }
 

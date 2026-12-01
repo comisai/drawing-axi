@@ -166,3 +166,19 @@ Offices often draw a pipe in a colour the legend does not show: a second blue fo
 ### Sizes of band pipes
 
 A band is as wide as its pipe, so its width at the sheet's scale is the pipe's outside diameter. `measure` cuts a band run where its width changes, as at a reducer, and gives each size row the diameter most of its length is drawn at (`od_mm`). A band run that no label sizes takes the standard pipe nearest its diameter, within 8%, among the kinds of size the sheet writes: inch (`1 1/2"` is 48.3 mm, `2"` 60.3, `3"` 88.9, `4"` 114.3), metric outside diameters (`Ø110`, `Ø160`) or DN. Its basis is `width`, and the row's `width_m` says how much of it was sized that way. `band_widths` says where labels and widths agree and where they disagree; a disagreement is for the owner to settle, and the label stands. A size written alone (`Ø2"`) or in a caption counts beside a band pipe without `--plain`, unless a riser tag claims it: beside a line it may be a fixture's, but a band is pipe. Text in a right-to-left script is stored as it is seen, so `Ø160 -1%` after a Hebrew caption reads `%1- 160Ø`; both are read as Ø160 at 1%.
+
+## Changing the drawing
+
+`edit` writes a new PDF. It never replaces the file you name. Pass `--check` to read what changed, and `--save` to write that same record as JSON. Confirm from the check. Render only when the check is not enough.
+
+```text
+drawing-axi edit plan.pdf --ops ops.json --out edited.pdf --check --save edit.json
+```
+
+`ops.json` is a list of operations, or `{"ops": [...]}`. Places are sheet points. A region is a box or a polygon, such as a revision cloud's corners.
+
+Name a region on `restyle_run`, `delete_run` or `remove_annotations`, or draw an `add_cloud`, so the check can group the work. For each of those places, `check.regions` lists labels whose text changed (`old` and `new`), pipes whose outline gap changed (`old_gap` and `new_gap`, in points), and lines added and deleted. `check.outside` lists any of those that fall in no named region or cloud. `summary` is `none` when that place has nothing of the kind. A removed label has `new` `none`. An added label has `old` `none`. A curve is one line; `points` is how many vertices it has.
+
+When the outside summary is not `none`, the edit changed the sheet beyond the regions and clouds you named. Fix that before treating the file as done.
+
+To reroute a two-line pipe, draw the new centre with `add_polyline` and `like` set to a point on the existing run, or between its two outlines. `like` copies that run's colour, stroke width, dash and outline gap, so the new pair matches its neighbours. Set `color`, `width_pt`, `dash_pt` or `gap_pt` only for a value that should differ from the copied run. `drawing-axi help edit` lists the saved JSON fields.
