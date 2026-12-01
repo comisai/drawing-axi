@@ -10,6 +10,7 @@ import { readSheet } from '../../src/drawing/extract.ts';
 import type { Sheet, Stroke } from '../../src/drawing/model.ts';
 import { PdfDocument } from '../../src/pdf/document.ts';
 import { EDIT, editDrawing } from '../fixtures/edit.ts';
+import { buildPdf, Content } from '../fixtures/pdf.ts';
 import { body, type Ran, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
 let dir: string;
@@ -321,6 +322,276 @@ describe('edit: pipes', () => {
       [100, 200, 200, 200],
       [300, 200, 500, 200],
     ]);
+    // The other outline of the pipe is cut over the same stretch.
+    const bottom = sheet.strokes
+      .filter((s) => s.color === 0x008000)
+      .flatMap((s) => {
+        const out: number[][] = [];
+        for (let i = 0; i + 3 < s.pts.length; i += 2)
+          if (
+            Math.abs((s.pts[i + 1] as number) - 204.5) < 0.01 &&
+            Math.abs((s.pts[i + 3] as number) - 204.5) < 0.01
+          )
+            out.push(s.pts.slice(i, i + 4).map((v) => Math.round(v * 10) / 10));
+        return out;
+      })
+      .filter((p) => Math.abs((p[0] as number) - (p[2] as number)) > 0.1)
+      .sort((a, b) => (a[0] as number) - (b[0] as number));
+    assert.deepEqual(bottom, [
+      [100, 204.5, 200, 204.5],
+      [300, 204.5, 500, 204.5],
+    ]);
+    const branch = sheet.strokes.filter(
+      (s) =>
+        s.color === 0x008000 &&
+        Math.abs((s.pts[0] as number) - (s.pts[2] as number)) < 0.01 &&
+        (s.pts[0] as number) < 400,
+    );
+    assert.equal(branch.length, 2);
+  });
+
+  it('keeps a restyle whose joint reads a little narrow, and refuses a wide miss', async () => {
+    const page = (tickY: number) =>
+      buildPdf([
+        {
+          width: 800,
+          height: 600,
+          content: new Content()
+            .pen(0x336699, 0.4)
+            .line(40, 200, 520, 200)
+            .line(40, 207, 520, 207)
+            .line(250, tickY, 500, tickY),
+        },
+      ]);
+    writeFileSync(join(dir, 'joint.pdf'), page(200.09));
+    const kept = await done(
+      [{ op: 'restyle_run', at: [360, 203.5], width_pt: 7.09 }],
+      'joint.pdf',
+    );
+    assert.ok(
+      Math.abs(gapAcross(kept.sheet, 0x336699, [100, 203.5], true) - 7.09) <
+        0.02,
+    );
+    writeFileSync(join(dir, 'wide-miss.pdf'), page(202));
+    const missed = await edit(
+      [{ op: 'restyle_run', at: [360, 203.5], width_pt: 7.09 }],
+      'wide-miss.pdf',
+    );
+    assert.notEqual(missed.ran.code, 0);
+    assert.match(String(missed.doc.message), /allows/);
+    assert.match(String(missed.doc.message), /pt from/);
+    assert.equal(existsSync(join(dir, missed.out)), false);
+  });
+
+  it('cuts a line drawn in inches, leaving no stub in the gap', async () => {
+    writeFileSync(
+      join(dir, 'inch.pdf'),
+      handMade([
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 600] /Contents 4 0 R >>',
+        stream(
+          'q\n72 0 0 72 0 0 cm\n0.2 0.4 0.6 RG\n0.4 w\n1 2 m\n8 2 l\nS\nQ\n',
+        ),
+      ]),
+    );
+    const { sheet } = await done(
+      [{ op: 'delete_run', from: [200, 456], to: [400, 456] }],
+      'inch.pdf',
+    );
+    let inside = 0;
+    let before = false;
+    let after = false;
+    for (const s of sheet.strokes)
+      for (let i = 0; i + 3 < s.pts.length; i += 2) {
+        const [ax, ay, bx, by] = s.pts.slice(i, i + 4) as [
+          number,
+          number,
+          number,
+          number,
+        ];
+        if (Math.abs(ay - 456) > 0.5 || Math.abs(by - 456) > 0.5) continue;
+        const lo = Math.min(ax, bx);
+        const hi = Math.max(ax, bx);
+        if (hi > 200.5 && lo < 399.5 && hi - lo > 0.05) inside++;
+        if (lo < 190) before = true;
+        if (hi > 410) after = true;
+      }
+    assert.equal(inside, 0);
+    assert.equal(before, true);
+    assert.equal(after, true);
+  });
+
+  it('deletes both outlines and the caps, and leaves a branch and other ink', async () => {
+    writeFileSync(
+      join(dir, 'capped.pdf'),
+      buildPdf([
+        {
+          width: 800,
+          height: 600,
+          content: new Content()
+            .pen(0x2255aa, 0.7)
+            .line(40, 100, 400, 100)
+            .line(40, 106, 400, 106)
+            .line(40, 100, 40, 106)
+            .line(400, 100, 400, 106)
+            .line(200, 106, 200, 180)
+            .pen(0xcc4400, 0.7)
+            .line(40, 140, 400, 140),
+        },
+      ]),
+    );
+    const { sheet } = await done(
+      [{ op: 'delete_run', from: [40, 100], to: [400, 100] }],
+      'capped.pdf',
+    );
+    const pipe = sheet.strokes.filter((s) => s.color === 0x2255aa);
+    const horizontal = pipe.filter(
+      (s) => Math.abs((s.pts[1] as number) - (s.pts[3] as number)) < 0.01,
+    );
+    assert.equal(horizontal.length, 0);
+    const branch = pipe.filter(
+      (s) =>
+        Math.abs((s.pts[0] as number) - 200) < 0.01 &&
+        Math.abs((s.pts[2] as number) - 200) < 0.01,
+    );
+    assert.equal(branch.length, 1);
+    assert.ok((branch[0]?.pts[3] as number) > 170);
+    assert.equal(sheet.strokes.filter((s) => s.color === 0xcc4400).length, 1);
+  });
+
+  it('deletes both edges when the centre line is named, and leaves a bundle line', async () => {
+    const { sewer } = EDIT;
+    const mid = (sewer.y0 + sewer.y1) / 2;
+    const { sheet } = await done([
+      {
+        op: 'delete_run',
+        from: [200, mid],
+        to: [300, mid],
+        color: '#008000',
+      },
+    ]);
+    const cut = (y: number) =>
+      sheet.strokes
+        .filter((s) => s.color === 0x008000)
+        .flatMap((s) => {
+          const out: number[][] = [];
+          for (let i = 0; i + 3 < s.pts.length; i += 2)
+            if (
+              Math.abs((s.pts[i + 1] as number) - y) < 0.01 &&
+              Math.abs((s.pts[i + 3] as number) - y) < 0.01
+            )
+              out.push(
+                s.pts.slice(i, i + 4).map((v) => Math.round(v * 10) / 10),
+              );
+          return out;
+        })
+        .filter((p) => Math.abs((p[0] as number) - (p[2] as number)) > 0.1)
+        .sort((a, b) => (a[0] as number) - (b[0] as number));
+    assert.deepEqual(cut(sewer.y0), [
+      [100, sewer.y0, 200, sewer.y0],
+      [300, sewer.y0, 500, sewer.y0],
+    ]);
+    assert.deepEqual(cut(sewer.y1), [
+      [100, sewer.y1, 200, sewer.y1],
+      [300, sewer.y1, 500, sewer.y1],
+    ]);
+  });
+
+  it('deletes one line of a bundle and keeps the lines beside it', async () => {
+    writeFileSync(
+      join(dir, 'bundle.pdf'),
+      buildPdf([
+        {
+          width: 800,
+          height: 600,
+          content: new Content()
+            .pen(0x2255aa, 0.4)
+            .line(40, 100, 400, 100)
+            .line(40, 103, 400, 103)
+            .line(40, 106, 400, 106),
+        },
+      ]),
+    );
+    const { sheet } = await done(
+      [{ op: 'delete_run', from: [40, 103], to: [400, 103] }],
+      'bundle.pdf',
+    );
+    const ys = sheet.strokes
+      .filter((s) => s.color === 0x2255aa)
+      .map((s) => Math.round((s.pts[1] as number) * 10) / 10)
+      .sort((a, b) => a - b);
+    assert.deepEqual(ys, [100, 106]);
+  });
+
+  it('draws both outlines of a new pipe and leaves the old pair', async () => {
+    const before = sheetOf('plan.pdf');
+    const { sheet } = await done([
+      {
+        op: 'add_polyline',
+        points: [
+          [100, 300],
+          [400, 300],
+        ],
+        color: '#cc4400',
+        width_pt: 0.35,
+        gap_pt: 4.5,
+      },
+    ]);
+    const added = sheet.strokes.filter((s) => s.color === 0xcc4400);
+    assert.equal(added.length, 2);
+    const gap = Math.abs(
+      (added[0]?.pts[1] as number) - (added[1]?.pts[1] as number),
+    );
+    assert.ok(Math.abs(gap - 4.5) < 0.02, `gap ${gap}`);
+    const old = before.strokes.map(strokeKey).sort();
+    const kept = sheet.strokes
+      .filter((s) => s.color !== 0xcc4400)
+      .map(strokeKey)
+      .sort();
+    assert.deepEqual(kept, old);
+  });
+
+  it('drops the straight part of a path and keeps the curve that leaves it', async () => {
+    writeFileSync(
+      join(dir, 'bow.pdf'),
+      handMade([
+        '<< /Type /Catalog /Pages 2 0 R >>',
+        '<< /Type /Pages /Count 1 /Kids [3 0 R] >>',
+        '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 800 600] /Contents 4 0 R >>',
+        stream(
+          '0.1 0.2 0.4 RG\n0.6 w\n40 300 m\n400 300 l\n150 300 m\n170 300 175 300 190 200 c\nS\n',
+        ),
+      ]),
+    );
+    const { sheet } = await done(
+      [{ op: 'delete_run', from: [40, 300], to: [400, 300] }],
+      'bow.pdf',
+    );
+    let onLine = 0;
+    let bowed = 0;
+    for (const s of sheet.strokes)
+      for (let i = 0; i + 3 < s.pts.length; i += 2) {
+        const [ax, ay, bx, by] = s.pts.slice(i, i + 4) as [
+          number,
+          number,
+          number,
+          number,
+        ];
+        const lo = Math.min(ax, bx);
+        const hi = Math.max(ax, bx);
+        if (
+          Math.abs(ay - 300) < 0.5 &&
+          Math.abs(by - 300) < 0.5 &&
+          hi > 50 &&
+          lo < 390 &&
+          hi - lo > 1
+        )
+          onLine++;
+        if (Math.abs(ay - 300) > 10 || Math.abs(by - 300) > 10) bowed++;
+      }
+    assert.equal(onLine, 0);
+    assert.ok(bowed > 0);
   });
 
   it('deletes the ink of one colour in a region', async () => {

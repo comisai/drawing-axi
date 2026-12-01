@@ -48,8 +48,12 @@ export interface PathEdit {
   split?: (ax: number, ay: number, bx: number, by: number) => number[];
 }
 
-/** Half the length of the step a break leaves, in the path's own units. */
-const STEP = 0.01;
+/**
+ * The gap a break leaves on the sheet, in points. It is a fraction of the
+ * piece after the path's own scale, so a drawing in inches does not leave a
+ * stub the re-read still counts as ink.
+ */
+const HAIR = 0.01;
 
 export interface PathResult {
   text: string;
@@ -189,14 +193,13 @@ function toUser(m: Matrix, dx: number, dy: number): [number, number] {
   return [(m[3] * dx - m[2] * dy) / det, (-m[1] * dx + m[0] * dy) / det];
 }
 
-/** The reader's flattened pieces of a curve, on the sheet. */
-function curvePieces(
-  m: Matrix,
+/** A curve's samples in the path's own coordinates, including its start. */
+function curveStops(
   x0: number,
   y0: number,
   c: Extract<Node, { k: 'c' }>,
-): number[] {
-  const out = [...tx(m, x0, y0)];
+): Array<[number, number]> {
+  const out: Array<[number, number]> = [[x0, y0]];
   for (let i = 1; i <= CURVE_STEPS; i++) {
     const t = i / CURVE_STEPS;
     const u = 1 - t;
@@ -204,14 +207,23 @@ function curvePieces(
     const b = 3 * u * u * t;
     const cc = 3 * u * t * t;
     const d = t * t * t;
-    out.push(
-      ...tx(
-        m,
-        a * x0 + b * c.x1 + cc * c.x2 + d * c.x,
-        a * y0 + b * c.y1 + cc * c.y2 + d * c.y,
-      ),
-    );
+    out.push([
+      a * x0 + b * c.x1 + cc * c.x2 + d * c.x,
+      a * y0 + b * c.y1 + cc * c.y2 + d * c.y,
+    ]);
   }
+  return out;
+}
+
+/** The reader's flattened pieces of a curve, on the sheet. */
+function curvePieces(
+  m: Matrix,
+  x0: number,
+  y0: number,
+  c: Extract<Node, { k: 'c' }>,
+): number[] {
+  const out: number[] = [];
+  for (const [x, y] of curveStops(x0, y0, c)) out.push(...tx(m, x, y));
   return out;
 }
 
@@ -232,16 +244,49 @@ export function rebuildPath(
   const canRemove = !!edit.remove && STROKED.has(paint) && !filled;
   let removed = 0;
   let moved = 0;
+  // A curve is one operator. When only some of its samples lie on the run,
+  // write those samples as lines so the ones on the run can be dropped and
+  // the rest of the curve, such as a cap, stays.
+  if (canRemove) {
+    const drop = edit.remove as NonNullable<PathEdit['remove']>;
+    for (const sp of subpaths) {
+      const nodes: Node[] = [];
+      for (let i = 0; i < sp.nodes.length; i++) {
+        const node = sp.nodes[i] as Node;
+        const prev = sp.nodes[i - 1];
+        if (!prev || node.k !== 'c') {
+          nodes.push(node);
+          continue;
+        }
+        const stops = curveStops(prev.x, prev.y, node);
+        let on = 0;
+        let off = 0;
+        for (let j = 1; j < stops.length; j++) {
+          const [x0, y0] = tx(ctm, ...(stops[j - 1] as [number, number]));
+          const [x1, y1] = tx(ctm, ...(stops[j] as [number, number]));
+          if (drop(x0, y0, x1, y1)) on++;
+          else off++;
+        }
+        if (on && off)
+          for (let j = 1; j < stops.length; j++) {
+            const [x, y] = stops[j] as [number, number];
+            nodes.push({ k: 'l', x, y });
+          }
+        else nodes.push(node);
+      }
+      sp.nodes = nodes;
+    }
+  }
   if (edit.split) {
     for (const sp of subpaths) {
       const nodes: Node[] = [];
       const breakAt = (a: Node, b: Node) => {
         const [ax, ay] = tx(ctm, a.x, a.y);
         const [bx, by] = tx(ctm, b.x, b.y);
-        const len = Math.hypot(b.x - a.x, b.y - a.y);
+        const sheetLen = Math.hypot(bx - ax, by - ay);
         const out: Node[] = [];
-        if (!len) return out;
-        const e = STEP / len;
+        if (!sheetLen) return out;
+        const e = HAIR / sheetLen;
         for (const t of (edit.split as NonNullable<PathEdit['split']>)(
           ax,
           ay,

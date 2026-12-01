@@ -70,6 +70,37 @@ describe('rebuilding a path', () => {
     assert.equal(r?.text.trim(), '0 0 m 49.99 0 l 50.01 3 l 100 3 l S');
   });
 
+  it('breaks a scaled piece by a hair on the sheet, not in path units', () => {
+    const scale: [number, number, number, number, number, number] = [
+      72, 0, 0, 72, 0, 0,
+    ];
+    const r = rebuildPath(bytes('0 0 m 8 0 l S'), scale, {
+      split: () => [0.5],
+    });
+    assert.ok(r);
+    const xs = [...r.text.matchAll(/-?\d+(?:\.\d+)?/g)]
+      .map((m) => Number(m[0]))
+      .filter((v) => v > 3 && v < 5);
+    assert.equal(xs.length, 2);
+    const gap = Math.abs((xs[1] as number) - (xs[0] as number)) * 72;
+    assert.ok(gap > 0.01 && gap < 0.03, `sheet gap ${gap}`);
+  });
+
+  it('drops only the part of a curve that lies on the run', () => {
+    const r = rebuildPath(
+      bytes('0 0 m 100 0 l 40 0 m 50 0 55 0 70 40 c S'),
+      ID,
+      {
+        remove: (_ax, ay, _bx, by) =>
+          Math.abs(ay) <= 0.5 && Math.abs(by) <= 0.5,
+      },
+    );
+    assert.ok(r);
+    assert.equal(r.removed > 0, true);
+    assert.equal(r.text.includes(' c'), false);
+    assert.match(r.text, /70 40 l/);
+  });
+
   it('refuses a clipping path', () => {
     assert.equal(rebuildPath(bytes('0 0 10 10 re W n'), ID, {}), null);
   });

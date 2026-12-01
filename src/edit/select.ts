@@ -637,6 +637,278 @@ export function piecesOnRun(
   return out;
 }
 
+/**
+ * How far apart two edges still count as one pipe, in points. The same reach
+ * `runs` uses when it collapses a pair into the centre line it prints.
+ */
+const EDGE_PAIR = 8;
+
+/**
+ * The signed distance of a parallel piece from `line`, when the piece
+ * overlaps `[from, to]` and sits between half a point and `EDGE_PAIR` away.
+ */
+function parallelOffset(
+  line: Line,
+  piece: Piece,
+  from: number,
+  to: number,
+): number | null {
+  const len = Math.hypot(piece.x1 - piece.x0, piece.y1 - piece.y0);
+  if (len < 1) return null;
+  if (
+    Math.abs(
+      ((piece.x1 - piece.x0) * line.uy - (piece.y1 - piece.y0) * line.ux) / len,
+    ) > PARALLEL
+  )
+    return null;
+  const d0 = across(line, piece.x0, piece.y0);
+  const d1 = across(line, piece.x1, piece.y1);
+  if (Math.abs(d0 - d1) > 0.3) return null;
+  const off = (d0 + d1) / 2;
+  if (Math.abs(off) < 0.5 || Math.abs(off) > EDGE_PAIR) return null;
+  const lo = Math.min(
+    along(line, piece.x0, piece.y0),
+    along(line, piece.x1, piece.y1),
+  );
+  const hi = Math.max(
+    along(line, piece.x0, piece.y0),
+    along(line, piece.x1, piece.y1),
+  );
+  if (Math.min(hi, to) - Math.max(lo, from) < 0.5) return null;
+  return off;
+}
+
+/** One distance, shared by every colinear piece of an outline. */
+function clustersOf(
+  hits: ReadonlyArray<{ off: number; piece: Piece }>,
+): Array<{ off: number; pieces: Piece[] }> {
+  const out: Array<{ off: number; pieces: Piece[] }> = [];
+  for (const hit of hits) {
+    const have = out.find((c) => Math.abs(c.off - hit.off) <= 0.3);
+    if (have) have.pieces.push(hit.piece);
+    else out.push({ off: hit.off, pieces: [hit.piece] });
+  }
+  return out;
+}
+
+export interface Mate {
+  line: Line;
+  /** Halfway between the two outlines; `along` matches `line`. */
+  centre: Line;
+  width: number;
+  pieces: Piece[];
+}
+
+/**
+ * The other side of a pipe: the one parallel outline of the same style over
+ * `[from, to]`, within 8 points. Two or more neighbours mean a bundle, and
+ * this returns nothing rather than guess which line is the pair.
+ * `line`'s parameter is the caller's, so a cut at `from` and `to` lands on
+ * both sides.
+ */
+export function mateOutline(
+  sheet: Sheet,
+  line: Line,
+  from: number,
+  to: number,
+  style: string,
+): Mate | null {
+  const hits: { off: number; piece: Piece }[] = [];
+  segIndex(sheet).alongLine(line, EDGE_PAIR, (piece) => {
+    const stroke = sheet.strokes[piece.stroke] as Stroke;
+    if (styleKey(stroke) !== style) return;
+    const off = parallelOffset(line, piece, from, to);
+    if (off === null) return;
+    hits.push({ off, piece });
+  });
+  const clusters = clustersOf(hits);
+  const only = clusters.length === 1 ? clusters[0] : null;
+  if (!only) return null;
+  const off = only.off;
+  const mate: Line = {
+    px: line.px - line.uy * off,
+    py: line.py + line.ux * off,
+    ux: line.ux,
+    uy: line.uy,
+  };
+  const centre: Line = {
+    px: line.px - line.uy * (off / 2),
+    py: line.py + line.ux * (off / 2),
+    ux: line.ux,
+    uy: line.uy,
+  };
+  const pieces: Piece[] = [];
+  segIndex(sheet).alongLine(mate, ON_LINE, (piece) => {
+    if (styleKey(sheet.strokes[piece.stroke] as Stroke) !== style) return;
+    if (Math.abs(across(mate, piece.x0, piece.y0)) > ON_LINE) return;
+    if (Math.abs(across(mate, piece.x1, piece.y1)) > ON_LINE) return;
+    if (Math.hypot(piece.x1 - piece.x0, piece.y1 - piece.y0) < 0.05) return;
+    const lo = Math.min(
+      along(line, piece.x0, piece.y0),
+      along(line, piece.x1, piece.y1),
+    );
+    const hi = Math.max(
+      along(line, piece.x0, piece.y0),
+      along(line, piece.x1, piece.y1),
+    );
+    if (hi < from - 0.5 || lo > to + 0.5) return;
+    pieces.push(piece);
+  });
+  return { line: mate, centre, width: Math.abs(off), pieces };
+}
+
+export interface EdgePair {
+  lines: [Line, Line];
+  /** Halfway between the edges; `along` matches the caller's line. */
+  centre: Line;
+  width: number;
+  style: string;
+  pieces: Piece[];
+}
+
+/** A line through `at` on `line`, shifted sideways by `off`. */
+function shifted(line: Line, off: number): Line {
+  return {
+    px: line.px - line.uy * off,
+    py: line.py + line.ux * off,
+    ux: line.ux,
+    uy: line.uy,
+  };
+}
+
+/**
+ * The two edges of the pipe whose centre is `line`. `runs` prints that
+ * centre and no ink lies on it. Nothing when a side has two lines, which is
+ * a bundle rather than one pipe.
+ */
+export function centreEdges(
+  sheet: Sheet,
+  line: Line,
+  from: number,
+  to: number,
+  filter: Filter,
+  region: Region | undefined,
+): EdgePair | null {
+  const byStyle = new Map<string, { off: number; piece: Piece }[]>();
+  segIndex(sheet).alongLine(line, EDGE_PAIR, (piece) => {
+    const stroke = sheet.strokes[piece.stroke] as Stroke;
+    if (!passes(sheet, stroke, filter)) return;
+    if (!inRegion(region, (piece.x0 + piece.x1) / 2, (piece.y0 + piece.y1) / 2))
+      return;
+    const off = parallelOffset(line, piece, from, to);
+    if (off === null) return;
+    const style = styleKey(stroke);
+    const hits = byStyle.get(style);
+    if (hits) hits.push({ off, piece });
+    else byStyle.set(style, [{ off, piece }]);
+  });
+  let chosen: { style: string; neg: number; pos: number } | null = null;
+  for (const [style, hits] of byStyle) {
+    const clusters = clustersOf(hits);
+    const neg = clusters.filter((c) => c.off < 0);
+    const pos = clusters.filter((c) => c.off > 0);
+    if (neg.length !== 1 || pos.length !== 1) continue;
+    if (chosen) return null;
+    chosen = {
+      style,
+      neg: (neg[0] as { off: number }).off,
+      pos: (pos[0] as { off: number }).off,
+    };
+  }
+  if (!chosen) return null;
+  const pair = chosen;
+  const lines: [Line, Line] = [
+    shifted(line, pair.neg),
+    shifted(line, pair.pos),
+  ];
+  const centre = shifted(line, (pair.neg + pair.pos) / 2);
+  const pieces: Piece[] = [];
+  for (const edge of lines) {
+    segIndex(sheet).alongLine(edge, ON_LINE, (piece) => {
+      if (styleKey(sheet.strokes[piece.stroke] as Stroke) !== pair.style)
+        return;
+      if (Math.abs(across(edge, piece.x0, piece.y0)) > ON_LINE) return;
+      if (Math.abs(across(edge, piece.x1, piece.y1)) > ON_LINE) return;
+      if (Math.hypot(piece.x1 - piece.x0, piece.y1 - piece.y0) < 0.05) return;
+      const lo = Math.min(
+        along(line, piece.x0, piece.y0),
+        along(line, piece.x1, piece.y1),
+      );
+      const hi = Math.max(
+        along(line, piece.x0, piece.y0),
+        along(line, piece.x1, piece.y1),
+      );
+      if (hi < from - 0.5 || lo > to + 0.5) return;
+      pieces.push(piece);
+    });
+  }
+  if (!pieces.length) return null;
+  return {
+    lines,
+    centre,
+    width: pair.pos - pair.neg,
+    style: pair.style,
+    pieces,
+  };
+}
+
+/**
+ * The short segments that close a pipe's two outlines at either end of the
+ * stretch. A branch that leaves one outline is not a cap.
+ */
+export function endCaps(
+  sheet: Sheet,
+  a: Line,
+  b: Line,
+  centre: Line,
+  width: number,
+  from: number,
+  to: number,
+  style: string,
+): Piece[] {
+  const out: Piece[] = [];
+  const seen = new Set<string>();
+  const reach = width + 1;
+  const limit = width * 1.5 + 0.5;
+  for (const t of [from, to]) {
+    const [x, y] = pointOn(centre, t);
+    segIndex(sheet).near(
+      x - reach,
+      y - reach,
+      x + reach,
+      y + reach,
+      (piece) => {
+        if (styleKey(sheet.strokes[piece.stroke] as Stroke) !== style) return;
+        const len = Math.hypot(piece.x1 - piece.x0, piece.y1 - piece.y0);
+        if (len < 0.2 || len > limit) return;
+        const span = Math.abs(
+          along(centre, piece.x0, piece.y0) - along(centre, piece.x1, piece.y1),
+        );
+        if (span > width * 0.8) return;
+        const nearA = (px: number, py: number) =>
+          Math.abs(across(a, px, py)) <= 0.4;
+        const nearB = (px: number, py: number) =>
+          Math.abs(across(b, px, py)) <= 0.4;
+        const joins =
+          (nearA(piece.x0, piece.y0) && nearB(piece.x1, piece.y1)) ||
+          (nearB(piece.x0, piece.y0) && nearA(piece.x1, piece.y1));
+        if (!joins) return;
+        const mid = along(
+          centre,
+          (piece.x0 + piece.x1) / 2,
+          (piece.y0 + piece.y1) / 2,
+        );
+        if (Math.abs(mid - t) > reach) return;
+        const key = segKey(piece.x0, piece.y0, piece.x1, piece.y1);
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(piece);
+      },
+    );
+  }
+  return out;
+}
+
 /** Straight pieces of strokes whose middle lies in a region. */
 export function piecesInRegion(
   sheet: Sheet,

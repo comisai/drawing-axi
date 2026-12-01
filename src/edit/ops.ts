@@ -51,6 +51,8 @@ export type Op =
       width: number;
       closed: boolean;
       dash: number[];
+      /** Distance between two outlines. Null draws the one line through `points`. */
+      gap: number | null;
     }
   | {
       op: 'add_cloud';
@@ -333,7 +335,7 @@ function checkOp(item: unknown, field: string): Op {
     case 'add_polyline': {
       only(
         item,
-        ['op', 'points', 'color', 'width_pt', 'closed', 'dash_pt'],
+        ['op', 'points', 'color', 'width_pt', 'closed', 'dash_pt', 'gap_pt'],
         field,
       );
       const dash =
@@ -363,6 +365,10 @@ function checkOp(item: unknown, field: string): Op {
             : positive(item.width_pt, `${field}.width_pt`, 100),
         closed: item.closed === true,
         dash,
+        gap:
+          item.gap_pt === undefined
+            ? null
+            : positive(item.gap_pt, `${field}.gap_pt`, 60),
       };
     }
     case 'add_cloud': {
