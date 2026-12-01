@@ -10,6 +10,7 @@ import type { Matrix, Shown } from '../drawing/extract.ts';
 import type { Font } from '../pdf/fonts.ts';
 import { Keyword, Lexer, type Obj, PdfString } from '../pdf/objects.ts';
 import { numberText } from '../pdf/write.ts';
+import { asCircle, pointOnCubic, sliceCubic } from './curve.ts';
 
 /** Matches the reader's flattening of curves. */
 const CURVE_STEPS = 8;
@@ -277,7 +278,60 @@ export function rebuildPath(
       sp.nodes = nodes;
     }
   }
+  // A circular arc, recognised before a split, so each piece of it can be
+  // drawn again at its new radius.
+  const arcOf = new Map<
+    Node,
+    { cx: number; cy: number; r: number; sweep: number }
+  >();
+  if (edit.move)
+    for (const sp of subpaths)
+      for (let i = 1; i < sp.nodes.length; i++) {
+        const prev = sp.nodes[i - 1];
+        const node = sp.nodes[i];
+        if (!prev || node?.k !== 'c') continue;
+        const arc = asCircle(
+          tx(ctm, prev.x, prev.y),
+          tx(ctm, node.x1, node.y1),
+          tx(ctm, node.x2, node.y2),
+          tx(ctm, node.x, node.y),
+        );
+        if (arc) arcOf.set(node, arc);
+      }
   if (edit.split) {
+    const splitAt = edit.split;
+    /** Where a curve crosses, as bezier parameters, from samples on the sheet. */
+    const curveCuts = (
+      node: Extract<Node, { k: 'c' }>,
+      x0: number,
+      y0: number,
+    ) => {
+      const p0: [number, number] = [x0, y0];
+      const p1: [number, number] = [node.x1, node.y1];
+      const p2: [number, number] = [node.x2, node.y2];
+      const p3: [number, number] = [node.x, node.y];
+      const ts: number[] = [];
+      let px = x0;
+      let py = y0;
+      for (let i = 1; i <= 32; i++) {
+        const t = i / 32;
+        const [x, y] = pointOnCubic(p0, p1, p2, p3, t);
+        const [sx0, sy0] = tx(ctm, px, py);
+        const [sx1, sy1] = tx(ctm, x, y);
+        for (const u of splitAt(sx0, sy0, sx1, sy1))
+          if (u > 0 && u < 1) ts.push((i - 1 + u) / 32);
+        px = x;
+        py = y;
+      }
+      ts.sort((a, b) => a - b);
+      const out: number[] = [];
+      for (const t of ts) {
+        const prev = out[out.length - 1];
+        if (prev !== undefined && t - prev < 0.008) continue;
+        if (t > 0.012 && t < 0.988) out.push(t);
+      }
+      return out;
+    };
     for (const sp of subpaths) {
       const nodes: Node[] = [];
       const breakAt = (a: Node, b: Node) => {
@@ -287,24 +341,73 @@ export function rebuildPath(
         const out: Node[] = [];
         if (!sheetLen) return out;
         const e = HAIR / sheetLen;
-        for (const t of (edit.split as NonNullable<PathEdit['split']>)(
-          ax,
-          ay,
-          bx,
-          by,
-        ).sort((p, q) => p - q)) {
+        for (const t of splitAt(ax, ay, bx, by).sort((p, q) => p - q)) {
           if (!(t > e && t < 1 - e)) continue;
           for (const u of [t - e, t + e])
             out.push({
-              k: 'l',
+              k: 'l' as const,
               x: a.x + (b.x - a.x) * u,
               y: a.y + (b.y - a.y) * u,
             });
         }
         return out;
       };
+      /** A curve that crosses the cut becomes two curves with a hair between them. */
+      const breakCurve = (
+        prev: Node,
+        node: Extract<Node, { k: 'c' }>,
+      ): Node[] => {
+        const cuts = curveCuts(node, prev.x, prev.y);
+        if (!cuts.length) return [];
+        const [sx, sy] = tx(ctm, prev.x, prev.y);
+        const [ex, ey] = tx(ctm, node.x, node.y);
+        const gap = Math.min(
+          0.04,
+          (HAIR * 2) / Math.max(Math.hypot(ex - sx, ey - sy), 1),
+        );
+        const p0: [number, number] = [prev.x, prev.y];
+        const p1: [number, number] = [node.x1, node.y1];
+        const p2: [number, number] = [node.x2, node.y2];
+        const p3: [number, number] = [node.x, node.y];
+        const out: Node[] = [];
+        let cursor = 0;
+        const put = (t0: number, t1: number) => {
+          if (t1 <= t0 + 0.004) return;
+          const s = sliceCubic(p0, p1, p2, p3, t0, t1);
+          const part: Node = {
+            k: 'c',
+            x1: s[1][0],
+            y1: s[1][1],
+            x2: s[2][0],
+            y2: s[2][1],
+            x: s[3][0],
+            y: s[3][1],
+          };
+          const known = arcOf.get(node);
+          if (known) arcOf.set(part, known);
+          out.push(part);
+        };
+        for (const t of cuts) {
+          const lo = Math.max(cursor, t - gap / 2);
+          const hi = Math.min(0.995, t + gap / 2);
+          if (hi <= lo) continue;
+          put(cursor, lo);
+          const end = pointOnCubic(p0, p1, p2, p3, hi);
+          out.push({ k: 'l', x: end[0], y: end[1] });
+          cursor = hi;
+        }
+        put(cursor, 1);
+        return out;
+      };
       sp.nodes.forEach((node, i) => {
         const prev = sp.nodes[i - 1];
+        if (prev && node.k === 'c') {
+          const parts = breakCurve(prev, node);
+          if (parts.length) {
+            nodes.push(...parts);
+            return;
+          }
+        }
         if (prev && node.k === 'l') nodes.push(...breakAt(prev, node));
         nodes.push(node);
       });
@@ -362,8 +465,20 @@ export function rebuildPath(
     }
     return gone;
   });
-  // A moved corner moves the control point beside it.
+  // A moved corner moves the control point beside it. A circular arc whose
+  // ends both move out from its centre is drawn again at the new radius, so
+  // the bend stays an arc instead of a skewed curve.
   if (edit.move) {
+    const fromSheet = (x: number, y: number): [number, number] => {
+      const det = ctm[0] * ctm[3] - ctm[1] * ctm[2];
+      if (!det) return [x, y];
+      const dx = x - ctm[4];
+      const dy = y - ctm[5];
+      return [
+        (ctm[3] * dx - ctm[2] * dy) / det,
+        (-ctm[1] * dx + ctm[0] * dy) / det,
+      ];
+    };
     for (const sp of subpaths) {
       const shifts = sp.nodes.map((node) => {
         const [X, Y] = tx(ctm, node.x, node.y);
@@ -388,6 +503,49 @@ export function rebuildPath(
         }
       });
     }
+    for (const sp of subpaths)
+      for (let i = 1; i < sp.nodes.length; i++) {
+        const prev = sp.nodes[i - 1];
+        const node = sp.nodes[i];
+        if (!prev || node?.k !== 'c') continue;
+        const arc = arcOf.get(node);
+        if (!arc) continue;
+        const p0 = tx(ctm, prev.x, prev.y);
+        const p3 = tx(ctm, node.x, node.y);
+        const r0 = Math.hypot(p0[0] - arc.cx, p0[1] - arc.cy);
+        const r3 = Math.hypot(p3[0] - arc.cx, p3[1] - arc.cy);
+        if (Math.abs(r0 - r3) > 0.45) continue;
+        if (Math.abs(r0 - arc.r) < 0.03 && Math.abs(r3 - arc.r) < 0.03)
+          continue;
+        const radius = (r0 + r3) / 2;
+        if (radius < 0.35) {
+          node.x1 = prev.x;
+          node.y1 = prev.y;
+          node.x2 = node.x;
+          node.y2 = node.y;
+          continue;
+        }
+        const a0 = Math.atan2(p0[1] - arc.cy, p0[0] - arc.cx);
+        let sweep = Math.atan2(p3[1] - arc.cy, p3[0] - arc.cx) - a0;
+        const sign = Math.sign(arc.sweep) || 1;
+        while (sweep > Math.PI) sweep -= 2 * Math.PI;
+        while (sweep < -Math.PI) sweep += 2 * Math.PI;
+        if (sweep * sign < 0) sweep += sign * 2 * Math.PI;
+        const k = (4 / 3) * Math.tan(sweep / 4);
+        const c1 = fromSheet(
+          p0[0] + -Math.sin(a0) * k * radius,
+          p0[1] + Math.cos(a0) * k * radius,
+        );
+        const end = a0 + sweep;
+        const c2 = fromSheet(
+          p3[0] - -Math.sin(end) * k * radius,
+          p3[1] - Math.cos(end) * k * radius,
+        );
+        node.x1 = c1[0];
+        node.y1 = c1[1];
+        node.x2 = c2[0];
+        node.y2 = c2[1];
+      }
   }
   const out: string[] = [];
   const emitNode = (node: Node, first: boolean) => {

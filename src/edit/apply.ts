@@ -38,6 +38,7 @@ import {
   serialize,
   type Written,
 } from '../pdf/write.ts';
+import { bendsOf, onBendArc, onBendLine } from './bends.ts';
 import {
   advanceOf,
   encodeText,
@@ -48,6 +49,7 @@ import {
   type StringChange,
   stringsOf,
 } from './content.ts';
+import { type OffsetPoint, offsetTracks } from './curve.ts';
 import type { Op, Pt, Region } from './ops.ts';
 import {
   across,
@@ -592,7 +594,23 @@ export function plan(
         // The new label's centre is `at`: back half its length and half an em.
         const sx = op.at[0] - (dx * len) / 2 - (dy * em) / 2;
         const sy = op.at[1] - (dy * len) / 2 + (dx * em) / 2;
-        const tm = mul([m[0], m[1], m[2], m[3], sx, sy], toUser);
+        // A reflected text matrix draws the letters backwards. Keep the
+        // baseline and put the top of the letters on the reader's up side.
+        const upLen = Math.hypot(m[2], m[3]);
+        const upX = stretch ? m[1] / stretch : 0;
+        const upY = stretch ? -m[0] / stretch : 0;
+        const mirrored = upLen > 0 && m[2] * upX + m[3] * upY < 0;
+        const tm = mul(
+          [
+            m[0],
+            m[1],
+            mirrored ? upX * upLen : m[2],
+            mirrored ? upY * upLen : m[3],
+            sx,
+            sy,
+          ],
+          toUser,
+        );
         additions.push(
           [
             'q',
@@ -897,26 +915,57 @@ export function plan(
         };
         const onLine = (l: Line, x: number, y: number) =>
           Math.abs(across(l, x, y)) <= 0.3;
+        // A fillet on an outline, and the straight run past it, move with the
+        // band. A fillet that sits wholly outside the region is not among them.
+        const bends = bendsOf(sheet, b, shiftA, shiftB, op.region);
+        const onBend = (x: number, y: number) =>
+          bends.arcs.some((arc) => onBendArc(arc, x, y)) ||
+          bends.lines.some((line) => onBendLine(line, x, y));
+        const radial = (
+          x: number,
+          y: number,
+        ): readonly [number, number] | null => {
+          for (const arc of bends.arcs) {
+            if (!onBendArc(arc, x, y)) continue;
+            const dist = Math.hypot(x - arc.cx, y - arc.cy) || 1;
+            return [
+              ((x - arc.cx) / dist) * arc.grow,
+              ((y - arc.cy) / dist) * arc.grow,
+            ];
+          }
+          for (const line of bends.lines)
+            if (onBendLine(line, x, y)) return line.shift;
+          return null;
+        };
         const move = (
           x: number,
           y: number,
         ): readonly [number, number] | null => {
-          if (!within(x, y) || !inRegion(op.region, x, y)) return null;
-          if (onLine(b.a.line, x, y)) return shiftA;
-          if (onLine(b.b.line, x, y)) return shiftB;
-          return null;
+          if (!inRegion(op.region, x, y)) return null;
+          if (within(x, y) && onLine(b.a.line, x, y)) return shiftA;
+          if (within(x, y) && onLine(b.b.line, x, y)) return shiftB;
+          return radial(x, y);
         };
         // A piece of an outline that runs out of the region breaks at its
-        // edge, so only the part inside changes.
+        // edge, so only the part inside changes. The same cut applies to a
+        // fillet and to the run beyond it.
         const region = op.region;
+        const onEditable = (x: number, y: number) =>
+          (within(x, y) &&
+            (onLine(b.a.line, x, y) || onLine(b.b.line, x, y))) ||
+          onBend(x, y);
         const split = region
           ? (ax: number, ay: number, bx: number, by: number): number[] => {
-              const onA = onLine(b.a.line, ax, ay) && onLine(b.a.line, bx, by);
-              const onB = onLine(b.b.line, ax, ay) && onLine(b.b.line, bx, by);
-              if (!onA && !onB) return [];
-              return crossings(region, ax, ay, bx, by).filter((t) =>
-                within(ax + (bx - ax) * t, ay + (by - ay) * t),
+              const sameArc = bends.arcs.some(
+                (arc) => onBendArc(arc, ax, ay) && onBendArc(arc, bx, by),
               );
+              if (!onEditable(ax, ay) && !onEditable(bx, by) && !sameArc)
+                return [];
+              return crossings(region, ax, ay, bx, by).filter((t) => {
+                const x = ax + (bx - ax) * t;
+                const y = ay + (by - ay) * t;
+                return onEditable(x, y) || sameArc;
+              });
             }
           : null;
         // Measure the result where the band is inside the region.
@@ -964,11 +1013,38 @@ export function plan(
         const bx1 = Math.max(...ends.map((e) => e[0])) + 1;
         const by0 = Math.min(...ends.map((e) => e[1])) - 1;
         const by1 = Math.max(...ends.map((e) => e[1])) + 1;
+        // Fillets and the runs past them sit outside the straight stretch.
+        // The stroke search covers them; fills stay in the stretch's box.
+        const pad = Math.abs(delta) + 2;
+        let sx0 = bx0;
+        let sy0 = by0;
+        let sx1 = bx1;
+        let sy1 = by1;
+        const cover = (x: number, y: number) => {
+          sx0 = Math.min(sx0, x - pad);
+          sy0 = Math.min(sy0, y - pad);
+          sx1 = Math.max(sx1, x + pad);
+          sy1 = Math.max(sy1, y + pad);
+        };
+        for (const arc of bends.arcs) {
+          cover(arc.cx - arc.radius, arc.cy - arc.radius);
+          cover(arc.cx + arc.radius, arc.cy + arc.radius);
+        }
+        for (const line of bends.lines) {
+          cover(
+            line.line.px + line.line.ux * line.from,
+            line.line.py + line.line.uy * line.from,
+          );
+          cover(
+            line.line.px + line.line.ux * line.to,
+            line.line.py + line.line.uy * line.to,
+          );
+        }
         // Which paints hold a corner that moves: the band's own outlines, and
         // lines of its colour or layer that end on an outline (branches).
         const touched = new Set<number>();
         const cornerSeen = new Set<string>();
-        segIndex(sheet).near(bx0, by0, bx1, by1, (piece) => {
+        segIndex(sheet).near(sx0, sy0, sx1, sy1, (piece) => {
           const s = sheet.strokes[piece.stroke] as Stroke;
           if (s.color !== b.color && s.layer !== b.layer) return;
           if (split?.(piece.x0, piece.y0, piece.x1, piece.y1).length) {
@@ -1033,15 +1109,30 @@ export function plan(
             ? `[${style.dash.map((d) => numberText(d / unit)).join(' ')}] 0 d`
             : '[] 0 d',
         ];
-        const tracks =
+        const tracks: OffsetPoint[][] =
           style.gap === null
-            ? [op.points]
+            ? [op.points.map(([x, y]) => ({ x, y }))]
             : offsetTracks(op.points, style.gap, op.closed);
-        const drawn = tracks[0] as Pt[];
+        const head = tracks[0]?.[0];
+        const drawn: Pt = head ? [head.x, head.y] : (op.points[0] as Pt);
         for (const pts of tracks) {
-          const path = pts.map(([x, y], i) => `${user(x, y)} ${i ? 'l' : 'm'}`);
+          const path: string[] = [];
+          for (let i = 0; i < pts.length; i++) {
+            const p = pts[i] as OffsetPoint;
+            path.push(
+              i === 0
+                ? `${user(p.x, p.y)} m`
+                : 'cx1' in p
+                  ? `${user(p.cx1, p.cy1)} ${user(p.cx2, p.cy2)} ${user(p.x, p.y)} c`
+                  : `${user(p.x, p.y)} l`,
+            );
+            grow(p.x, p.y, style.width + (style.gap ?? 0));
+            if ('cx1' in p) {
+              grow(p.cx1, p.cy1, style.width + (style.gap ?? 0));
+              grow(p.cx2, p.cy2, style.width + (style.gap ?? 0));
+            }
+          }
           parts.push(`${path.join(' ')}${op.closed ? ' h' : ''} S`);
-          for (const [x, y] of pts) grow(x, y, style.width + (style.gap ?? 0));
         }
         parts.push('Q');
         additions.push(parts.join('\n'));
@@ -1049,7 +1140,7 @@ export function plan(
         expect.added.push({
           op: index,
           color: style.color,
-          first: drawn[0] as Pt,
+          first: drawn,
         });
         const drawnAs =
           style.gap === null
@@ -1391,43 +1482,6 @@ function polylineOf(
     dash: op.dash ?? copied?.dash ?? [],
     gap: op.gap !== undefined ? op.gap : (copied?.gap ?? null),
   };
-}
-
-/**
- * Both outlines of a pipe whose centre is `points`, `gap` points apart.
- * A corner stays that far from both of the lines that meet there.
- */
-function offsetTracks(points: Pt[], gap: number, closed: boolean): Pt[][] {
-  const d = gap / 2;
-  const n = points.length;
-  const at = (i: number): Pt => points[((i % n) + n) % n] as Pt;
-  const left: Pt[] = [];
-  const right: Pt[] = [];
-  for (let i = 0; i < n; i++) {
-    const here = points[i] as Pt;
-    const prev = closed || i > 0 ? at(i - 1) : null;
-    const next = closed || i + 1 < n ? at(i + 1) : null;
-    let nx = 0;
-    let ny = 0;
-    let count = 0;
-    const add = (a: Pt, b: Pt) => {
-      const dx = b[0] - a[0];
-      const dy = b[1] - a[1];
-      const len = Math.hypot(dx, dy);
-      if (len < 1e-6) return;
-      nx += -dy / len;
-      ny += dx / len;
-      count++;
-    };
-    if (prev) add(prev, here);
-    if (next) add(here, next);
-    const len = Math.hypot(nx, ny);
-    const scale =
-      !count || len < 1e-6 ? 0 : count === 1 ? d / len : (2 * d) / (len * len);
-    left.push([here[0] + nx * scale, here[1] + ny * scale]);
-    right.push([here[0] - nx * scale, here[1] - ny * scale]);
-  }
-  return [left, right];
 }
 
 /**

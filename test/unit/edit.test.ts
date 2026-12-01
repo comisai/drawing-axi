@@ -86,6 +86,44 @@ describe('rebuilding a path', () => {
     assert.ok(gap > 0.01 && gap < 0.03, `sheet gap ${gap}`);
   });
 
+  it('keeps a circular arc when both ends move out from its centre', () => {
+    const r = 20;
+    const k = (4 / 3) * Math.tan(Math.PI / 8) * r;
+    const src = `20 0 m 20 ${k} ${k} 20 0 20 c S`;
+    const out = rebuildPath(bytes(src), ID, {
+      move: (x, y) => {
+        const dist = Math.hypot(x, y);
+        if (Math.abs(dist - r) > 0.2) return null;
+        return [(x / dist) * 4, (y / dist) * 4];
+      },
+    });
+    assert.ok(out);
+    const nums = [...out.text.matchAll(/-?\d+(?:\.\d+)?/g)].map((m) =>
+      Number(m[0]),
+    );
+    const want = 24 * ((4 / 3) * Math.tan(Math.PI / 8));
+    // Start, two controls, end: (24, 0), (24, want), (want, 24), (0, 24).
+    assert.equal(nums.length, 8);
+    const expect = [24, 0, 24, want, want, 24, 0, 24];
+    for (let i = 0; i < expect.length; i++)
+      assert.ok(
+        Math.abs((nums[i] as number) - (expect[i] as number)) < 0.05,
+        `${i}: ${nums[i]} vs ${expect[i]}`,
+      );
+  });
+
+  it('splits a curve at a boundary and moves only the far side', () => {
+    const out = rebuildPath(bytes('0 0 m 40 30 70 30 100 0 c S'), ID, {
+      split: (ax, _ay, bx) =>
+        (ax - 50) * (bx - 50) < 0 ? [(50 - ax) / (bx - ax)] : [],
+      move: (x) => (x > 50 ? [0, 6] : null),
+    });
+    assert.ok(out);
+    assert.match(out.text, /100 6/);
+    assert.match(out.text, /(?:^|\s)0 0 m/);
+    assert.ok((out.text.match(/ c/g) ?? []).length >= 2, out.text);
+  });
+
   it('drops only the part of a curve that lies on the run', () => {
     const r = rebuildPath(
       bytes('0 0 m 100 0 l 40 0 m 50 0 55 0 70 40 c S'),
