@@ -188,6 +188,15 @@ Offices often draw a pipe in a colour the legend does not show: a second blue fo
 
 A band is as wide as its pipe, so its width at the sheet's scale is the pipe's outside diameter. `measure` cuts a band run where its width changes, as at a reducer, and gives each size row the diameter most of its length is drawn at (`od_mm`). A band run that no label sizes takes the standard pipe nearest its diameter, within 8%, among the kinds of size the sheet writes: inch (`1 1/2"` is 48.3 mm, `2"` 60.3, `3"` 88.9, `4"` 114.3), metric outside diameters (`Ø110`, `Ø160`) or DN. Its basis is `width`, and the row's `width_m` says how much of it was sized that way. `band_widths` says where labels and widths agree and where they disagree; a disagreement is for the owner to settle, and the label stands. A size written alone (`Ø2"`) or in a caption counts beside a band pipe without `--plain`, unless a riser tag claims it: beside a line it may be a fixture's, but a band is pipe. Text in a right-to-left script is stored as it is seen, so `Ø160 -1%` after a Hebrew caption reads `%1- 160Ø`; both are read as Ø160 at 1%.
 
+## A building drawn again on its own sheet
+
+```sh
+drawing-axi overlap site.pdf building.pdf
+drawing-axi overlap site.pdf building.pdf --save overlap.json
+```
+
+A set often has a general plan at 1:100 and each building again at 1:50, sometimes turned on its sheet. Measuring every sheet and adding them counts the shared pipe twice. `overlap` places each detail sheet on the general sheet from the lines they share, and states the fit: the scale found against the stated scales, the turn, the shift, the share of the detail's lines within 0.5 mm of a general line (`close`), and their RMS distance. A sheet is placed at a `close` of 20% or more. Then, per system, it gives the general sheet's length (`general_m`), the detail's (`detail_m`), the part drawn on both (`shared_m`), the part on the detail only (`only_m`) and the net (`net_m`). Name several detail sheets in one command: each nets against the general sheet and the detail sheets before it, so two buildings that meet count their shared corridor once. The takeoff is `net_m`: the general sheet whole, plus only what no earlier sheet draws. Systems are the band pipe colours, matched by colour at any width; on a sheet of lines, every layer and colour; or the groups you name with `--group` and `--layer`. `--save` writes every run with its ends on both sheets, and the transform that lays a detail point on the general sheet. A sheet that is not placed says so, and its pipe is left out of the net: check both scales with `scale`, and look at both sheets with `render`. Pass `--exclude` for a detail sheet's legend when its samples are pipe-coloured.
+
 ## Changing the drawing
 
 `edit` writes a new PDF. It never replaces the file you name. Pass `--check` to read what changed, and `--save` to write that same record as JSON. Confirm from the check. Render only when the check is not enough.
