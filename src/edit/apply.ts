@@ -67,6 +67,7 @@ import {
   piecesOnRun,
   segIndex,
   segKey,
+  segmentMeetsRegion,
   styleKey,
 } from './select.ts';
 
@@ -190,11 +191,25 @@ interface PaintPlan {
 }
 
 interface Expect {
-  runs: Array<{ op: number; line: Line; len: number; colors: Set<number> }>;
+  runs: Array<{
+    op: number;
+    line: Line;
+    len: number;
+    colors: Set<number>;
+    region?: Region;
+  }>;
   texts: Array<{ op: number; before: Label; value: string }>;
   newTexts: Array<{ op: number; at: Pt; value: string }>;
   removedKeys: Array<{ op: number; keys: Set<string> }>;
-  bands: Array<{ op: number; band: Band; width: number; at: number }>;
+  /** A point on a deleted run that lies outside the region and must remain. */
+  outside: Array<{ op: number; x: number; y: number; color: number }>;
+  bands: Array<{
+    op: number;
+    band: Band;
+    width: number;
+    at: number;
+    outside: number | null;
+  }>;
   added: Array<{ op: number; color: number; first: Pt }>;
   annots: Set<number>;
   annotsBefore: number;
@@ -306,6 +321,7 @@ export function plan(
     texts: [],
     newTexts: [],
     removedKeys: [],
+    outside: [],
     bands: [],
     added: [],
     annots: new Set(),
@@ -676,13 +692,13 @@ export function plan(
               const styles = new Set(
                 pieces.map((p) => styleKey(sheet.strokes[p.stroke] as Stroke)),
               );
+              const meets = (p: Piece) =>
+                segmentMeetsRegion(op.region, p.x0, p.y0, p.x1, p.y1);
               for (const style of styles) {
                 const mate = mateOutline(sheet, line, 0, len, style);
                 if (!mate) continue;
-                mates++;
-                cutLines.push(mate.line);
-                for (const p of mate.pieces) take(p, false);
-                for (const p of endCaps(
+                const matePieces = mate.pieces.filter(meets);
+                const mateCaps = endCaps(
                   sheet,
                   line,
                   mate.line,
@@ -691,8 +707,12 @@ export function plan(
                   0,
                   len,
                   style,
-                ))
-                  take(p, true);
+                ).filter(meets);
+                if (!matePieces.length && !mateCaps.length) continue;
+                mates++;
+                cutLines.push(mate.line);
+                for (const p of matePieces) take(p, false);
+                for (const p of mateCaps) take(p, true);
               }
             } else {
               const edges = centreEdges(sheet, line, 0, len, op, op.region);
@@ -702,10 +722,10 @@ export function plan(
                   'no_target',
                   `no stroked ink lies on ${what}.`,
                 );
-              mates++;
-              cutLines.push(...edges.lines);
-              for (const p of edges.pieces) take(p, false);
-              for (const p of endCaps(
+              const meets = (p: Piece) =>
+                segmentMeetsRegion(op.region, p.x0, p.y0, p.x1, p.y1);
+              const edgePieces = edges.pieces.filter(meets);
+              const edgeCaps = endCaps(
                 sheet,
                 edges.lines[0],
                 edges.lines[1],
@@ -714,8 +734,17 @@ export function plan(
                 0,
                 len,
                 edges.style,
-              ))
-                take(p, true);
+              ).filter(meets);
+              if (!edgePieces.length && !edgeCaps.length)
+                throw fail(
+                  index,
+                  'no_target',
+                  `no stroked ink lies on ${what}.`,
+                );
+              mates++;
+              cutLines.push(...edges.lines);
+              for (const p of edgePieces) take(p, false);
+              for (const p of edgeCaps) take(p, true);
             }
             if (!pieces.length)
               throw fail(index, 'no_target', `no stroked ink lies on ${what}.`);
@@ -725,9 +754,12 @@ export function plan(
                   Math.abs(across(l, ax, ay)) <= 0.5 &&
                   Math.abs(across(l, bx, by)) <= 0.5,
               );
-            // Pieces that run past an end are cut there; what lies between goes.
+            // Pieces that run past an end, or out of the region, are cut
+            // there. Only the part between the ends and inside the region goes.
             removePieces(index, pieces, {
               test: (ax, ay, bx, by) => {
+                if (!inRegion(op.region, (ax + bx) / 2, (ay + by) / 2))
+                  return false;
                 if (whole.has(segKey(ax, ay, bx, by))) return true;
                 const l = onSome(ax, ay, bx, by);
                 if (!l) return false;
@@ -737,18 +769,31 @@ export function plan(
               },
               split: (ax, ay, bx, by) => {
                 const l = onSome(ax, ay, bx, by);
-                if (!l) return [];
-                const a = along(l, ax, ay);
-                const b = along(l, bx, by);
-                if (a === b) return [];
-                return [0, len].map((t) => (t - a) / (b - a));
+                const cuts: number[] = [];
+                if (l) {
+                  const a = along(l, ax, ay);
+                  const b = along(l, bx, by);
+                  if (a !== b)
+                    cuts.push(...[0, len].map((t) => (t - a) / (b - a)));
+                }
+                if (op.region)
+                  cuts.push(...crossings(op.region, ax, ay, bx, by));
+                return cuts;
               },
             });
             const colors = new Set(
               pieces.map((p) => (sheet.strokes[p.stroke] as Stroke).color),
             );
+            const kept = outsidePoint(op.region, pieces, sheet);
+            if (kept) expect.outside.push({ op: index, ...kept });
             for (const watched of cutLines)
-              expect.runs.push({ op: index, line: watched, len, colors });
+              expect.runs.push({
+                op: index,
+                line: watched,
+                len,
+                colors,
+                ...(op.region ? { region: op.region } : {}),
+              });
             done.push({
               op: index,
               kind: op.op,
@@ -759,9 +804,68 @@ export function plan(
             pieces = piecesInRegion(sheet, op.region as Region, op);
             what = `the ${op.color === undefined ? '' : `${colorHex(op.color)} `}ink${op.layer === undefined ? '' : ` on layer ${op.layer}`} in the region`;
           }
+          if (op.region)
+            pieces = pieces.filter((p) =>
+              segmentMeetsRegion(op.region, p.x0, p.y0, p.x1, p.y1),
+            );
           if (!pieces.length)
             throw fail(index, 'no_target', `no stroked ink lies on ${what}.`);
-          removePieces(index, pieces);
+          const kept = outsidePoint(op.region, pieces, sheet);
+          if (kept) expect.outside.push({ op: index, ...kept });
+          if (op.region && band) {
+            const region = op.region;
+            const colors = new Set<number>([band.color]);
+            // The re-read watches both outlines, and only the part inside
+            // the region counts as ink that should be gone.
+            for (const outline of [band.a, band.b]) {
+              if (!(outline.to > outline.from)) continue;
+              expect.runs.push({
+                op: index,
+                line: {
+                  px: outline.line.px + outline.line.ux * outline.from,
+                  py: outline.line.py + outline.line.uy * outline.from,
+                  ux: outline.line.ux,
+                  uy: outline.line.uy,
+                },
+                len: outline.to - outline.from,
+                colors,
+                region,
+              });
+            }
+            const onPiece = (
+              p: Piece,
+              ax: number,
+              ay: number,
+              bx: number,
+              by: number,
+            ) => {
+              const span = Math.hypot(p.x1 - p.x0, p.y1 - p.y0);
+              if (span < 0.05) return false;
+              const ux = (p.x1 - p.x0) / span;
+              const uy = (p.y1 - p.y0) / span;
+              const off = (x: number, y: number) =>
+                Math.abs((x - p.x0) * -uy + (y - p.y0) * ux);
+              if (off(ax, ay) > 0.5 || off(bx, by) > 0.5) return false;
+              const proj = (x: number, y: number) =>
+                (x - p.x0) * ux + (y - p.y0) * uy;
+              const lo = Math.min(proj(ax, ay), proj(bx, by));
+              const hi = Math.max(proj(ax, ay), proj(bx, by));
+              return hi > 0.05 && lo < span - 0.05;
+            };
+            removePieces(index, pieces, {
+              test: (ax, ay, bx, by) =>
+                inRegion(region, (ax + bx) / 2, (ay + by) / 2) &&
+                pieces.some((p) => onPiece(p, ax, ay, bx, by)),
+              split: (ax, ay, bx, by) => crossings(region, ax, ay, bx, by),
+            });
+          } else if (op.region) {
+            const region = op.region;
+            removePieces(index, pieces, {
+              test: (ax, ay, bx, by) =>
+                inRegion(region, (ax + bx) / 2, (ay + by) / 2),
+              split: (ax, ay, bx, by) => crossings(region, ax, ay, bx, by),
+            });
+          } else removePieces(index, pieces);
           done.push({
             op: index,
             kind: op.op,
@@ -902,16 +1006,18 @@ export function plan(
             );
           paintPlan(paint).moves.push({ op: index, move, split });
         }
+        const span = region ? insideLength(b, region) : b.to - b.from;
         expect.bands.push({
           op: index,
           band: b,
           width: op.width,
           at: measureAt,
+          outside: outsideAt(b, region),
         });
         done.push({
           op: index,
           kind: op.op,
-          did: `${colorHex(b.color)} band on ${layerName(sheet, b.layer)} from ${b.width.toFixed(2)} to ${op.width.toFixed(2)} pt between outline centres, over ${(b.to - b.from).toFixed(1)} pt; ${corners} corners moved`,
+          did: `${colorHex(b.color)} band on ${layerName(sheet, b.layer)} from ${b.width.toFixed(2)} to ${op.width.toFixed(2)} pt between outline centres, over ${span.toFixed(1)} pt; ${corners} corners moved`,
         });
         break;
       }
@@ -1381,6 +1487,104 @@ export interface Checked {
  * A jointed run reads about a percent narrow, and a stroked outline is only
  * located to half its own width. 0.05 pt is the floor the check always had.
  */
+/** A point on `pieces` that sits clearly outside `region`, or null. */
+function outsidePoint(
+  region: Region | undefined,
+  pieces: Piece[],
+  sheet: Sheet,
+): { x: number; y: number; color: number } | null {
+  if (!region) return null;
+  for (const p of pieces) {
+    const stroke = sheet.strokes[p.stroke];
+    if (!stroke) continue;
+    const len = Math.hypot(p.x1 - p.x0, p.y1 - p.y0);
+    if (len < 4) continue;
+    const step = 2 / len;
+    for (let u = 0.05; u <= 0.95; u += 0.05) {
+      const at = (v: number): [number, number] => [
+        p.x0 + (p.x1 - p.x0) * v,
+        p.y0 + (p.y1 - p.y0) * v,
+      ];
+      const [x, y] = at(u);
+      if (inRegion(region, x, y)) continue;
+      const left = u - step;
+      const right = u + step;
+      if (left > 0 && inRegion(region, ...at(left))) continue;
+      if (right < 1 && inRegion(region, ...at(right))) continue;
+      return { x, y, color: stroke.color };
+    }
+  }
+  return null;
+}
+
+/** How much of the band's stretch lies inside the region, in points. */
+function insideLength(band: Band, region: Region): number {
+  const step = 0.5;
+  let total = 0;
+  for (let t = band.from; t < band.to; t += step) {
+    const x = band.centre.px + band.centre.ux * t;
+    const y = band.centre.py + band.centre.uy * t;
+    if (inRegion(region, x, y)) total += Math.min(step, band.to - t);
+  }
+  return total;
+}
+
+/**
+ * A centre-line parameter outside the region, far enough from its edge that
+ * a width measured there is the untouched pipe, not the step at the boundary.
+ */
+function outsideAt(band: Band, region: Region | undefined): number | null {
+  if (!region) return null;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const outline of [band.a, band.b]) {
+    for (const p of outline.pieces) {
+      for (const [x, y] of [
+        [p.x0, p.y0],
+        [p.x1, p.y1],
+      ] as const) {
+        const t = along(band.centre, x, y);
+        if (t < lo) lo = t;
+        if (t > hi) hi = t;
+      }
+    }
+  }
+  if (!(hi > lo + 8)) return null;
+  for (let t = lo + 4; t <= hi - 4; t += 2) {
+    const inside = (dt: number) =>
+      inRegion(
+        region,
+        band.centre.px + band.centre.ux * (t + dt),
+        band.centre.py + band.centre.uy * (t + dt),
+      );
+    if (inside(0) || inside(4) || inside(-4)) continue;
+    return t;
+  }
+  return null;
+}
+
+/** Whether a stroke of `color` still passes within 0.6 pt of the point. */
+function inkCovers(sheet: Sheet, x: number, y: number, color: number): boolean {
+  for (const s of sheet.strokes) {
+    if (s.color !== color) continue;
+    for (let k = 0; k + 3 < s.pts.length; k += 2) {
+      const ax = s.pts[k] as number;
+      const ay = s.pts[k + 1] as number;
+      const bx = s.pts[k + 2] as number;
+      const by = s.pts[k + 3] as number;
+      const len = Math.hypot(bx - ax, by - ay);
+      if (len < 0.05) continue;
+      const ux = (bx - ax) / len;
+      const uy = (by - ay) / len;
+      const proj = (x - ax) * ux + (y - ay) * uy;
+      if (proj < -0.5 || proj > len + 0.5) continue;
+      const off = Math.abs((x - ax) * -uy + (y - ay) * ux);
+      if (off <= 0.6) return true;
+    }
+  }
+  return false;
+}
+
 function bandAllowance(width: number, stroke: number): number {
   return Math.max(0.05, width * 0.02, stroke / 2);
 }
@@ -1680,6 +1884,8 @@ export function verify(
         const bx = s.pts[k + 2] as number;
         const by = s.pts[k + 3] as number;
         if (!runInterior(r.line, r.len, ax, ay, bx, by)) continue;
+        // Ink outside the region was not part of the delete.
+        if (r.region && !segmentMeetsRegion(r.region, ax, ay, bx, by)) continue;
         const where = runInk(was, before, p, r.colors, taken, ax, ay, bx, by);
         if (where === 'deleted' || where === 'new') left++;
       }
@@ -1689,19 +1895,35 @@ export function verify(
         `operation ${r.op + 1}: ink is still drawn along the deleted run`,
       );
   }
+  for (const spot of p.expect.outside) {
+    if (inkCovers(sheet, spot.x, spot.y, spot.color)) continue;
+    problems.push(
+      `operation ${spot.op + 1}: the run outside the region was removed`,
+    );
+  }
   // Each restyled band now has its outlines at the new distance, within the
   // allowance a jointed run and a stroked outline actually measure to.
-  for (const { op, band, width, at } of p.expect.bands) {
-    const measured = bandWidth(sheet, band, at);
+  // A region restyle is also measured outside the region, where the old
+  // width must still be the one on the sheet.
+  for (const { op, band, width, at, outside } of p.expect.bands) {
     const stroke = outlineStroke(was, band);
+    const measured = bandWidth(sheet, band, at);
     const allow = bandAllowance(width, stroke);
-    if (measured !== null && Math.abs(measured - width) <= allow) continue;
-    const gap =
-      measured === null
-        ? ''
-        : `, ${Math.abs(measured - width).toFixed(2)} pt from ${width.toFixed(2)} pt. The check allows ${allow.toFixed(2)} pt (at least 0.05 pt, or 2% of the width, or half the ${stroke.toFixed(2)} pt outline)`;
+    if (!(measured !== null && Math.abs(measured - width) <= allow)) {
+      const gap =
+        measured === null
+          ? ''
+          : `, ${Math.abs(measured - width).toFixed(2)} pt from ${width.toFixed(2)} pt. The check allows ${allow.toFixed(2)} pt (at least 0.05 pt, or 2% of the width, or half the ${stroke.toFixed(2)} pt outline)`;
+      problems.push(
+        `operation ${op + 1}: the band measures ${measured === null ? 'nothing' : `${measured.toFixed(2)} pt`} after writing${measured === null ? `, not ${width.toFixed(2)} pt` : gap}`,
+      );
+    }
+    if (outside === null) continue;
+    const old = bandWidth(sheet, band, outside);
+    const oldAllow = bandAllowance(band.width, stroke);
+    if (old !== null && Math.abs(old - band.width) <= oldAllow) continue;
     problems.push(
-      `operation ${op + 1}: the band measures ${measured === null ? 'nothing' : `${measured.toFixed(2)} pt`} after writing${measured === null ? `, not ${width.toFixed(2)} pt` : gap}`,
+      `operation ${op + 1}: the band outside the region measures ${old === null ? 'nothing' : `${old.toFixed(2)} pt`}, not the original ${band.width.toFixed(2)} pt`,
     );
   }
   for (const { op, color, first } of p.expect.added) {

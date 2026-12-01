@@ -594,15 +594,167 @@ describe('edit: pipes', () => {
     assert.ok(bowed > 0);
   });
 
+  /**
+   * A long pipe, and a polygon with a notch through it. The notch sits inside
+   * the polygon's box, so clipping to that box would change pipe the polygon
+   * does not contain.
+   */
+  const cloud: Array<[number, number]> = [
+    [300, 170],
+    [500, 170],
+    [500, 240],
+    [420, 240],
+    [420, 185],
+    [380, 185],
+    [380, 240],
+    [300, 240],
+  ];
+
+  function longPipe(): Buffer {
+    return buildPdf([
+      {
+        width: 800,
+        height: 600,
+        content: new Content()
+          .pen(0x008000, 0.4)
+          .line(40, 200, 760, 200)
+          .line(40, 204.5, 760, 204.5),
+      },
+    ]);
+  }
+
+  /** Whether an outline at `y` is drawn across `x`. */
+  function drawnAcross(sheet: Sheet, y: number, x: number): boolean {
+    for (const s of sheet.strokes) {
+      if (s.color !== 0x008000) continue;
+      for (let i = 0; i + 3 < s.pts.length; i += 2) {
+        const [x0, y0, x1, y1] = s.pts.slice(i, i + 4) as [
+          number,
+          number,
+          number,
+          number,
+        ];
+        if (Math.abs(y0 - y) > 0.05 || Math.abs(y1 - y) > 0.05) continue;
+        if (Math.min(x0, x1) <= x && Math.max(x0, x1) >= x) return true;
+      }
+    }
+    return false;
+  }
+
+  it('deletes only the part of a long pipe inside a region, and keeps both sides', async () => {
+    writeFileSync(join(dir, 'long-box.pdf'), longPipe());
+    const { sheet } = await done(
+      [
+        {
+          op: 'delete_run',
+          from: [40, 200],
+          to: [760, 200],
+          color: '#008000',
+          region: [300, 170, 500, 240],
+        },
+      ],
+      'long-box.pdf',
+    );
+    for (const y of [200, 204.5]) {
+      assert.equal(drawnAcross(sheet, y, 100), true, `outside left ${y}`);
+      assert.equal(drawnAcross(sheet, y, 400), false, `inside ${y}`);
+      assert.equal(drawnAcross(sheet, y, 600), true, `outside right ${y}`);
+    }
+  });
+
+  it('deletes only the part of a pipe inside a notched cloud', async () => {
+    writeFileSync(join(dir, 'long-notch.pdf'), longPipe());
+    const { sheet } = await done(
+      [
+        {
+          op: 'delete_run',
+          from: [40, 200],
+          to: [760, 200],
+          color: '#008000',
+          region: cloud,
+        },
+      ],
+      'long-notch.pdf',
+    );
+    for (const y of [200, 204.5]) {
+      assert.equal(drawnAcross(sheet, y, 100), true, `past the cloud ${y}`);
+      assert.equal(drawnAcross(sheet, y, 340), false, `inside left ${y}`);
+      assert.equal(drawnAcross(sheet, y, 400), true, `notch ${y}`);
+      assert.equal(drawnAcross(sheet, y, 460), false, `inside right ${y}`);
+      assert.equal(drawnAcross(sheet, y, 600), true, `past the cloud ${y}`);
+    }
+  });
+
+  it('deletes a band only where it lies inside a notched cloud', async () => {
+    writeFileSync(join(dir, 'long-at.pdf'), longPipe());
+    const { sheet } = await done(
+      [
+        {
+          op: 'delete_run',
+          at: [340, 202.25],
+          region: cloud,
+        },
+      ],
+      'long-at.pdf',
+    );
+    for (const y of [200, 204.5]) {
+      assert.equal(drawnAcross(sheet, y, 100), true, `past the cloud ${y}`);
+      assert.equal(drawnAcross(sheet, y, 340), false, `inside left ${y}`);
+      assert.equal(drawnAcross(sheet, y, 400), true, `notch ${y}`);
+      assert.equal(drawnAcross(sheet, y, 460), false, `inside right ${y}`);
+      assert.equal(drawnAcross(sheet, y, 600), true, `past the cloud ${y}`);
+    }
+  });
+
+  it('restyles only the part of a pipe inside a notched cloud', async () => {
+    writeFileSync(join(dir, 'long-restyle.pdf'), longPipe());
+    const { sheet } = await done(
+      [
+        {
+          op: 'restyle_run',
+          at: [340, 202.25],
+          width_pt: 8,
+          region: cloud,
+        },
+      ],
+      'long-restyle.pdf',
+    );
+    const gap = (x: number) => gapAcross(sheet, 0x008000, [x, 202.25], true);
+    assert.ok(Math.abs(gap(340) - 8) < 0.05, `inside ${gap(340)}`);
+    assert.ok(Math.abs(gap(460) - 8) < 0.05, `other lobe ${gap(460)}`);
+    assert.ok(Math.abs(gap(400) - 4.5) < 0.05, `notch ${gap(400)}`);
+    assert.ok(Math.abs(gap(100) - 4.5) < 0.05, `outside ${gap(100)}`);
+    assert.ok(Math.abs(gap(600) - 4.5) < 0.05, `outside ${gap(600)}`);
+  });
+
   it('deletes the ink of one colour in a region', async () => {
     const { sheet } = await done([
       { op: 'delete_run', region: [280, 400, 320, 540], color: '#0000ff' },
     ]);
     const water = sheet.strokes.filter((s) => s.color === 0x0000ff);
-    assert.deepEqual(
-      water.map((s) => s.pts),
-      [[100, 420, 300, 420]],
-    );
+    let left = false;
+    let inside = 0;
+    for (const s of water)
+      for (let i = 0; i + 3 < s.pts.length; i += 2) {
+        const [x0, y0, x1, y1] = s.pts.slice(i, i + 4) as [
+          number,
+          number,
+          number,
+          number,
+        ];
+        const mx = (x0 + x1) / 2;
+        const my = (y0 + y1) / 2;
+        if (mx > 280.2 && mx < 319.8 && my > 400.2 && my < 539.8) inside++;
+        if (
+          Math.abs(y0 - 420) < 0.05 &&
+          Math.abs(y1 - 420) < 0.05 &&
+          Math.min(x0, x1) <= 150 &&
+          Math.max(x0, x1) >= 150
+        )
+          left = true;
+      }
+    assert.equal(inside, 0);
+    assert.equal(left, true);
   });
 
   it('says when no band runs through a point', async () => {
