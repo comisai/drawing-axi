@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.7, the Comis pack and the live scenario. Version 0.2.8 is prepared for release. §7.3 lists follow-up work. |
+| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.8, the Comis pack and the live scenario. Version 0.2.9 is prepared for release. §7.3 lists follow-up work. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Master plan | `drawing-axi-master-plan.md` (milestones, gates, owner actions) |
@@ -249,6 +249,7 @@ A fresh worker drafted a bill of quantities from a real level (a ceiling sheet a
 | Symbols | A head with a stub or coupling, or one partly hidden, became its own kind, so the count came out short, and a turned filled pit read larger | In 0.2.8, `symbols` counts a few of a kind's shape with something attached in that kind, lists other sizes as `candidates`, and a turned fill keeps the corners of its own box |
 | Preview | A print of a drawing through a PDF printer drew as crossed boxes, so the pictures could not be read | In 0.2.8, `render` draws the page's pictures, `--zoom` gives a sharp crop, and a coarse picture lists the `tiles` that read it at that detail |
 | Pipes | An unlisted fill colour gave no sizes, and the labels on it were not saved | In 0.2.8, `layers --by fill` gives each unlisted colour its length by band diameter and, with `--save`, every label on it |
+| Pipes | A wide main drawn as a band took a branch size from a label beside it or from a pipe that tees into it, so the takeoff counted the main as branch pipe | In 0.2.9, a band takes no size, from a label or a neighbour, when it is more than twice as wide as that size or under 45% as wide, and `band_widths` reports the metres left unsized |
 
 Three more workers took real levels from two offices in 0.1.1, blind to the people's bills. Their notes led to 0.1.2:
 
