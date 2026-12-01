@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.6, the Comis pack and the live scenario. Version 0.2.7 is prepared for release. §7.3 lists follow-up work. |
+| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.7, the Comis pack and the live scenario. Version 0.2.8 is prepared for release. §7.3 lists follow-up work. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Master plan | `drawing-axi-master-plan.md` (milestones, gates, owner actions) |
@@ -245,6 +245,10 @@ A fresh worker drafted a bill of quantities from a real level (a ceiling sheet a
 | Pipes | A run shorter than the minimum length was always left out, so the short stubs of a small band pipe were missing from the total | In 0.2.7, `runs` and `measure` keep a band stub when its width is a standard pipe size and it is at least 3 times as long as it is wide |
 | Areas | Walls drawn as filled bands closed no rooms, so `area` found no floor | In 0.2.7, a filled band about 90 mm to 800 mm thick is a wall, and room outlines follow the band edges |
 | Editing | A new pipe run could be drawn and labelled, but not given the sheet's flow arrow | In 0.2.7, `add_arrow` copies an arrow's direction, size and style onto a point or along a run, and `help edit` lists `add_text` and `add_arrow` |
+| Editing | A bent replacement of a double-line pipe was refused when the new ink crossed the old run, so it could not be applied in one edit | In 0.2.8, `reroute` removes both outlines and draws the new path in one operation; a symbol the run passes under stays, and a line that only crosses another does not count as that line |
+| Symbols | A head with a stub or coupling, or one partly hidden, became its own kind, so the count came out short, and a turned filled pit read larger | In 0.2.8, `symbols` counts a few of a kind's shape with something attached in that kind, lists other sizes as `candidates`, and a turned fill keeps the corners of its own box |
+| Preview | A print of a drawing through a PDF printer drew as crossed boxes, so the pictures could not be read | In 0.2.8, `render` draws the page's pictures, `--zoom` gives a sharp crop, and a coarse picture lists the `tiles` that read it at that detail |
+| Pipes | An unlisted fill colour gave no sizes, and the labels on it were not saved | In 0.2.8, `layers --by fill` gives each unlisted colour its length by band diameter and, with `--save`, every label on it |
 
 Three more workers took real levels from two offices in 0.1.1, blind to the people's bills. Their notes led to 0.1.2:
 
