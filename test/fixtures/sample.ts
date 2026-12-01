@@ -996,3 +996,115 @@ export function bundleDrawing(): Buffer {
     compress: true,
   });
 }
+
+/**
+ * What the sheet of sprinkler branches and wide mains holds, at its stated
+ * 1:100. The branches are drawn at their outside diameter and labelled; the
+ * mains are drawn in the same colour, far wider than any size the sheet
+ * writes, with letters along them and no size of their own.
+ */
+export const MAINS = {
+  color: '#ff80c0',
+  /** Three 2" branches of 12 m, each labelled, teeing into the first main. */
+  branch: { size: '2"', od: 60.3, runs: 3, metres: 36 },
+  /** One 1 1/2" arm of 10 m, labelled. */
+  arm: { size: '1 1/2"', od: 48.3, metres: 10 },
+  /**
+   * Two mains 194 mm wide, 30 m and 20 m: the branches tee into the first,
+   * and a branch's Ø2" label is written along the second.
+   */
+  main: { od: 194, metres: 50 },
+};
+
+/**
+ * A sheet with no layers and no legend at 1:100, as a sprinkler plan is
+ * drawn: branch pipes in one colour as two filled half bands at their
+ * outside diameter, each labelled with its size; and mains in the same
+ * colour, each a filled band far wider than any size the sheet writes, with
+ * a hairline band along each face, a black outline and a centre line, and a
+ * letter along it every few metres. The branches tee into one main, and a
+ * size label is written along the other.
+ */
+export function mainsDrawing(): Buffer {
+  const c = new Content();
+  const comments: Comment[] = [];
+  const width = 1800;
+  const height = 1200;
+  const metre = ((72 / 25.4) * 1000) / 100;
+  const color = Number.parseInt(MAINS.color.slice(1), 16);
+  /** A branch from (x0, y0) to (x1, y1), `od` mm across, as two halves. */
+  const branch = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    od: number,
+  ) => {
+    const w = (od / 1000) * metre;
+    const length = Math.hypot(x1 - x0, y1 - y0);
+    const nx = (-(y1 - y0) / length) * (w / 4);
+    const ny = ((x1 - x0) / length) * (w / 4);
+    c.pen(color, 0.1);
+    band(c, x0 + nx, y0 + ny, x1 + nx, y1 + ny, w / 2);
+    band(c, x0 - nx, y0 - ny, x1 - nx, y1 - ny, w / 2);
+  };
+  /** A main along y from x0 to x1: a wide body, hairline faces, an outline. */
+  const main = (x0: number, x1: number, y: number) => {
+    const w = (MAINS.main.od / 1000) * metre;
+    c.pen(color, 0.1);
+    band(c, x0, y, x1, y, w);
+    band(c, x0, y - w / 2 - 0.035, x1, y - w / 2 - 0.035, 0.07);
+    band(c, x0, y + w / 2 + 0.035, x1, y + w / 2 + 0.035, 0.07);
+    c.pen(0, 0.25);
+    c.line(x0, y - w / 2 - 0.07, x1, y - w / 2 - 0.07);
+    c.line(x0, y + w / 2 + 0.07, x1, y + w / 2 + 0.07);
+    c.line(x0, y, x1, y);
+    for (let x = x0 + 2 * metre; x < x1 - metre; x += 4 * metre)
+      c.text('E', x, y + 3, 6);
+  };
+  // Grey walls.
+  c.grey(0.4, 0.5);
+  for (let k = 0; k < 5; k++) c.line(300, 200 + k * 220, 1700, 200 + k * 220);
+  const half = (MAINS.main.od / 1000) * metre * 0.5;
+  // The first main, 30 m, with three 2" branches teeing into it.
+  const yA = 300;
+  main(400, 400 + 30 * metre, yA);
+  for (const x of [500, 800, 1100]) {
+    const y0 = yA + half;
+    const y1 = y0 + (MAINS.branch.metres / MAINS.branch.runs) * metre;
+    branch(x, y0, x, y1, MAINS.branch.od);
+    const edge = (MAINS.branch.od / 1000) * metre * 0.5;
+    comments.push({
+      text: '%%C2"',
+      x0: x + edge + 2,
+      y0: y0 + 120,
+      x1: x + edge + 2 + 9,
+      y1: y0 + 150,
+    });
+  }
+  // The second main, 20 m, with a branch's size label written along it.
+  const yB = 900;
+  main(400, 400 + 20 * metre, yB);
+  comments.push({
+    text: '%%C2"',
+    x0: 600,
+    y0: yB - half - 2 - 9,
+    x1: 630,
+    y1: yB - half - 2,
+  });
+  // A 1 1/2" arm, labelled, clear of both mains.
+  const yArm = 1060;
+  branch(400, yArm, 400 + MAINS.arm.metres * metre, yArm, MAINS.arm.od);
+  const armEdge = (MAINS.arm.od / 1000) * metre * 0.5;
+  comments.push({
+    text: '%%C1 1/2"',
+    x0: 600,
+    y0: yArm - armEdge - 2 - 9,
+    x1: 654,
+    y1: yArm - armEdge - 2,
+  });
+  c.text('SCALE 1:100', 1600, 1150, 12);
+  return buildPdf([{ width, height, content: c, comments }], {
+    compress: true,
+  });
+}

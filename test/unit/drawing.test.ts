@@ -1598,6 +1598,58 @@ describe('sizes of band pipes', () => {
     );
   });
 
+  it('gives a band no size its width rules out, from a label or a neighbour', () => {
+    // At 1:100 a point is 35.3 mm: a 2" pipe is 1.7 points across.
+    const odMm = (width: number) => width * 35.28;
+    const branch = { ...run(0, 0, 100, 0), edge: 0.85, width: 1.7 };
+    // A main 5.5 points across, 194 mm: no standard pipe, three times a 2".
+    const tee = { ...run(100, -50, 100, 50), edge: 2.75, width: 5.5 };
+    const along = { ...run(0, 200, 100, 200), edge: 2.75, width: 5.5 };
+    const options = {
+      reach: 4,
+      odMm,
+      bandSize: (width: number) => (width === 1.7 ? '2"' : null),
+    };
+    const sized = sizeRuns(
+      [branch, tee, along],
+      sizeLabels([
+        label('Ø2"', 30, -12, 50, -1),
+        label('Ø2"', 30, 188, 50, 196),
+      ]),
+      options,
+    );
+    assert.deepEqual(
+      sized.map((r) => [r.size, r.basis]),
+      [
+        ['2"', 'label'],
+        [null, 'none'],
+        [null, 'none'],
+      ],
+    );
+    // Within twice its width, a label still sizes the band: an office may
+    // draw a pipe wider than its outside diameter.
+    const wide = sizeRuns(
+      [{ ...run(0, 0, 100, 0), edge: 1.25, width: 2.5 }],
+      sizeLabels([label('Ø1 1/2"', 30, -14, 54, -3)]),
+      options,
+    );
+    assert.deepEqual([wide[0]?.size, wide[0]?.basis], ['1 1/2"', 'label']);
+    // One half of a 2" pipe drawn in two halves, its other half not found,
+    // still takes the size of the branch it carries on from.
+    const halfSized = sizeRuns(
+      [branch, { ...run(100, 0, 200, 0), edge: 0.425, width: 0.85 }],
+      sizeLabels([label('Ø2"', 30, -12, 50, -1)]),
+      options,
+    );
+    assert.deepEqual(
+      halfSized.map((r) => [r.size, r.basis]),
+      [
+        ['2"', 'label'],
+        ['2"', 'neighbour'],
+      ],
+    );
+  });
+
   it('pairs a label meant for band pipes with a band run only', () => {
     const [plain] = sizeLabels([label('Ø2"', 30, -14, 50, -3)]);
     assert.ok(plain);

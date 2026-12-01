@@ -215,7 +215,7 @@ Each label gives its size to one run, the one it fits best among all groups in t
 - **Beside.** The line passes through the outer half of the label's box or within `--reach` (1.5 mm on paper) of it, and the label reads along the run (F11).
 - **Refused.** A line with ink through the middle of the text is another pipe.
 
-A run takes the size most of its labels state. A run with none takes the size of the sized runs of its own group that it touches, when they agree; crossing is not touching. The rest is `unsized` (F12). `labelled_m` shows how much of a size was labelled directly.
+A run takes the size most of its labels state. A run with none takes the size of the sized runs of its own group that it touches, when they agree; crossing is not touching. A band pipe takes no size, from a label or a neighbour, when the band is more than twice as wide as that size's pipe, or under 45% as wide; one half of a pipe drawn in two halves still fits. The rest is `unsized` (F12). `labelled_m` shows how much of a size was labelled directly.
 
 Measure every system in one command. Labels then go to the right system's run and not to a neighbour's. `measure` prints how many size labels found a run.
 

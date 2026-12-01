@@ -144,6 +144,38 @@ export interface SizeOptions {
    * band run no label sizes takes it before any neighbour's.
    */
   bandSize?: (width: number) => string | null;
+  /**
+   * A band's width on paper, in points, as millimetres at the sheet's scale.
+   * With it, a band takes no size, from a label or a neighbour, that its
+   * width rules out; see `BAND_WIDER` and `BAND_NARROWER`.
+   */
+  odMm?: (width: number) => number;
+}
+
+/**
+ * A band is at most this many times as wide as its pipe's outside diameter.
+ * An office may draw a pipe a little wider than it is; a band three times as
+ * wide as a 2" pipe is a main or a duct that a branch's label sits beside,
+ * or that the branch tees into, not that branch.
+ */
+const BAND_WIDER = 2;
+/**
+ * A band is at least this share of its pipe's outside diameter: one half of
+ * a pipe drawn in two halves, whose other half was not found, still fits.
+ */
+const BAND_NARROWER = 0.45;
+
+/** Whether a band `width` points across can be a pipe of `size`. */
+function fitsBand(
+  size: string,
+  width: number | undefined,
+  odMm: ((width: number) => number) | undefined,
+): boolean {
+  if (!width || !odMm) return true;
+  const od = outsideDiameter(size);
+  if (od === null) return true;
+  const share = odMm(width) / od;
+  return share <= BAND_WIDER && share >= BAND_NARROWER;
 }
 
 interface Vote {
@@ -203,6 +235,11 @@ export function sizeRuns(
           if (tried.has(index)) continue;
           tried.add(index);
           if (label.bandOnly && !(out[index] as SizedRun).width) continue;
+          // A band far wider or narrower than the label's pipe is not it.
+          if (
+            !fitsBand(label.size, (out[index] as SizedRun).width, options.odMm)
+          )
+            continue;
           const groupCode = codes[(out[index] as SizedRun).group] ?? null;
           // A group named by a code takes only labels of that code, and sizes
           // written alone; never a slope label, which is a gravity pipe's.
@@ -311,7 +348,15 @@ export function sizeRuns(
       const sizes = new Set<string>();
       for (const other of item.near)
         if (other.run.size) sizes.add(other.run.size);
-      if (sizes.size === 1) taken.push([item.run, [...sizes][0] as string]);
+      const [size] = sizes;
+      // A band whose width rules the size out keeps none: a main the
+      // branches tee into is not their size.
+      if (
+        sizes.size === 1 &&
+        size !== undefined &&
+        fitsBand(size, item.run.width, options.odMm)
+      )
+        taken.push([item.run, size]);
     }
     if (!taken.length) break;
     for (const [run, size] of taken) {
@@ -574,6 +619,20 @@ const TABLES: Record<SizeFamily, ReadonlyArray<[string, number]>> = {
   metric: METRIC_OD,
   dn: DN_OD,
 };
+
+/**
+ * The outside diameter of a size, in mm: the standard pipe's for an inch or
+ * DN size, the size itself for a metric one. Null for a size in no table.
+ */
+export function outsideDiameter(size: string): number | null {
+  for (const table of Object.values(TABLES))
+    for (const [name, od] of table) if (name === size) return od;
+  if (size.startsWith('\u00d8')) {
+    const mm = Number(size.slice(1));
+    return mm > 0 ? mm : null;
+  }
+  return null;
+}
 
 /** A metric size below this is a broken label, such as the Ø4 of Ø4". */
 const SMALLEST_METRIC = 12;
