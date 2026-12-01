@@ -121,6 +121,31 @@ export function boundsOf(region: Region): [number, number, number, number] {
   ];
 }
 
+/**
+ * Whether any of the open segment lies inside the region. A piece that only
+ * touches the boundary is left out, so a later split is what removes the
+ * inside and the outside of that piece is not treated as a target.
+ */
+export function segmentMeetsRegion(
+  region: Region | undefined,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): boolean {
+  if (!region) return true;
+  if (inRegion(region, (x0 + x1) / 2, (y0 + y1) / 2)) return true;
+  const len = Math.hypot(x1 - x0, y1 - y0) || 1;
+  const du = Math.min(0.05 / len, 0.01);
+  for (const t of crossings(region, x0, y0, x1, y1)) {
+    for (const u of [t - du, t + du]) {
+      if (u <= 0 || u >= 1) continue;
+      if (inRegion(region, x0 + (x1 - x0) * u, y0 + (y1 - y0) * u)) return true;
+    }
+  }
+  return false;
+}
+
 /** Whether a point lies in a region: a box, or a polygon by the even-odd rule. */
 export function inRegion(
   region: Region | undefined,
@@ -627,9 +652,7 @@ export function piecesOnRun(
       if (Math.max(a, b) < 0.5 || Math.min(a, b) > len - 0.5) return;
       if (Math.hypot(piece.x1 - piece.x0, piece.y1 - piece.y0) < 0.01) return;
       if (!passes(sheet, sheet.strokes[piece.stroke] as Stroke, filter)) return;
-      if (
-        !inRegion(region, (piece.x0 + piece.x1) / 2, (piece.y0 + piece.y1) / 2)
-      )
+      if (!segmentMeetsRegion(region, piece.x0, piece.y0, piece.x1, piece.y1))
         return;
       out.push(piece);
     },
@@ -793,7 +816,7 @@ export function centreEdges(
   segIndex(sheet).alongLine(line, EDGE_PAIR, (piece) => {
     const stroke = sheet.strokes[piece.stroke] as Stroke;
     if (!passes(sheet, stroke, filter)) return;
-    if (!inRegion(region, (piece.x0 + piece.x1) / 2, (piece.y0 + piece.y1) / 2))
+    if (!segmentMeetsRegion(region, piece.x0, piece.y0, piece.x1, piece.y1))
       return;
     const off = parallelOffset(line, piece, from, to);
     if (off === null) return;
@@ -909,7 +932,7 @@ export function endCaps(
   return out;
 }
 
-/** Straight pieces of strokes whose middle lies in a region. */
+/** Straight pieces of strokes that run through a region, wholly or in part. */
 export function piecesInRegion(
   sheet: Sheet,
   region: Region,
@@ -918,7 +941,7 @@ export function piecesInRegion(
   const out: Piece[] = [];
   const [x0, y0, x1, y1] = boundsOf(region);
   segIndex(sheet).near(x0, y0, x1, y1, (piece) => {
-    if (!inRegion(region, (piece.x0 + piece.x1) / 2, (piece.y0 + piece.y1) / 2))
+    if (!segmentMeetsRegion(region, piece.x0, piece.y0, piece.x1, piece.y1))
       return;
     if (Math.hypot(piece.x1 - piece.x0, piece.y1 - piece.y0) < 0.01) return;
     if (!passes(sheet, sheet.strokes[piece.stroke] as Stroke, filter)) return;
