@@ -794,6 +794,46 @@ function clustersOf(
   return out;
 }
 
+/** How much of `[from, to]` these pieces cover, in points. */
+function coverageOf(
+  pieces: readonly Piece[],
+  line: Line,
+  from: number,
+  to: number,
+): number {
+  const spans: Array<[number, number]> = [];
+  for (const p of pieces) {
+    const a = along(line, p.x0, p.y0);
+    const b = along(line, p.x1, p.y1);
+    const lo = Math.max(from, Math.min(a, b));
+    const hi = Math.min(to, Math.max(a, b));
+    if (hi > lo) spans.push([lo, hi]);
+  }
+  spans.sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let end = from;
+  for (const [lo, hi] of spans) {
+    const start = Math.max(lo, end);
+    if (hi > start) total += hi - start;
+    if (hi > end) end = hi;
+  }
+  return total;
+}
+
+/**
+ * Lines that run with the pipe, not a symbol it passes under. A fixture's
+ * edge is short beside the run; a real outline covers at least half of it.
+ */
+function lastingOf(
+  clusters: Array<{ off: number; pieces: Piece[] }>,
+  line: Line,
+  from: number,
+  to: number,
+): Array<{ off: number; pieces: Piece[] }> {
+  const need = (to - from) * 0.5;
+  return clusters.filter((c) => coverageOf(c.pieces, line, from, to) >= need);
+}
+
 export interface Mate {
   line: Line;
   /** Halfway between the two outlines; `along` matches `line`. */
@@ -804,10 +844,10 @@ export interface Mate {
 
 /**
  * The other side of a pipe: the one parallel outline of the same style over
- * `[from, to]`, within 8 points. Two or more neighbours mean a bundle, and
- * this returns nothing rather than guess which line is the pair.
- * `line`'s parameter is the caller's, so a cut at `from` and `to` lands on
- * both sides.
+ * `[from, to]`, within 8 points. Two or more neighbours that each cover half
+ * the stretch mean a bundle, and this returns nothing rather than guess.
+ * A short edge of a symbol the pipe passes under does not count. `line`'s
+ * parameter is the caller's, so a cut at `from` and `to` lands on both sides.
  */
 export function mateOutline(
   sheet: Sheet,
@@ -824,7 +864,7 @@ export function mateOutline(
     if (off === null) return;
     hits.push({ off, piece });
   });
-  const clusters = clustersOf(hits);
+  const clusters = lastingOf(clustersOf(hits), line, from, to);
   const only = clusters.length === 1 ? clusters[0] : null;
   if (!only) return null;
   const off = only.off;
@@ -881,8 +921,8 @@ function shifted(line: Line, off: number): Line {
 
 /**
  * The two edges of the pipe whose centre is `line`. `runs` prints that
- * centre and no ink lies on it. Nothing when a side has two lines, which is
- * a bundle rather than one pipe.
+ * centre and no ink lies on it. Nothing when a side has two long lines,
+ * which is a bundle rather than one pipe. A short symbol edge does not count.
  */
 export function centreEdges(
   sheet: Sheet,
@@ -907,7 +947,7 @@ export function centreEdges(
   });
   let chosen: { style: string; neg: number; pos: number } | null = null;
   for (const [style, hits] of byStyle) {
-    const clusters = clustersOf(hits);
+    const clusters = lastingOf(clustersOf(hits), line, from, to);
     const neg = clusters.filter((c) => c.off < 0);
     const pos = clusters.filter((c) => c.off > 0);
     if (neg.length !== 1 || pos.length !== 1) continue;

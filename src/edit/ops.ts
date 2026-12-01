@@ -44,6 +44,25 @@ export type Op =
       region?: Region;
       gap: number;
     } & Filter)
+  | ({
+      op: 'reroute';
+      at?: Pt;
+      from?: Pt;
+      to?: Pt;
+      region?: Region;
+      /** How far pieces of the old run may sit apart and still be one run. */
+      gap: number;
+      /** The new centre. A bend is an arc of radius half the outline gap. */
+      points: Pt[];
+      /** A point on the run to copy. Omitted copies the run being replaced. */
+      like?: Pt;
+      width?: number;
+      dash?: number[];
+      /**
+       * Outline spacing. Omitted copies the old run. Null draws one line.
+       */
+      spacing?: number | null;
+    } & Filter)
   | {
       op: 'add_polyline';
       points: Pt[];
@@ -91,6 +110,7 @@ export const OP_NAMES = [
   'add_text',
   'restyle_run',
   'delete_run',
+  'reroute',
   'add_polyline',
   'add_arrow',
   'add_cloud',
@@ -348,6 +368,76 @@ function checkOp(item: unknown, field: string): Op {
           field,
           'needs at (a pipe band), from and to (a run as `runs` prints it), or a region with a color or layer.',
         );
+      return out;
+    }
+    case 'reroute': {
+      only(
+        item,
+        [
+          'op',
+          'at',
+          'from',
+          'to',
+          'color',
+          'layer',
+          'region',
+          'gap_mm',
+          'points',
+          'like',
+          'width_pt',
+          'dash_pt',
+          'gap_pt',
+        ],
+        field,
+      );
+      const f = filter(item, field);
+      const out: Op = {
+        op: kind,
+        gap: gapOf(item, field),
+        points: points(item.points, `${field}.points`, 2),
+        ...f,
+      };
+      if (item.region !== undefined)
+        out.region = region(item.region, `${field}.region`);
+      if (item.at !== undefined) {
+        if (item.from !== undefined || item.to !== undefined)
+          throw invalid(
+            field,
+            'takes at (a pipe band) or from and to, not both.',
+          );
+        out.at = point(item.at, `${field}.at`);
+      } else if (item.from !== undefined || item.to !== undefined) {
+        out.from = point(item.from, `${field}.from`);
+        out.to = point(item.to, `${field}.to`);
+        if (out.from[0] === out.to[0] && out.from[1] === out.to[1])
+          throw invalid(field, 'from and to must differ.');
+      } else
+        throw invalid(
+          field,
+          'needs at (a pipe band) or from and to (a run as `runs` prints it).',
+        );
+      if (item.like !== undefined) out.like = point(item.like, `${field}.like`);
+      if (item.width_pt !== undefined)
+        out.width = positive(item.width_pt, `${field}.width_pt`, 100);
+      if (item.dash_pt !== undefined) {
+        if (
+          !Array.isArray(item.dash_pt) ||
+          item.dash_pt.length < 2 ||
+          item.dash_pt.length > 8
+        )
+          throw invalid(
+            `${field}.dash_pt`,
+            'must be 2 to 8 lengths in points, such as [6, 3].',
+          );
+        out.dash = item.dash_pt.map((d, i) =>
+          positive(d, `${field}.dash_pt[${i}]`, 1000),
+        );
+      }
+      if (item.gap_pt !== undefined)
+        out.spacing =
+          item.gap_pt === null
+            ? null
+            : positive(item.gap_pt, `${field}.gap_pt`, 60);
       return out;
     }
     case 'add_polyline': {

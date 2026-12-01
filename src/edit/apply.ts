@@ -245,6 +245,8 @@ export interface Plan {
   area: { x0: number; y0: number; x1: number; y1: number };
   styles: Set<string>;
   addColors: Set<number>;
+  /** New ink was appended in its own content stream, after the old drawing. */
+  appended: boolean;
 }
 
 const fail = (op: number, code: 'no_target' | 'not_editable', why: string) =>
@@ -406,7 +408,7 @@ export function plan(
     return byPaint.size;
   };
 
-  ops.forEach((op, index) => {
+  const applyOne = (index: number, op: Op): void => {
     switch (op.op) {
       case 'set_text': {
         const { found, near } = labelsAt(sheet, op.at, op.text);
@@ -700,6 +702,12 @@ export function plan(
               ux: (op.to[0] - fx) / len,
               uy: (op.to[1] - fy) / len,
             };
+            // A symbol the run passes under can graze the line. Those short
+            // pieces stay; the pipe's own ink, including a short dash, goes.
+            const share = new Map<string, number>();
+            pieces = pieces.filter((p) =>
+              keepRunPiece(sheet, p, line, 0, len, share),
+            );
             // One side of a pipe takes its one partner within 8 pt, and the
             // caps that close the two outlines. The centre line `runs` prints
             // has no ink of its own; naming it takes both edges.
@@ -729,7 +737,11 @@ export function plan(
               for (const style of styles) {
                 const mate = mateOutline(sheet, line, 0, len, style);
                 if (!mate) continue;
-                const matePieces = mate.pieces.filter(meets);
+                const matePieces = mate.pieces
+                  .filter(meets)
+                  .filter((p) =>
+                    keepRunPiece(sheet, p, mate.line, 0, len, share),
+                  );
                 const mateCaps = endCaps(
                   sheet,
                   line,
@@ -756,7 +768,19 @@ export function plan(
                 );
               const meets = (p: Piece) =>
                 segmentMeetsRegion(op.region, p.x0, p.y0, p.x1, p.y1);
-              const edgePieces = edges.pieces.filter(meets);
+              const edgeLine = (p: Piece): Line => {
+                const off = (l: Line) =>
+                  Math.abs(across(l, p.x0, p.y0)) +
+                  Math.abs(across(l, p.x1, p.y1));
+                return off(edges.lines[0]) <= off(edges.lines[1])
+                  ? edges.lines[0]
+                  : edges.lines[1];
+              };
+              const edgePieces = edges.pieces
+                .filter(meets)
+                .filter((p) =>
+                  keepRunPiece(sheet, p, edgeLine(p), 0, len, share),
+                );
               const edgeCaps = endCaps(
                 sheet,
                 edges.lines[0],
@@ -797,7 +821,9 @@ export function plan(
                 if (!l) return false;
                 const a = along(l, ax, ay);
                 const b = along(l, bx, by);
-                return Math.min(a, b) >= -0.5 && Math.max(a, b) <= len + 0.5;
+                if (!(Math.min(a, b) >= -0.5 && Math.max(a, b) <= len + 0.5))
+                  return false;
+                return pieces.some((p) => spanIsPiece(p, ax, ay, bx, by));
               },
               split: (ax, ay, bx, by) => {
                 const l = onSome(ax, ay, bx, by);
@@ -864,30 +890,10 @@ export function plan(
                 region,
               });
             }
-            const onPiece = (
-              p: Piece,
-              ax: number,
-              ay: number,
-              bx: number,
-              by: number,
-            ) => {
-              const span = Math.hypot(p.x1 - p.x0, p.y1 - p.y0);
-              if (span < 0.05) return false;
-              const ux = (p.x1 - p.x0) / span;
-              const uy = (p.y1 - p.y0) / span;
-              const off = (x: number, y: number) =>
-                Math.abs((x - p.x0) * -uy + (y - p.y0) * ux);
-              if (off(ax, ay) > 0.5 || off(bx, by) > 0.5) return false;
-              const proj = (x: number, y: number) =>
-                (x - p.x0) * ux + (y - p.y0) * uy;
-              const lo = Math.min(proj(ax, ay), proj(bx, by));
-              const hi = Math.max(proj(ax, ay), proj(bx, by));
-              return hi > 0.05 && lo < span - 0.05;
-            };
             removePieces(index, pieces, {
               test: (ax, ay, bx, by) =>
                 inRegion(region, (ax + bx) / 2, (ay + by) / 2) &&
-                pieces.some((p) => onPiece(p, ax, ay, bx, by)),
+                pieces.some((p) => spanIsPiece(p, ax, ay, bx, by)),
               split: (ax, ay, bx, by) => crossings(region, ax, ay, bx, by),
             });
           } else if (op.region) {
@@ -1247,8 +1253,40 @@ export function plan(
       case 'remove_annotations':
         removeAnnots.push({ op: index, test: op });
         break;
+      case 'reroute': {
+        const like: Pt = op.like ??
+          op.at ?? [
+            ((op.from?.[0] ?? 0) + (op.to?.[0] ?? 0)) / 2,
+            ((op.from?.[1] ?? 0) + (op.to?.[1] ?? 0)) / 2,
+          ];
+        const target: Op = {
+          op: 'delete_run',
+          gap: op.gap,
+          ...(op.at ? { at: op.at } : { from: op.from as Pt, to: op.to as Pt }),
+          ...(op.region ? { region: op.region } : {}),
+          ...(op.color !== undefined ? { color: op.color } : {}),
+          ...(op.layer !== undefined ? { layer: op.layer } : {}),
+        };
+        const draw: Op = {
+          op: 'add_polyline',
+          points: op.points,
+          like,
+          closed: false,
+          ...(op.width !== undefined ? { width: op.width } : {}),
+          ...(op.dash !== undefined ? { dash: op.dash } : {}),
+          ...(op.spacing !== undefined ? { gap: op.spacing } : {}),
+        };
+        const before = done.length;
+        applyOne(index, target);
+        applyOne(index, draw);
+        const did = done.splice(before).map((row) => row.did);
+        done.push({ op: index, kind: 'reroute', did: did.join('; ') });
+        break;
+      }
     }
-  });
+  };
+  for (let index = 0; index < ops.length; index++)
+    applyOne(index, ops[index] as Op);
 
   // Paths: one rewrite per painted path, with every operation on it.
   for (const [paint, p] of paints) {
@@ -1509,6 +1547,7 @@ export function plan(
     area,
     styles,
     addColors,
+    appended: additions.length > 0,
   };
 }
 
@@ -1864,6 +1903,113 @@ function alongPiece(
   return Math.max(oa, ob);
 }
 
+/** How the tested span sits on a piece: the overlap, and how far off it is. */
+function overlapAlong(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): { off: number; overlap: number; segLen: number; pieceLen: number } | null {
+  const off = alongPiece(x0, y0, x1, y1, ax, ay, bx, by);
+  if (off === null) return null;
+  const pieceLen = Math.hypot(x1 - x0, y1 - y0);
+  const segLen = Math.hypot(bx - ax, by - ay);
+  if (pieceLen < 0.05) return null;
+  const ux = (x1 - x0) / pieceLen;
+  const uy = (y1 - y0) / pieceLen;
+  const proj = (x: number, y: number) => (x - x0) * ux + (y - y0) * uy;
+  const lo = Math.max(0, Math.min(proj(ax, ay), proj(bx, by)));
+  const hi = Math.min(pieceLen, Math.max(proj(ax, ay), proj(bx, by)));
+  if (!(hi > lo)) return null;
+  return { off, overlap: hi - lo, segLen, pieceLen };
+}
+
+/**
+ * The tested span is this chosen piece, or a real cut of it. A symbol the
+ * pipe only crosses can lie along it for a few points; that is not the piece.
+ */
+function spanIsPiece(
+  piece: Piece,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): boolean {
+  const hit = overlapAlong(
+    piece.x0,
+    piece.y0,
+    piece.x1,
+    piece.y1,
+    ax,
+    ay,
+    bx,
+    by,
+  );
+  if (!hit || hit.off > 0.35) return false;
+  if (hit.pieceLen <= hit.segLen + 0.75) return true;
+  if (hit.pieceLen <= 8)
+    return hit.overlap >= Math.min(hit.pieceLen, hit.segLen) * 0.45;
+  if (hit.off <= 0.05 && hit.overlap >= 0.4) return true;
+  return hit.segLen >= 6 && hit.overlap >= 6;
+}
+
+/** Share of a stroke that runs along `line` between `from` and `to`. */
+function runShare(
+  sheet: Sheet,
+  strokeIndex: number,
+  line: Line,
+  from: number,
+  to: number,
+): number {
+  const stroke = sheet.strokes[strokeIndex];
+  if (!stroke) return 0;
+  let total = 0;
+  let on = 0;
+  for (let k = 0; k + 3 < stroke.pts.length; k += 2) {
+    const x0 = stroke.pts[k] as number;
+    const y0 = stroke.pts[k + 1] as number;
+    const x1 = stroke.pts[k + 2] as number;
+    const y1 = stroke.pts[k + 3] as number;
+    const len = Math.hypot(x1 - x0, y1 - y0);
+    if (len < 0.05) continue;
+    total += len;
+    if (Math.abs(across(line, x0, y0)) > 0.5) continue;
+    if (Math.abs(across(line, x1, y1)) > 0.5) continue;
+    const a = along(line, x0, y0);
+    const b = along(line, x1, y1);
+    const lo = Math.max(from, Math.min(a, b));
+    const hi = Math.min(to, Math.max(a, b));
+    if (hi > lo) on += Math.min(hi - lo, len);
+  }
+  return total > 0 ? on / total : 0;
+}
+
+/**
+ * A short piece is the pipe when its stroke is the run, as a dash is.
+ * A short piece of a symbol the run passes under is not.
+ */
+function keepRunPiece(
+  sheet: Sheet,
+  piece: Piece,
+  line: Line,
+  from: number,
+  to: number,
+  cache: Map<string, number>,
+): boolean {
+  if (Math.hypot(piece.x1 - piece.x0, piece.y1 - piece.y0) >= 6) return true;
+  const key = `${piece.stroke}|${line.px.toFixed(2)}|${line.py.toFixed(2)}|${line.ux.toFixed(3)}|${line.uy.toFixed(3)}`;
+  let share = cache.get(key);
+  if (share === undefined) {
+    share = runShare(sheet, piece.stroke, line, from, to);
+    cache.set(key, share);
+  }
+  return share >= 0.5;
+}
+
 /**
  * `deleted` when the segment is the run that was removed, `kept` when it
  * belongs to other ink the delete did not take, `new` when nothing explains it.
@@ -1879,8 +2025,8 @@ function runInk(
   bx: number,
   by: number,
 ): 'deleted' | 'kept' | 'new' {
-  let deleted = false;
-  let kept = false;
+  let deletedOff = Number.POSITIVE_INFINITY;
+  let keptOff = Number.POSITIVE_INFINITY;
   was.strokes.forEach((s, i) => {
     if (!colors.has(s.color) || s.dash === BAND) return;
     const paint = before.strokePaint[i] as number;
@@ -1892,12 +2038,17 @@ function runInk(
       const off = alongPiece(x0, y0, x1, y1, ax, ay, bx, by);
       if (off === null) continue;
       const took = taken.has(segKey(x0, y0, x1, y1));
-      if (took && plan.touched.has(paint) && off <= 0.15) deleted = true;
-      else if (!took || !plan.touched.has(paint)) kept = true;
+      if (took && plan.touched.has(paint))
+        deletedOff = Math.min(deletedOff, off);
+      if (!took || !plan.touched.has(paint)) keptOff = Math.min(keptOff, off);
     }
   });
-  if (deleted) return 'deleted';
-  if (kept) return 'kept';
+  // A fixture the run passes under sits on its own ink, even where that
+  // ink also grazes the pipe. The closer match is the one that explains it.
+  if (keptOff <= deletedOff && keptOff < Number.POSITIVE_INFINITY)
+    return 'kept';
+  if (deletedOff <= 0.15) return 'deleted';
+  if (keptOff < Number.POSITIVE_INFINITY) return 'kept';
   return 'new';
 }
 
@@ -1912,16 +2063,32 @@ export function verify(
   const problems: string[] = [];
   let doc: PdfDocument;
   let sheet: Sheet;
+  let tracedAfter: Traced;
   try {
     doc = PdfDocument.open(out);
     if (doc.rebuilt) problems.push('the written file needed its index rebuilt');
-    sheet = readSheet(doc, pageIndex);
+    tracedAfter = readTraced(doc, pageIndex);
+    sheet = tracedAfter.sheet;
   } catch {
     throw new AxiError(
       'verify_failed',
       'The written file could not be read again; nothing was written.',
     );
   }
+  const page = doc.pages()[pageIndex];
+  const parts = page ? doc.contentParts(page) : [];
+  const addedAt =
+    p.appended && parts.length
+      ? (parts[parts.length - 1] as ContentPart).start
+      : Number.POSITIVE_INFINITY;
+  // Ink drawn by this edit lives in the stream appended after the drawing.
+  // It may cross or meet a run this edit also deletes.
+  const addedStroke = (index: number): boolean => {
+    const paint = tracedAfter.strokePaint[index] ?? -1;
+    if (paint < 0) return false;
+    const at = tracedAfter.start[paint];
+    return at !== undefined && at >= addedAt;
+  };
   if (doc.pages().length !== pagesBefore)
     problems.push('the page count changed');
   const { sheet: was } = before;
@@ -2069,7 +2236,8 @@ export function verify(
           allowed++;
     });
     let left = 0;
-    for (const s of sheet.strokes)
+    sheet.strokes.forEach((s, si) => {
+      if (addedStroke(si)) return;
       for (let k = 0; k + 3 < s.pts.length; k += 2)
         if (
           r.keys.has(
@@ -2082,6 +2250,7 @@ export function verify(
           )
         )
           left++;
+    });
     if (left > allowed)
       problems.push(
         `operation ${r.op + 1}: ${left - allowed} pieces to delete are still drawn`,
@@ -2089,14 +2258,15 @@ export function verify(
   }
   // Nothing of a deleted run is left between its ends. Ink of a run this
   // delete did not take may share the corridor, including when the two runs
-  // were drawn in one path.
+  // were drawn in one path. A line this edit added may cross or meet it.
   for (const r of p.expect.runs) {
     const taken = new Set<string>();
     for (const removed of p.expect.removedKeys)
       if (removed.op === r.op) for (const key of removed.keys) taken.add(key);
     let left = 0;
-    for (const s of sheet.strokes) {
-      if (!r.colors.has(s.color) || s.dash === BAND) continue;
+    sheet.strokes.forEach((s, si) => {
+      if (addedStroke(si)) return;
+      if (!r.colors.has(s.color) || s.dash === BAND) return;
       for (let k = 0; k + 3 < s.pts.length; k += 2) {
         const ax = s.pts[k] as number;
         const ay = s.pts[k + 1] as number;
@@ -2108,7 +2278,7 @@ export function verify(
         const where = runInk(was, before, p, r.colors, taken, ax, ay, bx, by);
         if (where === 'deleted' || where === 'new') left++;
       }
-    }
+    });
     if (left)
       problems.push(
         `operation ${r.op + 1}: ink is still drawn along the deleted run`,
