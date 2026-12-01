@@ -31,6 +31,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   tags: [
     `Default: {${labelPage}, tags: {series: string, size: string, count: number, tags: string}[], places: ${tag}[]}`,
     `--each: {${labelPage}, tags: ${tag}[]}`,
+    'The output head also says level_tags (T.L./I.L. pipe levels, never fixtures) and depth_labels (H=) when the sheet has them; they are not saved here.',
   ],
   runs: [
     `{file: string, scale: {${scale}}, runs: {group: string, length_m: number, from: string, to: string, pieces: number}[]}`,
@@ -60,7 +61,8 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'P is [x, y][]. Keys before one type share it. region and exclude are as in measure. net_m2 is gross_m2 less the voids; outline_m2 adds attached spaces back; with_m2 is a recess closed.',
   ],
   symbols: [
-    `{file: string, symbols: {shape: string, size: string, parts: number, count: number, first_at: string, layer: string}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}}[]}`,
+    `{file: string, symbols: {shape: string, size: string, parts: number, count: number, with_depth?: number, first_at: string, layer: string}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}, depth?: string}[], level_tags?: {levels: string, ${xy}}[]}`,
+    'with_depth is present when the sheet has depth labels (H=): how many of the kind a depth label names. depth is that label. level_tags lists the T.L./I.L. tags; a box or mask drawn round one is not in places.',
     '--by style: layer is the line style, as --layer takes it, such as MARKS@#111111 w0.70 solid. Omit --layer to list every style.',
   ],
 };

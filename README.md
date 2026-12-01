@@ -48,7 +48,7 @@ drawing-axi runs <file.pdf> --layer L     the straight runs on chosen layers, wi
 drawing-axi measure <file.pdf> --group name=LAYER[+LAYER]...
                                           run length by group and pipe size
 drawing-axi measure <file.pdf> --bands    every band pipe colour, in the legend or not, by size
-drawing-axi symbols <file.pdf> --layer L  symbols counted by shape, size and make-up
+drawing-axi symbols <file.pdf> --layer L  symbols counted by shape (circle with rays, star, octagon...), size and make-up
 drawing-axi symbols <file.pdf> --by style
                                           shape kinds in every line style; add --region to one box
 drawing-axi area <file.pdf>               gross floor area from the walls' outline, voids taken off for a net area
@@ -159,6 +159,7 @@ sized_by[3]{group,size,label,labelled_m,runs}:
 - **System codes.** A label such as `F-Ø4"` or `CW1-Ø3"` starts with its system's code. Name a group by that code (`--group F=<layer>`, `--group CW=<layer>`) and it takes only those labels and sizes written alone, never a slope label such as `Ø160-1%`, which is a gravity pipe's. No other group takes its labels. The code is the letters before the first digit, dots left out: `C.W.2` is `CW`, `OD7A` is `OD`. A label written in a break of a line still sizes that line, whatever its group is called. A coded label that sits on no run, as one on a leader does, is listed under `labels_apart`: the sheet names that size for the system, and does not say which pipe. It is a size to confirm, not a measured one.
 - **Unsized.** What no label sizes is reported as `unsized`. The tool never guesses a size. `size_labels` says how many more labels a reach twice as wide would place, for an office that writes its sizes a few millimetres off the pipe. `--plain` adds sizes written alone, such as `Ø63`, that no riser tag claims.
 - **Not on a plan.** Vertical lengths, fittings, hangers and insulation are not drawn to scale on a plan. `tags` and `symbols` count what the sheet marks; the rest needs rules or a person.
+- **Levels and depths.** A level tag (`T.L.` over `I.L.`) gives a pipe's levels at a point; `tags` and `symbols` report it as `level_tags` and never count it as a fixture, manhole or drain. A depth label (`H=55`) names the chamber or pit it points at; `symbols` counts those as `with_depth`.
 
 ### Floor areas
 
