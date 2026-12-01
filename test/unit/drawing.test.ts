@@ -5,6 +5,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { pictureShare, readSheet } from '../../src/drawing/extract.ts';
 import { readLegend } from '../../src/drawing/legend.ts';
+import {
+  aroundLevelTag,
+  findLevelTags,
+  isDepthLabel,
+  isLevelLabel,
+} from '../../src/drawing/levels.ts';
 import type { Fill, Label, Sheet, Stroke } from '../../src/drawing/model.ts';
 import { parseColor } from '../../src/drawing/model.ts';
 import {
@@ -1051,7 +1057,7 @@ describe('tags, symbols and the legend', () => {
     );
     assert.equal(only([stroke(bezierCircle(0, 0, 10))]).shape, 'circle');
     // Eight sides is an octagon, not a circle. A plotted circle is rounder.
-    assert.equal(only([stroke(circlePts(0, 0, 10, 8))]).shape, 'polygon');
+    assert.equal(only([stroke(circlePts(0, 0, 10, 8))]).shape, 'octagon');
     const wide = only([stroke(rectPts(0, 0, 30, 16))]);
     const tall = only([stroke(rectPts(0, 0, 16, 30))]);
     assert.equal(wide.shape, 'rectangle');
@@ -1085,6 +1091,151 @@ describe('tags, symbols and the legend', () => {
     assert.equal(disk.shape, 'filled circle');
     assert.equal(block.shape, 'filled square');
     assert.equal(disk.parts, block.parts);
+  });
+
+  it('names stars, octagons and heads with rays by their shape', () => {
+    const opts = { join: 3, maxPiece: 80 };
+    const only = (strokes: Stroke[], fills: Fill[] = []) => {
+      const groups = groupSymbols(strokes, fills, opts);
+      assert.equal(groups.length, 1, JSON.stringify(groups));
+      return (groups[0] as (typeof groups)[number]).shape;
+    };
+    const disc = (cx: number, cy: number, r: number): Fill => ({
+      layer: 0,
+      color: 0,
+      x0: cx - r,
+      y0: cy - r,
+      x1: cx + r,
+      y1: cy + r,
+      area: Math.PI * r * r,
+    });
+    // A five-pointed star drawn as one closed line.
+    const star: number[] = [];
+    for (let i = 0; i <= 10; i++) {
+      const r = i % 2 ? 4 : 10;
+      const a = (Math.PI * i) / 5 - Math.PI / 2;
+      star.push(r * Math.cos(a), r * Math.sin(a));
+    }
+    assert.equal(only([stroke(star)]), 'star');
+    // Three lines through the middle: a star, where two are a cross.
+    assert.equal(
+      only([
+        stroke([-10, 0, 10, 0]),
+        stroke([-5, -8.66, 5, 8.66]),
+        stroke([-5, 8.66, 5, -8.66]),
+      ]),
+      'star',
+    );
+    // A ring with four rays out to its corners: an upright head.
+    const rays = [
+      [1, 1],
+      [1, -1],
+      [-1, 1],
+      [-1, -1],
+    ].map(([dx, dy]) =>
+      stroke([
+        (dx as number) * 4,
+        (dy as number) * 4,
+        (dx as number) * 8,
+        (dy as number) * 8,
+      ]),
+    );
+    assert.equal(
+      only([stroke(circlePts(0, 0, 5)), ...rays]),
+      'circle with rays',
+    );
+    // The same with a disc in the ring: a pendent head. The disc is the
+    // ring's, not a symbol of its own.
+    assert.equal(
+      only([stroke(circlePts(0, 0, 5)), ...rays], [disc(0, 0, 4)]),
+      'filled circle with rays',
+    );
+    // An octagon with rays, its ring drawn in two halves.
+    const half = (from: number): number[] => {
+      const pts: number[] = [];
+      for (let i = 0; i <= 4; i++) {
+        const a = from + (Math.PI * i) / 4 + Math.PI / 8;
+        pts.push(5 * Math.cos(a), 5 * Math.sin(a));
+      }
+      return pts;
+    };
+    assert.equal(
+      only([stroke(half(0)), stroke(half(Math.PI)), ...rays]),
+      'octagon with rays',
+    );
+    // One ray is a line from a ring, two are not yet rays: a circle.
+    assert.notEqual(
+      only([stroke(circlePts(0, 0, 5)), ...rays.slice(0, 2)]),
+      'circle with rays',
+    );
+    // A disc drawn over a disc covers one circle's share of its box.
+    assert.equal(only([], [disc(0, 0, 10), disc(0, 0, 6)]), 'filled circle');
+  });
+
+  it('joins a head’s detached rays to it again when it is split from its pipe', () => {
+    const strokes: Stroke[] = [];
+    const xs = [0, 60, 120];
+    for (const x of xs) {
+      strokes.push(stroke(circlePts(x, 0, 3)));
+      // Six small triangles round the ring, apart from it and each other.
+      for (let k = 0; k < 6; k++) {
+        const a = (k * Math.PI) / 3 + Math.PI / 6;
+        const at = (r: number, t: number) => [
+          x + r * Math.cos(a + t),
+          r * Math.sin(a + t),
+        ];
+        strokes.push(
+          stroke([
+            ...at(4, -0.2),
+            ...at(4, 0.2),
+            ...at(5.5, 0),
+            ...at(4, -0.2),
+          ]),
+        );
+      }
+    }
+    // The pipe's two outlines run from head to head.
+    for (let i = 0; i + 1 < xs.length; i++)
+      for (const y of [-1, 1])
+        for (let k = 0; k < 6; k++) {
+          const from = (xs[i] as number) + 3 + k * 9;
+          strokes.push(stroke([from, y, from + 9, y]));
+        }
+    const split = groupSymbols(strokes, [], {
+      join: 4,
+      maxPiece: 80,
+      maxSymbol: 50,
+      line: 8,
+    });
+    assert.deepEqual(
+      split.map((g) => g.shape),
+      ['circle with rays', 'circle with rays', 'circle with rays'],
+    );
+  });
+
+  it('reads level tags and depth labels, which give heights and are no symbols', () => {
+    for (const text of ['T.L. = -5.82', 'I.L.=-5.98', 'IL 12.30', 'INV. -3.1'])
+      assert.ok(isLevelLabel(text), text);
+    for (const text of ['C.L.', 'TL', 'O8', 'Ø110', 'H=55'])
+      assert.ok(!isLevelLabel(text), text);
+    for (const text of ['H=55', 'H = 1.20', 'h=190cm'])
+      assert.ok(isDepthLabel(text), text);
+    assert.ok(!isDepthLabel('HW=55'));
+    const tags = findLevelTags([
+      label('T.L. = -5.82', 100, 92, 148, 100),
+      label('I.L. = -5.98', 100, 102, 148, 110),
+      label('T.L. = -6.10', 300, 92, 348, 100),
+      label('Ø110', 120, 112, 140, 120),
+    ]);
+    assert.deepEqual(
+      tags.map((t) => t.labels.map((l) => l.text)),
+      [['T.L. = -5.82', 'I.L. = -5.98'], ['T.L. = -6.10']],
+    );
+    const pair = tags[0];
+    assert.ok(pair);
+    // A mask behind the pair is the tag's; a chamber beside it is not.
+    assert.ok(aroundLevelTag({ x0: 98, y0: 90, x1: 150, y1: 112 }, pair));
+    assert.ok(!aroundLevelTag({ x0: 150, y0: 80, x1: 180, y1: 110 }, pair));
   });
 
   it('leaves long lines out of symbols', () => {

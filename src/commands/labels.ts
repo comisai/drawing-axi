@@ -3,6 +3,7 @@
 
 import type { CommandInput } from '../cli/table.ts';
 import type { LegendEntry } from '../drawing/legend.ts';
+import { findLevelTags, isDepthLabel, pairsOf } from '../drawing/levels.ts';
 import {
   colorHex,
   type Label,
@@ -274,6 +275,19 @@ export function tags(input: CommandInput): string {
   const fontTextStatus = fontStatus(sheet);
   const { picked } = pickLabels(input, sheet.labels, true);
   const found = findTags(picked);
+  // Level tags and depth labels look like tags with a number, and are not:
+  // they give heights. Said, so they are never counted as fixtures.
+  const levelTags = findLevelTags(picked);
+  const pairs = pairsOf(levelTags);
+  const depths = picked.filter((l) => isDepthLabel(l.text)).length;
+  const heights = {
+    level_tags: levelTags.length
+      ? `${plural(levelTags.length, 'level tag')} (T.L./I.L.${pairs ? `, ${pairs} of them pairs` : ''}): pipe levels at a point, not fixtures, manholes or drains`
+      : null,
+    depth_labels: depths
+      ? `${plural(depths, 'depth label')} (H=): each names a chamber or a pit. Run \`drawing-axi symbols <file.pdf> --by style\` for the outlines they name`
+      : null,
+  };
   const places = found.map((t) => ({
     tag: t.id,
     series: t.series,
@@ -309,7 +323,7 @@ export function tags(input: CommandInput): string {
       summary: rows.length
         ? `${countLine(shown.length, rows.length, 'tag')} with a size`
         : '0 tags with a size',
-      head: { file: name, ...fontTextStatus, saved },
+      head: { file: name, ...fontTextStatus, ...heights, saved },
       rows: shown,
       columns: ['tag', 'size', 'x', 'y'],
       full,
@@ -352,7 +366,7 @@ export function tags(input: CommandInput): string {
     summary: rows.length
       ? `${plural(found.length, 'tag')} with a size, in ${countLine(shown.length, rows.length, 'series and size', 'series and sizes')}`
       : '0 tags with a size: the sheet marks no identifier with a size beside it',
-    head: { file: name, ...fontTextStatus, saved },
+    head: { file: name, ...fontTextStatus, ...heights, saved },
     rows: shown,
     columns: ['series', 'size', 'count', 'tags'],
     full,

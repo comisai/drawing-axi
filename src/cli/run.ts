@@ -323,6 +323,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary:
           'A group larger than this on paper is symbols joined by a line, such as heads on a pipe, and is split; default 20',
       },
+      'depth-reach': {
+        type: 'string',
+        value: '<mm>',
+        summary:
+          'A depth label (H=) names an outline this close on paper, default 5',
+      },
       ...AREA_FLAGS,
       ...SCALE_FLAGS,
       page: PAGE_FLAG,

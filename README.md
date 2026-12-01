@@ -48,7 +48,7 @@ drawing-axi runs <file.pdf> --layer L     the straight runs on chosen layers, wi
 drawing-axi measure <file.pdf> --group name=LAYER[+LAYER]...
                                           run length by group and pipe size
 drawing-axi measure <file.pdf> --bands    every band pipe colour, in the legend or not, by size
-drawing-axi symbols <file.pdf> --layer L  symbols counted by shape, size and make-up
+drawing-axi symbols <file.pdf> --layer L  symbols counted by shape (circle with rays, star, octagon...), size and make-up
 drawing-axi symbols <file.pdf> --by style
                                           shape kinds in every line style; add --region to one box
 drawing-axi area <file.pdf>               gross floor area from the walls' outline, voids taken off for a net area
@@ -162,6 +162,7 @@ sized_by[3]{group,size,label,labelled_m,runs}:
 - **Unsized.** What no label sizes is reported as `unsized`. The tool never guesses a size. `size_labels` says how many more labels a reach twice as wide would place, for an office that writes its sizes a few millimetres off the pipe. `--plain` adds sizes written alone, such as `Ø63`, that no riser tag claims.
 - **Sheets that repeat each other.** A building drawn at 1:50 on its own sheet repeats what the 1:100 general plan draws, often turned to suit the paper. `overlap <general.pdf> <detail.pdf>...` places each detail sheet on the general sheet from the lines they share: the scale from the two stated scales, then the turn from the directions lines run in, the shift from lines of the same length and direction, and all three refined by fitting each line to the nearest one. `fits` states the result: the scale found against the stated one, the turn, the shift, the share of the detail's lines within 0.5 mm of a general line, and their RMS distance. A sheet is placed when at least 20% of its lines lie that close; a sheet of another floor or place stays unplaced, and is left out of the net. Then for each system, a band colour or a layer and colour matched on both sheets at any width, a detail run counts as shared where a run of the same system lies within `--near` (2 mm on the general sheet's paper) and within 6°. Each detail sheet nets against the general sheet and the detail sheets before it. `net_m` is the general sheet's length plus each detail's `only_m`: count the general sheet whole and add only what no earlier sheet draws. `other_m` is detail-only pipe that lies on another system of the general sheet, a colour to check. A mirrored sheet is not placed.
 - **Not on a plan.** Vertical lengths, fittings, hangers and insulation are not drawn to scale on a plan. `tags` and `symbols` count what the sheet marks; the rest needs rules or a person.
+- **Levels and depths.** A level tag (`T.L.` over `I.L.`) gives a pipe's levels at a point; `tags` and `symbols` report it as `level_tags` and never count it as a fixture, manhole or drain. A depth label (`H=55`) names the chamber or pit it points at; `symbols` counts those as `with_depth`.
 
 ### Floor areas
 
