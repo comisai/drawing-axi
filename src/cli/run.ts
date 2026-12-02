@@ -19,6 +19,7 @@ import { labels, legend, tags } from '../commands/labels.ts';
 import { layers } from '../commands/layers.ts';
 import { measure, runs } from '../commands/measure.ts';
 import { overlap } from '../commands/overlap.ts';
+import { summary } from '../commands/summary.ts';
 import { renderCommand, symbols } from '../commands/symbols.ts';
 import { AxiError, usage } from '../errors.ts';
 import { errorText, helpBlock } from '../output/toon.ts';
@@ -95,11 +96,32 @@ export const COMMANDS: readonly CommandSpec[] = [
     run: info,
   },
   {
+    name: 'summary',
+    args: FILE,
+    flags: {
+      ...SCALE_FLAGS,
+      out: {
+        type: 'string',
+        value: '<file.png|file.svg>',
+        summary:
+          'Also write a picture of the whole sheet, with labels and a grid',
+      },
+      force: {
+        type: 'boolean',
+        summary: 'Replace the --out file if it exists',
+      },
+      page: PAGE_FLAG,
+      full: FULL_FLAG,
+      save: SAVE_FLAG,
+    },
+    summary: 'Scale, systems, symbols, rooms and checks in one call',
+    run: summary,
+  },
+  {
     name: 'scale',
     args: FILE,
     flags: { page: PAGE_FLAG, ...SCALE_FLAGS, save: SAVE_FLAG },
-    summary:
-      'The scale used and why, with the bar length, label, and factor. A difference over 2% needs a confirming dimension',
+    summary: 'The scale used and why; a bar over 2% off needs a dimension',
     run: scale,
   },
   {
@@ -353,19 +375,18 @@ export const COMMANDS: readonly CommandSpec[] = [
       layer: {
         ...LAYER,
         summary:
-          'The walls: a layer, LAYER@#rrggbb or a --by style row; default: the solid style or filled band that closes most',
+          'The walls: a layer, LAYER@#rrggbb or a --by style row; default: the style or band that closes most',
       },
       opening: {
         type: 'string',
         value: '<m>',
         summary:
-          'Close gaps in a wall, such as doors, up to this many metres; default 3',
+          'Close wall gaps, such as doors, up to this many metres; default 3',
       },
       'min-void': {
         type: 'string',
         value: '<m2>',
-        summary:
-          'Take off marked voids from this many square metres; default 1',
+        summary: 'Smallest marked void taken off, in m²; default 1',
       },
       void: {
         type: 'string',
@@ -392,7 +413,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       full: FULL_FLAG,
       save: SAVE_FLAG,
     },
-    summary: 'Floor area: gross, net of voids, checked against room areas',
+    summary: 'Floor area: gross, net of voids, and room by room',
     run: area,
   },
   {

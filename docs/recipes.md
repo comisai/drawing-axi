@@ -11,6 +11,14 @@ drawing-axi info plan.pdf --page 2
 
 A PDF page is one sheet; every command takes `--page`. Read `layers`, `labels` and `scale`. `notes` appears only when something is missing. A scan says "This page is a picture". A print whose drawing is picture tiles says "Pictures cover 100% of this page: the drawing is a picture"; ask for the CAD plot, since the lines it does hold are only what was drawn over the pictures. To read such a sheet meanwhile, such as a schematic of risers and meters, run `render` on the whole page: it draws the pictures, and when they hold more detail than the page's picture shows, `tiles` lists the regions to render again with the `--zoom` it names. Read sizes and values off those crops; measure nothing on them. `ink` says which colours the lines are drawn in. A sheet with no layers says to split by colour, or, when its ink is all greys, by line width and dash. Do not measure a sheet whose scale is "not stated" without `--scale`.
 
+## The whole sheet in one call
+
+```sh
+drawing-axi summary plan.pdf --out summary.png --save summary.json
+```
+
+`summary` reads the scale, the legend, the layers, each legend system's length, the symbol kinds and the named rooms in one call, and checks them: a scale bar against the stated ratio, colours with runs that the legend leaves out, band colours not in the legend, a legend symbol whose shape differs from the plan's, and written room areas against the measured rooms. When every check passes, report from it. When one does not, run the command its `help` names; the other figures stand. Read the picture once, in the next turn. A picture page gives only its check; read it with `render` as below.
+
 ## Which layer is which system?
 
 ```sh
@@ -119,6 +127,7 @@ drawing-axi area plan.pdf --layer TITLE --region 1050,210,1400,330 --void 1200,2
 - **Voids.** A space inside the floor is a void when the sheet marks it: a label that says void, shaft, courtyard, atrium or light well (also חלל, פיר, חצר), a cross drawn corner to corner, or a `--void x,y` you name. The space round the mark is measured. Where the label states an area and the lines close something else, the stated area is used, and `basis` says so. Voids under `--min-void` (1 m²) stay in the net area. A lift shaft is a shaft: take it back into the net area if the owner counts it.
 - **Recesses.** A notch closed on three sides and open to the outside, such as the gap between two wings, is not in the gross area. `recesses` gives its area and `with_m2`, the area with the notch closed across its mouth. Report both, and ask the owner which one they mean.
 - **Attached spaces.** A stair, ramp or yard drawn against the building with single lines is left out of the gross area; walls are drawn with two lines. `left_out` gives its area and the area with it. When such spaces would be a quarter of the floor or more, the walls are taken to be single lines, and nothing is left out.
+- **Each named room.** `spaces` lists every room a label sits in, with or without a written area: `area_m2` inside its walls and, for walls drawn as filled bands of one thickness, `centre_m2` to the wall centre lines. Give the one the owner asked for.
 - **The rooms check the scale.** Labels that state an area (`12.50 m²`, `12.5 מ"ר`) are read inside the outline and summed under `rooms`, and each is compared with the room it sits in. When three or more rooms match their label, the scale is confirmed. When most rooms measure one factor off their labels, `warnings` names the scale that factor implies. A label that states the floor's gross area is compared directly.
 - **Precision.** The outline is found on cells of about half a point, and `precision` gives the error that may come from that. Report the area to the nearest square metre.
 

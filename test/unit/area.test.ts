@@ -216,3 +216,31 @@ describe('marks and labels', () => {
     assert.equal(namesGross('OFFICE'), false);
   });
 });
+
+describe('a room to the wall centre lines', () => {
+  it('moves a rectangle out by half a wall on every side', async () => {
+    const { offsetArea } = await import('../../src/commands/area.ts');
+    // 4 x 3 inside, walls 0.2 thick: 4.2 x 3.2 to the centre lines.
+    const ring = [0, 0, 4, 0, 4, 3, 0, 3];
+    assert.ok(Math.abs(offsetArea(ring, 0.1) - 4.2 * 3.2) < 1e-9);
+    // The same ring the other way round gives the same area.
+    const back = [0, 0, 0, 3, 4, 3, 4, 0];
+    assert.ok(Math.abs(offsetArea(back, 0.1) - 4.2 * 3.2) < 1e-9);
+  });
+
+  it('moves an L-shaped room out with its inner corner going in', async () => {
+    const { offsetArea } = await import('../../src/commands/area.ts');
+    // An L of 6 x 4 less a 2 x 2 corner, moved out by 0.5: the same L drawn
+    // 7 x 5 less a 2 x 2 corner, whose inner corner moved with it.
+    const ring = [0, 0, 6, 0, 6, 2, 4, 2, 4, 4, 0, 4];
+    assert.ok(Math.abs(offsetArea(ring, 0.5) - (7 * 5 - 2 * 2)) < 1e-9);
+  });
+
+  it('takes a finer count of the area when given one', async () => {
+    const { offsetArea } = await import('../../src/commands/area.ts');
+    const ring = [0, 0, 4, 0, 4, 3, 0, 3];
+    assert.ok(
+      Math.abs(offsetArea(ring, 0.1, 12.5) - (12.5 + 14 * 0.1 + 0.04)) < 1e-9,
+    );
+  });
+});

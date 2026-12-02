@@ -1,0 +1,369 @@
+// Small made-up sheets for `summary`, each with a known answer: a plumbing
+// plan, a flat whose rooms carry no written areas, and a sprinkler plan in
+// zones. Every line, label and number here is invented.
+
+import { buildPdf, Content } from './pdf.ts';
+
+/** Points per metre at 1:100 and at 1:50. */
+const M100 = ((72 / 25.4) * 1000) / 100;
+const M50 = M100 * 2;
+const A3 = { width: 1190.55, height: 841.89 };
+
+/** A circle as four curves, stroked. */
+function circle(c: Content, cx: number, cy: number, r: number): void {
+  const k = 0.5523 * r;
+  c.bezier(cx + r, cy, cx + r, cy + k, cx + k, cy + r, cx, cy + r);
+  c.bezier(cx, cy + r, cx - k, cy + r, cx - r, cy + k, cx - r, cy);
+  c.bezier(cx - r, cy, cx - r, cy - k, cx - k, cy - r, cx, cy - r);
+  c.bezier(cx, cy - r, cx + k, cy - r, cx + r, cy - k, cx + r, cy);
+}
+
+/** A box outline; filled too when `fill` is set. */
+function box(
+  c: Content,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  fill = false,
+): void {
+  c.polyline(
+    [
+      [x, y],
+      [x + w, y],
+      [x + w, y + h],
+      [x, y + h],
+    ],
+    fill ? 'b' : 's',
+  );
+}
+
+/**
+ * A scale bar of `cells` boxes, each `cellPt` long, every other one filled,
+ * drawn as separate boxes the way a title block template draws them.
+ */
+function cellBar(
+  c: Content,
+  x: number,
+  y: number,
+  cells: number,
+  cellPt: number,
+  metres: number,
+): void {
+  c.grey(0, 1);
+  c.ops.push({ kind: 'raw', text: '0 g' });
+  for (let i = 0; i < cells; i++)
+    box(c, x + i * cellPt, y, cellPt, 5, i % 2 === 0);
+  c.text('0 m', x - 4, y - 6, 8);
+  c.text(`${metres} m`, x + cells * cellPt - 6, y - 6, 8);
+}
+
+/** What the plumbing sheet holds. */
+export const PLUMBING = {
+  /** Cold water, laid once though its long run is drawn twice. */
+  cold_m: 41,
+  hot_m: 28.5,
+  /** Drainage drawn as two edges 200 mm apart; measured along its middle. */
+  drain_m: 24,
+  floor_drains: 7,
+  colours: { cold: '#0040d9', hot: '#d91a1a', drain: '#008c33' },
+};
+
+/**
+ * A 1:100 plumbing plan: cold and hot water as single lines, drainage as two
+ * parallel edges, floor drains as a circle with a cross, a legend whose
+ * floor drain sample is a plain circle, and a five-metre scale bar drawn as
+ * five separate boxes.
+ */
+export function plumbingSheet(): Buffer {
+  const c = new Content();
+  const ox = 60;
+  const oy = 110;
+  const pt = (x: number, y: number): [number, number] => [
+    ox + x * M100,
+    oy + y * M100,
+  ];
+  // Walls.
+  c.grey(0, 1.4);
+  c.polyline([pt(0, 0), pt(26, 0), pt(26, 18), pt(0, 18)], 's');
+  c.polyline([pt(10, 0), pt(10, 8)]);
+  c.polyline([pt(10, 12), pt(26, 12)]);
+  const cold = [
+    [pt(2, 2), pt(2, 16), pt(13, 16)],
+    [pt(13, 16), pt(13, 9), pt(22, 9)],
+  ];
+  const hot = [
+    [pt(3, 3), pt(3, 15), pt(11, 15)],
+    [pt(11, 15), pt(11, 10.5), pt(15, 10.5)],
+  ];
+  c.pen(0x0040d9, 1.2);
+  // The long cold run is drawn twice, one stroke over the other.
+  for (const run of [...cold, cold[0] as Array<[number, number]>])
+    c.polyline(run);
+  c.pen(0xd91a1a, 1.2);
+  for (const run of hot) c.polyline(run);
+  c.pen(0x008c33, 0.6);
+  // Drainage: 5,1 to 5,9 to 17,9 to 17,5, as two edges 0.2 m apart.
+  for (const d of [-0.1, 0.1]) {
+    c.polyline([
+      pt(5 + d, 1),
+      pt(5 + d, 9 - d),
+      pt(17 - d, 9 - d),
+      pt(17 - d, 5),
+    ]);
+  }
+  const drains: Array<[number, number]> = [
+    [5, 3],
+    [5, 6],
+    [8, 9],
+    [11, 9],
+    [14, 9],
+    [17, 7],
+    [17, 5.5],
+  ];
+  const r = 0.25 * M100;
+  for (const [x, y] of drains) {
+    const [cx, cy] = pt(x, y);
+    circle(c, cx, cy, r);
+    c.line(cx - r * 0.7, cy - r * 0.7, cx + r * 0.7, cy + r * 0.7);
+    c.line(cx - r * 0.7, cy + r * 0.7, cx + r * 0.7, cy - r * 0.7);
+  }
+  c.pen(0x0040d9, 1);
+  c.text('CW 25', ...pt(2.3, 8), 7);
+  c.pen(0xd91a1a, 1);
+  c.text('HW 20', ...pt(3.3, 6), 7);
+  c.pen(0x008c33, 1);
+  c.text('D 110', ...pt(6.5, 8.6), 7);
+  c.grey(0, 1);
+  c.text('STORE', ...pt(3, 14), 9);
+  c.text('WORKSHOP', ...pt(14, 5), 9);
+  // The legend.
+  const lx = 900;
+  c.text('LEGEND', lx, 100, 11);
+  const rows: Array<[number, number, string]> = [
+    [0x0040d9, 1.2, 'Cold water'],
+    [0xd91a1a, 1.2, 'Hot water'],
+  ];
+  rows.forEach(([colour, width, text], i) => {
+    const y = 140 + i * 26;
+    c.pen(colour, width);
+    c.line(lx, y, lx + 50, y);
+    c.text(text, lx + 60, y + 3, 9);
+  });
+  c.pen(0x008c33, 0.6);
+  c.line(lx, 189, lx + 50, 189);
+  c.line(lx, 195, lx + 50, 195);
+  c.text('Drainage (drawn to scale, 200 mm)', lx + 60, 195, 9);
+  circle(c, lx + 25, 218, 7);
+  c.text('Floor drain', lx + 60, 221, 9);
+  c.grey(0, 1);
+  box(c, 890, 640, 280, 110);
+  c.text('GROUND FLOOR PLUMBING PLAN', 900, 670, 11);
+  c.text('Scale 1:100 at A3', 900, 690, 9);
+  cellBar(c, 900, 600, 5, M100, 5);
+  return buildPdf([{ ...A3, content: c }]);
+}
+
+/** What the flat holds: rooms to the wall centre lines, in square metres. */
+export const FLAT = {
+  rooms: { HALL: 9, LOUNGE: 24, KITCHEN: 12, BED: 15, BATH: 6 },
+  total: 66,
+  /** Walls are filled bands this thick. */
+  wallMm: 200,
+};
+
+/**
+ * A 1:50 flat whose walls are 200 mm filled bands drawn room by room, so a
+ * wall two rooms share is drawn twice. Rooms carry names, not areas. The
+ * scale bar is two boxes, 0 m to 2 m.
+ */
+export function flatSheet(): Buffer {
+  const c = new Content();
+  const ox = 90;
+  const oy = 110;
+  const pt = (x: number, y: number): [number, number] => [
+    ox + x * M50,
+    oy + y * M50,
+  ];
+  // Centre-line rectangles, x0, y0, x1, y1 in metres.
+  const rooms: Record<string, [number, number, number, number]> = {
+    HALL: [0, 0, 3, 3],
+    LOUNGE: [3, 0, 9, 4],
+    KITCHEN: [0, 3, 3, 7],
+    BED: [3, 4, 8, 7],
+    BATH: [8, 4, 10, 7],
+  };
+  c.ops.push({ kind: 'raw', text: '0.3 g' });
+  const t = 0.1;
+  for (const [x0, y0, x1, y1] of Object.values(rooms)) {
+    for (const [a, b, w, h] of [
+      [x0 - t, y0 - t, x1 - x0 + 2 * t, 2 * t],
+      [x0 - t, y1 - t, x1 - x0 + 2 * t, 2 * t],
+      [x0 - t, y0 - t, 2 * t, y1 - y0 + 2 * t],
+      [x1 - t, y0 - t, 2 * t, y1 - y0 + 2 * t],
+    ] as Array<[number, number, number, number]>) {
+      const [px, py] = pt(a, b);
+      c.polyline(
+        [
+          [px, py],
+          [px + w * M50, py],
+          [px + w * M50, py + h * M50],
+          [px, py + h * M50],
+        ],
+        'f',
+      );
+    }
+  }
+  c.ops.push({ kind: 'raw', text: '0 g' });
+  for (const [name, [x0, y0, x1, y1]] of Object.entries(rooms))
+    c.text(name, ...pt((x0 + x1) / 2 - 0.6, (y0 + y1) / 2), 9);
+  c.grey(0, 1);
+  box(c, 820, 640, 340, 110);
+  c.text('FLAT 2 - FLOOR PLAN', 830, 670, 11);
+  c.text('Scale 1:50 at A3. Walls 200 mm.', 830, 690, 9);
+  cellBar(c, 830, 600, 2, M50, 2);
+  return buildPdf([{ ...A3, content: c }]);
+}
+
+/** What the sprinkler sheet holds. */
+export const ZONES = {
+  heads: { 'ZONE A': 12, 'ZONE B': 8, 'ZONE C': 6 },
+  total: 26,
+  /** Smoke detectors: a circle with a dot, not a head. */
+  detectors: 4,
+};
+
+/**
+ * A 1:100 sprinkler plan in three zones closed by walls, each zone named.
+ * Heads are circles with four rays on red branches; smoke detectors are
+ * grey circles with a dot. The legend box is empty.
+ */
+export function zonesSheet(): Buffer {
+  const c = new Content();
+  const ox = 70;
+  const oy = 140;
+  const pt = (x: number, y: number): [number, number] => [
+    ox + x * M100,
+    oy + y * M100,
+  ];
+  c.grey(0, 2);
+  c.polyline(
+    [pt(0, 0), pt(24, 0), pt(24, 10), pt(12, 10), pt(12, 20), pt(0, 20)],
+    's',
+  );
+  c.polyline([pt(12, 0), pt(12, 10)]);
+  c.polyline([pt(0, 10), pt(12, 10)]);
+  const zones: Record<
+    string,
+    [number, number, number, number, number, number]
+  > = {
+    'ZONE A': [0, 0, 12, 10, 4, 3],
+    'ZONE B': [12, 0, 24, 10, 4, 2],
+    'ZONE C': [0, 10, 12, 20, 3, 2],
+  };
+  const r = 0.13 * M100;
+  for (const [name, [x0, y0, x1, y1, nx, ny]] of Object.entries(zones)) {
+    c.grey(0, 1);
+    c.text(name, ...pt(x0 + 0.5, y1 - 0.8), 10);
+    c.pen(0xd91a1a, 0.9);
+    const main = y0 + 0.4;
+    c.polyline([pt(x0 + 0.3, main), pt(x1 - 0.3, main)]);
+    for (let i = 0; i < nx; i++) {
+      const x = x0 + ((x1 - x0) * (i + 0.5)) / nx;
+      c.polyline([pt(x, main), pt(x, y0 + ((y1 - y0) * (ny - 0.5)) / ny)]);
+      for (let j = 0; j < ny; j++) {
+        const [cx, cy] = pt(x, y0 + ((y1 - y0) * (j + 0.5)) / ny);
+        circle(c, cx, cy, r);
+        for (let k = 0; k < 4; k++) {
+          const a = Math.PI / 4 + (k * Math.PI) / 2;
+          c.line(
+            cx + r * Math.cos(a),
+            cy + r * Math.sin(a),
+            cx + 2 * r * Math.cos(a),
+            cy + 2 * r * Math.sin(a),
+          );
+        }
+      }
+    }
+  }
+  c.grey(0.55, 0.6);
+  for (const [x, y] of [
+    [3, 2.6],
+    [16, 5],
+    [8, 16.5],
+    [20, 8.6],
+  ] as Array<[number, number]>) {
+    const [cx, cy] = pt(x, y);
+    circle(c, cx, cy, 0.18 * M100);
+    circle(c, cx, cy, 0.04 * M100);
+  }
+  c.grey(0, 1);
+  box(c, 870, 120, 280, 200);
+  c.text('LEGEND', 880, 140, 11);
+  box(c, 870, 640, 280, 110);
+  c.text('SPRINKLER LAYOUT - LEVEL 1', 880, 670, 11);
+  c.text('Scale 1:100 at A3. Pendent heads.', 880, 690, 9);
+  return buildPdf([{ ...A3, content: c }]);
+}
+
+/** What the crowded sheet holds. */
+export const CROWDED = {
+  /** Rooms named by a word; each also carries a size note and an opening. */
+  rooms: 48,
+  /** One circle in each room, in sizes that grow room by room. */
+  circles: 48,
+};
+
+/**
+ * A 1:100 sheet of 48 small rooms in a grid, closed by black 2 pt walls, so
+ * the summary has more rows than fit in one answer. Each room is named, and
+ * also holds a pipe size note and an opening note that are not names.
+ */
+export function crowdedSheet(): Buffer {
+  const c = new Content();
+  const ox = 60;
+  const oy = 80;
+  const cols = 8;
+  const rows = 6;
+  const cell = 4 * M100;
+  c.grey(0, 2);
+  c.polyline(
+    [
+      [ox, oy],
+      [ox + cols * cell, oy],
+      [ox + cols * cell, oy + rows * cell],
+      [ox, oy + rows * cell],
+    ],
+    's',
+  );
+  for (let i = 1; i < cols; i++)
+    c.polyline([
+      [ox + i * cell, oy],
+      [ox + i * cell, oy + rows * cell],
+    ]);
+  for (let j = 1; j < rows; j++)
+    c.polyline([
+      [ox, oy + j * cell],
+      [ox + cols * cell, oy + j * cell],
+    ]);
+  for (let j = 0; j < rows; j++)
+    for (let i = 0; i < cols; i++) {
+      const n = j * cols + i;
+      const x = ox + i * cell;
+      const y = oy + j * cell;
+      c.grey(0, 1);
+      c.text(
+        `STORE ${String.fromCharCode(65 + (n % 26))}${n >= 26 ? 'X' : ''}`,
+        x + 6,
+        y + 14,
+        7,
+      );
+      c.text('F-Ø3"', x + 6, y + 26, 5);
+      c.text('105X15', x + 6, y + 34, 5);
+      c.pen(0xd91a1a, 0.5);
+      circle(c, x + cell / 2, y + cell * 0.7, 2 + n * 0.25);
+    }
+  c.grey(0, 1);
+  c.text('STORES - LEVEL 2. Scale 1:100 at A3.', 990, 800, 7);
+  return buildPdf([{ ...A3, content: c }]);
+}

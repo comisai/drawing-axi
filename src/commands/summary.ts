@@ -1,0 +1,710 @@
+// `summary`: the first look at a sheet in one call. It runs the reading
+// commands on one read of the page (scale, legend, layers, measure, symbols
+// and area), sets their main figures side by side, and checks them the way a
+// takeoff does. A check that does not pass names the command that settles it.
+
+import { existsSync } from 'node:fs';
+import { decode } from '@toon-format/toon';
+import type { CommandInput, Values } from '../cli/table.ts';
+import type { Label } from '../drawing/model.ts';
+import type { Scale } from '../drawing/scale.ts';
+import { AxiError, usage } from '../errors.ts';
+import { OUTPUT_LIMIT } from '../output/toon.ts';
+import { plural, type Row, recordOutput } from '../output/views.ts';
+import { area } from './area.ts';
+import {
+  bandsOf,
+  openSheet,
+  PICTURED,
+  percent,
+  resolvePath,
+  round,
+  save,
+  scaleOf,
+  sheetSize,
+  str,
+} from './common.ts';
+import { scaleLine } from './info.ts';
+import { legend } from './labels.ts';
+import { layers } from './layers.ts';
+import { measure } from './measure.ts';
+import { renderCommand, symbols } from './symbols.ts';
+
+type Json = Record<string, unknown>;
+type Result = 'pass' | 'fail' | 'look' | 'unchecked';
+
+interface Check {
+  check: string;
+  result: Result;
+  detail: string;
+  next?: string;
+}
+
+/** A plan sheet covers more than this, in metres; less means a wrong scale. */
+const MIN_COVER_M = 5;
+/** A colour carrying less than this many metres of runs is not a system. */
+const MIN_SYSTEM_M = 1;
+/** The legend's captions sit this close to its box, in points. */
+const LEGEND_MARGIN = 60;
+/** A symbol and a legend sample are one kind within this share of size. */
+const SIZE_SHARE = 0.3;
+/** At most this many symbol kinds are shown; --save keeps them all. */
+const SYMBOL_ROWS = 10;
+/** At most this many rooms are shown; --save keeps them all. */
+const ROOM_ROWS = 30;
+
+const rows = (doc: Json | null, key: string): Json[] =>
+  Array.isArray(doc?.[key]) ? (doc[key] as Json[]) : [];
+const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
+
+/** "0.5 x 0.35 m" as the larger side, in metres. */
+function sizeMetres(size: string): number {
+  const m = /^([\d.]+)\s*x\s*([\d.]+)\s*m$/.exec(size.trim());
+  return m ? Math.max(Number(m[1]), Number(m[2])) : 0;
+}
+
+/** A box "x0,y0,x1,y1" as numbers, or null. */
+function boxOf(value: unknown): [number, number, number, number] | null {
+  const parts = text(value).split(',').map(Number);
+  return parts.length === 4 && parts.every(Number.isFinite)
+    ? (parts as [number, number, number, number])
+    : null;
+}
+
+/** Whether a point lies inside a ring of [x, y] corners. */
+function insideRing(x: number, y: number, ring: unknown): boolean {
+  if (!Array.isArray(ring)) return false;
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i] as [number, number];
+    const [xj, yj] = ring[j] as [number, number];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi)
+      inside = !inside;
+  }
+  return inside;
+}
+
+/** A group name measure takes: up to 60 characters, without = or +. */
+function groupName(caption: string, taken: Set<string>): string {
+  let name = [...caption.replace(/[=+\p{Cc}]/gu, ' ').trim()]
+    .slice(0, 56)
+    .join('')
+    .trim();
+  if (!name) name = 'system';
+  let unique = name;
+  for (let k = 2; taken.has(unique); k++) unique = `${name} ${k}`;
+  taken.add(unique);
+  return unique;
+}
+
+/** How the scale stands up, and what to do when it does not. */
+function scaleChecks(scale: Scale, coverM: number): Check[] {
+  const out: Check[] = [];
+  const bar = scale.bar;
+  if (scale.basis === 'bar' && bar)
+    out.push({
+      check: 'scale',
+      result: 'pass',
+      detail: `the scale bar's ${bar.metres} m agrees with 1:${scale.ratio} within ${Math.abs(bar.differencePct)}%${bar.dimensionLabel ? `, and the dimension ${bar.dimensionLabel} confirms it` : ''}`,
+    });
+  else if (bar)
+    out.push({
+      check: 'scale',
+      result: 'fail',
+      detail: `the scale bar reads ${bar.metres} m, ${bar.differencePct}% off 1:${scale.ratio}, and no dimension confirms either`,
+      next: 'Run `drawing-axi scale <file.pdf>`, then confirm one written dimension and pass --scale 1:N',
+    });
+  else if (scale.basis === 'flag')
+    out.push({
+      check: 'scale',
+      result: 'pass',
+      detail: `1:${scale.ratio} as given; the sheet has no scale bar to check it against`,
+    });
+  else
+    out.push({
+      check: 'scale',
+      result: 'unchecked',
+      detail: `1:${scale.ratio} as the sheet states it; no scale bar found to check it against. A count does not need it; for a length, check one written dimension`,
+      next: 'Run `drawing-axi labels <file.pdf> --each` for a written dimension, and measure its span with `drawing-axi runs`',
+    });
+  if (scale.conflict)
+    out.push({
+      check: 'one scale',
+      result: 'fail',
+      detail: scale.conflict,
+      next: 'Run `drawing-axi scale <file.pdf>` and pass the plan’s --scale 1:N',
+    });
+  if (coverM < MIN_COVER_M)
+    out.push({
+      check: 'sheet size',
+      result: 'fail',
+      detail: `at 1:${scale.ratio} the sheet covers only ${round(coverM, 1)} m across: the scale is likely wrong`,
+      next: 'Pass the title block’s --scale 1:N',
+    });
+  return out;
+}
+
+export async function summary(input: CommandInput): Promise<string> {
+  const full = input.values.full === true;
+  const outFlag = str(input.values, 'out');
+  if (outFlag !== undefined && !/\.(png|svg)$/i.test(outFlag))
+    throw usage('--out must end in .png or .svg.');
+  const force = input.values.force === true;
+  if (
+    outFlag !== undefined &&
+    !force &&
+    existsSync(resolvePath(input.io, outFlag))
+  )
+    throw new AxiError(
+      'exists',
+      'A file is already at the --out path. Choose another name, or add --force to replace it.',
+    );
+  const { sheet, name } = openSheet(input);
+  const file = input.positionals[0] as string;
+  const kept = new Map<string, unknown>();
+  const io = { ...input.io, kept };
+  const shared: Values = {};
+  for (const key of ['page', 'scale', 'pt-per-m'])
+    if (input.values[key] !== undefined) shared[key] = input.values[key];
+  // Each reading command runs on the page already read, and its --save
+  // record is kept in memory. A command that cannot answer leaves a gap.
+  const gaps: string[] = [];
+  const run = async (
+    command: (i: CommandInput) => string | Promise<string>,
+    values: Values,
+    key: string,
+  ): Promise<Json | null> => {
+    try {
+      await command({
+        values: { ...shared, ...values, save: key },
+        positionals: [file],
+        tokens: [],
+        io,
+      });
+    } catch (error) {
+      if (!(error instanceof AxiError) || error.code === 'timed_out')
+        throw error;
+      gaps.push(`${key}: ${error.message}`);
+      return null;
+    }
+    return (kept.get(key) as Json | undefined) ?? null;
+  };
+  const picture = async (values: Values): Promise<Json | null> => {
+    if (outFlag === undefined) return null;
+    const shown = await renderCommand({
+      values: { page: shared.page, out: outFlag, force: true, ...values },
+      positionals: [file],
+      tokens: [],
+      io,
+    });
+    return decode(shown) as Json;
+  };
+
+  const checks: Check[] = [];
+  const pictured =
+    sheet.pictureShare >= PICTURED || (!sheet.strokes.length && sheet.images);
+  if (pictured || !sheet.strokes.length) {
+    const shown = await picture({});
+    checks.push({
+      check: 'lines',
+      result: 'fail',
+      detail: pictured
+        ? `pictures cover ${percent(sheet.pictureShare)} of the page: it is a picture, and nothing drawn in it is measured`
+        : 'the page holds no lines',
+      next: 'Run `drawing-axi render <file.pdf> --region <tile> --zoom <n> --out tile.png` for each tile, and read sizes and values off the pictures as stated',
+    });
+    const record: Row = {
+      summary: pictured
+        ? 'a picture, not lines: read it off renders'
+        : 'no lines on this page',
+      file: name,
+      page: `${sheet.page} of ${sheet.pages}`,
+      sheet: sheetSize(sheet),
+      checks: checks.map(({ next: _n, ...c }) => c),
+      tiles: shown?.tiles ?? null,
+      picture: outFlag === undefined ? null : resolvePath(input.io, outFlag),
+    };
+    const saved = save(input.io, str(input.values, 'save'), record);
+    if (saved) record.saved = saved;
+    return recordOutput(record, full, 'drawing-axi render <file.pdf>', [
+      ...new Set(checks.flatMap((c) => (c.next ? [c.next] : []))),
+    ]);
+  }
+
+  let scale: Scale | null = null;
+  try {
+    scale = scaleOf(input.values, sheet);
+  } catch (error) {
+    if (!(error instanceof AxiError) || error.code !== 'scale_unknown')
+      throw error;
+    checks.push({
+      check: 'scale',
+      result: 'fail',
+      detail: 'the sheet states no scale, so nothing is measured',
+      next: 'Ask for the scale, then run `drawing-axi summary <file.pdf> --scale 1:N`',
+    });
+  }
+  const coverM = scale ? sheet.width / scale.ptPerM : 0;
+  if (scale) checks.push(...scaleChecks(scale, coverM));
+
+  // The legend, and every colour that carries runs.
+  const legendDoc = await run(legend, {}, 'legend');
+  const legendRows = rows(legendDoc, 'legend');
+  const legendBox = boxOf(legendDoc?.box);
+  // Layers of referenced files, whose names hold a bar, are the background
+  // drawn by others: walls, furniture and their marks.
+  const layerDoc = await run(layers, { split: true, own: true }, 'layers');
+  const hasBands = bandsOf(sheet.strokes).length > 0;
+  const fillDoc = hasBands ? await run(layers, { by: 'fill' }, 'fill') : null;
+
+  // The systems: each legend line in its colour, then each other colour.
+  const taken = new Set<string>();
+  const bySelector = new Map<string, { names: string[]; inLegend: boolean }>();
+  for (const r of legendRows) {
+    const selector = `${text(r.layer)}@${text(r.color)}`;
+    const had = bySelector.get(selector);
+    if (had) had.names.push(text(r.text));
+    else bySelector.set(selector, { names: [text(r.text)], inLegend: true });
+  }
+  const unlisted: Row[] = [];
+  for (const r of rows(layerDoc, 'layers')) {
+    const color = text(r.color);
+    const selector = `${text(r.layer)}@${color}`;
+    if (bySelector.has(selector) || num(r.run_m) < MIN_SYSTEM_M) continue;
+    const value = Number.parseInt(color.slice(1), 16);
+    const r8 = (value >> 16) & 255;
+    const g8 = (value >> 8) & 255;
+    const b8 = value & 255;
+    // Greys and black are walls, grids and text; pale tints are background.
+    if (Math.max(r8, g8, b8) - Math.min(r8, g8, b8) <= 6) continue;
+    if (Math.min(r8, g8, b8) >= 0xd8) continue;
+    bySelector.set(selector, { names: [color], inLegend: false });
+    unlisted.push({ colour: selector, run_m: num(r.run_m) });
+  }
+  const groups: string[] = [];
+  const named = new Map<string, { selector: string; inLegend: string }>();
+  for (const [selector, { names, inLegend }] of bySelector) {
+    const system = groupName(names.join(' / '), taken);
+    groups.push(`${system}=${selector}`);
+    named.set(system, { selector, inLegend: inLegend ? 'yes' : 'no' });
+    if (names.length > 1)
+      checks.push({
+        check: 'one colour, one system',
+        result: 'fail',
+        detail: `${names.join(' and ')} share the colour ${selector}: their combined length is known, not each one's`,
+        next: 'Run `drawing-axi layers <file.pdf> --split --by style` to tell them apart by width or dash',
+      });
+  }
+  const exclude = legendBox ? [legendBox.join(',')] : [];
+  const measureDoc =
+    scale && (groups.length || hasBands)
+      ? await run(
+          measure,
+          { group: groups, bands: hasBands, exclude },
+          'measure',
+        )
+      : null;
+  const systems: Row[] = rows(measureDoc, 'groups').map((g) => ({
+    system: text(g.group),
+    length_m: round(num(g.length_m), 2),
+    runs: num(g.runs),
+    in_legend: named.get(text(g.group))?.inLegend ?? 'no',
+    selector: named.get(text(g.group))?.selector ?? text(g.group),
+  }));
+  const sizeRows = rows(measureDoc, 'sizes');
+  const sized = sizeRows.some(
+    (s) => text(s.size) && text(s.size) !== 'unsized',
+  );
+  const sizes: Row[] = sized
+    ? sizeRows.map((s) => ({
+        system: text(s.group),
+        size: text(s.size) || 'unsized',
+        length_m: num(s.length_m),
+        labelled_m: s.labelled_m ?? null,
+      }))
+    : [];
+
+  const empty = systems.filter(
+    (sys) => sys.in_legend === 'yes' && num(sys.length_m) < MIN_SYSTEM_M,
+  );
+  if (empty.length)
+    checks.push({
+      check: 'legend systems measured',
+      result: 'fail',
+      detail: `${plural(empty.length, 'legend line')} measure under ${MIN_SYSTEM_M} m in the layer and colour of ${empty.length === 1 ? 'its' : 'their'} sample: ${empty
+        .slice(0, 3)
+        .map((e) => text(e.system))
+        .join(
+          ', ',
+        )}${empty.length > 3 ? ` and ${empty.length - 3} more` : ''}. The pipes may be on other layers or drawn as filled bands`,
+      next: 'Run `drawing-axi layers <file.pdf> --own --limit 40`, `layers --split --match <layer>` and `layers --by fill` to find where each system is drawn',
+    });
+  if (!legendRows.length)
+    checks.push({
+      check: 'legend',
+      result: 'unchecked',
+      detail: 'no legend line found: systems are named by colour only',
+      next: 'Run `drawing-axi labels <file.pdf> --match <legend word> --each`, then `drawing-axi legend <file.pdf> --region <box>`',
+    });
+  else if (unlisted.length)
+    checks.push({
+      check: 'legend',
+      result: 'fail',
+      detail: `${plural(unlisted.length, 'colour')} carry runs the legend does not name: ${unlisted.map((u) => `${u.colour} ${u.run_m} m`).join(', ')}`,
+      next: 'Run `drawing-axi layers <file.pdf> --by fill` or `drawing-axi labels <file.pdf> --each` to name each colour from its labels',
+    });
+  else
+    checks.push({
+      check: 'legend',
+      result: 'pass',
+      detail: `every colour with runs is one of the ${plural(legendRows.length, 'legend line')}`,
+    });
+  const notInLegend = rows(fillDoc, 'not_in_legend');
+  if (notInLegend.length)
+    checks.push({
+      check: 'band colours',
+      result: 'fail',
+      detail: `${plural(notInLegend.length, 'band colour')} not in the legend: ${notInLegend.map((b) => `${text(b.color)} ${num(b.run_m)} m${b.named ? ` (labels say ${text(b.named)})` : ''}`).join(', ')}`,
+      next: 'Run `drawing-axi layers <file.pdf> --by fill` and file each colour under the system its labels name',
+    });
+  const bandsLeft = measureDoc?.bands_left_out;
+  if (bandsLeft && (!Array.isArray(bandsLeft) || bandsLeft.length))
+    checks.push({
+      check: 'bands left out',
+      result: 'fail',
+      detail: `measure left band colours out: ${JSON.stringify(bandsLeft)}`,
+      next: 'Run `drawing-axi measure <file.pdf> --bands` with a group for each colour',
+    });
+
+  // Symbols: kinds on the plan, with the legend sample each one matches.
+  const symbolDoc = await run(symbols, { by: 'style' }, 'symbols');
+  const labels = sheet.labels.filter((l) => l.source !== 'note');
+  const ptPerM = scale?.ptPerM ?? null;
+  const captionOf = (x: number, y: number, sizePt: number): Label | null => {
+    if (legendBox) {
+      const [x0, y0, x1, y1] = legendBox;
+      if (
+        x < x0 - LEGEND_MARGIN ||
+        x > x1 + LEGEND_MARGIN ||
+        y < y0 - LEGEND_MARGIN ||
+        y > y1 + LEGEND_MARGIN
+      )
+        return null;
+    }
+    // The caption is the label just right of the sample, on its line.
+    const half = sizePt / 2;
+    let best: Label | null = null;
+    let bestDy = Infinity;
+    for (const l of labels) {
+      const lh = l.y1 - l.y0;
+      if ((l.text.match(/\p{L}/gu)?.length ?? 0) < 3) continue;
+      if (l.x0 < x + half || l.x0 > x + half + Math.max(6 * sizePt, 40))
+        continue;
+      const dy = Math.abs((l.y0 + l.y1) / 2 - y);
+      if (dy > half + lh || dy >= bestDy) continue;
+      best = l;
+      bestDy = dy;
+    }
+    return best;
+  };
+  interface Kind {
+    shape: string;
+    size: string;
+    style: string;
+    count: number;
+    first: string;
+    places: Array<{ x: number; y: number }>;
+  }
+  // The bar runs across or down from its corner; its cells lie within a
+  // band beside that line.
+  const bar = scale?.bar;
+  const inBar = (x: number, y: number): boolean => {
+    if (!bar) return false;
+    const along = (a: number, from: number) =>
+      a >= from - 15 && a <= from + bar.lengthPt + 15;
+    const across = (a: number, from: number) =>
+      a >= from - 15 && a <= from + 25;
+    return (
+      (along(x, bar.x) && across(y, bar.y)) ||
+      (across(x, bar.x) && along(y, bar.y))
+    );
+  };
+  const kinds = new Map<string, Kind>();
+  const samples: Array<{
+    caption: string;
+    shape: string;
+    size: string;
+    style: string;
+  }> = [];
+  for (const p of rows(symbolDoc, 'places')) {
+    const x = num(p.x);
+    const y = num(p.y);
+    const shape = text(p.shape);
+    const size = text(p.size);
+    const style = text(p.layer);
+    const sizePt = ptPerM ? sizeMetres(size) * ptPerM : 0;
+    const caption = sizePt ? captionOf(x, y, sizePt) : null;
+    if (caption) {
+      samples.push({ caption: caption.text.trim(), shape, size, style });
+      continue;
+    }
+    if (legendBox) {
+      const [x0, y0, x1, y1] = legendBox;
+      if (x >= x0 && x <= x1 && y >= y0 && y <= y1) continue;
+    }
+    // The scale bar's cells are not symbols of the plan.
+    if (inBar(x, y)) continue;
+    const key = `${style}|${shape}|${size}`;
+    const had = kinds.get(key);
+    if (had) {
+      had.count++;
+      had.places.push({ x, y });
+    } else
+      kinds.set(key, {
+        shape,
+        size,
+        style,
+        count: 1,
+        first: `${Math.round(x)},${Math.round(y)}`,
+        places: [{ x, y }],
+      });
+  }
+  // Short strokes are pieces of text, hatching or dimension ticks, not
+  // symbols; the background's marks are not the owner's either.
+  const kindList = [...kinds.values()]
+    .filter((k) => k.shape !== 'line' && !k.style.split('@')[0]?.includes('|'))
+    .sort((a, b) => b.count - a.count);
+  const unlike: string[] = [];
+  const legendShape = new Map<(typeof kindList)[number], string>();
+  const symbolRows: Row[] = kindList.map((k) => {
+    // The legend sample of this style and size, of the same shape if there
+    // is one; else the nearest in size, whose shape differs.
+    const near = samples
+      .filter(
+        (s) =>
+          s.style === k.style &&
+          Math.abs(
+            sizeMetres(s.size) / Math.max(sizeMetres(k.size), 1e-9) - 1,
+          ) <= SIZE_SHARE,
+      )
+      .sort(
+        (a, b) =>
+          Math.abs(sizeMetres(a.size) - sizeMetres(k.size)) -
+          Math.abs(sizeMetres(b.size) - sizeMetres(k.size)),
+      );
+    const sample = near.find((s) => s.shape === k.shape) ?? near[0];
+    if (sample) legendShape.set(k, sample.shape);
+    if (sample && sample.shape !== k.shape)
+      unlike.push(
+        `the legend's ${sample.caption} is a ${sample.shape}; the ${k.count} on the plan in its style and size are ${k.shape}, first at ${k.first}`,
+      );
+    return {
+      shape: k.shape,
+      size: k.size,
+      count: k.count,
+      legend: sample?.caption ?? '-',
+      style: k.style,
+      first_at: k.first,
+    };
+  });
+  // One check for every kind whose shape differs from its legend sample,
+  // so a sheet of many kinds still shows each other check.
+  if (unlike.length)
+    checks.push({
+      check: 'symbol shape',
+      result: 'look',
+      detail: `${unlike.length === 1 ? '' : `${unlike.length} kinds differ from the legend sample of their style and size. `}${unlike[0]}${unlike.length > 1 ? '; --save gives each kind its legend_shape' : ''}: look at one of each in the picture before counting it as the legend's`,
+      next: `Run \`drawing-axi render <file.pdf> --region <box round first_at> --out kind.png\` to see one`,
+    });
+  const candidates = rows(symbolDoc, 'candidates').filter(
+    (c) => text(c.counted) === 'no',
+  );
+  if (candidates.length)
+    checks.push({
+      check: 'symbol sizes',
+      result: 'look',
+      detail: `${plural(candidates.length, 'group')} of a kind's shape at another size were not counted: ${candidates.map((c) => `${num(c.count)} ${text(c.shape)} ${text(c.size)} at ${text(c.first_at)}`).join('; ')}`,
+      next: 'Run `drawing-axi render <file.pdf> --region <box round first_at> --out kind.png` for each, and add those the crop shows to be the same symbol',
+    });
+
+  // Rooms: the spaces named on the sheet, and the symbols in each.
+  // A sheet with no room named or measured on it is not a floor plan, and
+  // its outline says nothing the owner asked.
+  const areaRead = scale ? await run(area, { exclude }, 'area') : null;
+  const areaDoc =
+    rows(areaRead, 'spaces').length || rows(areaRead, 'rooms').length
+      ? areaRead
+      : null;
+  const spaces = rows(areaDoc, 'spaces');
+  const roomRows: Row[] = spaces.map((s) => {
+    const counts = kindList
+      .map((k) => ({
+        k,
+        n: k.places.filter((p) => insideRing(p.x, p.y, s.polygon)).length,
+      }))
+      .filter((c) => c.n > 0)
+      .map((c) => `${c.n} ${c.k.shape}`);
+    return {
+      room: text(s.room),
+      area_m2: num(s.area_m2),
+      centre_m2: s.centre_m2 ?? '-',
+      symbols: counts.join('; ') || '-',
+    };
+  });
+  const statedRooms = rows(areaDoc, 'rooms');
+  if (statedRooms.length)
+    checks.push(
+      num(areaDoc?.rooms_matched) >= Math.min(3, statedRooms.length)
+        ? {
+            check: 'room areas',
+            result: 'pass',
+            detail: `${num(areaDoc?.rooms_matched)} of ${statedRooms.length} written room areas match the measured rooms`,
+          }
+        : {
+            check: 'room areas',
+            result: 'fail',
+            detail: `only ${num(areaDoc?.rooms_matched)} of ${statedRooms.length} written room areas match the measured rooms; this bears on floor areas, not on lengths or counts`,
+            next: 'Run `drawing-axi area <file.pdf> --out area.png` and check the outline and the scale',
+          },
+    );
+
+  const shown = await picture({ labels: true, grid: true });
+  const passed = checks.filter((c) => c.result === 'pass').length;
+  const open = checks.filter((c) => c.result !== 'pass').length;
+  const total = systems.reduce((t, s) => t + num(s.length_m), 0);
+  // The rows shown, fewest symbol kinds and systems first given up, so no
+  // field is cut; --save and --full hold every row.
+  const recordOf = (
+    symbolsShown: number,
+    systemsShown: number,
+    roomsShown: number,
+  ): Row => ({
+    summary: [
+      scale ? `1:${scale.ratio}` : 'no scale',
+      systems.length
+        ? `${plural(systems.length, 'system')} ${round(total, 1)} m`
+        : 'no systems measured',
+      plural(kindList.length, 'symbol kind'),
+      spaces.length ? plural(spaces.length, 'room') : null,
+      `checks: ${passed} pass, ${open} open`,
+    ]
+      .filter(Boolean)
+      .join('; '),
+    file: name,
+    page: `${sheet.page} of ${sheet.pages}`,
+    scale: scale ? scaleLine(scale) : 'not stated',
+    sheet: `${sheetSize(sheet)}${scale ? `, covering ${round(sheet.width / scale.ptPerM, 1)} x ${round(sheet.height / scale.ptPerM, 1)} m` : ''}`,
+    legend_box: legendBox ? legendBox.join(',') : null,
+    systems: systems.length ? systems.slice(0, systemsShown) : null,
+    systems_more:
+      systems.length > systemsShown
+        ? `${systems.length - systemsShown} more, use --save or --full`
+        : null,
+    sizes: sizes.length && systemsShown >= systems.length ? sizes : null,
+    symbols: symbolRows.length ? symbolRows.slice(0, symbolsShown) : null,
+    symbols_more:
+      symbolRows.length > symbolsShown
+        ? `${symbolRows.length - symbolsShown} more kinds, use --save or --full`
+        : null,
+    legend_samples: samples.length
+      ? `${plural(samples.length, 'symbol')} beside legend captions, left out of the counts`
+      : null,
+    rooms: roomRows.length ? roomRows.slice(0, roomsShown) : null,
+    rooms_more:
+      roomRows.length > roomsShown
+        ? `${roomRows.length - roomsShown} more rooms, use --save or --full`
+        : null,
+    area: areaDoc
+      ? `gross ${num(areaDoc.gross_m2)} m², net ${num(areaDoc.net_m2)} m²${areaDoc.walls ? `; walls ${text(areaDoc.walls)}` : ''}`
+      : null,
+    area_warnings:
+      areaDoc && rows({ w: areaDoc.warnings }, 'w').length
+        ? areaDoc.warnings
+        : null,
+    checks: checks.map(({ next: _n, ...c }) => c),
+    not_read: gaps.length ? gaps : null,
+    picture: shown
+      ? text(shown.wrote) || resolvePath(input.io, outFlag as string)
+      : null,
+  });
+  const saved = save(input.io, str(input.values, 'save'), {
+    file: name,
+    page: sheet.page,
+    scale: scale
+      ? {
+          ratio: scale.ratio,
+          pt_per_m: round(scale.ptPerM, 3),
+          basis: scale.basis,
+          text: scaleLine(scale),
+        }
+      : null,
+    legend_box: legendBox,
+    legend: legendRows,
+    systems,
+    sizes: sizeRows,
+    runs: rows(measureDoc, 'runs'),
+    symbols: kindList.map((k) => {
+      const row = symbolRows.find(
+        (r) => r.shape === k.shape && r.size === k.size && r.style === k.style,
+      );
+      return {
+        ...row,
+        legend_shape: legendShape.get(k) ?? null,
+        places: k.places,
+      };
+    }),
+    legend_samples: samples,
+    rooms: spaces.map((s, i) => ({ ...s, symbols: roomRows[i]?.symbols })),
+    area: areaDoc
+      ? {
+          gross_m2: areaDoc.gross_m2,
+          net_m2: areaDoc.net_m2,
+          walls: areaDoc.walls ?? null,
+          voids: areaDoc.voids,
+          recesses: areaDoc.recesses,
+          rooms: areaDoc.rooms,
+          rooms_matched: areaDoc.rooms_matched,
+          warnings: areaDoc.warnings,
+        }
+      : null,
+    measured: text(measureDoc?.settings_text) || null,
+    size_labels: text(measureDoc?.size_labels) || null,
+    checks,
+    not_read: gaps,
+  });
+  const help = [
+    ...new Set(checks.flatMap((c) => (c.next ? [c.next] : []))),
+  ].slice(0, 4);
+  if (!help.length)
+    help.push(
+      'Run `drawing-axi measure <file.pdf> --group <name>=<layer> --save <file.json>` to measure again with other groups',
+    );
+  const narrower = 'drawing-axi summary <file.pdf> --save <file.json>';
+  const output = (
+    symbolsShown: number,
+    systemsShown: number,
+    roomsShown: number,
+    whole = full,
+  ) => {
+    const record = recordOf(symbolsShown, systemsShown, roomsShown);
+    if (saved) record.saved = saved;
+    return recordOutput(record, whole, narrower, help);
+  };
+  if (full) return output(symbolRows.length, systems.length, roomRows.length);
+  // Give up rows of the longer of symbol kinds and rooms, then systems past
+  // the first three, until the whole record fits and no field is cut.
+  let symbolsShown = Math.min(symbolRows.length, SYMBOL_ROWS);
+  let roomsShown = Math.min(roomRows.length, ROOM_ROWS);
+  let systemsShown = systems.length;
+  const fits = () =>
+    output(symbolsShown, systemsShown, roomsShown, true).length <= OUTPUT_LIMIT;
+  while (!fits()) {
+    if (symbolsShown > 0 && symbolsShown >= roomsShown) symbolsShown--;
+    else if (roomsShown > 0) roomsShown--;
+    else if (systemsShown > 3) systemsShown--;
+    else break;
+  }
+  const shownText = output(symbolsShown, systemsShown, roomsShown);
+  return shownText;
+}

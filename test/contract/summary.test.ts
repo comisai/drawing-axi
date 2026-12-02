@@ -1,0 +1,244 @@
+// `summary`, and the readings it rests on, on made-up sheets whose answers
+// are known (test/fixtures/summary.ts).
+
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { before, describe, it } from 'node:test';
+import { buildPdf, Content } from '../fixtures/pdf.ts';
+import { pictureDrawing } from '../fixtures/sample.ts';
+import {
+  CROWDED,
+  crowdedSheet,
+  FLAT,
+  flatSheet,
+  PLUMBING,
+  plumbingSheet,
+  ZONES,
+  zonesSheet,
+} from '../fixtures/summary.ts';
+import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
+
+let dir: string;
+const run = (...args: string[]) => runBinary(args, dir);
+const near = (actual: unknown, expected: number, within: number) =>
+  assert.ok(
+    typeof actual === 'number' && Math.abs(actual - expected) <= within,
+    `${String(actual)} is not within ${within} of ${expected}`,
+  );
+
+/** A 1:100 sheet with two boxes, one filled, and no labels at their ends. */
+function unlabelledPair(): Buffer {
+  const c = new Content();
+  const m = ((72 / 25.4) * 1000) / 100;
+  c.grey(0, 1);
+  c.ops.push({ kind: 'raw', text: '0 g' });
+  c.polyline(
+    [
+      [300, 300],
+      [300 + m, 300],
+      [300 + m, 305],
+      [300, 305],
+    ],
+    'b',
+  );
+  c.polyline(
+    [
+      [300 + m, 300],
+      [300 + 2 * m, 300],
+      [300 + 2 * m, 305],
+      [300 + m, 305],
+    ],
+    's',
+  );
+  c.text('Scale 1:100', 600, 500, 9);
+  return buildPdf([{ width: 800, height: 600, content: c }]);
+}
+
+before(() => {
+  dir = tempDir();
+  writeFileSync(join(dir, 'plumbing.pdf'), plumbingSheet());
+  writeFileSync(join(dir, 'flat.pdf'), flatSheet());
+  writeFileSync(join(dir, 'zones.pdf'), zonesSheet());
+  writeFileSync(join(dir, 'pair.pdf'), unlabelledPair());
+  writeFileSync(join(dir, 'crowded.pdf'), crowdedSheet());
+});
+
+describe('scale bars drawn as one box per cell', () => {
+  it('finds a five-cell bar whose cells are separate boxes', async () => {
+    const doc = body((await run('scale', 'plumbing.pdf')).stdout);
+    assert.equal(doc.basis, 'stated ratio, refined by the scale bar');
+    assert.equal(doc.scale_bar_label, '5 m');
+    assert.equal(doc.scale_bar_difference_pct, 0);
+  });
+
+  it('finds a two-cell bar with 0 at one end and 2 m at the other', async () => {
+    const doc = body((await run('scale', 'flat.pdf')).stdout);
+    assert.equal(doc.basis, 'stated ratio, refined by the scale bar');
+    assert.match(String(doc.scale_bar), /^2 m in 2 cells/);
+  });
+
+  it('takes no bar from two boxes that carry no end labels', async () => {
+    const doc = body((await run('scale', 'pair.pdf')).stdout);
+    assert.equal(doc.basis, 'stated ratio; no scale bar found');
+  });
+});
+
+describe('area names each room', () => {
+  it('measures each named room inside its walls and to the wall centre lines', async () => {
+    const r = await run('area', 'flat.pdf', '--save', 'flat-area.json');
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    const rooms = rowsOf(doc, 'spaces');
+    assert.equal(rooms.length, Object.keys(FLAT.rooms).length);
+    for (const [name, m2] of Object.entries(FLAT.rooms)) {
+      const row = rooms.find((x) => x.room === name);
+      assert.ok(row, `no row for ${name}`);
+      near(row?.centre_m2, m2, 0.05);
+      // Inside the walls, each side is one wall thickness shorter.
+      assert.ok((row?.area_m2 as number) < m2);
+    }
+    assert.match(
+      String(doc.spaces_total),
+      /^5 named rooms: 59 m² inside the walls, 66 m² to the wall centre lines$/,
+    );
+    const saved = JSON.parse(readFileSync(join(dir, 'flat-area.json'), 'utf8'));
+    assert.equal(saved.spaces.length, 5);
+    assert.ok(saved.spaces[0].polygon.length >= 4);
+  });
+
+  it('closes rooms with a style drawn as one closed line and two more', async () => {
+    const doc = body(
+      (await run('area', 'zones.pdf', '--exclude', '860,100,1190,842')).stdout,
+    );
+    assert.match(String(doc.outline), /\(no layer\)@#000000 w2\.00 solid/);
+    assert.deepEqual(
+      rowsOf(doc, 'spaces')
+        .map((s) => s.room)
+        .sort(),
+      Object.keys(ZONES.heads).sort(),
+    );
+  });
+});
+
+describe('summary', () => {
+  it('measures each legend system, counts symbols by their legend name, and checks the scale', async () => {
+    const r = await run(
+      'summary',
+      'plumbing.pdf',
+      '--save',
+      'plumbing.json',
+      '--out',
+      'plumbing.png',
+    );
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.stderr, '');
+    const doc = body(r.stdout);
+    const systems = rowsOf(doc, 'systems');
+    const length = (name: RegExp) =>
+      systems.find((s) => name.test(String(s.system)))?.length_m;
+    near(length(/^Cold water$/), PLUMBING.cold_m, PLUMBING.cold_m * 0.03);
+    near(length(/^Hot water$/), PLUMBING.hot_m, PLUMBING.hot_m * 0.03);
+    near(length(/^Drainage/), PLUMBING.drain_m, PLUMBING.drain_m * 0.03);
+    assert.ok(systems.every((s) => s.in_legend === 'yes'));
+    const symbols = rowsOf(doc, 'symbols');
+    assert.equal(symbols.length, 1, 'scale bar cells are not symbols');
+    assert.equal(symbols[0]?.count, PLUMBING.floor_drains);
+    assert.equal(symbols[0]?.legend, 'Floor drain');
+    const checks = rowsOf(doc, 'checks');
+    const result = (name: string) =>
+      checks.find((c) => c.check === name)?.result;
+    assert.equal(result('scale'), 'pass');
+    assert.equal(result('legend'), 'pass');
+    // The legend draws a plain circle; the plan's drains carry a cross.
+    assert.equal(result('symbol shape'), 'look');
+    assert.ok(existsSync(join(dir, 'plumbing.png')));
+    const saved = JSON.parse(readFileSync(join(dir, 'plumbing.json'), 'utf8'));
+    assert.equal(saved.systems.length, 3);
+    assert.ok(saved.runs.length >= 3);
+    assert.equal(saved.symbols[0].places.length, PLUMBING.floor_drains);
+    assert.equal(saved.checks.length, checks.length);
+  });
+
+  it('gives each named room to the wall centre lines', async () => {
+    const doc = body((await run('summary', 'flat.pdf')).stdout);
+    const rooms = rowsOf(doc, 'rooms');
+    let total = 0;
+    for (const [name, m2] of Object.entries(FLAT.rooms)) {
+      const row = rooms.find((x) => x.room === name);
+      near(row?.centre_m2, m2, 0.05);
+      total += row?.centre_m2 as number;
+    }
+    near(total, FLAT.total, 0.1);
+    assert.equal(
+      rowsOf(doc, 'checks').find((c) => c.check === 'scale')?.result,
+      'pass',
+    );
+  });
+
+  it('counts each symbol kind in each named zone, and keeps other kinds apart', async () => {
+    const doc = body(
+      (await run('summary', 'zones.pdf', '--save', 'zones.json')).stdout,
+    );
+    const symbols = rowsOf(doc, 'symbols');
+    assert.equal(symbols[0]?.shape, 'circle with rays');
+    assert.equal(symbols[0]?.count, ZONES.total);
+    assert.equal(
+      symbols.find((s) => s.shape !== 'circle with rays')?.count,
+      ZONES.detectors,
+    );
+    const rooms = rowsOf(doc, 'rooms');
+    for (const [zone, heads] of Object.entries(ZONES.heads)) {
+      const row = rooms.find((x) => x.room === zone);
+      assert.match(
+        String(row?.symbols),
+        new RegExp(`^${heads} circle with rays`),
+      );
+    }
+    // No legend and no bar: both are said, not passed.
+    const checks = rowsOf(doc, 'checks');
+    assert.equal(checks.find((c) => c.check === 'scale')?.result, 'unchecked');
+    assert.equal(checks.find((c) => c.check === 'legend')?.result, 'unchecked');
+  });
+
+  it('shows fewer rows rather than cutting a field when a sheet holds many', async () => {
+    const r = await run('summary', 'crowded.pdf', '--save', 'crowded.json');
+    assert.equal(r.code, 0, r.stdout);
+    assert.doesNotMatch(r.stdout, /truncated, /);
+    const doc = body(r.stdout);
+    assert.match(
+      String(doc.rooms_more),
+      /^\d+ more rooms, use --save or --full$/,
+    );
+    assert.match(String(doc.summary), new RegExp(`${CROWDED.rooms} rooms`));
+    const saved = JSON.parse(readFileSync(join(dir, 'crowded.json'), 'utf8'));
+    assert.equal(saved.rooms.length, CROWDED.rooms);
+    assert.equal(
+      saved.symbols.reduce((n: number, k: { count: number }) => n + k.count, 0),
+      CROWDED.circles,
+    );
+    // A size note and an opening note in a room do not name it.
+    assert.ok(
+      saved.rooms.every((x: { room: string }) => /^STORE /.test(x.room)),
+    );
+    const whole = await run('summary', 'crowded.pdf', '--full');
+    assert.equal(rowsOf(body(whole.stdout), 'rooms').length, CROWDED.rooms);
+  });
+
+  it('says a picture is a picture and measures nothing on it', async () => {
+    writeFileSync(join(dir, 'picture.pdf'), pictureDrawing());
+    const doc = body((await run('summary', 'picture.pdf')).stdout);
+    assert.match(String(doc.summary), /picture/);
+    assert.equal(rowsOf(doc, 'checks')[0]?.result, 'fail');
+    assert.equal(doc.systems, undefined);
+  });
+
+  it('refuses an --out that is not a picture, or one already there', async () => {
+    const bad = await run('summary', 'flat.pdf', '--out', 'flat.txt');
+    assert.equal(bad.code, 2);
+    writeFileSync(join(dir, 'taken.png'), 'x');
+    const taken = await run('summary', 'flat.pdf', '--out', 'taken.png');
+    assert.equal(taken.code, 1);
+    assert.match(taken.stdout, /code: exists/);
+  });
+});
