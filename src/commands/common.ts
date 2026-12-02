@@ -1,6 +1,7 @@
 // What every command shares: opening a drawing, reading flags, naming layers,
 // and turning the reader's failures into the closed set of errors.
 
+import { createHash } from 'node:crypto';
 import {
   closeSync,
   fstatSync,
@@ -319,6 +320,16 @@ export interface OpenedSheet extends Opened {
 }
 
 /**
+ * The last sheet read, by the bytes of its file, so that a command that runs
+ * others reads each page once. One entry: a process reads one drawing.
+ */
+let sheetMemo: { key: string; sheet: Sheet } | null = null;
+
+function remember(key: string, sheet: Sheet): void {
+  sheetMemo = { key, sheet };
+}
+
+/**
  * Open the sheet a command reads: the first argument at --page, or another
  * argument at another page flag, for a command that reads two sheets.
  */
@@ -343,16 +354,24 @@ export function openSheet(
     const deadline = deadlineOf(input.io);
     if (deadline !== undefined && input.io.now().getTime() > deadline)
       throw new DeadlinePassed();
+    // A sheet read by an earlier command of this process is kept in memory.
+    const memoKey = `${page}:${createHash('sha256').update(opened.doc.buf).digest('hex')}`;
+    if (sheetMemo?.key === memoKey)
+      return { ...opened, sheet: sheetMemo.sheet };
     // A sheet read by an earlier command on the same file is kept.
     const cache = SheetCache.open(input.io.env);
     const key = cache?.keyOf(opened.doc.buf, page);
     const kept = key === undefined ? null : (cache?.get(key) ?? null);
-    if (kept) return { ...opened, sheet: kept };
+    if (kept) {
+      remember(memoKey, kept);
+      return { ...opened, sheet: kept };
+    }
     const sheet = readSheet(opened.doc, page - 1, {
       ...(deadline === undefined ? {} : { deadline }),
       now: () => input.io.now().getTime(),
     });
     if (key !== undefined) cache?.put(key, sheet);
+    remember(memoKey, sheet);
     return { ...opened, sheet };
   } catch (error) {
     throw readerError(error);
@@ -672,6 +691,10 @@ export function save(
   data: unknown,
 ): string | null {
   if (file === undefined) return null;
+  if (io.kept) {
+    io.kept.set(file, JSON.parse(JSON.stringify(data)));
+    return file;
+  }
   const path = resolvePath(io, file);
   try {
     writeFileSync(path, `${JSON.stringify(data, null, 1)}\n`);

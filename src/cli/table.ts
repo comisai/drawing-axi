@@ -27,6 +27,11 @@ export interface Io {
   now: () => Date;
   /** The folder relative paths are read from. */
   cwd: string;
+  /**
+   * Where `--save` goes when one command runs others: each saved record by
+   * its --save name, kept in memory and never written.
+   */
+  kept?: Map<string, unknown>;
 }
 
 export type Token =

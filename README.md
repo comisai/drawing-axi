@@ -36,6 +36,9 @@ Each release is published from GitHub Actions with [npm provenance](https://docs
 ```text
 drawing-axi                               home view: the PDF drawings in this folder
 drawing-axi info <file.pdf>               what a sheet holds: size, scale, layers, labels, what is missing
+drawing-axi summary <file.pdf> --out f.png --save f.json
+                                          one look: the scale and its check, each legend system measured,
+                                          colours the legend leaves out, symbol kinds, named rooms, and checks
 drawing-axi scale <file.pdf>              the scale and how it was found
 drawing-axi legend <file.pdf>             legend lines paired with the layer and colour of their samples
 drawing-axi layers <file.pdf>             layers with the length of straight runs drawn on each
@@ -52,7 +55,8 @@ drawing-axi symbols <file.pdf> --layer L  symbols counted by shape (circle with 
                                           a symbol with a tag or fitting attached counts in its kind, odd sizes are candidates
 drawing-axi symbols <file.pdf> --by style
                                           shape kinds in every line style; add --region to one box
-drawing-axi area <file.pdf>               gross floor area from the walls' outline, voids taken off for a net area
+drawing-axi area <file.pdf>               gross floor area from the walls' outline, voids taken off for a net area,
+                                          and each named room, inside its walls and to the wall centre lines
 drawing-axi area <file.pdf> --layer L --out f.png
                                           the walls named, and the outline drawn over them
 drawing-axi overlap <general.pdf> <detail.pdf>...
@@ -94,6 +98,31 @@ The new file is written as one clean revision: what was removed is gone from the
 
 A restyled pipe is kept when the measured gap is within 0.05 pt, or within 2% of the asked width, or within half the outline's stroke, whichever is largest. A jointed run reads a little narrow of the outlines that were written, and the refusal states the measured gap and that allowance. The re-read still refuses a delete when that run's own ink is still there. Ink of a different run that the delete did not take may lie in the same corridor. A pipe drawn as two lines stays two lines: restyle moves both outlines and keeps a circular bend as an arc, a delete of one edge or of the centre removes the pair over that stretch, and `gap_pt` draws the pair back at the same spacing, with an arc of radius half the gap at each bend. `reroute` is that delete and the new path in one operation. `like` on `add_polyline` is the same copy. `add_arrow` copies a flow arrow onto that run, or onto a point, in the copied arrow's size and style.
 With a region, a restyle or a delete changes only the part of the run inside the polygon, split at the boundary, and the re-read checks the outside as well.
+
+### One look first
+
+`summary` runs the reading commands on one read of the sheet and puts their figures side by side: the scale and whether a scale bar confirms it, each legend line measured in its colour with the legend box left out, every other colour that carries runs, the symbol kinds with the legend caption each one matches, and the rooms the sheet names, with the symbols in each. Then it checks them as a takeoff does. Each check is `pass`, `fail`, `look` (look at the picture) or `unchecked` (the sheet gives nothing to check against), and one that does not pass names the command that settles it. `--out` writes a picture of the whole sheet with labels and a grid; `--save` keeps every row, the runs and the symbol places.
+
+```sh
+drawing-axi summary plumbing.pdf --out plumbing.png --save plumbing.json
+```
+
+```text
+summary: "1:100; 3 systems 93.1 m; 1 symbol kind; checks: 2 pass, 1 open"
+scale: "1:100, 28.35 pt per m (stated ratio, refined by the scale bar)"
+systems[3]{system,length_m,runs,in_legend,selector}:
+  Cold water,41,4,yes,(no layer)@#0040d9
+  Hot water,28.5,4,yes,(no layer)@#d91a1a
+  "Drainage (drawn to scale, 200 mm)",23.6,3,yes,(no layer)@#008c33
+symbols[1]{shape,size,count,legend,style,first_at}:
+  circle with cross,0.5 x 0.5 m,7,Floor drain,(no layer)@#008c33 w0.60 solid,"202,195"
+checks[3]{check,result,detail}:
+  scale,pass,"the scale bar's 5 m agrees with 1:100 within 0%"
+  legend,pass,every colour with runs is one of the 3 legend lines
+  symbol shape,look,"the legend's Floor drain is a circle; the 7 on the plan in its style and size are circle with cross, first at 202,195: look at one of each in the picture before counting it as the legend's"
+```
+
+This is the made-up sheet in `test/fixtures/summary.ts`. On a crowded sheet the answer shows fewer symbol kinds and rooms rather than cut a field, says how many more `--save` holds, and keeps at least three systems. A sheet whose checks all pass needs no other command for these figures. A picture page says so and measures nothing. The summary is a first look: the commands below measure with other groups, sizes, regions and settings.
 
 ### A takeoff, step by step
 
@@ -161,7 +190,7 @@ sized_by[3]{group,size,label,labelled_m,runs}:
 ### What the numbers mean
 
 - **Runs.** A pipe is plotted as dashes, and broken where a letter or a label sits on it. A run joins pieces that lie on one line and end near each other, and is measured end to end. A break with a linetype letter in it, such as the F of a fire line, is joined up to twice as wide. Some offices plot those letters as strokes on the pipe's layer; their bars join into a sparse line a point or two off the pipe, which is left out and counted in `settings`. A pipe drawn as two edges at most 8 points apart is measured once, as the centre line between them, and `settings` says `edge pairs: N joined`. A centre line with two side lines is left as drawn. When a group's runs would grow by a fifth at a gap half as wide again, `gaps` says so; `--group-gap NAME=MM` sets a gap for that group alone. Curved pipe and runs shorter than 6 mm on paper are left out, except a stub of band pipe, such as the short length from a wall to a riser: `runs` and `measure` keep it when its width is a standard pipe size and it is at least 3 times as long as it is wide, and `settings` counts the stubs kept.
-- **Scale.** The ratio comes from the title block. A scale bar can refine it by up to 2%. A larger difference needs confirmation from a separate dimension, including a bare number with oblique ticks or arrowheads: two decimal places are metres, and a whole number is tried as centimetres and as millimetres. A bar needs a printed `0` or a unit at one end, or cells with no plan line inside them, so a pipe bundle is not taken for one. `drawing-axi scale` shows the factor used, why it was chosen, and the bar's length in points, printed label when readable, and implied factor. Pass `--scale 1:N` or `--pt-per-m` when the sheet is wrong or silent.
+- **Scale.** The ratio comes from the title block. A scale bar can refine it by up to 2%. A larger difference needs confirmation from a separate dimension, including a bare number with oblique ticks or arrowheads: two decimal places are metres, and a whole number is tried as centimetres and as millimetres. A bar needs a printed `0` or a unit at one end, or cells with no plan line inside them, so a pipe bundle is not taken for one. A bar drawn as one box per cell is read as one bar. A bar of two or three cells needs both: a `0` at one end and a distance with a unit, such as `2 m`, at the other. `drawing-axi scale` shows the factor used, why it was chosen, and the bar's length in points, printed label when readable, and implied factor. Pass `--scale 1:N` or `--pt-per-m` when the sheet is wrong or silent.
 - **Sizes.** A run takes the size of a label written along it: just beside the line, or in a break left in the line for it. A line that passes through the middle of a label's text is another pipe, and takes nothing. A run without a label takes the size of the runs of its own group that it touches, when they all agree. A band pipe takes neither from a size whose pipe is less than half as wide as the band, or more than about twice as wide (one half of a pipe drawn in two halves still fits): a main the branches tee into, or that a branch's label sits beside, stays `unsized`, and `band_widths` says how much. `labelled_m` is the part sized by a label of its own.
 - **System codes.** A label such as `F-Ø4"` or `CW1-Ø3"` starts with its system's code. Name a group by that code (`--group F=<layer>`, `--group CW=<layer>`) and it takes only those labels and sizes written alone, never a slope label such as `Ø160-1%`, which is a gravity pipe's. No other group takes its labels. The code is the letters before the first digit, dots left out: `C.W.2` is `CW`, `OD7A` is `OD`. A label written in a break of a line still sizes that line, whatever its group is called. A coded label that sits on no run, as one on a leader does, is listed under `labels_apart`: the sheet names that size for the system, and does not say which pipe. It is a size to confirm, not a measured one.
 - **Unsized.** What no label sizes is reported as `unsized`. The tool never guesses a size. `size_labels` says how many more labels a reach twice as wide would place, for an office that writes its sizes a few millimetres off the pipe. `--plain` adds sizes written alone, such as `Ø63`, that no riser tag claims.
@@ -199,6 +228,7 @@ Walls drawn as filled bands are walls too. A grey band, or a coloured band too w
 - **Recesses** are notches closed on three sides and open to the outside, such as the gap between two wings. They are not in the gross area. `with_m2` is the area with the notch closed across its mouth.
 - **Attached spaces**, such as a stair or ramp drawn against the building with single lines, are left out. `left_out` says how much, and what the area is with them.
 - **Room labels** that state an area are summed, and each is compared with the room it sits in. When rooms match their labels, the scale is confirmed. When they all measure one factor off, the warning names the scale that factor implies.
+- **Named rooms** are listed under `spaces`, whether or not the sheet writes their area: each room a label sits in, named by its largest label, with `area_m2` inside its walls. When the walls are filled bands of one thickness, `centre_m2` is the room to the wall centre lines: its outline moved out by half a wall.
 - `--out` draws the outline in red over the chosen lines, voids in blue, recesses in orange and attached spaces in purple. Look at it before reporting a figure.
 
 ### Hebrew and PDF font text

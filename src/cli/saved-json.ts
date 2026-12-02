@@ -53,12 +53,20 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'Line is {color, dash: string, width_pt: number, from, to: string, points: number}. Arrow is {color, from, to: string, length_pt, width_pt: number, filled: boolean}: to is the tip, and the head points from from to to. where is the box or the cloud polygon. summary is "none" when nothing in that place changed. A removed label has new "none"; an added label has old "none". outside holds changes that fall in no named region or cloud.',
   ],
   area: [
-    `{file: string, page: number, scale: {${scale}, text: string}, settings: {opening_m, min_void_m2, cell_pt, turn_deg: number, region, exclude}, lines: string[],`,
+    '{file: string, page: number, scale, settings: {opening_m, min_void_m2, cell_pt, turn_deg: number, region, exclude}, lines: string[],',
     ' outline: {how: string, polygon: P, perimeter_m, on_line: number, openings: {width_m, x, y: number}[]}, gross_m2, net_m2, outline_m2, precision_m2: number, walls?: string,',
     ' voids: {kind, basis: string, area_m2, stated_m2: number | null, label: string | null, x, y: number, polygon: P | null}[],',
     ' rooms: {room: string | null, label: string, stated_m2: number, measured_m2: number | null, x, y: number}[], rooms_stated_m2, rooms_matched: number, stated_gross: {text: string, stated: number}[],',
-    ' recesses, attached, others: {area_m2, x, y: number, with_m2?: number, polygon?: P}[], left_out, warnings: string[], candidates?: {layer, gross_m2, on_line}[]}',
-    'P is [x, y][]. Keys before one type share it. region and exclude are as in measure. net_m2 is gross less voids; outline_m2 adds attached spaces; with_m2 closes a recess. walls: thickness; rooms follow edges.',
+    ' spaces: {room: string, area_m2, centre_m2: number | null, x, y: number, polygon: P}[], recesses, attached, others: {area_m2, x, y: number, with_m2?: number, polygon?: P}[], left_out, warnings: string[], candidates?: {layer, gross_m2, on_line}[]}',
+    'P is [x, y][]. Keys before a type share it. scale, region, exclude: as in measure. net_m2: gross less voids; outline_m2: with attached spaces; with_m2: a recess closed. spaces: named rooms; centre_m2 to wall centres (one band thickness).',
+  ],
+  summary: [
+    `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, legend: {text, layer, color, at: string}[],`,
+    " systems: {system: string, length_m, runs: number, in_legend: 'yes' | 'no', selector: string}[], sizes, runs: as in measure,",
+    ' symbols: {shape, size: string, count: number, legend: string, style, first_at: string, legend_shape: string | null, places: {x, y: number}[]}[], legend_samples: {caption, shape, size, style: string}[],',
+    ' rooms: as spaces in area, with symbols: string, area: {gross_m2, net_m2: number, walls: string | null, voids, recesses, rooms, rooms_matched, warnings} | null, measured, size_labels: string,',
+    " checks: {check: string, result: 'pass' | 'fail' | 'look' | 'unchecked', detail: string, next?: string}[], not_read: string[]}",
+    'A picture page saves {file, page, sheet, checks, tiles, picture}. systems are measured in the legend colours, with the legend box left out; a colour with runs the legend does not name is its own system, named by its colour. symbols leave out the legend samples and the scale bar; legend names the sample of the same style and size. rooms and area are present when the sheet names rooms. next is the command that settles a check that does not pass.',
   ],
   overlap: [
     `{general: {file: string, page: number, scale}, details: {file: string, page: number, scale, placed: boolean, detail_m, shared_m, fit: {text: string, scale, stated_scale, turn_deg, transform: {a, b, tx, ty}, close_share, share, rms_mm, place: ${box}}}[], settings: {near_mm, gap_mm, min_mm, systems: 'bands' | 'layers' | 'groups', region, exclude}, totals: {general_m, detail_m, shared_m, only_m, net_m}, systems: {system: string, general_m, detail_m, shared_m, only_m, net_m, other_m, on_general: boolean}[], runs: {sheet, system: string, length_m, shared_m, from, to, at_from, at_to}[]}`,

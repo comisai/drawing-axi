@@ -323,7 +323,9 @@ interface Edge {
  */
 function findScaleBar(sheet: Sheet, ratio: number): ScaleBar | null {
   const nominal = nominalPtPerM(ratio);
-  const edges: Edge[] = [];
+  // Straight sides of short strokes. A bar drawn as one box per cell has
+  // no side as long as the bar: the cells' sides are chained end to end.
+  const pieces: Edge[] = [];
   for (const stroke of sheet.strokes) {
     const p = stroke.pts;
     if (p.length > 10) continue;
@@ -335,10 +337,8 @@ function findScaleBar(sheet: Sheet, ratio: number): ScaleBar | null {
       const dx = Math.abs(x1 - x0);
       const dy = Math.abs(y1 - y0);
       const length = Math.max(dx, dy);
-      if (length < 40 || length > 1500 || Math.min(dx, dy) > 0.05) continue;
-      const metres = length / nominal;
-      if (!ROUND_METRES.some((r) => Math.abs(metres / r - 1) <= 0.05)) continue;
-      edges.push(
+      if (length < 2 || length > 1500 || Math.min(dx, dy) > 0.05) continue;
+      pieces.push(
         dx > dy
           ? {
               at: y0,
@@ -354,6 +354,14 @@ function findScaleBar(sheet: Sheet, ratio: number): ScaleBar | null {
             },
       );
     }
+  }
+  const edges: Edge[] = [];
+  for (const e of chainEdges(pieces)) {
+    const length = e.to - e.from;
+    if (length < 40 || length > 1500) continue;
+    const metres = length / nominal;
+    if (!ROUND_METRES.some((r) => Math.abs(metres / r - 1) <= 0.05)) continue;
+    edges.push(e);
   }
   let best: {
     edge: Edge;
@@ -385,7 +393,10 @@ function findScaleBar(sheet: Sheet, ratio: number): ScaleBar | null {
       seen.add(key);
       ink ??= inkIndex(sheet);
       const cells = barCells(ink, a, b);
-      if (cells < 4) continue;
+      if (cells < 2) continue;
+      // Two or three cells alternate by chance in a plan too; such a bar
+      // needs a 0 at one end and a distance with a unit at the other.
+      if (cells < 4 && !labelledAtBothEnds(sheet.labels, a, b, cells)) continue;
       // A scale bar stands alone. A hatch, such as paving drawn in the plan,
       // is a field: the same ink goes on beyond the band on both sides. Of
       // equal bars, the one with the least ink beside it is taken.
@@ -477,6 +488,57 @@ function terminalLabel(
     nearest = { text: caption, metres };
   }
   return nearest;
+}
+
+/**
+ * Sides on one line that meet or overlap, joined into one: the cells of a bar
+ * drawn as separate boxes make one long side. Each piece is used once.
+ */
+function chainEdges(pieces: readonly Edge[]): Edge[] {
+  const lines = new Map<string, Edge[]>();
+  for (const e of pieces) {
+    const key = `${e.horizontal ? 'h' : 'v'}${Math.round(e.at * 4)}`;
+    const list = lines.get(key);
+    if (list) list.push(e);
+    else lines.set(key, [e]);
+  }
+  const out: Edge[] = [];
+  for (const list of lines.values()) {
+    list.sort((a, b) => a.from - b.from);
+    let run: Edge | null = null;
+    for (const e of list) {
+      if (run && e.from <= run.to + 0.5) {
+        run.to = Math.max(run.to, e.to);
+        continue;
+      }
+      if (run) out.push(run);
+      run = { ...e };
+    }
+    if (run) out.push(run);
+  }
+  // Long sides drawn whole are kept as they are too, so a bar that also
+  // touches a longer line of the plan is still found.
+  for (const e of pieces) if (e.to - e.from >= 40) out.push(e);
+  return out;
+}
+
+/** A 0 at one end of the bar and a distance with a unit at the other. */
+function labelledAtBothEnds(
+  labels: readonly Label[],
+  edge: Edge,
+  opposite: Edge,
+  cells: number,
+): boolean {
+  let zero = false;
+  let unit = false;
+  for (const label of labels) {
+    if (label.source === 'note') continue;
+    if (endDistance(label, edge, opposite, cells) === null) continue;
+    const text = label.text.trim();
+    if (/^0+(?:[.,]0+)?\s*(?:m|metres?|meters?)?$/i.test(text)) zero = true;
+    else if ((labelMetres(text) ?? 0) > 0) unit = true;
+  }
+  return zero && unit;
 }
 
 function barEndLabel(
@@ -786,8 +848,11 @@ function barCells(ink: InkIndex, a: Edge, b: Edge): number {
       }
     }
   }
-  if (marks.length < 4) return 0;
-  for (const cells of [10, 20, 5, 4, 8, 6]) {
+  if (marks.length < 2) return 0;
+  for (const cells of [10, 20, 5, 4, 8, 6, 2, 3]) {
+    // A bar of four cells or more shows ink in at least four places; a
+    // shorter one, a filled cell and a tick, is held to its end labels.
+    if (cells >= 4 && marks.length < 4) continue;
     const top = new Array<number>(cells).fill(0);
     const bottom = new Array<number>(cells).fill(0);
     for (const m of marks) {

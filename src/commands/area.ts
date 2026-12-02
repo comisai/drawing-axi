@@ -6,6 +6,7 @@ import type { CommandInput } from '../cli/table.ts';
 import {
   type Cross,
   crossesOf,
+  type Face,
   type Line,
   namesGross,
   outlineOf,
@@ -117,6 +118,83 @@ interface RoomRow {
   measured_m2: number | null;
   x: number;
   y: number;
+}
+
+interface SpaceRow {
+  room: string;
+  area_m2: number;
+  centre_m2: number | null;
+  x: number;
+  y: number;
+  polygon: number[];
+}
+
+/**
+ * A label that can name a room: two letters or more, and short. A size, a
+ * level, an opening or a capacity, such as Ø3", +13.98, 105x15 or 36 m"q,
+ * is a note, not a name; a room number, such as ROOM 101, is part of one.
+ */
+function isRoomName(text: string): boolean {
+  const t = text.trim();
+  return (
+    [...t].length <= 40 &&
+    (t.match(/\p{L}/gu)?.length ?? 0) >= 2 &&
+    !/[Ø⌀="%]|\d[.,]\d|\d\s*[xX×]\s*\d/.test(t) &&
+    voidKind(t) === null &&
+    !namesGross(t)
+  );
+}
+
+/** The bands' thickness, weighted by length, in sheet points. */
+function uniformThickness(bands: readonly BandSample[]): number {
+  let weight = 0;
+  let sum = 0;
+  for (const b of bands) {
+    const w = Math.max(b.length, 1);
+    weight += w;
+    sum += b.width * w;
+  }
+  const mean = sum / weight;
+  // Bands of different thickness have no one centre line to measure to.
+  return bands.every((b) => Math.abs(b.width - mean) <= mean * 0.08) ? mean : 0;
+}
+
+/**
+ * The area of a ring moved out by `d` with mitred corners: the area, plus
+ * the perimeter times d, plus d squared times the sum of tan(turn / 2) over
+ * the corners, a convex corner's turn counting positive. `area`, when given,
+ * is the ring's area counted more finely than its traced corners give it.
+ */
+export function offsetArea(
+  ring: readonly number[],
+  d: number,
+  area?: number,
+): number {
+  const n = Math.floor(ring.length / 2);
+  if (n < 3) return 0;
+  let twice = 0;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    twice +=
+      (ring[2 * i] as number) * (ring[2 * j + 1] as number) -
+      (ring[2 * j] as number) * (ring[2 * i + 1] as number);
+  }
+  const sign = Math.sign(twice) || 1;
+  let perimeter = 0;
+  let corners = 0;
+  for (let i = 0; i < n; i++) {
+    const a = (i + n - 1) % n;
+    const b = (i + 1) % n;
+    const ux = (ring[2 * i] as number) - (ring[2 * a] as number);
+    const uy = (ring[2 * i + 1] as number) - (ring[2 * a + 1] as number);
+    const vx = (ring[2 * b] as number) - (ring[2 * i] as number);
+    const vy = (ring[2 * b + 1] as number) - (ring[2 * i + 1] as number);
+    perimeter += Math.hypot(vx, vy);
+    if (!Math.hypot(ux, uy) || !Math.hypot(vx, vy)) continue;
+    const turn = Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy) * sign;
+    corners += Math.tan(turn / 2);
+  }
+  return (area ?? Math.abs(twice) / 2) + perimeter * d + d * d * corners;
 }
 
 /** A label's middle. */
@@ -383,8 +461,10 @@ export function area(input: CommandInput): string {
       if (bucket) bucket.push(s);
       else byStyle.set(key, [s]);
     }
+    // A style of four straight pieces or more can close a floor, even in
+    // one closed polyline.
     for (const [key, list] of byStyle)
-      if (list.length >= 4)
+      if (list.reduce((n, s) => n + Math.max(0, s.pts.length / 2 - 1), 0) >= 4)
         sources.push({ key, strokes: list, bands: [], kind: 'solid' });
     const walls = wallBandLines(sheet, area, ptPerM, null);
     const byWall = new Map<string, LineSource>();
@@ -706,6 +786,46 @@ export function area(input: CommandInput): string {
     )
       matched++;
   }
+  // Spaces: every room a name sits in, measured whether or not the sheet
+  // writes its area. Walls drawn as filled bands of one thickness also give
+  // each room to the wall centre lines: its outline moved out by half a wall.
+  const halfWall =
+    bandSamples.length && !withStrokes
+      ? uniformThickness(bandSamples) / 2
+      : null;
+  const spaceOf = new Map<number, { face: Face; names: Label[] }>();
+  for (const l of labels) {
+    if (statedArea(l.text) !== null || !isRoomName(l.text)) continue;
+    const { x, y } = middle(l);
+    if (!outline.inside(x, y)) continue;
+    const face = outline.faceAt(x, y, 0);
+    if (!face || face.area > outline.area * ROOM_SHARE || faces.has(face.id))
+      continue;
+    const had = spaceOf.get(face.id);
+    if (had) had.names.push(l);
+    else spaceOf.set(face.id, { face, names: [l] });
+  }
+  const spaces: SpaceRow[] = [...spaceOf.values()].map(({ face, names }) => {
+    const ring = face.polygon();
+    // The room's name is its largest label; smaller ones are pipe or
+    // fitting notes written inside it.
+    const name = names.reduce((a, b) =>
+      b.y1 - b.y0 > a.y1 - a.y0 + 0.5 ? b : a,
+    );
+    const centre =
+      halfWall !== null && halfWall > 0
+        ? offsetArea(ring, halfWall, face.area)
+        : null;
+    return {
+      room: name.text.trim(),
+      area_m2: round(m2(face.area), 2),
+      centre_m2: centre === null ? null : round(m2(centre), 2),
+      x: Math.round(middle(name).x),
+      y: Math.round(middle(name).y),
+      polygon: ring,
+    };
+  });
+  spaces.sort((a, b) => a.y - b.y || a.x - b.x);
   const statedSum = rooms.reduce((sum, r) => sum + r.stated_m2, 0);
   // When most rooms read one factor off their labels, the scale is off by
   // its square root.
@@ -936,6 +1056,7 @@ export function area(input: CommandInput): string {
       polygon: v.polygon ? sheetPolygon(v.polygon) : null,
     })),
     rooms: rooms,
+    spaces: spaces.map((r) => ({ ...r, polygon: sheetPolygon(r.polygon) })),
     rooms_stated_m2: round(statedSum, 2),
     rooms_matched: matched,
     stated_gross: grossLabels,
@@ -973,6 +1094,12 @@ export function area(input: CommandInput): string {
       measured_m2: r.measured_m2 ?? 'open',
       at: at(r.x, r.y),
     }));
+  const spaceRows = spaces.slice(0, full ? spaces.length : limit).map((r) => ({
+    room: r.room,
+    area_m2: r.area_m2,
+    centre_m2: r.centre_m2 ?? '-',
+    at: at(r.x, r.y),
+  }));
   const summary = `gross ${round(gross, 1)} m²${voids.length ? `, net ${round(net, 1)} m² after ${plural(voids.length, 'void')}` : ', no voids marked'}${recesses.length ? `; ${plural(recesses.length, 'recess', 'recesses')} left out` : ''}`;
   const doc: Row = {
     summary,
@@ -993,6 +1120,20 @@ export function area(input: CommandInput): string {
         : null,
     recesses: recesses.length ? recesses : null,
     room_labels: roomRows.length ? roomRows : null,
+    spaces: spaceRows.length ? spaceRows : null,
+    spaces_total: spaces.length
+      ? `${plural(spaces.length, 'named room')}: ${round(
+          spaces.reduce((t, r) => t + r.area_m2, 0),
+          1,
+        )} m² inside the walls${
+          spaces.every((r) => r.centre_m2 !== null)
+            ? `, ${round(
+                spaces.reduce((t, r) => t + (r.centre_m2 ?? 0), 0),
+                1,
+              )} m² to the wall centre lines`
+            : ''
+        }`
+      : null,
     left_out: left.length ? left : null,
     candidates: auto ? candidates : null,
     picture: wrote,
