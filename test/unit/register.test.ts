@@ -14,9 +14,13 @@ import {
   turnOf,
 } from '../../src/drawing/register.ts';
 import {
+  ENLARGED,
+  enlargedSegments,
   OVERLAP,
+  onBay,
   onDetail,
   onGeneral,
+  onHall,
   overlapSegments,
 } from '../fixtures/overlap.ts';
 
@@ -71,6 +75,36 @@ describe('placing a detail sheet on the general sheet', () => {
     assert.ok(reg?.box);
     assert.ok(Math.abs(reg.box.x0 - x0) < 2 && Math.abs(reg.box.y0 - y0) < 2);
     assert.ok(Math.abs(reg.box.x1 - x1) < 2 && Math.abs(reg.box.y1 - y1) < 2);
+  });
+
+  it('places an enlarged plan whose lines are all cut short, from where they cross', () => {
+    const { general, detail } = enlargedSegments();
+    const reg = register(detail, generalLines(general, NEAR), {
+      scale: ENLARGED.scale,
+    });
+    assert.ok(reg, 'placed');
+    assert.ok(reg.closeShare >= PLACED, `close share ${reg.closeShare}`);
+    assert.ok(
+      Math.abs(turnOf(reg.transform)) < 0.05,
+      `turn ${turnOf(reg.transform)}`,
+    );
+    assert.ok(
+      Math.abs(scaleOfTransform(reg.transform) - ENLARGED.scale) < 0.0005,
+      `scale ${scaleOfTransform(reg.transform)}`,
+    );
+    // The crossing of grid C and grid 3, and the branch's end, land where the plan draws them.
+    for (const p of [
+      [12, 12],
+      [8, 2],
+    ] as Array<[number, number]>) {
+      const [x, y] = onBay(p);
+      const [X, Y] = apply(reg.transform, x, y);
+      const [gx, gy] = onHall(p);
+      assert.ok(
+        Math.hypot(X - gx, Y - gy) < 0.5,
+        `${p} lands at ${X},${Y}, not ${gx},${gy}`,
+      );
+    }
   });
 
   it('does not place a building the general sheet does not show', () => {
