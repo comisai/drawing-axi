@@ -549,7 +549,9 @@ const EDGE_SEPARATION = 8;
  * runs at most 8 points apart, overlapping along 80% of the longer one,
  * becomes the centre line between them. A run with two such
  * neighbours is left as it is, so a pipe drawn as a centre line with two side
- * lines is not collapsed, and neither is a hatch.
+ * lines is not collapsed, and neither is a hatch. Where such a pipe meets
+ * another at a corner or a tee, its inner edge stops at the other pipe's near
+ * edge, so its centre line is carried on to the other's centre line.
  */
 export function collapseEdgePairs(runs: readonly Run[]): {
   kept: Run[];
@@ -600,24 +602,95 @@ export function collapseEdgePairs(runs: readonly Run[]): {
     }
   }
   const used = new Uint8Array(n);
-  const kept: Run[] = [];
-  let joined = 0;
+  const centres: Array<{ run: Run; half: number }> = [];
   for (let i = 0; i < n; i++) {
     const mates = partners[i] as number[];
     if (mates.length !== 1 || used[i]) continue;
     const j = mates[0] as number;
     if ((partners[j] as number[]).length !== 1 || used[j]) continue;
-    kept.push(centreLine(runs[i] as Run, runs[j] as Run));
+    centres.push(centreLine(runs[i] as Run, runs[j] as Run));
     used[i] = 1;
     used[j] = 1;
-    joined++;
   }
+  const kept = meetCentres(centres);
   for (let i = 0; i < n; i++) if (!used[i]) kept.push(runs[i] as Run);
-  return { kept, joined };
+  return { kept, joined: centres.length };
 }
 
-/** The line halfway between two edges, over the length they share. */
-function centreLine(a: Run, b: Run): Run {
+/** Slack, in points, past half a pipe's width where its edges meet another. */
+const MEET_SLACK = 0.75;
+
+/**
+ * Each centre line carried on to the centre line it meets. At a corner or a
+ * tee, the edges of one pipe stop at the near edge of the other, half the
+ * other's width short of its centre line. An end is carried on when the
+ * other centre line crosses its own line at most that far past it, at 30
+ * degrees or more, and within the other's length or half this pipe's width
+ * past its end. A pipe that stops further short, or runs past the other,
+ * stays as drawn. Every end is judged on the centre lines as drawn.
+ */
+function meetCentres(centres: Array<{ run: Run; half: number }>): Run[] {
+  const sinMin = Math.sin(Math.PI / 6);
+  const reach = centres.map(() => [0, 0]);
+  for (let a = 0; a < centres.length; a++) {
+    const { run: A, half: hA } = centres[a] as { run: Run; half: number };
+    if (A.length < 1) continue;
+    const ux = (A.x1 - A.x0) / A.length;
+    const uy = (A.y1 - A.y0) / A.length;
+    for (let b = 0; b < centres.length; b++) {
+      if (b === a) continue;
+      const { run: B, half: hB } = centres[b] as { run: Run; half: number };
+      if (B.length < 1) continue;
+      const vx = (B.x1 - B.x0) / B.length;
+      const vy = (B.y1 - B.y0) / B.length;
+      const cross = ux * vy - uy * vx;
+      if (Math.abs(cross) < sinMin) continue;
+      // Where A's line crosses B's, as a distance along A from its start.
+      const t = ((B.x0 - A.x0) * vy - (B.y0 - A.y0) * vx) / cross;
+      const past = t < 0 ? -t : t - A.length;
+      if (past <= 0 || past > hB + MEET_SLACK) continue;
+      // And along B from its start.
+      const s = ((B.x0 - A.x0) * uy - (B.y0 - A.y0) * ux) / cross;
+      if (s < -hA - MEET_SLACK || s > B.length + hA + MEET_SLACK) continue;
+      const end = t < 0 ? 0 : 1;
+      const r = reach[a] as number[];
+      if (!r[end] || past < (r[end] as number)) r[end] = past;
+    }
+  }
+  return centres.map(({ run }, i) => {
+    const [head = 0, tail = 0] = reach[i] as number[];
+    if (!head && !tail) return run;
+    const ux = (run.x1 - run.x0) / run.length;
+    const uy = (run.y1 - run.y0) / run.length;
+    const length = run.length + head + tail;
+    const drawn = run.drawn.map((d) => d + head);
+    if (head) {
+      if (drawn.length && (drawn[0] as number) <= head + 0.05) drawn[0] = 0;
+      else drawn.unshift(0, head);
+    }
+    if (tail) {
+      const last = drawn.length - 1;
+      if (last >= 0 && (drawn[last] as number) >= head + run.length - 0.05)
+        drawn[last] = length;
+      else drawn.push(head + run.length, length);
+    }
+    return {
+      ...run,
+      x0: run.x0 - ux * head,
+      y0: run.y0 - uy * head,
+      x1: run.x1 + ux * tail,
+      y1: run.y1 + uy * tail,
+      length,
+      drawn,
+    };
+  });
+}
+
+/**
+ * The line halfway between two edges, over the length they share, and half
+ * the distance between them.
+ */
+function centreLine(a: Run, b: Run): { run: Run; half: number } {
   const [long, short] = a.length >= b.length ? [a, b] : [b, a];
   const ux = (long.x1 - long.x0) / long.length;
   const uy = (long.y1 - long.y0) / long.length;
@@ -658,13 +731,16 @@ function centreLine(a: Run, b: Run): Run {
   }
   if (!drawn.length) drawn.push(0, length);
   return {
-    x0: long.x0 + ux * lo + px * mid,
-    y0: long.y0 + uy * lo + py * mid,
-    x1: long.x0 + ux * hi + px * mid,
-    y1: long.y0 + uy * hi + py * mid,
-    length,
-    parts: long.parts + short.parts,
-    drawn,
+    run: {
+      x0: long.x0 + ux * lo + px * mid,
+      y0: long.y0 + uy * lo + py * mid,
+      x1: long.x0 + ux * hi + px * mid,
+      y1: long.y0 + uy * hi + py * mid,
+      length,
+      parts: long.parts + short.parts,
+      drawn,
+    },
+    half: Math.abs(mid),
   };
 }
 

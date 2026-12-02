@@ -73,9 +73,10 @@ export const PLUMBING = {
  * A 1:100 plumbing plan: cold and hot water as single lines, drainage as two
  * parallel edges, floor drains as a circle with a cross, a legend whose
  * floor drain sample is a plain circle, and a five-metre scale bar drawn as
- * five separate boxes.
+ * five separate boxes. With `singleSample`, the legend draws drainage as one
+ * line, so its paired edges on the plan may be two pipes.
  */
-export function plumbingSheet(): Buffer {
+export function plumbingSheet({ singleSample = false } = {}): Buffer {
   const c = new Content();
   const ox = 60;
   const oy = 110;
@@ -151,9 +152,14 @@ export function plumbingSheet(): Buffer {
     c.text(text, lx + 60, y + 3, 9);
   });
   c.pen(0x008c33, 0.6);
-  c.line(lx, 189, lx + 50, 189);
-  c.line(lx, 195, lx + 50, 195);
-  c.text('Drainage (drawn to scale, 200 mm)', lx + 60, 195, 9);
+  if (singleSample) {
+    c.line(lx, 192, lx + 50, 192);
+    c.text('Drainage', lx + 60, 195, 9);
+  } else {
+    c.line(lx, 189, lx + 50, 189);
+    c.line(lx, 195, lx + 50, 195);
+    c.text('Drainage (drawn to scale, 200 mm)', lx + 60, 195, 9);
+  }
   circle(c, lx + 25, 218, 7);
   c.text('Floor drain', lx + 60, 221, 9);
   c.grey(0, 1);

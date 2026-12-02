@@ -368,6 +368,48 @@ export async function summary(input: CommandInput): Promise<string> {
       detail: `${plural(notInLegend.length, 'band colour')} not in the legend: ${notInLegend.map((b) => `${text(b.color)} ${num(b.run_m)} m${b.named ? ` (labels say ${text(b.named)})` : ''}`).join(', ')}`,
       next: 'Run `drawing-axi layers <file.pdf> --by fill` and file each colour under the system its labels name',
     });
+  // A pipe drawn as its two edges is measured once, on its centre line. That
+  // passes for a system whose legend sample is drawn as two edges too; any
+  // other pair may be two pipes side by side.
+  const pairsOf = (doc: Json | null) =>
+    new Map(rows(doc, 'groups').map((g) => [text(g.group), num(g.edge_pairs)]));
+  const paired = [...pairsOf(measureDoc)].filter(([, n]) => n > 0);
+  if (paired.length) {
+    const sampled = legendBox
+      ? pairsOf(
+          await run(
+            measure,
+            { group: groups, bands: hasBands, region: legendBox.join(',') },
+            'legend measure',
+          ),
+        )
+      : new Map<string, number>();
+    const asSampled = paired.filter(([g]) => (sampled.get(g) ?? 0) > 0);
+    const unsampled = paired.filter(([g]) => !(sampled.get(g) ?? 0));
+    const runsOf = (list: Array<[string, number]>) =>
+      plural(
+        list.reduce((t, [, n]) => t + n, 0),
+        'run',
+      );
+    const namesOf = (list: Array<[string, number]>) =>
+      `${list
+        .slice(0, 3)
+        .map(([g]) => g)
+        .join(', ')}${list.length > 3 ? ` and ${list.length - 3} more` : ''}`;
+    if (asSampled.length)
+      checks.push({
+        check: 'two edges, one pipe',
+        result: 'pass',
+        detail: `${runsOf(asSampled)} of ${namesOf(asSampled)} drawn as two parallel edges, as the legend sample is, measured once: on the centre line between the edges, carried on to the centre line of each run they meet`,
+      });
+    if (unsampled.length)
+      checks.push({
+        check: 'two edges, one pipe',
+        result: 'look',
+        detail: `${runsOf(unsampled)} of ${namesOf(unsampled)} drawn as two parallel edges are measured once, on the centre line between them, but the legend sample is not drawn so: they may be two pipes side by side`,
+        next: 'Run `drawing-axi runs <file.pdf> --group <system>=<selector>` and render the longest run to see one pipe or two',
+      });
+  }
   const bandsLeft = measureDoc?.bands_left_out;
   if (bandsLeft && (!Array.isArray(bandsLeft) || bandsLeft.length))
     checks.push({

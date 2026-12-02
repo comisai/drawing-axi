@@ -58,6 +58,10 @@ function unlabelledPair(): Buffer {
 before(() => {
   dir = tempDir();
   writeFileSync(join(dir, 'plumbing.pdf'), plumbingSheet());
+  writeFileSync(
+    join(dir, 'plumbing-single.pdf'),
+    plumbingSheet({ singleSample: true }),
+  );
   writeFileSync(join(dir, 'flat.pdf'), flatSheet());
   writeFileSync(join(dir, 'zones.pdf'), zonesSheet());
   writeFileSync(join(dir, 'pair.pdf'), unlabelledPair());
@@ -139,7 +143,9 @@ describe('summary', () => {
       systems.find((s) => name.test(String(s.system)))?.length_m;
     near(length(/^Cold water$/), PLUMBING.cold_m, PLUMBING.cold_m * 0.03);
     near(length(/^Hot water$/), PLUMBING.hot_m, PLUMBING.hot_m * 0.03);
-    near(length(/^Drainage/), PLUMBING.drain_m, PLUMBING.drain_m * 0.03);
+    // On its centre line, through each corner: not short by half the
+    // pipe's width at each end that meets another run.
+    near(length(/^Drainage/), PLUMBING.drain_m, 0.05);
     assert.ok(systems.every((s) => s.in_legend === 'yes'));
     const symbols = rowsOf(doc, 'symbols');
     assert.equal(symbols.length, 1, 'scale bar cells are not symbols');
@@ -148,6 +154,12 @@ describe('summary', () => {
     const checks = rowsOf(doc, 'checks');
     const result = (name: string) =>
       checks.find((c) => c.check === name)?.result;
+    // The summary says it measured the two edges as one pipe.
+    assert.equal(result('two edges, one pipe'), 'pass');
+    assert.match(
+      String(checks.find((c) => c.check === 'two edges, one pipe')?.detail),
+      /^3 runs of Drainage .* drawn as two parallel edges, as the legend sample is, measured once: on the centre line/,
+    );
     assert.equal(result('scale'), 'pass');
     assert.equal(result('legend'), 'pass');
     // The legend draws a plain circle; the plan's drains carry a cross.
@@ -158,6 +170,18 @@ describe('summary', () => {
     assert.ok(saved.runs.length >= 3);
     assert.equal(saved.symbols[0].places.length, PLUMBING.floor_drains);
     assert.equal(saved.checks.length, checks.length);
+  });
+
+  it('asks for a look at paired edges whose legend sample is one line', async () => {
+    const doc = body((await run('summary', 'plumbing-single.pdf')).stdout);
+    const check = rowsOf(doc, 'checks').find(
+      (c) => c.check === 'two edges, one pipe',
+    );
+    assert.equal(check?.result, 'look');
+    assert.match(
+      String(check?.detail),
+      /^3 runs of Drainage .*they may be two pipes side by side$/,
+    );
   });
 
   it('gives each named room to the wall centre lines', async () => {
