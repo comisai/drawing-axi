@@ -106,9 +106,15 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary:
           'Also write a picture of the whole sheet, with labels and a grid',
       },
+      xlsx: {
+        type: 'string',
+        value: '<file.xlsx>',
+        summary:
+          'Also write a workbook: systems, sizes, rooms with a count per symbol kind, symbols and checks, every row',
+      },
       force: {
         type: 'boolean',
-        summary: 'Replace the --out file if it exists',
+        summary: 'Replace the --out or --xlsx file if it exists',
       },
       page: PAGE_FLAG,
       full: FULL_FLAG,
