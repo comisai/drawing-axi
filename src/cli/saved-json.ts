@@ -68,11 +68,11 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   summary: [
     `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, legend: {text, layer, color, at: string}[],`,
     " systems: {system: string, length_m, runs: number, in_legend: 'yes' | 'no', selector: string}[], sizes, runs: as in measure,",
-    ' apart: {view, system: string, length_m, runs: number, box, caption: string}[],',
+    ' views: {view: string, length_m: number, systems, symbols, box, caption: string}[],',
     ' symbols: {shape, size: string, count: number, legend: string, style, first_at: string, legend_shape: string | null, places: {x, y: number}[]}[], legend_samples: {caption, shape, size, style: string}[],',
     ' rooms: as spaces in area, with symbols: string, area: {gross_m2, net_m2: number, walls: string | null, voids, recesses, rooms, rooms_matched, warnings} | null, measured, size_labels: string,',
     " checks: {check: string, result: 'pass' | 'fail' | 'look' | 'unchecked', detail: string, next?: string}[], not_read: string[]}",
-    'A picture page saves {file, page, sheet, checks, tiles, picture}. systems are measured in the legend colours, with the legend box left out; a colour with runs the legend does not name is its own system, named by its colour. symbols leave out the legend samples and the scale bar; legend names the sample of the same style and size. rooms and area are present when the sheet names rooms. apart: views captioned as a detail or section, or at another scale, each measured at its own scale and left out of systems; box is x0,y0,x1,y1. next is the command that settles a check that does not pass.',
+    'A picture page saves {file, page, sheet, checks, tiles, picture}. systems are measured in the legend colours, with the legend box left out; a colour with runs the legend does not name is its own system, named by its colour. symbols leave out the legend samples and the scale bar; legend names the sample of the same style and size. rooms and area are present when the sheet names rooms. views: views captioned at another scale, each measured at its own scale. A detail or section is left out of systems, sizes, symbols, rooms and area; the lengths of a second plan are added to systems and sizes. box is x0,y0,x1,y1. next is the command that settles a check that does not pass.',
     lengthWarning,
   ],
   overlap: [

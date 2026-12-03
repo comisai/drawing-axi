@@ -245,6 +245,52 @@ export const ZONES = {
  * grey circles with a dot. The legend box is empty.
  */
 export function zonesSheet(): Buffer {
+  return buildPdf([{ ...A3, content: zonesContent() }]);
+}
+
+/** Points per metre at 1:20. */
+const M20 = M100 * 5;
+
+/**
+ * The sprinkler plan again, with a detail of part of ZONE A at 1:20 beside
+ * it, between the legend and the title block: its walls, a branch and two
+ * heads, drawn five times larger, named ZONE A again and captioned
+ * "DETAIL 1 | SCALE 1:20". Nothing in it is more of the plan.
+ */
+export function zonesDetailSheet(): Buffer {
+  const c = zonesContent();
+  const ox = 900;
+  const oy = 400;
+  const pt = (x: number, y: number): [number, number] => [
+    ox + x * M20,
+    oy + y * M20,
+  ];
+  c.grey(0, 2);
+  c.polyline([pt(0, 0), pt(1.6, 0), pt(1.6, 1), pt(0, 1)], 's');
+  c.pen(0xd91a1a, 0.9);
+  c.polyline([pt(0.1, 0.25), pt(1.5, 0.25)]);
+  const r = 0.13 * M20;
+  for (const x of [0.5, 1.1]) {
+    c.polyline([pt(x, 0.25), pt(x, 0.65)]);
+    const [cx, cy] = pt(x, 0.65);
+    circle(c, cx, cy, r);
+    for (let k = 0; k < 4; k++) {
+      const a = Math.PI / 4 + (k * Math.PI) / 2;
+      c.line(
+        cx + r * Math.cos(a),
+        cy + r * Math.sin(a),
+        cx + 2 * r * Math.cos(a),
+        cy + 2 * r * Math.sin(a),
+      );
+    }
+  }
+  c.grey(0, 1);
+  c.text('ZONE A', ...pt(0.1, 0.92), 10);
+  c.text('DETAIL 1 | SCALE 1:20', ox, oy + M20 + 18, 9);
+  return buildPdf([{ ...A3, content: c }]);
+}
+
+function zonesContent(): Content {
   const c = new Content();
   const ox = 70;
   const oy = 140;
@@ -309,7 +355,7 @@ export function zonesSheet(): Buffer {
   box(c, 870, 640, 280, 110);
   c.text('SPRINKLER LAYOUT - LEVEL 1', 880, 670, 11);
   c.text('Scale 1:100 at A3. Pendent heads.', 880, 690, 9);
-  return buildPdf([{ ...A3, content: c }]);
+  return c;
 }
 
 /** What the crowded sheet holds. */
@@ -372,4 +418,65 @@ export function crowdedSheet(): Buffer {
   c.grey(0, 1);
   c.text('STORES - LEVEL 2. Scale 1:100 at A3.', 990, 800, 7);
   return buildPdf([{ ...A3, content: c }]);
+}
+
+/** What the plant room sheet holds. */
+export const PLANT_ROOM = {
+  /** The floor, 6 m by 4 m at 1:100: the plant room and a store. */
+  area_m2: 24,
+  rooms: { 'PLANT ROOM': 12, STORE: 12 },
+  /** Ten drainage branches, each 5.6 m. */
+  drainage_m: 56,
+  drains: 3,
+  /** The detail's two branches, 1.8 m each at 1:20, and its two drains. */
+  detail_m: 3.6,
+  detail_drains: 2,
+};
+
+/** A floor drain: a circle with a cross through it, `r` in points. */
+function drain(c: Content, cx: number, cy: number, r: number): void {
+  circle(c, cx, cy, r);
+  c.line(cx - r, cy, cx + r, cy);
+  c.line(cx, cy - r, cx, cy + r);
+}
+
+/**
+ * A 6 m by 4 m floor at 1:100, a plant room and a store, with ten drainage
+ * branches and three floor drains, captioned "PLANT ROOM PLAN | SCALE 1:100", and beside it a
+ * detail of its 2 m by 1.5 m corner at 1:20, named PLANT ROOM again, with
+ * two branches and two of the drains. On paper the detail's walls close a
+ * larger outline than the plan's.
+ */
+export function plantRoomSheet(): Buffer {
+  const c = new Content();
+  const plan = (x: number, y: number): [number, number] => [
+    60 + x * M100,
+    80 + y * M100,
+  ];
+  c.grey(0, 2);
+  c.polyline([plan(0, 0), plan(6, 0), plan(6, 4), plan(0, 4)], 's');
+  c.polyline([plan(3, 0), plan(3, 4)]);
+  c.pen(0x008c33, 1);
+  for (let k = 0; k < 10; k++)
+    c.polyline([plan(0.2, 0.4 + k * 0.35), plan(5.8, 0.4 + k * 0.35)]);
+  c.grey(0, 0.6);
+  for (const x of [1, 2.2, 5]) drain(c, ...plan(x, 0.62), 0.15 * M100);
+  c.grey(0, 1);
+  c.text('PLANT ROOM', ...plan(0.6, 2.05), 7);
+  c.text('STORE', ...plan(4, 2.05), 7);
+  c.text('PLANT ROOM PLAN | SCALE 1:100', ...plan(0, 4.6), 9);
+  const detail = (x: number, y: number): [number, number] => [
+    450 + x * M20,
+    80 + y * M20,
+  ];
+  c.grey(0, 2);
+  c.polyline([detail(0, 0), detail(2, 0), detail(2, 1.5), detail(0, 1.5)], 's');
+  c.pen(0x008c33, 1);
+  for (const y of [0.4, 0.85]) c.polyline([detail(0.1, y), detail(1.9, y)]);
+  c.grey(0, 0.6);
+  for (const x of [1, 1.6]) drain(c, ...detail(x, 0.62), 0.15 * M20);
+  c.grey(0, 1);
+  c.text('PLANT ROOM', ...detail(0.6, 1.2), 9);
+  c.text('DETAIL A | SCALE 1:20', ...detail(0, 1.5 + 18 / M20), 9);
+  return buildPdf([{ width: 900, height: 600, content: c }]);
 }

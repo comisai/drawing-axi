@@ -138,7 +138,14 @@ function writeWorkbook(
 }
 
 const CHECK_COLUMNS = ['check', 'result', 'detail', 'next'];
-const APART_COLUMNS = ['view', 'system', 'length_m', 'runs', 'box', 'caption'];
+const VIEW_COLUMNS = [
+  'view',
+  'length_m',
+  'systems',
+  'symbols',
+  'box',
+  'caption',
+];
 
 /** A box as the x0,y0,x1,y1 that --region and --exclude take, outward. */
 const boxFlag = (b: ViewApart['box']): string =>
@@ -146,9 +153,15 @@ const boxFlag = (b: ViewApart['box']): string =>
     ',',
   );
 
-/** "detail at 1:20" or "view at 1:50". */
-const apartName = (view: ViewApart): string =>
-  `${view.detail ? 'detail' : 'view'} at 1:${view.ratio}`;
+/** "detail at 1:20" or "second plan at 1:50". */
+const viewName = (view: ViewApart): string =>
+  `${view.detail ? 'detail' : 'second plan'} at 1:${view.ratio}`;
+
+/** What a view at its own scale does to the totals. */
+const viewRole = (view: ViewApart): string =>
+  view.detail
+    ? 'not in the total (enlargement of part of the plan)'
+    : 'in the total';
 
 /**
  * How the scale stands up, and what to do when it does not. `apart` holds
@@ -188,13 +201,28 @@ function scaleChecks(
       detail: `1:${scale.ratio} as the sheet states it; no scale bar found to check it against. A count does not need it; for a length, check one written dimension`,
       next: 'Run `drawing-axi labels <file.pdf> --each` for a written dimension, and measure its span with `drawing-axi runs`',
     });
-  if (scale.conflict && apart)
+  if (scale.conflict && apart) {
+    const said = (list: ViewApart[], done: string) =>
+      list.length
+        ? `the ${[...new Set(list.map(viewName))].join(', ')} ${list.length === 1 ? 'is' : 'are'} measured at ${list.length === 1 ? 'its' : 'their'} own scale and ${done}`
+        : null;
     out.push({
       check: 'one scale',
       result: 'pass',
-      detail: `${scale.conflict}, for the ${[...new Set(apart.map(apartName))].join(', ')}: measured apart at ${apart.length === 1 ? 'its' : 'their'} own scale and left out of the total`,
+      detail: `${scale.conflict}: ${[
+        said(
+          apart.filter((v) => v.detail),
+          'left out of the lengths, symbol counts and areas',
+        ),
+        said(
+          apart.filter((v) => !v.detail),
+          'added to the total',
+        ),
+      ]
+        .filter(Boolean)
+        .join('; ')}`,
     });
-  else if (scale.conflict)
+  } else if (scale.conflict)
     out.push({
       check: 'one scale',
       result: 'fail',
@@ -331,10 +359,12 @@ export async function summary(input: CommandInput): Promise<string> {
     });
   }
   const coverM = scale ? sheet.width / scale.ptPerM : 0;
-  // A detail or another view captioned at its own ratio is measured at that
-  // ratio, apart from the total. When those views account for every other
-  // ratio the sheet states, the total is at one scale and needs no warning.
+  // A view captioned at its own ratio is measured at that ratio. A detail
+  // repeats part of the plan, so nothing in it counts towards the sheet's
+  // totals; a second plan is added to them. When those views account for
+  // every other ratio the sheet states, no length needs a warning.
   const apart = scale && !scale.given ? viewsApart(sheet, scale.ratio) : [];
+  const detailBoxes = apart.filter((v) => v.detail).map((v) => boxFlag(v.box));
   const told =
     apart.length > 0 &&
     !!scale?.stated.every(
@@ -403,33 +433,68 @@ export async function summary(input: CommandInput): Promise<string> {
           'measure',
         )
       : null;
-  const apartRows: Row[] = [];
+  // Each view at its own scale: its lengths and symbols, and for a second
+  // plan, its lengths added to the systems.
+  const viewRows: Row[] = [];
+  const planGroups: Json[] = [];
+  const planSizes: Json[] = [];
   if (measureDoc)
     for (const [i, view] of apart.entries()) {
+      const own = { region: boxFlag(view.box), scale: `1:${view.ratio}` };
       const doc = await run(
         measure,
-        {
-          group: groups,
-          bands: hasBands,
-          exclude,
-          region: boxFlag(view.box),
-          scale: `1:${view.ratio}`,
-        },
-        `apart ${i + 1}`,
+        { group: groups, bands: hasBands, exclude, ...own },
+        `view ${i + 1}`,
       );
-      for (const g of rows(doc, 'groups'))
-        if (num(g.length_m) > 0)
-          apartRows.push({
-            view: `${apartName(view)}, not in the total (${view.detail ? 'enlargement of part of the plan' : 'a separate view at its own scale'})`,
-            system: text(g.group),
-            length_m: round(num(g.length_m), 2),
-            runs: num(g.runs),
-            box: boxFlag(view.box),
-            caption: view.caption,
-          });
+      const symbolsDoc = await run(
+        symbols,
+        { by: 'style', ...own },
+        `view ${i + 1} symbols`,
+      );
+      const measured = rows(doc, 'groups').filter((g) => num(g.length_m) > 0);
+      if (!view.detail) {
+        planGroups.push(...measured);
+        planSizes.push(...rows(doc, 'sizes'));
+      }
+      const marks = rows(symbolsDoc, 'symbols');
+      viewRows.push({
+        view: `${viewName(view)}, ${viewRole(view)}`,
+        length_m: round(
+          measured.reduce((t, g) => t + num(g.length_m), 0),
+          2,
+        ),
+        systems:
+          measured
+            .map((g) => `${text(g.group)} ${round(num(g.length_m), 2)} m`)
+            .join('; ') || '-',
+        symbols:
+          marks
+            .map((k) => `${num(k.count)} ${text(k.shape)} ${text(k.size)}`)
+            .join('; ') || '-',
+        box: boxFlag(view.box),
+        caption: view.caption,
+      });
     }
   const warning = told ? {} : lengthWarning(scale);
-  const systems: Row[] = rows(measureDoc, 'groups').map((g) => ({
+  // A second plan's runs join the system of the same name.
+  const merged = (list: Json[], key: (r: Json) => string): Json[] => {
+    const out = new Map<string, Json>();
+    for (const r of list) {
+      const had = out.get(key(r));
+      if (!had) out.set(key(r), { ...r });
+      else {
+        had.length_m = num(had.length_m) + num(r.length_m);
+        had.runs = num(had.runs) + num(r.runs);
+        if (typeof r.labelled_m === 'number')
+          had.labelled_m = num(had.labelled_m) + r.labelled_m;
+      }
+    }
+    return [...out.values()];
+  };
+  const systems: Row[] = merged(
+    [...rows(measureDoc, 'groups'), ...planGroups],
+    (g) => text(g.group),
+  ).map((g) => ({
     system: text(g.group),
     length_m: round(num(g.length_m), 2),
     runs: num(g.runs),
@@ -437,7 +502,10 @@ export async function summary(input: CommandInput): Promise<string> {
     selector: named.get(text(g.group))?.selector ?? text(g.group),
     ...warning,
   }));
-  const sizeRows = rows(measureDoc, 'sizes');
+  const sizeRows = merged(
+    [...rows(measureDoc, 'sizes'), ...planSizes],
+    (r) => `${text(r.group)}\u0000${text(r.size)}`,
+  );
   const sized = sizeRows.some(
     (s) => text(s.size) && text(s.size) !== 'unsized',
   );
@@ -546,7 +614,11 @@ export async function summary(input: CommandInput): Promise<string> {
     });
 
   // Symbols: kinds on the plan, with the legend sample each one matches.
-  const symbolDoc = await run(symbols, { by: 'style' }, 'symbols');
+  const symbolDoc = await run(
+    symbols,
+    { by: 'style', exclude: detailBoxes },
+    'symbols',
+  );
   const labels = sheet.labels.filter((l) => l.source !== 'note');
   const ptPerM = scale?.ptPerM ?? null;
   const captionOf = (x: number, y: number, sizePt: number): Label | null => {
@@ -699,7 +771,9 @@ export async function summary(input: CommandInput): Promise<string> {
   // Rooms: the spaces named on the sheet, and the symbols in each.
   // A sheet with no room named or measured on it is not a floor plan, and
   // its outline says nothing the owner asked.
-  const areaRead = scale ? await run(area, { exclude }, 'area') : null;
+  const areaRead = scale
+    ? await run(area, { exclude: [...exclude, ...detailBoxes] }, 'area')
+    : null;
   const areaDoc =
     rows(areaRead, 'spaces').length || rows(areaRead, 'rooms').length
       ? areaRead
@@ -744,6 +818,13 @@ export async function summary(input: CommandInput): Promise<string> {
   const passed = checks.filter((c) => c.result === 'pass').length;
   const open = checks.filter((c) => c.result !== 'pass').length;
   const total = systems.reduce((t, s) => t + num(s.length_m), 0);
+  const plans = [
+    ...new Set(apart.filter((v) => !v.detail).map((v) => `1:${v.ratio}`)),
+  ];
+  const secondPlans =
+    planGroups.length && plans.length
+      ? ` (includes a second plan at ${plans.join(', ')})`
+      : '';
   const written =
     xlsxFlag === undefined
       ? null
@@ -759,7 +840,7 @@ export async function summary(input: CommandInput): Promise<string> {
             kindList,
             symbolRows,
             checks,
-            apartRows,
+            viewRows,
             about: [
               { item: 'file', value: name },
               { item: 'page', value: `${sheet.page} of ${sheet.pages}` },
@@ -824,9 +905,11 @@ export async function summary(input: CommandInput): Promise<string> {
     summary: [
       scale ? `1:${scale.ratio}` : 'no scale',
       systems.length
-        ? `${plural(systems.length, 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}`
+        ? `${plural(systems.length, 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}${secondPlans}`
         : 'no systems measured',
-      apartRows.length ? apartText(apart, apartRows) : null,
+      ...viewRows
+        .filter((_, i) => apart[i]?.detail)
+        .map((r) => `${text(r.view).split(',')[0]} ${num(r.length_m)} m apart`),
       plural(kindList.length, 'symbol kind'),
       spaces.length ? plural(spaces.length, 'room') : null,
       `checks: ${passed} pass, ${open} open`,
@@ -844,7 +927,7 @@ export async function summary(input: CommandInput): Promise<string> {
         ? `${systems.length - systemsShown} more, use --save or --full`
         : null,
     sizes: sizes.length && systemsShown >= systems.length ? sizes : null,
-    apart: apartRows.length ? apartRows : null,
+    views: viewRows.length ? viewRows : null,
     symbols: symbolRows.length ? symbolRows.slice(0, symbolsShown) : null,
     symbols_more:
       symbolRows.length > symbolsShown
@@ -887,7 +970,7 @@ export async function summary(input: CommandInput): Promise<string> {
     legend: legendRows,
     systems,
     sizes: sizeRows,
-    apart: apartRows,
+    views: viewRows,
     runs: rows(measureDoc, 'runs'),
     symbols: kindList.map((k) => {
       const row = symbolRows.find(
@@ -954,20 +1037,6 @@ export async function summary(input: CommandInput): Promise<string> {
   return shownText;
 }
 
-/** "detail at 1:20 7 m apart": each view's length, outside the total. */
-function apartText(views: ViewApart[], apartRows: Row[]): string {
-  const metres = new Map<string, number>();
-  for (const view of views) metres.set(apartName(view), 0);
-  for (const r of apartRows) {
-    const name = text(r.view).split(',')[0] as string;
-    metres.set(name, (metres.get(name) ?? 0) + num(r.length_m));
-  }
-  return [...metres]
-    .filter(([, m]) => m > 0)
-    .map(([name, m]) => `${name} ${round(m, 1)} m apart`)
-    .join(', ');
-}
-
 interface Counted {
   shape: string;
   size: string;
@@ -988,7 +1057,7 @@ function workbookTables(t: {
   kindList: Counted[];
   symbolRows: Row[];
   checks: Check[];
-  apartRows: Row[];
+  viewRows: Row[];
   about: Row[];
 }): Table[] {
   const tables: Table[] = [];
@@ -1016,8 +1085,8 @@ function workbookTables(t: {
         t.sizes,
       ),
     );
-  if (t.apartRows.length)
-    tables.push(tableOf('Apart', APART_COLUMNS, t.apartRows));
+  if (t.viewRows.length)
+    tables.push(tableOf('Views', VIEW_COLUMNS, t.viewRows));
   if (t.roomRows.length) {
     const found = t.kindList
       .map((k, j) => ({ k, j }))
