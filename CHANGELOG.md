@@ -1,7 +1,7 @@
 # Changelog
 
-## Unreleased
+## 0.3.2
 
-- Takeoffs follow the default PDF layer visibility. Use `--include-off` with `layers`, `runs` or `measure` to inspect archived ink.
-- Length rows now flag mixed-scale sheets, including details with a bare ratio caption. The summary workbook carries the same warning.
-- Architectural scales in inches per foot are read directly and reported as ratios, with pipe lengths in metres.
+- Takeoffs now use the default PDF layer visibility. Totals can decrease when a sheet contains a switched-off revision. The `info.layers` text includes the number switched off when applicable. To inspect archived ink, pass `--include-off` to `layers`, `runs` or `measure`. Included hidden layers are labelled `(switched off)` in the layer list.
+- When the sheet states conflicting scales, including a bare ratio on a detail, length rows in `layers`, `runs`, `measure` and `summary` can carry an optional string field named `scale_warning` in TOON and saved JSON. It names the ratio used and another ratio on the sheet. The summary line marks the total `(provisional)`. The workbook includes the warning on Systems and Sizes rows and on the Drawing sheet. Preserve the warning when copying lengths into a takeoff. Use `measure --region` with the view's scale or `--exclude` to omit the detail before using the total.
+- Architectural captions such as `1/8" = 1'-0"` now produce a ratio of `1:96`. Length fields remain in metres.
