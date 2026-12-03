@@ -7,6 +7,8 @@ const scale =
 const labelPage = 'file: string, text_status?: string';
 const tag = `{tag: string, series: string, size: string, ${xy}}`;
 
+const lengthWarning = 'Mixed scales add scale_warning to length rows.';
+
 export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   scale: [
     '{file: string, scale: string, pt_per_m: number, basis: string, scale_bar: string | null, plotted_at: string | null, stated: string, conflict?: string, sheet_covers: string, one_metre: string}',
@@ -18,6 +20,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     '--by fill: only pipes drawn as filled bands, each named as --layer takes it, such as (no layer)@#ff7f00 w9.10 band, with diameter_mm: number | null and legend: string | null (the code or caption beside the swatch of its colour), no color key.',
     '--by fill, when a band colour is not in the legend: not_in_legend: {layer?: string, color: string, run_m: number | null, sizes: {diameter_mm: number | null, run_m: number | null}[], nearest: string | null, labels_on: string | null, labels: {text: string, count: number}[], named: string | null, runs_with: string | null}[]. sizes: length by diameter. labels_on: its pipe labels, most frequent first; labels: all. named: the legend system they name. runs_with: a named system it runs beside.',
     'The ink key is present when the ink is all or almost all greys and the split is not by style.',
+    lengthWarning,
   ],
   legend: [
     `{${labelPage}, box: string | null, legend: {text: string, layer: string, color: string, at: string}[]}`,
@@ -36,6 +39,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   runs: [
     `{file: string, scale: {${scale}}, runs: {group: string, length_m: number, from: string, to: string, pieces: number}[]}`,
     'The from and to strings hold x,y coordinates.',
+    lengthWarning,
   ],
   measure: [
     `{file: string, page: number, scale: {${scale}, text: string}, size_labels: string, pictures?, gaps?, colours?, band_widths?, bands_left_out?, bands_note?, settings_text: string,`,
@@ -46,6 +50,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     ' labels: {group, size, label: string, labelled_m, runs: number}[], labels_apart: {group, size, label: string, labels: number}[],',
     " runs: {group: string, layer?: string, size: string | null, basis: 'label' | 'width' | 'neighbour' | 'none', label: string | null, od_mm?, length_m: number, from: [number, number], to: [number, number]}[]}",
     'Keys before one type share it.',
+    lengthWarning,
   ],
   edit: [
     '{written, source: string, page, bytes, operations: number, sha256: string, changes: {op: number, kind, did: string}[], checked: string, warnings: string[], saved?: string}',
@@ -67,6 +72,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     ' rooms: as spaces in area, with symbols: string, area: {gross_m2, net_m2: number, walls: string | null, voids, recesses, rooms, rooms_matched, warnings} | null, measured, size_labels: string,',
     " checks: {check: string, result: 'pass' | 'fail' | 'look' | 'unchecked', detail: string, next?: string}[], not_read: string[]}",
     'A picture page saves {file, page, sheet, checks, tiles, picture}. systems are measured in the legend colours, with the legend box left out; a colour with runs the legend does not name is its own system, named by its colour. symbols leave out the legend samples and the scale bar; legend names the sample of the same style and size. rooms and area are present when the sheet names rooms. next is the command that settles a check that does not pass.',
+    lengthWarning,
   ],
   overlap: [
     `{general: {file: string, page: number, scale}, details: {file: string, page: number, scale, placed: boolean, detail_m, shared_m, fit: {text: string, scale, stated_scale, turn_deg, transform: {a, b, tx, ty}, close_share, share, rms_mm, place: ${box}}}[], settings: {near_mm, gap_mm, min_mm, systems: 'bands' | 'layers' | 'groups', region, exclude}, totals: {general_m, detail_m, shared_m, only_m, net_m}, systems: {system: string, general_m, detail_m, shared_m, only_m, net_m, other_m, on_general: boolean}[], runs: {sheet, system: string, length_m, shared_m, from, to, at_from, at_to}[]}`,

@@ -209,7 +209,6 @@ const NEAR_VIEW = 48;
 
 interface ChosenRatios {
   ratios: number[];
-  conflict?: string;
   bar?: string;
 }
 
@@ -250,16 +249,15 @@ function chooseRatios(sheet: Sheet): ChosenRatios {
       });
     }
   }
-  const ratios = ranked.map(([ratio]) => ratio);
-  const rest = ratios
-    .slice(1)
-    .map((ratio) => `1:${ratio}`)
-    .join(', ');
-  return {
-    ratios,
-    ...(rest ? { conflict: `the sheet also states ${rest}` } : {}),
-    ...(bar ? { bar } : {}),
-  };
+  // A bare detail caption cannot choose the main scale, but it still
+  // matters to anyone adding lengths from the whole sheet.
+  const ratios = [
+    ...new Set([
+      ...ranked.map(([ratio]) => ratio),
+      ...real.map((m) => m.ratio),
+    ]),
+  ];
+  return { ratios, ...(bar ? { bar } : {}) };
 }
 
 /** Ratios the sheet states, the one nearest the largest view first. */
@@ -906,10 +904,20 @@ export interface ScaleOptions {
 export function sheetScale(sheet: Sheet, options: ScaleOptions = {}): Scale {
   const chosen = chooseRatios(sheet);
   const stated = chosen.ratios;
-  const conflict = chosen.conflict;
+  const ratio =
+    options.ratio ??
+    (options.ptPerM === undefined
+      ? stated[0]
+      : Math.round(nominalPtPerM(1) / options.ptPerM));
+  if (ratio === undefined) throw new ScaleUnknown(stated, chosen.bar);
+  const others = stated.filter((n) => n !== ratio).map((n) => `1:${n}`);
+  const conflict =
+    stated.length > 1
+      ? `the sheet also states ${others.join(', ')}`
+      : undefined;
   if (options.ptPerM !== undefined) {
     return {
-      ratio: options.ratio ?? Math.round(nominalPtPerM(1) / options.ptPerM),
+      ratio,
       ptPerM: options.ptPerM,
       basis: 'flag',
       given: true,
@@ -917,8 +925,6 @@ export function sheetScale(sheet: Sheet, options: ScaleOptions = {}): Scale {
       ...(conflict ? { conflict } : {}),
     };
   }
-  const ratio = options.ratio ?? stated[0];
-  if (ratio === undefined) throw new ScaleUnknown(stated, chosen.bar);
   const given = options.ratio !== undefined;
   const bar = findScaleBar(sheet, ratio);
   const useBar =

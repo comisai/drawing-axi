@@ -52,7 +52,7 @@ import {
   systemOfLabels,
   inArea as within,
 } from './common.ts';
-import { scaleLine } from './info.ts';
+import { lengthWarning, scaleLine } from './info.ts';
 
 /** Labels this far from a band pipe's edge, in mm on paper, are along it. */
 const ALONG_MM = 3;
@@ -94,10 +94,12 @@ export function layers(input: CommandInput): string {
   const area = areaOf(input.values);
   const own = input.values.own === true;
   const letters = linetypeLetters(sheet);
+  let warning: ReturnType<typeof lengthWarning> = {};
   let ptPerM: number | null = null;
   let scaleText = 'not stated; lengths are left out, pass --scale 1:N';
   try {
     const scale = scaleOf(input.values, sheet);
+    warning = lengthWarning(scale);
     ptPerM = scale.ptPerM;
     scaleText = scaleLine(scale);
   } catch (error) {
@@ -167,6 +169,7 @@ export function layers(input: CommandInput): string {
         colors.length > 1
           ? `${colorHex(top[0])} +${colors.length - 1}`
           : colorHex(top[0]),
+      ...warning,
       _sort: runLength,
       _layer: bucket.layer,
       _color: top[0],
@@ -289,6 +292,7 @@ export function layers(input: CommandInput): string {
         .filter(([, pt]) => pt > 0)
         .sort((a, b) => b[1] - a[1])
         .map(([diameter, pt]) => ({
+          ...warning,
           diameter_mm: diameter,
           run_m: ptPerM === null ? null : round(pt / ptPerM, 1),
         }));
@@ -299,6 +303,7 @@ export function layers(input: CommandInput): string {
       }
       const shown: Row = {
         ...row,
+        ...warning,
         run_m: ptPerM === null ? null : round(length / ptPerM, 1),
         sizes:
           ptPerM === null
@@ -356,6 +361,7 @@ export function layers(input: CommandInput): string {
       : byLegend
         ? ['layer', 'run_m', 'strokes', 'color', 'legend']
         : ['layer', 'run_m', 'strokes', 'color'];
+  columns.push(...Object.keys(warning));
   const unlistedColumns = [
     ...(unlisted.some((r) => r.layer !== undefined) ? ['layer'] : []),
     'color',
@@ -365,6 +371,7 @@ export function layers(input: CommandInput): string {
     'labels_on',
     'named',
     ...(unlisted.some((r) => r.runs_with) ? ['runs_with'] : []),
+    ...Object.keys(warning),
   ];
   const unlistedM = unlisted.reduce((s, r) => s + Number(r.run_m ?? 0), 0);
   const besideNote = unlisted.some((r) => r.runs_with)
@@ -392,9 +399,15 @@ export function layers(input: CommandInput): string {
             diameter_mm: row.diameter_mm,
             strokes: row.strokes,
             legend: row.legend,
+            ...warning,
           }
         : byStyle
-          ? { layer: row.layer, run_m: row.run_m, strokes: row.strokes }
+          ? {
+              layer: row.layer,
+              run_m: row.run_m,
+              strokes: row.strokes,
+              ...warning,
+            }
           : row,
     ),
     ...(unlisted.length ? { not_in_legend: unlistedSaved } : {}),

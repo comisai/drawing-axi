@@ -103,6 +103,8 @@ With a region, a restyle or a delete changes only the part of the run inside the
 
 ### One look first
 
+On a sheet with multiple stated scales, pipe lengths carry a `scale_warning` in the CLI, saved JSON and summary workbook. Isolate one view with `measure --region` or exclude an enlarged detail with `--exclude` before using the total.
+
 Takeoffs use the layers visible in the default PDF view. For an archived revision, `layers`, `runs` and `measure` accept `--include-off`.
 
 `summary` runs the reading commands on one read of the sheet and puts their figures side by side: the scale and whether a scale bar confirms it, each legend line measured in its colour with the legend box left out, every other colour that carries runs, the symbol kinds with the legend caption each one matches, and the rooms the sheet names, with the symbols in each. Then it checks them as a takeoff does. Each check is `pass`, `fail`, `look` (look at the picture) or `unchecked` (the sheet gives nothing to check against), and one that does not pass names the command that settles it. `--out` writes a picture of the whole sheet with labels and a grid; `--save` keeps every row, the runs and the symbol places.

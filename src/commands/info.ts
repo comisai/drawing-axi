@@ -47,6 +47,14 @@ export function scaleLine(scale: Scale): string {
   return `1:${scale.ratio}, ${round(scale.ptPerM, 2)} pt per m (${basisText(scale)})`;
 }
 
+/** Kept with length rows so that copying a row also copies its qualification. */
+export function lengthWarning(scale: Scale | null): { scale_warning?: string } {
+  if (!scale?.conflict) return {};
+  return {
+    scale_warning: `Verify view: 1:${scale.ratio} used, sheet also states 1:${scale.stated.find((n) => n !== scale.ratio)}.`,
+  };
+}
+
 export function info(input: CommandInput): string {
   const opened = openSheet(input);
   const { sheet, doc } = opened;

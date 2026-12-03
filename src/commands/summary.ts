@@ -25,7 +25,7 @@ import {
   sheetSize,
   str,
 } from './common.ts';
-import { scaleLine } from './info.ts';
+import { lengthWarning, scaleLine } from './info.ts';
 import { legend } from './labels.ts';
 import { layers } from './layers.ts';
 import { measure } from './measure.ts';
@@ -174,7 +174,7 @@ function scaleChecks(scale: Scale, coverM: number): Check[] {
       check: 'one scale',
       result: 'fail',
       detail: scale.conflict,
-      next: 'Run `drawing-axi scale <file.pdf>` and pass the plan’s --scale 1:N',
+      next: 'Run `drawing-axi measure <file.pdf> --layer <layer> --region <view box> --scale 1:N` for one view, or use --exclude to leave out the detail',
     });
   if (coverM < MIN_COVER_M)
     out.push({
@@ -365,12 +365,14 @@ export async function summary(input: CommandInput): Promise<string> {
           'measure',
         )
       : null;
+  const warning = lengthWarning(scale);
   const systems: Row[] = rows(measureDoc, 'groups').map((g) => ({
     system: text(g.group),
     length_m: round(num(g.length_m), 2),
     runs: num(g.runs),
     in_legend: named.get(text(g.group))?.inLegend ?? 'no',
     selector: named.get(text(g.group))?.selector ?? text(g.group),
+    ...warning,
   }));
   const sizeRows = rows(measureDoc, 'sizes');
   const sized = sizeRows.some(
@@ -382,6 +384,7 @@ export async function summary(input: CommandInput): Promise<string> {
         size: text(s.size) || 'unsized',
         length_m: num(s.length_m),
         labelled_m: s.labelled_m ?? null,
+        ...warning,
       }))
     : [];
 
@@ -704,6 +707,9 @@ export async function summary(input: CommandInput): Promise<string> {
               ...(systems.length
                 ? [{ item: 'systems total m', value: round(total, 2) }]
                 : []),
+              ...(warning.scale_warning
+                ? [{ item: 'scale_warning', value: warning.scale_warning }]
+                : []),
               ...(kindList.length
                 ? [
                     {
@@ -754,7 +760,7 @@ export async function summary(input: CommandInput): Promise<string> {
     summary: [
       scale ? `1:${scale.ratio}` : 'no scale',
       systems.length
-        ? `${plural(systems.length, 'system')} ${round(total, 1)} m`
+        ? `${plural(systems.length, 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}`
         : 'no systems measured',
       plural(kindList.length, 'symbol kind'),
       spaces.length ? plural(spaces.length, 'room') : null,
@@ -904,17 +910,29 @@ function workbookTables(t: {
   about: Row[];
 }): Table[] {
   const tables: Table[] = [];
+  const warningColumn = t.systems[0]?.scale_warning ? ['scale_warning'] : [];
   if (t.systems.length)
     tables.push(
       tableOf(
         'Systems',
-        ['system', 'length_m', 'runs', 'in_legend', 'selector'],
+        [
+          'system',
+          'length_m',
+          'runs',
+          'in_legend',
+          'selector',
+          ...warningColumn,
+        ],
         t.systems,
       ),
     );
   if (t.sizes.length)
     tables.push(
-      tableOf('Sizes', ['system', 'size', 'length_m', 'labelled_m'], t.sizes),
+      tableOf(
+        'Sizes',
+        ['system', 'size', 'length_m', 'labelled_m', ...warningColumn],
+        t.sizes,
+      ),
     );
   if (t.roomRows.length) {
     const found = t.kindList
