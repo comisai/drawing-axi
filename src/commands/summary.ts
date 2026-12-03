@@ -3,7 +3,7 @@
 // and area), sets their main figures side by side, and checks them the way a
 // takeoff does. A check that does not pass names the command that settles it.
 
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
 import type { Label } from '../drawing/model.ts';
@@ -11,6 +11,7 @@ import type { Scale } from '../drawing/scale.ts';
 import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
 import { plural, type Row, recordOutput } from '../output/views.ts';
+import { type Cell, type Table, workbook } from '../output/xlsx.ts';
 import { area } from './area.ts';
 import {
   bandsOf,
@@ -52,6 +53,8 @@ const SIZE_SHARE = 0.3;
 const SYMBOL_ROWS = 10;
 /** At most this many rooms are shown; --save keeps them all. */
 const ROOM_ROWS = 30;
+/** The workbook's rooms get a count column for at most this many kinds. */
+const KIND_COLUMNS = 12;
 
 const rows = (doc: Json | null, key: string): Json[] =>
   Array.isArray(doc?.[key]) ? (doc[key] as Json[]) : [];
@@ -97,6 +100,44 @@ function groupName(caption: string, taken: Set<string>): string {
   taken.add(unique);
   return unique;
 }
+
+/** A table of rows, each column a key of the rows, as a sheet. */
+function tableOf(name: string, columns: string[], list: Row[]): Table {
+  return {
+    name,
+    columns,
+    rows: list.map((r) =>
+      columns.map((c): Cell => {
+        const v = r[c];
+        if (typeof v === 'number') return v;
+        return typeof v === 'string' && v !== '-' ? v : null;
+      }),
+    ),
+  };
+}
+
+/** Write the workbook, and say which sheets it holds and how many rows. */
+function writeWorkbook(
+  input: CommandInput,
+  file: string,
+  tables: Table[],
+): Row {
+  const path = resolvePath(input.io, file);
+  try {
+    writeFileSync(path, workbook(tables));
+  } catch (error) {
+    throw new AxiError(
+      'not_found',
+      `The file given to --xlsx cannot be written (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
+    );
+  }
+  return {
+    workbook: path,
+    workbook_sheets: tables.map((t) => `${t.name} ${t.rows.length}`).join(', '),
+  };
+}
+
+const CHECK_COLUMNS = ['check', 'result', 'detail', 'next'];
 
 /** How the scale stands up, and what to do when it does not. */
 function scaleChecks(scale: Scale, coverM: number): Check[] {
@@ -150,16 +191,19 @@ export async function summary(input: CommandInput): Promise<string> {
   const outFlag = str(input.values, 'out');
   if (outFlag !== undefined && !/\.(png|svg)$/i.test(outFlag))
     throw usage('--out must end in .png or .svg.');
+  const xlsxFlag = str(input.values, 'xlsx');
+  if (xlsxFlag !== undefined && !/\.xlsx$/i.test(xlsxFlag))
+    throw usage('--xlsx must end in .xlsx.');
   const force = input.values.force === true;
-  if (
-    outFlag !== undefined &&
-    !force &&
-    existsSync(resolvePath(input.io, outFlag))
-  )
-    throw new AxiError(
-      'exists',
-      'A file is already at the --out path. Choose another name, or add --force to replace it.',
-    );
+  for (const [flag, path] of [
+    ['--out', outFlag],
+    ['--xlsx', xlsxFlag],
+  ] as const)
+    if (path !== undefined && !force && existsSync(resolvePath(input.io, path)))
+      throw new AxiError(
+        'exists',
+        `A file is already at the ${flag} path. Choose another name, or add --force to replace it.`,
+      );
   const { sheet, name } = openSheet(input);
   const file = input.positionals[0] as string;
   const kept = new Map<string, unknown>();
@@ -225,6 +269,22 @@ export async function summary(input: CommandInput): Promise<string> {
       tiles: shown?.tiles ?? null,
       picture: outFlag === undefined ? null : resolvePath(input.io, outFlag),
     };
+    if (xlsxFlag !== undefined)
+      Object.assign(
+        record,
+        writeWorkbook(input, xlsxFlag, [
+          tableOf('Checks', CHECK_COLUMNS, checks as unknown as Row[]),
+          tableOf(
+            'Drawing',
+            ['item', 'value'],
+            [
+              { item: 'file', value: name },
+              { item: 'page', value: `${sheet.page} of ${sheet.pages}` },
+              { item: 'sheet', value: sheetSize(sheet) },
+            ],
+          ),
+        ]),
+      );
     const saved = save(input.io, str(input.values, 'save'), record);
     if (saved) record.saved = saved;
     return recordOutput(record, full, 'drawing-axi render <file.pdf>', [
@@ -579,12 +639,15 @@ export async function summary(input: CommandInput): Promise<string> {
       ? areaRead
       : null;
   const spaces = rows(areaDoc, 'spaces');
-  const roomRows: Row[] = spaces.map((s) => {
+  // How many of each kind lie in each room, in the order of kindList.
+  const inRoom = spaces.map((s) =>
+    kindList.map(
+      (k) => k.places.filter((p) => insideRing(p.x, p.y, s.polygon)).length,
+    ),
+  );
+  const roomRows: Row[] = spaces.map((s, i) => {
     const counts = kindList
-      .map((k) => ({
-        k,
-        n: k.places.filter((p) => insideRing(p.x, p.y, s.polygon)).length,
-      }))
+      .map((k, j) => ({ k, n: inRoom[i]?.[j] ?? 0 }))
       .filter((c) => c.n > 0)
       .map((c) => `${c.n} ${c.k.shape}`);
     return {
@@ -615,6 +678,72 @@ export async function summary(input: CommandInput): Promise<string> {
   const passed = checks.filter((c) => c.result === 'pass').length;
   const open = checks.filter((c) => c.result !== 'pass').length;
   const total = systems.reduce((t, s) => t + num(s.length_m), 0);
+  const written =
+    xlsxFlag === undefined
+      ? null
+      : writeWorkbook(
+          input,
+          xlsxFlag,
+          workbookTables({
+            systems,
+            sizes,
+            spaces,
+            roomRows,
+            inRoom,
+            kindList,
+            symbolRows,
+            checks,
+            about: [
+              { item: 'file', value: name },
+              { item: 'page', value: `${sheet.page} of ${sheet.pages}` },
+              { item: 'scale', value: scale ? scaleLine(scale) : 'not stated' },
+              {
+                item: 'sheet',
+                value: `${sheetSize(sheet)}${scale ? `, covering ${round(sheet.width / scale.ptPerM, 1)} x ${round(sheet.height / scale.ptPerM, 1)} m` : ''}`,
+              },
+              ...(systems.length
+                ? [{ item: 'systems total m', value: round(total, 2) }]
+                : []),
+              ...(kindList.length
+                ? [
+                    {
+                      item: 'symbols counted',
+                      value: kindList.reduce((t, k) => t + k.count, 0),
+                    },
+                  ]
+                : []),
+              ...(spaces.length
+                ? [
+                    {
+                      item: 'rooms total area_m2',
+                      value: round(
+                        roomRows.reduce((t, r) => t + num(r.area_m2), 0),
+                        2,
+                      ),
+                    },
+                    {
+                      item: 'rooms total centre_m2',
+                      value: roomRows.every(
+                        (r) => typeof r.centre_m2 === 'number',
+                      )
+                        ? round(
+                            roomRows.reduce((t, r) => t + num(r.centre_m2), 0),
+                            2,
+                          )
+                        : null,
+                    },
+                  ]
+                : []),
+              ...(areaDoc
+                ? [
+                    { item: 'gross m²', value: num(areaDoc.gross_m2) },
+                    { item: 'net m²', value: num(areaDoc.net_m2) },
+                  ]
+                : []),
+              { item: 'checks', value: `${passed} pass, ${open} open` },
+            ],
+          }),
+        );
   // The rows shown, fewest symbol kinds and systems first given up, so no
   // field is cut; --save and --full hold every row.
   const recordOf = (
@@ -669,6 +798,7 @@ export async function summary(input: CommandInput): Promise<string> {
     picture: shown
       ? text(shown.wrote) || resolvePath(input.io, outFlag as string)
       : null,
+    ...(written ?? {}),
   });
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
@@ -749,4 +879,83 @@ export async function summary(input: CommandInput): Promise<string> {
   }
   const shownText = output(symbolsShown, systemsShown, roomsShown);
   return shownText;
+}
+
+interface Counted {
+  shape: string;
+  size: string;
+  style: string;
+}
+
+/**
+ * The workbook's sheets: each table the answer shows, with every row, then
+ * the drawing's figures. A room gets a count column for each of the first
+ * kinds found in rooms; the rest are summed in one column.
+ */
+function workbookTables(t: {
+  systems: Row[];
+  sizes: Row[];
+  spaces: Json[];
+  roomRows: Row[];
+  inRoom: number[][];
+  kindList: Counted[];
+  symbolRows: Row[];
+  checks: Check[];
+  about: Row[];
+}): Table[] {
+  const tables: Table[] = [];
+  if (t.systems.length)
+    tables.push(
+      tableOf(
+        'Systems',
+        ['system', 'length_m', 'runs', 'in_legend', 'selector'],
+        t.systems,
+      ),
+    );
+  if (t.sizes.length)
+    tables.push(
+      tableOf('Sizes', ['system', 'size', 'length_m', 'labelled_m'], t.sizes),
+    );
+  if (t.roomRows.length) {
+    const found = t.kindList
+      .map((k, j) => ({ k, j }))
+      .filter(({ j }) => t.inRoom.some((r) => (r[j] ?? 0) > 0));
+    const kept = found.slice(0, KIND_COLUMNS);
+    const rest = found.slice(KIND_COLUMNS);
+    const heads = kept.map(({ k }) => `${k.shape} ${k.size}`);
+    const named = heads.map((h, i) =>
+      heads.indexOf(h) === heads.lastIndexOf(h)
+        ? h
+        : `${h} ${kept[i]?.k.style ?? ''}`.trim(),
+    );
+    const columns = [
+      'room',
+      'area_m2',
+      'centre_m2',
+      ...named,
+      ...(rest.length ? ['other kinds'] : []),
+    ];
+    const rooms: Row[] = t.roomRows.map((r, i) => {
+      const counts = t.inRoom[i] ?? [];
+      const row: Row = { ...r };
+      kept.forEach(({ j }, c) => {
+        row[named[c] as string] = counts[j] ?? 0;
+      });
+      if (rest.length)
+        row['other kinds'] = rest.reduce((n, { j }) => n + (counts[j] ?? 0), 0);
+      return row;
+    });
+    tables.push(tableOf('Rooms', columns, rooms));
+  }
+  if (t.symbolRows.length)
+    tables.push(
+      tableOf(
+        'Symbols',
+        ['shape', 'size', 'count', 'legend', 'style', 'first_at'],
+        t.symbolRows,
+      ),
+    );
+  tables.push(tableOf('Checks', CHECK_COLUMNS, t.checks as unknown as Row[]));
+  tables.push(tableOf('Drawing', ['item', 'value'], t.about));
+  return tables;
 }

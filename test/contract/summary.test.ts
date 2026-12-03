@@ -17,6 +17,7 @@ import {
   ZONES,
   zonesSheet,
 } from '../fixtures/summary.ts';
+import { readWorkbook, records } from '../fixtures/xlsx.ts';
 import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
 let dir: string;
@@ -264,5 +265,129 @@ describe('summary', () => {
     const taken = await run('summary', 'flat.pdf', '--out', 'taken.png');
     assert.equal(taken.code, 1);
     assert.match(taken.stdout, /code: exists/);
+  });
+});
+
+describe('summary --xlsx', () => {
+  const book = (file: string) => readWorkbook(readFileSync(join(dir, file)));
+
+  it('writes the systems, symbols and checks the answer shows, as a workbook', async () => {
+    const r = await run('summary', 'plumbing.pdf', '--xlsx', 'plumbing.xlsx');
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.stderr, '');
+    const doc = body(r.stdout);
+    assert.equal(doc.workbook, join(dir, 'plumbing.xlsx'));
+    assert.match(
+      String(doc.workbook_sheets),
+      /^Systems 3, Symbols 1, Checks 3/,
+    );
+    const xlsx = book('plumbing.xlsx');
+    assert.equal(xlsx.names[0], 'Systems');
+    assert.deepEqual(xlsx.sheets.get('Systems')?.[0], [
+      'system',
+      'length_m',
+      'runs',
+      'in_legend',
+      'selector',
+    ]);
+    // The same figures as the answer, numbers as numbers.
+    assert.deepEqual(records(xlsx, 'Systems'), rowsOf(doc, 'systems'));
+    const symbols = records(xlsx, 'Symbols');
+    assert.equal(symbols[0]?.count, PLUMBING.floor_drains);
+    assert.equal(symbols[0]?.legend, 'Floor drain');
+    const checks = records(xlsx, 'Checks');
+    assert.equal(checks.length, rowsOf(doc, 'checks').length);
+    // A check that does not pass keeps the command that settles it.
+    assert.match(
+      String(checks.find((c) => c.check === 'symbol shape')?.next),
+      /^Run `drawing-axi render/,
+    );
+    const sheet = records(xlsx, 'Drawing');
+    assert.equal(sheet.find((x) => x.item === 'file')?.value, 'plumbing.pdf');
+    near(
+      sheet.find((x) => x.item === 'systems total m')?.value,
+      PLUMBING.cold_m + PLUMBING.hot_m + PLUMBING.drain_m,
+      3,
+    );
+  });
+
+  it('gives each room its areas and one count column per symbol kind', async () => {
+    const r = await run('summary', 'zones.pdf', '--xlsx', 'zones.xlsx');
+    assert.equal(r.code, 0, r.stdout);
+    const xlsx = book('zones.xlsx');
+    const rooms = records(xlsx, 'Rooms');
+    assert.equal(rooms.length, Object.keys(ZONES.heads).length);
+    const heads = Object.keys(rooms[0] ?? {}).find((k) =>
+      k.startsWith('circle with rays'),
+    );
+    assert.ok(heads, 'a column for the heads');
+    for (const [zone, n] of Object.entries(ZONES.heads)) {
+      const row = rooms.find((x) => x.room === zone);
+      assert.equal(row?.[heads], n, zone);
+      assert.equal(typeof row?.area_m2, 'number');
+    }
+    const flat = await run('summary', 'flat.pdf', '--xlsx', 'flat.xlsx');
+    assert.equal(flat.code, 0, flat.stdout);
+    const flatRooms = records(book('flat.xlsx'), 'Rooms');
+    assert.equal(book('flat.xlsx').names[0], 'Rooms');
+    for (const [name, m2] of Object.entries(FLAT.rooms))
+      near(flatRooms.find((x) => x.room === name)?.centre_m2, m2, 0.05);
+    near(
+      records(book('flat.xlsx'), 'Drawing').find(
+        (x) => x.item === 'rooms total centre_m2',
+      )?.value,
+      FLAT.total,
+      0.1,
+    );
+  });
+
+  it('holds every room when the answer shows fewer, and sums kinds past the columns', async () => {
+    const r = await run('summary', 'crowded.pdf', '--xlsx', 'crowded.xlsx');
+    assert.equal(r.code, 0, r.stdout);
+    assert.match(String(body(r.stdout).rooms_more), /more rooms/);
+    const xlsx = book('crowded.xlsx');
+    const rooms = records(xlsx, 'Rooms');
+    assert.equal(rooms.length, CROWDED.rooms);
+    const head = xlsx.sheets.get('Rooms')?.[0] ?? [];
+    assert.ok(head.includes('other kinds'));
+    // Each room holds one circle, whichever column counts it.
+    let circles = 0;
+    for (const row of rooms) {
+      const n = Object.entries(row)
+        .filter(([k]) => !['room', 'area_m2', 'centre_m2'].includes(k))
+        .reduce((t, [, v]) => t + (typeof v === 'number' ? v : 0), 0);
+      assert.equal(n, 1, String(row.room));
+      circles += n;
+    }
+    assert.equal(circles, CROWDED.circles);
+  });
+
+  it('refuses an --xlsx that is not .xlsx, or one already there unless --force', async () => {
+    const bad = await run('summary', 'flat.pdf', '--xlsx', 'flat.csv');
+    assert.equal(bad.code, 2);
+    assert.match(bad.stdout, /--xlsx must end in \.xlsx/);
+    writeFileSync(join(dir, 'taken.xlsx'), 'x');
+    const taken = await run('summary', 'flat.pdf', '--xlsx', 'taken.xlsx');
+    assert.equal(taken.code, 1);
+    assert.match(taken.stdout, /code: exists/);
+    assert.equal(readFileSync(join(dir, 'taken.xlsx'), 'utf8'), 'x');
+    const forced = await run(
+      'summary',
+      'flat.pdf',
+      '--xlsx',
+      'taken.xlsx',
+      '--force',
+    );
+    assert.equal(forced.code, 0, forced.stdout);
+    assert.equal(book('taken.xlsx').names[0], 'Rooms');
+  });
+
+  it('writes only the check for a picture page', async () => {
+    writeFileSync(join(dir, 'picture2.pdf'), pictureDrawing());
+    const r = await run('summary', 'picture2.pdf', '--xlsx', 'picture.xlsx');
+    assert.equal(r.code, 0, r.stdout);
+    const xlsx = book('picture.xlsx');
+    assert.deepEqual(xlsx.names, ['Checks', 'Drawing']);
+    assert.equal(records(xlsx, 'Checks')[0]?.result, 'fail');
   });
 });
