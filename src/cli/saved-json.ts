@@ -12,7 +12,7 @@ const lengthWarning = 'Mixed scales add scale_warning to length rows.';
 export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   scale: [
     '{file: string, scale: string, pt_per_m: number, basis: string, scale_bar: string | null, plotted_at: string | null, stated: string, conflict?: string, sheet_covers: string, one_metre: string}',
-    'conflict is present when the sheet states another ratio. The ratio used is the one nearest the largest view. A caption that names a graphic bar (visual or graphic scale) is not a stated ratio.',
+    'Architectural scales in inches per foot are reported as 1:N. conflict is present when the sheet states another ratio. The ratio used is the one nearest the largest view. A caption that names a graphic bar (visual or graphic scale) is not a stated ratio.',
   ],
   layers: [
     '{file: string, scale: string, ink?: string, layers: {layer: string, run_m: number | null, strokes: number, color: string}[]}',

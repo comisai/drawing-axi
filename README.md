@@ -103,6 +103,8 @@ With a region, a restyle or a delete changes only the part of the run inside the
 
 ### One look first
 
+An architectural caption such as `1/8" = 1'-0"` gives a scale of `1:96`. Lengths are reported in metres.
+
 On a sheet with multiple stated scales, pipe lengths carry a `scale_warning` in the CLI, saved JSON and summary workbook. Isolate one view with `measure --region` or exclude an enlarged detail with `--exclude` before using the total.
 
 Takeoffs use the layers visible in the default PDF view. For an archived revision, `layers`, `runs` and `measure` accept `--include-off`.

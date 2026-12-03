@@ -39,6 +39,25 @@ describe('a stated scale among look-alikes', () => {
     assert.equal(doc.stated, '1:100');
   });
 
+  it('measures an architectural inch-to-foot caption in metres', async () => {
+    const file = 'inch-scale.pdf';
+    const c = new Content();
+    c.text(`1/8" = 1'-0"`, 30, 35);
+    c.layer('Spur').line(30, 70, 174, 70).end();
+    writeFileSync(
+      join(dir, file),
+      buildPdf([{ width: 240, height: 160, content: c }]),
+    );
+    const doc = await scale(file);
+    assert.equal(doc.scale, '1:96');
+    assert.equal(doc.pt_per_m, 29.528);
+    assert.equal(doc.stated, '1:96');
+    const r = await runBinary(['measure', file, '--layer', 'Spur'], dir);
+    assert.equal(r.code, 0, r.stdout);
+    // Two inches on paper represent sixteen feet, or 4.8768 metres.
+    assert.equal(rowsOf(body(r.stdout), 'groups')[0]?.length_m, 4.9);
+  });
+
   it('takes the title block over a template bar caption', async () => {
     const doc = await scale('template-bar.pdf');
     assert.equal(doc.scale, '1:100');

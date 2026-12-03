@@ -249,6 +249,28 @@ describe('scale', () => {
     assert.equal(statedRatios({ ...sheet, labels })[0], 100);
   });
 
+  it('reads complete imperial equations and rejects incomplete dimensions', () => {
+    for (const [caption, ratio] of [
+      [`Scale 3/16" = 1'-0"`, 64],
+      ['1 1/2\u2033 = 1\u2032', 8],
+      [`1" = 20'`, 240],
+      [`0.125" = 1'`, 96],
+      [`1/4" = 1'-6"`, 72],
+      [`0" = 1'`, null],
+      [`1/0" = 1'`, null],
+      [`1/16 " pipe`, null],
+      [`1/8" = 1'-`, null],
+      [`VISUAL SCALE 1/8" = 1'-0"`, null],
+    ] as const) {
+      const labels = [label(caption, 30, 20, 180, 28)];
+      assert.deepEqual(
+        statedRatios({ ...sheet, labels }),
+        ratio ? [ratio] : [],
+        caption,
+      );
+    }
+  });
+
   it('does not read pipe sizes in inches as a scale', () => {
     const labels = [
       ...Array.from({ length: 40 }, (_, k) =>
