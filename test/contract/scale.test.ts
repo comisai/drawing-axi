@@ -8,10 +8,22 @@ import { before, describe, it } from 'node:test';
 import { buildPdf, Content } from '../fixtures/pdf.ts';
 import {
   barOnlySheet,
+  DETAIL_VIEW,
+  detailViewSheet,
   halfInchSheet,
+  TWO_PLANS,
   templateBarSheet,
+  twoPlansSheet,
   viewRatioSheet,
 } from '../fixtures/scale.ts';
+import {
+  PLANT_ROOM,
+  plantRoomSheet,
+  TWO_FLOORS,
+  twoFloorsSheet,
+  zonesDetailSheet,
+  zonesSheet,
+} from '../fixtures/summary.ts';
 import { readWorkbook } from '../fixtures/xlsx.ts';
 import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
@@ -29,6 +41,12 @@ before(() => {
   writeFileSync(join(dir, 'template-bar.pdf'), templateBarSheet());
   writeFileSync(join(dir, 'views.pdf'), viewRatioSheet());
   writeFileSync(join(dir, 'bar-only.pdf'), barOnlySheet());
+  writeFileSync(join(dir, 'detail-view.pdf'), detailViewSheet());
+  writeFileSync(join(dir, 'two-plans.pdf'), twoPlansSheet());
+  writeFileSync(join(dir, 'plant-room.pdf'), plantRoomSheet());
+  writeFileSync(join(dir, 'two-floors.pdf'), twoFloorsSheet());
+  writeFileSync(join(dir, 'zones.pdf'), zonesSheet());
+  writeFileSync(join(dir, 'zones-detail.pdf'), zonesDetailSheet());
 });
 
 describe('a stated scale among look-alikes', () => {
@@ -142,5 +160,214 @@ describe('lengths on a sheet with a detail at another scale', () => {
     assert.equal(rowsOf(body(detail.stdout), 'groups')[0]?.length_m, 0.8);
     assert.equal(cropped.code, 0, cropped.stdout);
     assert.equal(rowsOf(body(cropped.stdout), 'groups')[0]?.length_m, 5.1);
+  });
+});
+
+describe('a detail captioned with its own scale', () => {
+  it('keeps the plan scale for the sheet, however near the detail sits', async () => {
+    const doc = await scale('detail-view.pdf');
+    assert.equal(doc.scale, '1:100');
+    assert.equal(doc.pt_per_m, 28.346);
+    assert.equal(doc.stated, '1:100, 1:20');
+    assert.equal(doc.conflict, 'the sheet also states 1:20');
+  });
+
+  it('totals the plan alone and lists the detail apart at its own scale', async () => {
+    const r = await runBinary(
+      ['summary', 'detail-view.pdf', '--xlsx', 'detail.xlsx'],
+      dir,
+    );
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.match(String(doc.scale), /^1:100, /);
+    assert.match(
+      String(doc.summary),
+      /^1:100; 1 system 25 m; detail at 1:20 7 m apart;/,
+    );
+    const systems = rowsOf(doc, 'systems');
+    assert.equal(systems.length, 1);
+    assert.equal(systems[0]?.length_m, 25);
+    assert.equal(systems[0]?.scale_warning, undefined);
+    const views = rowsOf(doc, 'views');
+    assert.equal(views.length, 1);
+    assert.equal(
+      views[0]?.view,
+      'detail at 1:20, not in the total (enlargement of part of the plan)',
+    );
+    assert.equal(views[0]?.length_m, DETAIL_VIEW.detailMetres);
+    assert.equal(views[0]?.caption, 'Detail K2 to K3 | Scale 1:20');
+    const one = rowsOf(doc, 'checks').find((row) => row.check === 'one scale');
+    assert.equal(one?.result, 'pass');
+    assert.match(
+      String(one?.detail),
+      /detail at 1:20 .*left out of the lengths/,
+    );
+    const book = readWorkbook(readFileSync(join(dir, 'detail.xlsx'))).sheets;
+    assert.ok(book.get('Views')?.[0]?.includes('caption'));
+  });
+
+  it('adds a second plan at its own scale to the total', async () => {
+    const r = await runBinary(['summary', 'two-plans.pdf'], dir);
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.match(String(doc.scale), /^1:100, /);
+    const total = TWO_PLANS.ground + TWO_PLANS.roof;
+    assert.match(
+      String(doc.summary),
+      new RegExp(
+        `^1:100; 1 system ${total} m \\(includes a second plan at 1:50\\);`,
+      ),
+    );
+    const systems = rowsOf(doc, 'systems');
+    assert.equal(systems[0]?.length_m, total);
+    assert.equal(systems[0]?.scale_warning, undefined);
+    const views = rowsOf(doc, 'views');
+    assert.equal(views.length, 1);
+    assert.equal(views[0]?.view, 'second plan at 1:50, in the total');
+    assert.equal(views[0]?.length_m, TWO_PLANS.roof);
+    const one = rowsOf(doc, 'checks').find((row) => row.check === 'one scale');
+    assert.equal(one?.result, 'pass');
+    assert.match(
+      String(one?.detail),
+      /second plan at 1:50 .*added to the total/,
+    );
+  });
+
+  it("adds a second plan's symbols at its own size and its floor", async () => {
+    const r = await runBinary(['summary', 'two-floors.pdf'], dir);
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    const { ground, roof } = TWO_FLOORS;
+    const note = '\\(includes a second plan at 1:50\\)';
+    assert.match(
+      String(doc.summary),
+      new RegExp(
+        `^1:100; 1 system ${ground.drainage_m + roof.drainage_m} m ${note};`,
+      ),
+    );
+    // At the sheet's 1:100 the roof's drains would read 0.6 m, a kind of
+    // their own; at the roof's 1:50 they are the ground floor's 0.3 m.
+    const symbols = rowsOf(doc, 'symbols');
+    assert.equal(symbols.length, 1);
+    assert.equal(symbols[0]?.size, '0.3 x 0.3 m');
+    assert.equal(symbols[0]?.count, ground.drains + roof.drains);
+    assert.match(
+      String(doc.area),
+      new RegExp(
+        `^gross ${ground.area_m2 + roof.area_m2} m², net ${ground.area_m2 + roof.area_m2} m² ${note}`,
+      ),
+    );
+    const rooms = Object.fromEntries(
+      rowsOf(doc, 'rooms').map((row) => [
+        row.room,
+        Math.round(Number(row.area_m2) * 10) / 10,
+      ]),
+    );
+    assert.deepEqual(rooms, TWO_FLOORS.rooms);
+    const views = rowsOf(doc, 'views');
+    assert.equal(views.length, 1);
+    assert.equal(views[0]?.view, 'second plan at 1:50, in the total');
+    assert.equal(views[0]?.length_m, roof.drainage_m);
+    assert.equal(views[0]?.area_m2, roof.area_m2);
+    assert.match(
+      String(views[0]?.symbols),
+      /^2 circle with cross 0\.3 x 0\.3 m/,
+    );
+  });
+
+  it("leaves a detail's symbols and floor out of the sheet's", async () => {
+    // Alone, area takes the detail's walls, the larger outline on paper.
+    const alone = await runBinary(['area', 'plant-room.pdf'], dir);
+    assert.equal(alone.code, 0, alone.stdout);
+    assert.notEqual(body(alone.stdout).gross_m2, PLANT_ROOM.area_m2);
+    const r = await runBinary(['summary', 'plant-room.pdf'], dir);
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.equal(rowsOf(doc, 'systems')[0]?.length_m, PLANT_ROOM.drainage_m);
+    const symbols = rowsOf(doc, 'symbols');
+    assert.equal(symbols.length, 1);
+    assert.equal(symbols[0]?.count, PLANT_ROOM.drains);
+    assert.match(
+      String(doc.area),
+      new RegExp(`^gross ${PLANT_ROOM.area_m2} m²`),
+    );
+    const rooms = Object.fromEntries(
+      rowsOf(doc, 'rooms').map((row) => [
+        row.room,
+        Math.round(Number(row.area_m2)),
+      ]),
+    );
+    assert.deepEqual(rooms, PLANT_ROOM.rooms);
+    const views = rowsOf(doc, 'views');
+    assert.equal(views.length, 1);
+    assert.match(String(views[0]?.view), /^detail at 1:20, not in the total/);
+    assert.equal(views[0]?.length_m, PLANT_ROOM.detail_m);
+    assert.match(
+      String(views[0]?.symbols),
+      new RegExp(`^${PLANT_ROOM.detail_drains} circle with cross`),
+    );
+  });
+
+  it('gives the same totals with or without a detail beside the plan', async () => {
+    const plain = body((await runBinary(['summary', 'zones.pdf'], dir)).stdout);
+    const doc = body(
+      (await runBinary(['summary', 'zones-detail.pdf'], dir)).stdout,
+    );
+    for (const key of ['systems', 'symbols', 'rooms'])
+      assert.deepEqual(rowsOf(doc, key), rowsOf(plain, key), key);
+    assert.equal(doc.area, plain.area);
+    assert.equal(rowsOf(doc, 'views').length, 1);
+  });
+
+  it('keeps the warning when it cannot tell which view is the detail', async () => {
+    // The detail's caption sits between the plan and the detail, nearest
+    // the plan: neither view can be given to it.
+    const c = new Content();
+    c.text('Scale 1:100', 48, 62);
+    c.pen(0x00943d, 2).line(85, 265, 85 + 10 * 28.346, 265);
+    c.line(85, 400, 85 + 2 * 141.732, 400);
+    c.text('Detail A | Scale 1:20', 85, 300);
+    writeFileSync(
+      join(dir, 'unsure.pdf'),
+      buildPdf([{ width: 1280, height: 800, content: c }]),
+    );
+    const r = await runBinary(['summary', 'unsure.pdf'], dir);
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.match(String(doc.summary), /\(provisional\)/);
+    assert.equal(doc.views, undefined);
+    assert.match(String(rowsOf(doc, 'systems')[0]?.scale_warning), /1:20/);
+    const one = rowsOf(doc, 'checks').find((row) => row.check === 'one scale');
+    assert.equal(one?.result, 'fail');
+  });
+
+  it('flags every run the detail draws', async () => {
+    const r = await runBinary(
+      ['runs', 'detail-view.pdf', '--layer', '(no layer)'],
+      dir,
+    );
+    assert.equal(r.code, 0, r.stdout);
+    const runs = rowsOf(body(r.stdout), 'runs');
+    assert.ok(runs.length >= 2, r.stdout);
+    for (const run of runs) assert.match(String(run.scale_warning), /1:20/);
+  });
+
+  it('gives the plan length once the caller leaves the detail out', async () => {
+    const r = await runBinary(
+      [
+        'measure',
+        'detail-view.pdf',
+        '--layer',
+        '(no layer)',
+        '--exclude',
+        DETAIL_VIEW.detailBox,
+      ],
+      dir,
+    );
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.match(String(doc.scale), /^1:100, /);
+    const total = DETAIL_VIEW.plan.reduce((sum, m) => sum + m, 0);
+    assert.equal(rowsOf(doc, 'groups')[0]?.length_m, total);
   });
 });

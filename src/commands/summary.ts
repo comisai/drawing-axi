@@ -7,7 +7,12 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
 import type { Label } from '../drawing/model.ts';
-import type { Scale } from '../drawing/scale.ts';
+import {
+  nominalPtPerM,
+  type Scale,
+  type ViewApart,
+  viewsApart,
+} from '../drawing/scale.ts';
 import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
 import { plural, type Row, recordOutput } from '../output/views.ts';
@@ -138,9 +143,42 @@ function writeWorkbook(
 }
 
 const CHECK_COLUMNS = ['check', 'result', 'detail', 'next'];
+const VIEW_COLUMNS = [
+  'view',
+  'length_m',
+  'systems',
+  'symbols',
+  'area_m2',
+  'box',
+  'caption',
+];
 
-/** How the scale stands up, and what to do when it does not. */
-function scaleChecks(scale: Scale, coverM: number): Check[] {
+/** A box as the x0,y0,x1,y1 that --region and --exclude take, outward. */
+const boxFlag = (b: ViewApart['box']): string =>
+  [Math.floor(b.x0), Math.floor(b.y0), Math.ceil(b.x1), Math.ceil(b.y1)].join(
+    ',',
+  );
+
+/** "detail at 1:20" or "second plan at 1:50". */
+const viewName = (view: ViewApart): string =>
+  `${view.detail ? 'detail' : 'second plan'} at 1:${view.ratio}`;
+
+/** What a view at its own scale does to the totals. */
+const viewRole = (view: ViewApart): string =>
+  view.detail
+    ? 'not in the total (enlargement of part of the plan)'
+    : 'in the total';
+
+/**
+ * How the scale stands up, and what to do when it does not. `apart` holds
+ * the views at another ratio when they account for every other ratio the
+ * sheet states.
+ */
+function scaleChecks(
+  scale: Scale,
+  coverM: number,
+  apart: ViewApart[] | null,
+): Check[] {
   const out: Check[] = [];
   const bar = scale.bar;
   if (scale.basis === 'bar' && bar)
@@ -169,7 +207,28 @@ function scaleChecks(scale: Scale, coverM: number): Check[] {
       detail: `1:${scale.ratio} as the sheet states it; no scale bar found to check it against. A count does not need it; for a length, check one written dimension`,
       next: 'Run `drawing-axi labels <file.pdf> --each` for a written dimension, and measure its span with `drawing-axi runs`',
     });
-  if (scale.conflict)
+  if (scale.conflict && apart) {
+    const said = (list: ViewApart[], done: string) =>
+      list.length
+        ? `the ${[...new Set(list.map(viewName))].join(', ')} ${list.length === 1 ? 'is' : 'are'} measured at ${list.length === 1 ? 'its' : 'their'} own scale and ${done}`
+        : null;
+    out.push({
+      check: 'one scale',
+      result: 'pass',
+      detail: `${scale.conflict}: ${[
+        said(
+          apart.filter((v) => v.detail),
+          'left out of the lengths, symbol counts and areas',
+        ),
+        said(
+          apart.filter((v) => !v.detail),
+          'added to the total',
+        ),
+      ]
+        .filter(Boolean)
+        .join('; ')}`,
+    });
+  } else if (scale.conflict)
     out.push({
       check: 'one scale',
       result: 'fail',
@@ -306,7 +365,18 @@ export async function summary(input: CommandInput): Promise<string> {
     });
   }
   const coverM = scale ? sheet.width / scale.ptPerM : 0;
-  if (scale) checks.push(...scaleChecks(scale, coverM));
+  // A view captioned at its own ratio is measured at that ratio. A detail
+  // repeats part of the plan, so nothing in it counts towards the sheet's
+  // totals; a second plan is added to them. When those views account for
+  // every other ratio the sheet states, no length needs a warning.
+  const apart = scale && !scale.given ? viewsApart(sheet, scale.ratio) : [];
+  const viewBoxes = apart.map((v) => boxFlag(v.box));
+  const told =
+    apart.length > 0 &&
+    !!scale?.stated.every(
+      (n) => n === scale.ratio || apart.some((v) => v.ratio === n),
+    );
+  if (scale) checks.push(...scaleChecks(scale, coverM, told ? apart : null));
 
   // The legend, and every colour that carries runs.
   const legendDoc = await run(legend, {}, 'legend');
@@ -361,12 +431,94 @@ export async function summary(input: CommandInput): Promise<string> {
     scale && (groups.length || hasBands)
       ? await run(
           measure,
-          { group: groups, bands: hasBands, exclude },
+          {
+            group: groups,
+            bands: hasBands,
+            exclude: [...exclude, ...viewBoxes],
+          },
           'measure',
         )
       : null;
-  const warning = lengthWarning(scale);
-  const systems: Row[] = rows(measureDoc, 'groups').map((g) => ({
+  // Each view at its own scale: its lengths, symbols and floor. A second
+  // plan's figures are added to the sheet's; a detail's are not.
+  const secondPlanNote = () =>
+    ` (includes a second plan at ${[
+      ...new Set(apart.filter((v) => !v.detail).map((v) => `1:${v.ratio}`)),
+    ].join(', ')})`;
+  const viewRows: Row[] = [];
+  const planGroups: Json[] = [];
+  const planSizes: Json[] = [];
+  const planPlaces: Json[] = [];
+  const planAreas: Json[] = [];
+  if (measureDoc)
+    for (const [i, view] of apart.entries()) {
+      const own = { region: boxFlag(view.box), scale: `1:${view.ratio}` };
+      // A view with no closed floor is not a gap in the summary.
+      const gapsBefore = gaps.length;
+      const areaOwn = await run(area, own, `view ${i + 1} area`);
+      gaps.length = gapsBefore;
+      const floor =
+        rows(areaOwn, 'spaces').length || rows(areaOwn, 'rooms').length
+          ? areaOwn
+          : null;
+      const doc = await run(
+        measure,
+        { group: groups, bands: hasBands, exclude, ...own },
+        `view ${i + 1}`,
+      );
+      const symbolsDoc = await run(
+        symbols,
+        { by: 'style', ...own },
+        `view ${i + 1} symbols`,
+      );
+      const measured = rows(doc, 'groups').filter((g) => num(g.length_m) > 0);
+      if (!view.detail) {
+        planGroups.push(...measured);
+        planSizes.push(...rows(doc, 'sizes'));
+        for (const place of rows(symbolsDoc, 'places'))
+          planPlaces.push({ ...place, pt_per_m: nominalPtPerM(view.ratio) });
+        if (floor) planAreas.push(floor);
+      }
+      const marks = rows(symbolsDoc, 'symbols');
+      viewRows.push({
+        view: `${viewName(view)}, ${viewRole(view)}`,
+        length_m: round(
+          measured.reduce((t, g) => t + num(g.length_m), 0),
+          2,
+        ),
+        systems:
+          measured
+            .map((g) => `${text(g.group)} ${round(num(g.length_m), 2)} m`)
+            .join('; ') || '-',
+        symbols:
+          marks
+            .map((k) => `${num(k.count)} ${text(k.shape)} ${text(k.size)}`)
+            .join('; ') || '-',
+        area_m2: floor ? num(floor.gross_m2) : '-',
+        box: boxFlag(view.box),
+        caption: view.caption,
+      });
+    }
+  const warning = told ? {} : lengthWarning(scale);
+  // A second plan's runs join the system of the same name.
+  const merged = (list: Json[], key: (r: Json) => string): Json[] => {
+    const out = new Map<string, Json>();
+    for (const r of list) {
+      const had = out.get(key(r));
+      if (!had) out.set(key(r), { ...r });
+      else {
+        had.length_m = num(had.length_m) + num(r.length_m);
+        had.runs = num(had.runs) + num(r.runs);
+        if (typeof r.labelled_m === 'number')
+          had.labelled_m = num(had.labelled_m) + r.labelled_m;
+      }
+    }
+    return [...out.values()];
+  };
+  const systems: Row[] = merged(
+    [...rows(measureDoc, 'groups'), ...planGroups],
+    (g) => text(g.group),
+  ).map((g) => ({
     system: text(g.group),
     length_m: round(num(g.length_m), 2),
     runs: num(g.runs),
@@ -374,7 +526,10 @@ export async function summary(input: CommandInput): Promise<string> {
     selector: named.get(text(g.group))?.selector ?? text(g.group),
     ...warning,
   }));
-  const sizeRows = rows(measureDoc, 'sizes');
+  const sizeRows = merged(
+    [...rows(measureDoc, 'sizes'), ...planSizes],
+    (r) => `${text(r.group)}\u0000${text(r.size)}`,
+  );
   const sized = sizeRows.some(
     (s) => text(s.size) && text(s.size) !== 'unsized',
   );
@@ -483,7 +638,11 @@ export async function summary(input: CommandInput): Promise<string> {
     });
 
   // Symbols: kinds on the plan, with the legend sample each one matches.
-  const symbolDoc = await run(symbols, { by: 'style' }, 'symbols');
+  const symbolDoc = await run(
+    symbols,
+    { by: 'style', exclude: viewBoxes },
+    'symbols',
+  );
   const labels = sheet.labels.filter((l) => l.source !== 'note');
   const ptPerM = scale?.ptPerM ?? null;
   const captionOf = (x: number, y: number, sizePt: number): Label | null => {
@@ -542,13 +701,16 @@ export async function summary(input: CommandInput): Promise<string> {
     size: string;
     style: string;
   }> = [];
-  for (const p of rows(symbolDoc, 'places')) {
+  // A second plan's symbols are sized at its own scale, so a drain there
+  // is the same kind as one on the plan.
+  for (const p of [...rows(symbolDoc, 'places'), ...planPlaces]) {
     const x = num(p.x);
     const y = num(p.y);
     const shape = text(p.shape);
     const size = text(p.size);
     const style = text(p.layer);
-    const sizePt = ptPerM ? sizeMetres(size) * ptPerM : 0;
+    const placePtPerM = num(p.pt_per_m) || ptPerM;
+    const sizePt = placePtPerM ? sizeMetres(size) * placePtPerM : 0;
     const caption = sizePt ? captionOf(x, y, sizePt) : null;
     if (caption) {
       samples.push({ caption: caption.text.trim(), shape, size, style });
@@ -636,11 +798,39 @@ export async function summary(input: CommandInput): Promise<string> {
   // Rooms: the spaces named on the sheet, and the symbols in each.
   // A sheet with no room named or measured on it is not a floor plan, and
   // its outline says nothing the owner asked.
-  const areaRead = scale ? await run(area, { exclude }, 'area') : null;
-  const areaDoc =
+  const areaRead = scale
+    ? await run(area, { exclude: [...exclude, ...viewBoxes] }, 'area')
+    : null;
+  const mainFloor =
     rows(areaRead, 'spaces').length || rows(areaRead, 'rooms').length
       ? areaRead
       : null;
+  // A second plan's floor and rooms are added to the plan's.
+  const floors = [...(mainFloor ? [mainFloor] : []), ...planAreas];
+  const sumOf = (key: string) =>
+    round(
+      floors.reduce((t, f) => t + num(f[key]), 0),
+      2,
+    );
+  const listOf = (key: string) => floors.flatMap((f) => rows(f, key));
+  const areaDoc: Json | null = !floors.length
+    ? null
+    : floors.length === 1
+      ? (floors[0] as Json)
+      : {
+          ...(floors[0] as Json),
+          gross_m2: sumOf('gross_m2'),
+          net_m2: sumOf('net_m2'),
+          rooms_matched: sumOf('rooms_matched'),
+          spaces: listOf('spaces'),
+          rooms: listOf('rooms'),
+          voids: listOf('voids'),
+          recesses: listOf('recesses'),
+          warnings: floors.flatMap((f) =>
+            Array.isArray(f.warnings) ? (f.warnings as unknown[]) : [],
+          ),
+        };
+  const floorNote = planAreas.length ? secondPlanNote() : '';
   const spaces = rows(areaDoc, 'spaces');
   // How many of each kind lie in each room, in the order of kindList.
   const inRoom = spaces.map((s) =>
@@ -681,6 +871,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const passed = checks.filter((c) => c.result === 'pass').length;
   const open = checks.filter((c) => c.result !== 'pass').length;
   const total = systems.reduce((t, s) => t + num(s.length_m), 0);
+  const secondPlans = planGroups.length ? secondPlanNote() : '';
   const written =
     xlsxFlag === undefined
       ? null
@@ -696,6 +887,7 @@ export async function summary(input: CommandInput): Promise<string> {
             kindList,
             symbolRows,
             checks,
+            viewRows,
             about: [
               { item: 'file', value: name },
               { item: 'page', value: `${sheet.page} of ${sheet.pages}` },
@@ -760,8 +952,11 @@ export async function summary(input: CommandInput): Promise<string> {
     summary: [
       scale ? `1:${scale.ratio}` : 'no scale',
       systems.length
-        ? `${plural(systems.length, 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}`
+        ? `${plural(systems.length, 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}${secondPlans}`
         : 'no systems measured',
+      ...viewRows
+        .filter((_, i) => apart[i]?.detail)
+        .map((r) => `${text(r.view).split(',')[0]} ${num(r.length_m)} m apart`),
       plural(kindList.length, 'symbol kind'),
       spaces.length ? plural(spaces.length, 'room') : null,
       `checks: ${passed} pass, ${open} open`,
@@ -779,6 +974,7 @@ export async function summary(input: CommandInput): Promise<string> {
         ? `${systems.length - systemsShown} more, use --save or --full`
         : null,
     sizes: sizes.length && systemsShown >= systems.length ? sizes : null,
+    views: viewRows.length ? viewRows : null,
     symbols: symbolRows.length ? symbolRows.slice(0, symbolsShown) : null,
     symbols_more:
       symbolRows.length > symbolsShown
@@ -793,7 +989,7 @@ export async function summary(input: CommandInput): Promise<string> {
         ? `${roomRows.length - roomsShown} more rooms, use --save or --full`
         : null,
     area: areaDoc
-      ? `gross ${num(areaDoc.gross_m2)} m², net ${num(areaDoc.net_m2)} m²${areaDoc.walls ? `; walls ${text(areaDoc.walls)}` : ''}`
+      ? `gross ${num(areaDoc.gross_m2)} m², net ${num(areaDoc.net_m2)} m²${floorNote}${areaDoc.walls ? `; walls ${text(areaDoc.walls)}` : ''}`
       : null,
     area_warnings:
       areaDoc && rows({ w: areaDoc.warnings }, 'w').length
@@ -821,6 +1017,7 @@ export async function summary(input: CommandInput): Promise<string> {
     legend: legendRows,
     systems,
     sizes: sizeRows,
+    views: viewRows,
     runs: rows(measureDoc, 'runs'),
     symbols: kindList.map((k) => {
       const row = symbolRows.find(
@@ -907,6 +1104,7 @@ function workbookTables(t: {
   kindList: Counted[];
   symbolRows: Row[];
   checks: Check[];
+  viewRows: Row[];
   about: Row[];
 }): Table[] {
   const tables: Table[] = [];
@@ -934,6 +1132,8 @@ function workbookTables(t: {
         t.sizes,
       ),
     );
+  if (t.viewRows.length)
+    tables.push(tableOf('Views', VIEW_COLUMNS, t.viewRows));
   if (t.roomRows.length) {
     const found = t.kindList
       .map((k, j) => ({ k, j }))

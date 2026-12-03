@@ -12,7 +12,7 @@ const lengthWarning = 'Mixed scales add scale_warning to length rows.';
 export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   scale: [
     '{file: string, scale: string, pt_per_m: number, basis: string, scale_bar: string | null, plotted_at: string | null, stated: string, conflict?: string, sheet_covers: string, one_metre: string}',
-    'Architectural scales in inches per foot are reported as 1:N. conflict is present when the sheet states another ratio. The ratio used is the one nearest the largest view. A caption that names a graphic bar (visual or graphic scale) is not a stated ratio.',
+    'Architectural scales in inches per foot are reported as 1:N. conflict is present when the sheet states another ratio. The ratio used is the one nearest the largest view; a caption naming a detail or section view ranks below the others. A caption that names a graphic bar (visual or graphic scale) is not a stated ratio.',
   ],
   layers: [
     '{file: string, scale: string, ink?: string, layers: {layer: string, run_m: number | null, strokes: number, color: string}[]}',
@@ -68,10 +68,11 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   summary: [
     `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, legend: {text, layer, color, at: string}[],`,
     " systems: {system: string, length_m, runs: number, in_legend: 'yes' | 'no', selector: string}[], sizes, runs: as in measure,",
+    ' views: {view: string, length_m: number, area_m2: number | string, systems, symbols, box, caption: string}[],',
     ' symbols: {shape, size: string, count: number, legend: string, style, first_at: string, legend_shape: string | null, places: {x, y: number}[]}[], legend_samples: {caption, shape, size, style: string}[],',
     ' rooms: as spaces in area, with symbols: string, area: {gross_m2, net_m2: number, walls: string | null, voids, recesses, rooms, rooms_matched, warnings} | null, measured, size_labels: string,',
     " checks: {check: string, result: 'pass' | 'fail' | 'look' | 'unchecked', detail: string, next?: string}[], not_read: string[]}",
-    'A picture page saves {file, page, sheet, checks, tiles, picture}. systems are measured in the legend colours, with the legend box left out; a colour with runs the legend does not name is its own system, named by its colour. symbols leave out the legend samples and the scale bar; legend names the sample of the same style and size. rooms and area are present when the sheet names rooms. next is the command that settles a check that does not pass.',
+    'A picture page saves {file, page, sheet, checks, tiles, picture}. systems are measured in the legend colours, with the legend box left out; a colour with runs the legend does not name is its own system, named by its colour. symbols leave out the legend samples and the scale bar; legend names the sample of the same style and size. rooms and area are present when the sheet names rooms. views: views at another scale, each read at its own. A detail is left out of every total; a second plan is added to them. box is x0,y0,x1,y1. next is the command that settles a check that does not pass.',
     lengthWarning,
   ],
   overlap: [

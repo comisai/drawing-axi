@@ -359,6 +359,43 @@ describe('scale', () => {
     assert.equal(scale.conflict, 'the sheet also states 1:25');
   });
 
+  it('ranks a caption naming a detail or section below the plan, however near', () => {
+    const strokes: Stroke[] = [];
+    for (let y = 300; y <= 500; y += 24)
+      for (let x = 300; x < 700; x += 36)
+        strokes.push(stroke([x, y, x + 24, y]));
+    const drawn = (caption: string): Sheet => ({
+      ...sheet,
+      width: 1400,
+      height: 900,
+      fills: [],
+      strokes,
+      labels: [
+        // Far from the drawn view, by the title block.
+        label('Scale 1:100', 1200, 850, 1280, 860),
+        // Right under the drawn view.
+        label(caption, 300, 510, 460, 520),
+      ],
+    });
+    for (const caption of [
+      'Detail K2 | Scale 1:20',
+      'DETAIL A  SCALE 1:20',
+      'SECTION A-A  SCALE 1:20',
+      'Enlarged plan, scale 1:20',
+      'TYPICAL CONNECTION SCALE 1:20',
+      'פרט 3 קנ"מ 1:20',
+      'חתך א-א קנ"מ 1:20',
+      'הגדלה קנ"מ 1:20',
+    ]) {
+      const scale = sheetScale(drawn(caption));
+      assert.equal(scale.ratio, 100, caption);
+      assert.deepEqual(scale.stated, [100, 20], caption);
+      assert.equal(scale.conflict, 'the sheet also states 1:20', caption);
+    }
+    // A plain view caption nearer the view still wins on distance.
+    assert.equal(sheetScale(drawn('PLAN SCALE 1:20')).ratio, 20);
+  });
+
   it('does not take a field of paving hatch for the scale bar', () => {
     // A paving hatch inside the plan: rows of alternating filled cells, each
     // band 2 m long at 102.4% of the stated scale, banded by full lines.
