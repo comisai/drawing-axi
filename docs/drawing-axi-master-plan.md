@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | `drawing-axi` 0.2.9 is on npm with signed provenance. Version 0.3.0 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
+| Status | `drawing-axi` 0.3.0 is on npm with signed provenance. Version 0.3.1 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Implementation plan | `drawing-axi-implementation-plan.md` (tasks T1 to T30, test plan) |
@@ -57,7 +57,8 @@ Updated 2026-11-20.
 | Release 0.2.7 | **Released** | Keeps short stubs of band pipe that are a standard size, measures rooms closed by filled wall bands to the band edges, and copies a flow arrow onto a new pipe run |
 | Release 0.2.8 | **Released** | Replaces a double-line pipe in one operation where the new line crosses the old run, counts a symbol with an attached piece in its kind and lists odd sizes as candidates, reports sizes and labels of unlisted fill colours, and draws a page's pictures at a chosen zoom |
 | Release 0.2.9 | **Released** | Gives a band pipe no size its width rules out, so a wide main is not counted as a branch size from a nearby label or a touching run, and reports those metres as unsized |
-| Release 0.3.0 | **Prepared** | Adds `summary`, which reads a sheet once and gives the scale and its check, each legend system's length, unlisted colours, symbol kinds by legend caption and named rooms in one call, with checks that name the command to settle each; reads a scale bar drawn as one box per cell; and lists every named room in `area`, to the wall centre lines for band walls |
+| Release 0.3.0 | **Released** | Adds `summary`, which reads a sheet once and gives the scale and its check, each legend system's length, unlisted colours, symbol kinds by legend caption and named rooms in one call, with checks that name the command to settle each; reads a scale bar drawn as one box per cell; and lists every named room in `area`, to the wall centre lines for band walls |
+| Release 0.3.1 | **Prepared** | Writes the summary tables as a workbook with `--xlsx`; places an enlarged plan from where its lines cross when no shared length places it; and measures a two-edge pipe on its centre line through each corner and tee, with a `two edges, one pipe` check |
 
 ## 3. Workstreams
 

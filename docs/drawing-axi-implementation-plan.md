@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.2.9, the Comis pack and the live scenario. Version 0.3.0 is prepared for release. §7.3 lists follow-up work. |
+| Status | T1 to T30 done (2026-11-20): the tool, releases 0.1.0 to 0.3.0, the Comis pack and the live scenario. Version 0.3.1 is prepared for release. §7.3 lists follow-up work. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Master plan | `drawing-axi-master-plan.md` (milestones, gates, owner actions) |
@@ -251,6 +251,9 @@ A fresh worker drafted a bill of quantities from a real level (a ceiling sheet a
 | Pipes | An unlisted fill colour gave no sizes, and the labels on it were not saved | In 0.2.8, `layers --by fill` gives each unlisted colour its length by band diameter and, with `--save`, every label on it |
 | Pipes | A wide main drawn as a band took a branch size from a label beside it or from a pipe that tees into it, so the takeoff counted the main as branch pipe | In 0.2.9, a band takes no size, from a label or a neighbour, when it is more than twice as wide as that size or under 45% as wide, and `band_widths` reports the metres left unsized |
 | Passes | A worker read a small sheet in 10 to 21 calls: scale, legend, layers, measure, symbols and area one by one, plus scripts for a scale bar drawn as boxes, rooms with no written area and counts by zone | In 0.3.0, `summary` gives all of it in one call with its checks, a bar of separate cell boxes is read, and `area` lists every named room with its area to the wall centre lines |
+| Passes | A takeoff still needed a script to turn the summary tables into a workbook | In 0.3.1, `summary --xlsx` writes the systems, rooms, symbols and checks, with every row |
+| Sheets | An enlarged plan cuts its grid lines and pipes at its own edge, so `overlap` found no line of a length the general sheet draws and left the sheet unplaced | In 0.3.1, when lengths place nothing, the shift comes from where the detail's lines cross, laid on those crossings on the general sheet |
+| Pipes | A pipe drawn as two edges measured short at each corner and tee, with no sign that the length was one pipe | In 0.3.1, the centre line is carried on to the centre line it meets, and `summary` checks `two edges, one pipe` |
 
 Three more workers took real levels from two offices in 0.1.1, blind to the people's bills. Their notes led to 0.1.2:
 
