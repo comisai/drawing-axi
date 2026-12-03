@@ -105,7 +105,7 @@ With a region, a restyle or a delete changes only the part of the run inside the
 
 An architectural caption such as `1/8" = 1'-0"` gives a scale of `1:96`. Lengths are reported in metres.
 
-On a sheet with multiple stated scales, pipe lengths carry a `scale_warning` in the CLI, saved JSON and summary workbook. Isolate one view with `measure --region` or exclude an enlarged detail with `--exclude` before using the total.
+On a sheet with multiple stated scales, pipe lengths carry a `scale_warning` in the CLI, saved JSON and summary workbook. Isolate one view with `measure --region` or exclude an enlarged detail with `--exclude` before using the total. `summary` does this itself where it can tell the views apart: a view whose caption names a detail or section, or states another scale, is measured at its own scale, listed under `apart` and left out of the total. The warning then stays off. When a caption cannot be matched to one view, the warning stays and the total is marked provisional.
 
 Takeoffs use the layers visible in the default PDF view. For an archived revision, `layers`, `runs` and `measure` accept `--include-off`.
 
@@ -149,6 +149,7 @@ workbook_sheets: "Systems 1, Rooms 3, Symbols 2, Checks 2, Drawing 11"
 | --- | --- | --- |
 | `Systems` | `system`, `length_m`, `runs`, `in_legend`, `selector` | runs are measured |
 | `Sizes` | `system`, `size`, `length_m`, `labelled_m` | labels give pipe sizes |
+| `Apart` | `view`, `system`, `length_m`, `runs`, `box`, `caption`: a detail or other view measured at its own scale, outside the total | a caption sets a view apart |
 | `Rooms` | `room`, `area_m2`, `centre_m2`, then a count for each symbol kind, such as `circle with rays 0.35 x 0.35 m` | the sheet names rooms |
 | `Symbols` | `shape`, `size`, `count`, `legend`, `style`, `first_at` | symbols are counted |
 | `Checks` | `check`, `result`, `detail`, `next` (the command that settles it) | always |

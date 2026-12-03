@@ -11,7 +11,9 @@ import {
   DETAIL_VIEW,
   detailViewSheet,
   halfInchSheet,
+  TWO_PLANS,
   templateBarSheet,
+  twoPlansSheet,
   viewRatioSheet,
 } from '../fixtures/scale.ts';
 import { readWorkbook } from '../fixtures/xlsx.ts';
@@ -32,6 +34,7 @@ before(() => {
   writeFileSync(join(dir, 'views.pdf'), viewRatioSheet());
   writeFileSync(join(dir, 'bar-only.pdf'), barOnlySheet());
   writeFileSync(join(dir, 'detail-view.pdf'), detailViewSheet());
+  writeFileSync(join(dir, 'two-plans.pdf'), twoPlansSheet());
 });
 
 describe('a stated scale among look-alikes', () => {
@@ -157,22 +160,73 @@ describe('a detail captioned with its own scale', () => {
     assert.equal(doc.conflict, 'the sheet also states 1:20');
   });
 
-  it('measures the summary at the plan scale and flags the detail', async () => {
-    const r = await runBinary(['summary', 'detail-view.pdf'], dir);
+  it('totals the plan alone and lists the detail apart at its own scale', async () => {
+    const r = await runBinary(
+      ['summary', 'detail-view.pdf', '--xlsx', 'detail.xlsx'],
+      dir,
+    );
     assert.equal(r.code, 0, r.stdout);
     const doc = body(r.stdout);
     assert.match(String(doc.scale), /^1:100, /);
-    assert.match(String(doc.summary), /^1:100; .*\(provisional\)/);
+    assert.match(
+      String(doc.summary),
+      /^1:100; 1 system 25 m; detail at 1:20 7 m apart;/,
+    );
     const systems = rowsOf(doc, 'systems');
     assert.equal(systems.length, 1);
+    assert.equal(systems[0]?.length_m, 25);
+    assert.equal(systems[0]?.scale_warning, undefined);
+    const apart = rowsOf(doc, 'apart');
+    assert.equal(apart.length, 1);
     assert.equal(
-      systems[0]?.scale_warning,
-      'Verify view: 1:100 used, sheet also states 1:20.',
+      apart[0]?.view,
+      'detail at 1:20, not in the total (enlargement of part of the plan)',
     );
-    const checks = rowsOf(doc, 'checks');
-    const one = checks.find((row) => row.check === 'one scale');
+    assert.equal(apart[0]?.length_m, DETAIL_VIEW.detailMetres);
+    assert.equal(apart[0]?.caption, 'Detail K2 to K3 | Scale 1:20');
+    const one = rowsOf(doc, 'checks').find((row) => row.check === 'one scale');
+    assert.equal(one?.result, 'pass');
+    assert.match(String(one?.detail), /1:20.*left out of the total/);
+    const book = readWorkbook(readFileSync(join(dir, 'detail.xlsx'))).sheets;
+    assert.ok(book.get('Apart')?.[0]?.includes('caption'));
+  });
+
+  it('measures two plans at two scales each at its own scale', async () => {
+    const r = await runBinary(['summary', 'two-plans.pdf'], dir);
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.match(String(doc.scale), /^1:100, /);
+    assert.equal(rowsOf(doc, 'systems')[0]?.length_m, TWO_PLANS.ground);
+    assert.equal(rowsOf(doc, 'systems')[0]?.scale_warning, undefined);
+    const apart = rowsOf(doc, 'apart');
+    assert.equal(apart.length, 1);
+    assert.equal(
+      apart[0]?.view,
+      'view at 1:50, not in the total (a separate view at its own scale)',
+    );
+    assert.equal(apart[0]?.length_m, TWO_PLANS.roof);
+  });
+
+  it('keeps the warning when it cannot tell which view is the detail', async () => {
+    // The detail's caption sits between the plan and the detail, nearest
+    // the plan: neither view can be given to it.
+    const c = new Content();
+    c.text('Scale 1:100', 48, 62);
+    c.pen(0x00943d, 2).line(85, 265, 85 + 10 * 28.346, 265);
+    c.line(85, 400, 85 + 2 * 141.732, 400);
+    c.text('Detail A | Scale 1:20', 85, 300);
+    writeFileSync(
+      join(dir, 'unsure.pdf'),
+      buildPdf([{ width: 1280, height: 800, content: c }]),
+    );
+    const r = await runBinary(['summary', 'unsure.pdf'], dir);
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.match(String(doc.summary), /\(provisional\)/);
+    assert.equal(doc.apart, undefined);
+    assert.match(String(rowsOf(doc, 'systems')[0]?.scale_warning), /1:20/);
+    const one = rowsOf(doc, 'checks').find((row) => row.check === 'one scale');
     assert.equal(one?.result, 'fail');
-    assert.match(String(one?.detail), /1:20/);
   });
 
   it('flags every run the detail draws', async () => {

@@ -7,7 +7,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
 import type { Label } from '../drawing/model.ts';
-import type { Scale } from '../drawing/scale.ts';
+import { type Scale, type ViewApart, viewsApart } from '../drawing/scale.ts';
 import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
 import { plural, type Row, recordOutput } from '../output/views.ts';
@@ -138,9 +138,28 @@ function writeWorkbook(
 }
 
 const CHECK_COLUMNS = ['check', 'result', 'detail', 'next'];
+const APART_COLUMNS = ['view', 'system', 'length_m', 'runs', 'box', 'caption'];
 
-/** How the scale stands up, and what to do when it does not. */
-function scaleChecks(scale: Scale, coverM: number): Check[] {
+/** A box as the x0,y0,x1,y1 that --region and --exclude take, outward. */
+const boxFlag = (b: ViewApart['box']): string =>
+  [Math.floor(b.x0), Math.floor(b.y0), Math.ceil(b.x1), Math.ceil(b.y1)].join(
+    ',',
+  );
+
+/** "detail at 1:20" or "view at 1:50". */
+const apartName = (view: ViewApart): string =>
+  `${view.detail ? 'detail' : 'view'} at 1:${view.ratio}`;
+
+/**
+ * How the scale stands up, and what to do when it does not. `apart` holds
+ * the views at another ratio when they account for every other ratio the
+ * sheet states.
+ */
+function scaleChecks(
+  scale: Scale,
+  coverM: number,
+  apart: ViewApart[] | null,
+): Check[] {
   const out: Check[] = [];
   const bar = scale.bar;
   if (scale.basis === 'bar' && bar)
@@ -169,7 +188,13 @@ function scaleChecks(scale: Scale, coverM: number): Check[] {
       detail: `1:${scale.ratio} as the sheet states it; no scale bar found to check it against. A count does not need it; for a length, check one written dimension`,
       next: 'Run `drawing-axi labels <file.pdf> --each` for a written dimension, and measure its span with `drawing-axi runs`',
     });
-  if (scale.conflict)
+  if (scale.conflict && apart)
+    out.push({
+      check: 'one scale',
+      result: 'pass',
+      detail: `${scale.conflict}, for the ${[...new Set(apart.map(apartName))].join(', ')}: measured apart at ${apart.length === 1 ? 'its' : 'their'} own scale and left out of the total`,
+    });
+  else if (scale.conflict)
     out.push({
       check: 'one scale',
       result: 'fail',
@@ -306,7 +331,16 @@ export async function summary(input: CommandInput): Promise<string> {
     });
   }
   const coverM = scale ? sheet.width / scale.ptPerM : 0;
-  if (scale) checks.push(...scaleChecks(scale, coverM));
+  // A detail or another view captioned at its own ratio is measured at that
+  // ratio, apart from the total. When those views account for every other
+  // ratio the sheet states, the total is at one scale and needs no warning.
+  const apart = scale && !scale.given ? viewsApart(sheet, scale.ratio) : [];
+  const told =
+    apart.length > 0 &&
+    !!scale?.stated.every(
+      (n) => n === scale.ratio || apart.some((v) => v.ratio === n),
+    );
+  if (scale) checks.push(...scaleChecks(scale, coverM, told ? apart : null));
 
   // The legend, and every colour that carries runs.
   const legendDoc = await run(legend, {}, 'legend');
@@ -361,11 +395,40 @@ export async function summary(input: CommandInput): Promise<string> {
     scale && (groups.length || hasBands)
       ? await run(
           measure,
-          { group: groups, bands: hasBands, exclude },
+          {
+            group: groups,
+            bands: hasBands,
+            exclude: [...exclude, ...apart.map((v) => boxFlag(v.box))],
+          },
           'measure',
         )
       : null;
-  const warning = lengthWarning(scale);
+  const apartRows: Row[] = [];
+  if (measureDoc)
+    for (const [i, view] of apart.entries()) {
+      const doc = await run(
+        measure,
+        {
+          group: groups,
+          bands: hasBands,
+          exclude,
+          region: boxFlag(view.box),
+          scale: `1:${view.ratio}`,
+        },
+        `apart ${i + 1}`,
+      );
+      for (const g of rows(doc, 'groups'))
+        if (num(g.length_m) > 0)
+          apartRows.push({
+            view: `${apartName(view)}, not in the total (${view.detail ? 'enlargement of part of the plan' : 'a separate view at its own scale'})`,
+            system: text(g.group),
+            length_m: round(num(g.length_m), 2),
+            runs: num(g.runs),
+            box: boxFlag(view.box),
+            caption: view.caption,
+          });
+    }
+  const warning = told ? {} : lengthWarning(scale);
   const systems: Row[] = rows(measureDoc, 'groups').map((g) => ({
     system: text(g.group),
     length_m: round(num(g.length_m), 2),
@@ -696,6 +759,7 @@ export async function summary(input: CommandInput): Promise<string> {
             kindList,
             symbolRows,
             checks,
+            apartRows,
             about: [
               { item: 'file', value: name },
               { item: 'page', value: `${sheet.page} of ${sheet.pages}` },
@@ -762,6 +826,7 @@ export async function summary(input: CommandInput): Promise<string> {
       systems.length
         ? `${plural(systems.length, 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}`
         : 'no systems measured',
+      apartRows.length ? apartText(apart, apartRows) : null,
       plural(kindList.length, 'symbol kind'),
       spaces.length ? plural(spaces.length, 'room') : null,
       `checks: ${passed} pass, ${open} open`,
@@ -779,6 +844,7 @@ export async function summary(input: CommandInput): Promise<string> {
         ? `${systems.length - systemsShown} more, use --save or --full`
         : null,
     sizes: sizes.length && systemsShown >= systems.length ? sizes : null,
+    apart: apartRows.length ? apartRows : null,
     symbols: symbolRows.length ? symbolRows.slice(0, symbolsShown) : null,
     symbols_more:
       symbolRows.length > symbolsShown
@@ -821,6 +887,7 @@ export async function summary(input: CommandInput): Promise<string> {
     legend: legendRows,
     systems,
     sizes: sizeRows,
+    apart: apartRows,
     runs: rows(measureDoc, 'runs'),
     symbols: kindList.map((k) => {
       const row = symbolRows.find(
@@ -887,6 +954,20 @@ export async function summary(input: CommandInput): Promise<string> {
   return shownText;
 }
 
+/** "detail at 1:20 7 m apart": each view's length, outside the total. */
+function apartText(views: ViewApart[], apartRows: Row[]): string {
+  const metres = new Map<string, number>();
+  for (const view of views) metres.set(apartName(view), 0);
+  for (const r of apartRows) {
+    const name = text(r.view).split(',')[0] as string;
+    metres.set(name, (metres.get(name) ?? 0) + num(r.length_m));
+  }
+  return [...metres]
+    .filter(([, m]) => m > 0)
+    .map(([name, m]) => `${name} ${round(m, 1)} m apart`)
+    .join(', ');
+}
+
 interface Counted {
   shape: string;
   size: string;
@@ -907,6 +988,7 @@ function workbookTables(t: {
   kindList: Counted[];
   symbolRows: Row[];
   checks: Check[];
+  apartRows: Row[];
   about: Row[];
 }): Table[] {
   const tables: Table[] = [];
@@ -934,6 +1016,8 @@ function workbookTables(t: {
         t.sizes,
       ),
     );
+  if (t.apartRows.length)
+    tables.push(tableOf('Apart', APART_COLUMNS, t.apartRows));
   if (t.roomRows.length) {
     const found = t.kindList
       .map((k, j) => ({ k, j }))

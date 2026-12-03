@@ -310,6 +310,181 @@ export function statedRatios(sheet: Sheet): number[] {
   return chooseRatios(sheet).ratios;
 }
 
+/** A view drawn at another scale than the sheet's, found from its caption. */
+export interface ViewApart {
+  /** The N of the view's 1:N. */
+  ratio: number;
+  /** The caption names a detail or section view. */
+  detail: boolean;
+  caption: string;
+  /** The view's ink, padded: the box to measure it in and to leave out. */
+  box: ViewBox;
+}
+
+/** A caption claims a view whose ink lies within this distance of it. */
+const CAPTION_REACH = 96;
+/** The box round a view's ink, so its own strokes fall inside it. */
+const VIEW_PAD = 6;
+
+interface InkView extends ViewBox {
+  ink: number;
+}
+
+/**
+ * The drawn views of a sheet: ink joined across gaps under VIEW_CELL. A long
+ * line near the sheet's edge is its frame, which would join every view, and
+ * is left out.
+ */
+function inkViews(sheet: Sheet): InkView[] {
+  const cols = Math.max(1, Math.ceil(sheet.width / VIEW_CELL));
+  const rows = Math.max(1, Math.ceil(sheet.height / VIEW_CELL));
+  if (cols * rows > 2_000_000) return [];
+  const cellOf = new Int32Array(cols * rows).fill(-1);
+  const segments: number[][] = [];
+  const frame = (x0: number, y0: number, x1: number, y1: number) => {
+    const edge = (a: number, b: number, side: number) =>
+      Math.max(a, b) < side * 0.1 || Math.min(a, b) > side * 0.9;
+    if (Math.abs(x1 - x0) > sheet.width * 0.4 && edge(y0, y1, sheet.height))
+      return true;
+    return Math.abs(y1 - y0) > sheet.height * 0.4 && edge(x0, x1, sheet.width);
+  };
+  for (const stroke of sheet.strokes) {
+    if (sheet.layers[stroke.layer]?.hidden) continue;
+    const p = stroke.pts;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const x0 = p[i] as number;
+      const y0 = p[i + 1] as number;
+      const x1 = p[i + 2] as number;
+      const y1 = p[i + 3] as number;
+      if (frame(x0, y0, x1, y1)) continue;
+      const cells: number[] = [];
+      const length = Math.hypot(x1 - x0, y1 - y0);
+      const n = Math.max(1, Math.ceil(length / (VIEW_CELL / 2)));
+      for (let k = 0; k <= n; k++) {
+        const x = x0 + ((x1 - x0) * k) / n;
+        const y = y0 + ((y1 - y0) * k) / n;
+        if (!(x >= 0 && y >= 0 && x < sheet.width && y < sheet.height))
+          continue;
+        cells.push(
+          Math.floor(y / VIEW_CELL) * cols + Math.floor(x / VIEW_CELL),
+        );
+      }
+      if (!cells.length) continue;
+      for (const c of cells) cellOf[c] = 0;
+      segments.push([x0, y0, x1, y1, length, ...cells]);
+    }
+  }
+  // Number the joined cells, one number per view.
+  let views = 0;
+  const stack: number[] = [];
+  for (let start = 0; start < cellOf.length; start++) {
+    if (cellOf[start] !== 0) continue;
+    views++;
+    cellOf[start] = views;
+    stack.push(start);
+    while (stack.length) {
+      const i = stack.pop() as number;
+      const gx = i % cols;
+      const gy = Math.floor(i / cols);
+      const near = [gx > 0 ? i - 1 : -1, gx < cols - 1 ? i + 1 : -1];
+      if (gy > 0) near.push(i - cols);
+      if (gy < rows - 1) near.push(i + cols);
+      for (const j of near) {
+        if (j < 0 || cellOf[j] !== 0) continue;
+        cellOf[j] = views;
+        stack.push(j);
+      }
+    }
+  }
+  const out: InkView[] = Array.from({ length: views }, () => ({
+    ink: 0,
+    x0: Infinity,
+    y0: Infinity,
+    x1: -Infinity,
+    y1: -Infinity,
+  }));
+  for (const [x0, y0, x1, y1, length, cell] of segments) {
+    const view = out[(cellOf[cell as number] as number) - 1] as InkView;
+    view.ink += length as number;
+    view.x0 = Math.min(view.x0, x0 as number, x1 as number);
+    view.y0 = Math.min(view.y0, y0 as number, y1 as number);
+    view.x1 = Math.max(view.x1, x0 as number, x1 as number);
+    view.y1 = Math.max(view.y1, y0 as number, y1 as number);
+  }
+  return out;
+}
+
+const overlaps = (a: ViewBox, b: ViewBox): boolean =>
+  a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+
+/**
+ * The views drawn at a ratio other than the sheet's `ratio`: each one a
+ * caption claims that names a detail or section or states another scale.
+ * A caption and a view claim each other when each is the other's nearest,
+ * and the caption is within CAPTION_REACH of the view's ink. The largest
+ * view, from which the sheet's ratio was chosen, and the view nearest each
+ * caption of the sheet's ratio are never claimed; nor is a view whose box
+ * would take in another view's ink. Nothing is claimed when the claimed
+ * views would leave no ink at the sheet's ratio. A view left unclaimed
+ * leaves its ratio unexplained, and the caller keeps its warning.
+ */
+export function viewsApart(sheet: Sheet, ratio: number): ViewApart[] {
+  const captions = ratioMentions(sheet).filter(
+    (m) => !m.bar && (m.keyed || m.detail),
+  );
+  if (!captions.some((m) => m.ratio !== ratio)) return [];
+  const views = inkViews(sheet);
+  if (views.length < 2) return [];
+  const nearest = <T>(items: T[], distance: (item: T) => number) => {
+    let best: T | undefined;
+    let bestDistance = Infinity;
+    for (const item of items) {
+      const d = distance(item);
+      if (d < bestDistance) {
+        best = item;
+        bestDistance = d;
+      }
+    }
+    return { best, distance: bestDistance };
+  };
+  const largest = largestView(sheet);
+  const kept = new Set<InkView>();
+  for (const caption of captions)
+    if (caption.ratio === ratio) {
+      const { best } = nearest(views, (v) =>
+        distToBox(caption.x, caption.y, v),
+      );
+      if (best) kept.add(best);
+    }
+  const apart = new Map<InkView, ViewApart>();
+  for (const caption of captions) {
+    if (caption.ratio === ratio) continue;
+    const { best: view, distance } = nearest(views, (v) =>
+      distToBox(caption.x, caption.y, v),
+    );
+    if (!view || distance > CAPTION_REACH || apart.has(view)) continue;
+    if (kept.has(view) || (largest && overlaps(view, largest))) continue;
+    const claim = nearest(captions, (c) => distToBox(c.x, c.y, view)).best;
+    if (claim?.ratio !== caption.ratio) continue;
+    const box = {
+      x0: view.x0 - VIEW_PAD,
+      y0: view.y0 - VIEW_PAD,
+      x1: view.x1 + VIEW_PAD,
+      y1: view.y1 + VIEW_PAD,
+    };
+    if (views.some((other) => other !== view && overlaps(box, other))) continue;
+    apart.set(view, {
+      ratio: caption.ratio,
+      detail: caption.detail,
+      caption: caption.text,
+      box,
+    });
+  }
+  const left = views.filter((v) => !apart.has(v));
+  if (!left.length) return [];
+  return [...apart.values()];
+}
+
 const ROUND_METRES = [
   0.1, 0.2, 0.5, 1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 40, 50, 100, 150, 200, 250,
   500, 1000, 2000, 5000,

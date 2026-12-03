@@ -137,3 +137,26 @@ export function detailViewSheet(): Buffer {
     { width: DETAIL_VIEW.width, height: DETAIL_VIEW.height, content: c },
   ]);
 }
+
+/**
+ * Two plans on one sheet, each captioned under it: the ground floor at 1:100,
+ * the larger view, and the roof at 1:50. Neither is a detail of the other.
+ * Each pipe is drawn in short pieces, as a plotted linetype is.
+ */
+export const TWO_PLANS = { ground: 20, roof: 6 };
+
+export function twoPlansSheet(): Buffer {
+  const c = new Content();
+  c.pen(0xcc2200, 2);
+  const pipe = (x: number, y: number, metres: number, ptPerM: number) => {
+    const end = x + metres * ptPerM;
+    for (let at = x; at < end; at += 100)
+      c.line(at, y, Math.min(at + 100, end), y);
+  };
+  pipe(80, 200, TWO_PLANS.ground / 2, PT_PER_M_100);
+  pipe(80, 260, TWO_PLANS.ground / 2, PT_PER_M_100);
+  c.text('GROUND FLOOR PLAN  SCALE 1:100', 80, 300, 10);
+  pipe(80, 520, TWO_PLANS.roof, PT_PER_M_100 * 2);
+  c.text('ROOF PLAN  SCALE 1:50', 80, 560, 10);
+  return buildPdf([{ width: 1280, height: 800, content: c }]);
+}

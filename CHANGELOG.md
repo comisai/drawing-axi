@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- A scale caption that names a detail or section view (`detail`, `section`, `enlarged`, `typical`; Hebrew `פרט`, `חתך`, `הגדלה`) no longer sets the sheet's scale while another scale caption names no such view, however near the detail sits to the largest drawing. A plan captioned `Scale 1:100` by its title with `Detail ... | Scale 1:20` beside its pipes now reads 1:100. The detail's ratio stays in `stated` and `conflict`, the `one scale` check still fails, and length rows still carry `scale_warning`: leave the detail out with `--exclude`, or measure it with `--region` and its own `--scale`.
+- A scale caption that names a detail or section view (`detail`, `section`, `enlarged`, `typical`; Hebrew `פרט`, `חתך`, `הגדלה`) no longer sets the sheet's scale while another scale caption names no such view, however near the detail sits to the largest drawing. A plan captioned `Scale 1:100` by its title with `Detail ... | Scale 1:20` beside its pipes now reads 1:100. The detail's ratio stays in `stated` and `conflict`, and length rows from `layers`, `runs` and `measure` still carry `scale_warning`: leave the detail out with `--exclude`, or measure it with `--region` and its own `--scale`.
+- `summary` now sets apart a view whose caption names a detail or section, or states a scale other than the sheet's. It measures the view at its own scale, lists it under `apart` (and an `Apart` workbook sheet) as, for example, `detail at 1:20, not in the total (enlargement of part of the plan)`, and leaves it out of the system totals. When every other ratio on the sheet belongs to such a view, the `one scale` check passes and lengths carry no `scale_warning`. When a caption cannot be matched to one drawn view, for example because it sits nearer the plan than the detail, nothing changes: the warning and the `(provisional)` mark stay. `layers`, `runs` and `measure` still measure the whole sheet at one scale and keep the warning.
 
 ## 0.3.2
 
