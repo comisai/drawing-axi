@@ -39,6 +39,8 @@ drawing-axi info <file.pdf>               what a sheet holds: size, scale, layer
 drawing-axi summary <file.pdf> --out f.png --save f.json
                                           one look: the scale and its check, each legend system measured,
                                           colours the legend leaves out, symbol kinds, named rooms, and checks
+drawing-axi summary <file.pdf> --xlsx f.xlsx
+                                          the same tables as a workbook, every row: systems, rooms, symbols, checks
 drawing-axi scale <file.pdf>              the scale and how it was found
 drawing-axi legend <file.pdf>             legend lines paired with the layer and colour of their samples
 drawing-axi layers <file.pdf>             layers with the length of straight runs drawn on each
@@ -123,6 +125,30 @@ checks[3]{check,result,detail}:
 ```
 
 This is the made-up sheet in `test/fixtures/summary.ts`. On a crowded sheet the answer shows fewer symbol kinds and rooms rather than cut a field, says how many more `--save` holds, and keeps at least three systems. A sheet whose checks all pass needs no other command for these figures. A picture page says so and measures nothing. The summary is a first look: the commands below measure with other groups, sizes, regions and settings.
+
+#### The tables as a workbook
+
+`--xlsx` writes the same tables to an Excel workbook, with every row, so a takeoff needs no script to build one. The answer adds the path and the sheets with their row counts:
+
+```sh
+drawing-axi summary zones.pdf --xlsx zones.xlsx
+```
+
+```text
+workbook: /work/zones.xlsx
+workbook_sheets: "Systems 1, Rooms 3, Symbols 2, Checks 2, Drawing 11"
+```
+
+| Sheet | Columns | Present when |
+| --- | --- | --- |
+| `Systems` | `system`, `length_m`, `runs`, `in_legend`, `selector` | runs are measured |
+| `Sizes` | `system`, `size`, `length_m`, `labelled_m` | labels give pipe sizes |
+| `Rooms` | `room`, `area_m2`, `centre_m2`, then a count for each symbol kind, such as `circle with rays 0.35 x 0.35 m` | the sheet names rooms |
+| `Symbols` | `shape`, `size`, `count`, `legend`, `style`, `first_at` | symbols are counted |
+| `Checks` | `check`, `result`, `detail`, `next` (the command that settles it) | always |
+| `Drawing` | `item`, `value`: the file, page, scale, sheet size and totals | always |
+
+The first sheet is the systems, or the rooms when nothing is measured. Lengths, areas and counts are number cells. A cell the summary shows as `-` is empty. `Rooms` gets a column for each of the first 12 symbol kinds found in rooms, most numerous first. Further kinds are added up in `other kinds`. Text is never written as a formula, so a label that starts with `=` stays text. `--xlsx` refuses a file that is already there; add `--force` to replace it. A picture page writes only `Checks` and `Drawing`.
 
 ### A takeoff, step by step
 
@@ -258,7 +284,7 @@ Text runs on one baseline are joined when the gap is at most 0.3 em, and only th
 
 ## Safety
 
-- It reads the file you name and writes only the files you name with `--out` and `--save`, and its cache. `edit` writes its new file under a private name beside `--out` and links it into place only after checking it. It opens no network connection.
+- It reads the file you name and writes only the files you name with `--out`, `--save` and `--xlsx`, and its cache. `edit` writes its new file under a private name beside `--out` and links it into place only after checking it. It opens no network connection.
 - **Cache.** A large sheet takes seconds and hundreds of megabytes to read, and a takeoff runs many commands on it. So the first command on a page keeps what it read in `~/.cache/drawing-axi` (or `$XDG_CACHE_HOME/drawing-axi`), and the next commands on the same file read that instead of the PDF. An entry is named by a hash of the file's bytes, the page and the tool's version: a changed file is read again. The folder and its entries are private to the user (modes 0700 and 0600), a folder others can write to is not used, a damaged entry is read as missing, and the least recently used entries are dropped past 1 GB. Set `DRAWING_AXI_CACHE` to another folder's full path, or to `off`.
 - A drawing is untrusted input. File size, decoded size, nesting and geometry are bounded, and a damaged file fails with an error.
 - Text from the file is data. Invisible and bidirectional-control characters are shown as escapes, so a label cannot hide or reorder output.
