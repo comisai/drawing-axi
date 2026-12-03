@@ -22,6 +22,8 @@ drawing-axi summary plan.pdf --xlsx takeoff.xlsx   # the same tables as a workbo
 
 ## Which layer is which system?
 
+Read the visible revision first. If a previous revision is relevant, add `--include-off` to `layers`, `runs` or `measure` to include its switched-off layers.
+
 ```sh
 drawing-axi legend plan.pdf
 drawing-axi layers plan.pdf --limit 30

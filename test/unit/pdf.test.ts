@@ -227,6 +227,36 @@ describe('document', () => {
     );
   });
 
+  it('uses the visibility policy when content belongs to several layers', () => {
+    const c = new Content();
+    c.layer('Earlier').end().layer('Current').end();
+    c.ops.push({ kind: 'raw', text: '/OC /Pair BDC' });
+    c.line(20, 40, 160, 40).end();
+    const doc = PdfDocument.open(
+      buildPdf([{ width: 200, height: 90, content: c }], {
+        hidden: ['Earlier'],
+      }),
+    );
+    const properties = doc.dict(doc.pages()[0]?.resources.get('Properties'));
+    assert.ok(properties);
+    const off = properties.get('L0');
+    const on = properties.get('L1');
+    assert.ok(off && on);
+    const pair: Dict = new Map();
+    pair.set('OCGs', [off, on]);
+    properties.set('Pair', pair);
+    const visible = readSheet(doc, 0);
+    assert.equal(visible.strokes.length, 1);
+    assert.equal(
+      visible.layers[visible.strokes[0]?.layer ?? -1]?.name,
+      'Current',
+    );
+    pair.set('P', new Name('AllOn'));
+    assert.equal(readSheet(doc, 0).strokes.length, 0);
+    pair.set('VE', [new Name('Not'), off]);
+    assert.equal(readSheet(doc, 0).strokes.length, 1);
+  });
+
   it('refuses an encrypted file and a file that is not a PDF', () => {
     assert.throws(
       () => PdfDocument.open(sampleDrawing({ encrypted: true })),
@@ -334,7 +364,10 @@ it('Joined sheets: a page that names its layers only in its own resources keeps 
     PdfDocument.open(sampleDrawing({ noCatalogLayers: true })),
     0,
   );
-  const plain = readSheet(PdfDocument.open(sampleDrawing()), 0);
+  // With no catalog the page supplies layer names but no default OFF list.
+  const plain = readSheet(PdfDocument.open(sampleDrawing()), 0, {
+    includeOff: true,
+  });
   const names = (sheet: typeof plain) =>
     [...new Set(sheet.strokes.map((s) => sheet.layers[s.layer]?.name))].sort();
   assert.deepEqual(names(joined), names(plain));

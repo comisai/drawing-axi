@@ -156,9 +156,11 @@ export function layers(input: CommandInput): string {
       ? `${layerName}@${colorHex(top[0])} ${styleText(bucket.strokes[0] as Stroke)}`
       : layerName;
     const row: Row = {
-      layer: sheet.layers[bucket.layer]?.hidden
-        ? `${named} (switched off)`
-        : named,
+      layer:
+        input.values['include-off'] === true &&
+        sheet.layers[bucket.layer]?.hidden
+          ? `${named} (switched off)`
+          : named,
       run_m: ptPerM === null ? null : round(runLength / ptPerM, 1),
       strokes: bucket.strokes.length,
       color:

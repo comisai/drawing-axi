@@ -58,6 +58,10 @@ const LAYER: FlagSpec = {
   value: '<layer>',
   summary: 'Layer, LAYER@#rrggbb, or a --by style row',
 };
+const INCLUDE_OFF: FlagSpec = {
+  type: 'boolean',
+  summary: 'Include switched-off layers',
+};
 const GROUP: FlagSpec = {
   type: 'string',
   multiple: true,
@@ -134,6 +138,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'layers',
     args: FILE,
     flags: {
+      'include-off': INCLUDE_OFF,
       match: {
         type: 'string',
         value: '<text>',
@@ -220,6 +225,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'runs',
     args: FILE,
     flags: {
+      'include-off': INCLUDE_OFF,
       layer: LAYER,
       group: GROUP,
       gap: GAP,
@@ -240,6 +246,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'measure',
     args: FILE,
     flags: {
+      'include-off': INCLUDE_OFF,
       group: GROUP,
       layer: LAYER,
       gap: GAP,
@@ -252,7 +259,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       plain: {
         type: 'boolean',
-        summary: 'Include sizes written alone and unclaimed by a riser tag',
+        summary: 'Include standalone sizes unclaimed by riser tags',
       },
       bands: {
         type: 'boolean',

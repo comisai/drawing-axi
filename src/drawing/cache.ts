@@ -42,7 +42,7 @@ import type {
 } from './model.ts';
 
 /** Raised when the layout of an entry, or what a sheet holds once read, changes. */
-const FORMAT = 6;
+const FORMAT = 7;
 const MAGIC = 0x53584144; // "DAXS" read little-endian.
 const HEADER = 48;
 /** All entries together stay under this many bytes by default. */
@@ -123,9 +123,11 @@ export class SheetCache {
   }
 
   /** The entry's name: the file's bytes, the page, and what wrote it. */
-  keyOf(data: Uint8Array, page: number): string {
+  keyOf(data: Uint8Array, page: number, includeOff = false): string {
     return createHash('sha256')
-      .update(`drawing-axi ${VERSION} sheet ${FORMAT} page ${page}\n`)
+      .update(
+        `drawing-axi ${VERSION} sheet ${FORMAT} page ${page} includeOff ${includeOff}\n`,
+      )
       .update(data)
       .digest('hex');
   }

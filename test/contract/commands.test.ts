@@ -149,7 +149,7 @@ describe('info and scale', () => {
     );
     assert.equal(
       doc.layers,
-      `${EXPECT.layers} with ink on this page, ${EXPECT.layers} in the file (1 switched off)`,
+      `${EXPECT.layers - 1} with ink on this page, ${EXPECT.layers} in the file (1 switched off)`,
     );
     assert.equal(doc.labels, '24 stroke-font, 1 font text, 1 notes');
     assert.equal(
@@ -281,7 +281,7 @@ describe('info and scale', () => {
 describe('layers and legend', () => {
   it('lists layers with the run length on each', async () => {
     const doc = await ok('layers', 'plan.pdf', '--region', PLAN);
-    assert.equal(doc.summary, '8 layers with ink, longest runs first');
+    assert.equal(doc.summary, '7 layers with ink, longest runs first');
     const rows = rowsOf(doc, 'layers');
     const by = (name: string) => rows.find((r) => r.layer === name);
     assert.equal(by('SEWER')?.run_m, EXPECT.sewer.total);
@@ -289,8 +289,34 @@ describe('layers and legend', () => {
     assert.equal(by('FIRE')?.run_m, EXPECT.fire.total);
     assert.equal(by('WATER')?.run_m, EXPECT.water.total + EXPECT.water.branch);
     assert.equal(by('WATER')?.color, '#0000ff +1');
-    assert.equal(by('OLD (switched off)')?.run_m, 25);
+    assert.equal(by('OLD (switched off)'), undefined);
     assert.equal(by('TEXT')?.color, '#000000');
+  });
+
+  it('excludes switched-off ink from a takeoff on a rotated page', async () => {
+    const c = new Content();
+    c.layer('Archive').pen(0x1177bb).line(10, 90, 170, 90);
+    c.layer('Feed').line(10, 120, 110, 120).end().end();
+    c.layer('Feed').line(10, 30, 80, 30).end();
+    writeFileSync(
+      join(dir, 'rotation.pdf'),
+      buildPdf([{ width: 240, height: 180, content: c }], {
+        hidden: ['Archive'],
+        rotate: 90,
+      }),
+    );
+    const args = [
+      'rotation.pdf',
+      '--pt-per-m',
+      '10',
+      '--group',
+      'pipe=Feed+Archive',
+    ];
+    const takeoff = async (...extra: string[]) =>
+      rowsOf(await ok('measure', ...args, ...extra), 'groups')[0]?.length_m;
+    assert.equal(await takeoff(), 7);
+    assert.equal(await takeoff('--include-off'), 33);
+    assert.equal(await takeoff(), 7);
   });
 
   it('splits a layer by colour and filters by name', async () => {

@@ -126,10 +126,10 @@ describe('AXI principles', () => {
 
   it('4. a list says how many rows it shows and how many there are', async () => {
     const two = body((await run('layers', 'plan.pdf', '--limit', '2')).stdout);
-    assert.match(String(two.summary), /^2 of 9 layers with ink/);
+    assert.match(String(two.summary), /^2 of 8 layers with ink/);
     assert.equal(rowsOf(two, 'layers').length, 2);
     const all = body((await run('layers', 'plan.pdf')).stdout);
-    assert.match(String(all.summary), /^9 layers with ink/);
+    assert.match(String(all.summary), /^8 layers with ink/);
     const runs = body(
       (await run('runs', 'plan.pdf', '--layer', 'SEWER', '--limit', '1'))
         .stdout,
