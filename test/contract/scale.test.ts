@@ -19,6 +19,8 @@ import {
 import {
   PLANT_ROOM,
   plantRoomSheet,
+  TWO_FLOORS,
+  twoFloorsSheet,
   zonesDetailSheet,
   zonesSheet,
 } from '../fixtures/summary.ts';
@@ -42,6 +44,7 @@ before(() => {
   writeFileSync(join(dir, 'detail-view.pdf'), detailViewSheet());
   writeFileSync(join(dir, 'two-plans.pdf'), twoPlansSheet());
   writeFileSync(join(dir, 'plant-room.pdf'), plantRoomSheet());
+  writeFileSync(join(dir, 'two-floors.pdf'), twoFloorsSheet());
   writeFileSync(join(dir, 'zones.pdf'), zonesSheet());
   writeFileSync(join(dir, 'zones-detail.pdf'), zonesDetailSheet());
 });
@@ -227,6 +230,48 @@ describe('a detail captioned with its own scale', () => {
     assert.match(
       String(one?.detail),
       /second plan at 1:50 .*added to the total/,
+    );
+  });
+
+  it("adds a second plan's symbols at its own size and its floor", async () => {
+    const r = await runBinary(['summary', 'two-floors.pdf'], dir);
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    const { ground, roof } = TWO_FLOORS;
+    const note = '\\(includes a second plan at 1:50\\)';
+    assert.match(
+      String(doc.summary),
+      new RegExp(
+        `^1:100; 1 system ${ground.drainage_m + roof.drainage_m} m ${note};`,
+      ),
+    );
+    // At the sheet's 1:100 the roof's drains would read 0.6 m, a kind of
+    // their own; at the roof's 1:50 they are the ground floor's 0.3 m.
+    const symbols = rowsOf(doc, 'symbols');
+    assert.equal(symbols.length, 1);
+    assert.equal(symbols[0]?.size, '0.3 x 0.3 m');
+    assert.equal(symbols[0]?.count, ground.drains + roof.drains);
+    assert.match(
+      String(doc.area),
+      new RegExp(
+        `^gross ${ground.area_m2 + roof.area_m2} m², net ${ground.area_m2 + roof.area_m2} m² ${note}`,
+      ),
+    );
+    const rooms = Object.fromEntries(
+      rowsOf(doc, 'rooms').map((row) => [
+        row.room,
+        Math.round(Number(row.area_m2) * 10) / 10,
+      ]),
+    );
+    assert.deepEqual(rooms, TWO_FLOORS.rooms);
+    const views = rowsOf(doc, 'views');
+    assert.equal(views.length, 1);
+    assert.equal(views[0]?.view, 'second plan at 1:50, in the total');
+    assert.equal(views[0]?.length_m, roof.drainage_m);
+    assert.equal(views[0]?.area_m2, roof.area_m2);
+    assert.match(
+      String(views[0]?.symbols),
+      /^2 circle with cross 0\.3 x 0\.3 m/,
     );
   });
 

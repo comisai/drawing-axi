@@ -7,7 +7,12 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
 import type { Label } from '../drawing/model.ts';
-import { type Scale, type ViewApart, viewsApart } from '../drawing/scale.ts';
+import {
+  nominalPtPerM,
+  type Scale,
+  type ViewApart,
+  viewsApart,
+} from '../drawing/scale.ts';
 import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
 import { plural, type Row, recordOutput } from '../output/views.ts';
@@ -143,6 +148,7 @@ const VIEW_COLUMNS = [
   'length_m',
   'systems',
   'symbols',
+  'area_m2',
   'box',
   'caption',
 ];
@@ -364,7 +370,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // totals; a second plan is added to them. When those views account for
   // every other ratio the sheet states, no length needs a warning.
   const apart = scale && !scale.given ? viewsApart(sheet, scale.ratio) : [];
-  const detailBoxes = apart.filter((v) => v.detail).map((v) => boxFlag(v.box));
+  const viewBoxes = apart.map((v) => boxFlag(v.box));
   const told =
     apart.length > 0 &&
     !!scale?.stated.every(
@@ -428,19 +434,33 @@ export async function summary(input: CommandInput): Promise<string> {
           {
             group: groups,
             bands: hasBands,
-            exclude: [...exclude, ...apart.map((v) => boxFlag(v.box))],
+            exclude: [...exclude, ...viewBoxes],
           },
           'measure',
         )
       : null;
-  // Each view at its own scale: its lengths and symbols, and for a second
-  // plan, its lengths added to the systems.
+  // Each view at its own scale: its lengths, symbols and floor. A second
+  // plan's figures are added to the sheet's; a detail's are not.
+  const secondPlanNote = () =>
+    ` (includes a second plan at ${[
+      ...new Set(apart.filter((v) => !v.detail).map((v) => `1:${v.ratio}`)),
+    ].join(', ')})`;
   const viewRows: Row[] = [];
   const planGroups: Json[] = [];
   const planSizes: Json[] = [];
+  const planPlaces: Json[] = [];
+  const planAreas: Json[] = [];
   if (measureDoc)
     for (const [i, view] of apart.entries()) {
       const own = { region: boxFlag(view.box), scale: `1:${view.ratio}` };
+      // A view with no closed floor is not a gap in the summary.
+      const gapsBefore = gaps.length;
+      const areaOwn = await run(area, own, `view ${i + 1} area`);
+      gaps.length = gapsBefore;
+      const floor =
+        rows(areaOwn, 'spaces').length || rows(areaOwn, 'rooms').length
+          ? areaOwn
+          : null;
       const doc = await run(
         measure,
         { group: groups, bands: hasBands, exclude, ...own },
@@ -455,6 +475,9 @@ export async function summary(input: CommandInput): Promise<string> {
       if (!view.detail) {
         planGroups.push(...measured);
         planSizes.push(...rows(doc, 'sizes'));
+        for (const place of rows(symbolsDoc, 'places'))
+          planPlaces.push({ ...place, pt_per_m: nominalPtPerM(view.ratio) });
+        if (floor) planAreas.push(floor);
       }
       const marks = rows(symbolsDoc, 'symbols');
       viewRows.push({
@@ -471,6 +494,7 @@ export async function summary(input: CommandInput): Promise<string> {
           marks
             .map((k) => `${num(k.count)} ${text(k.shape)} ${text(k.size)}`)
             .join('; ') || '-',
+        area_m2: floor ? num(floor.gross_m2) : '-',
         box: boxFlag(view.box),
         caption: view.caption,
       });
@@ -616,7 +640,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // Symbols: kinds on the plan, with the legend sample each one matches.
   const symbolDoc = await run(
     symbols,
-    { by: 'style', exclude: detailBoxes },
+    { by: 'style', exclude: viewBoxes },
     'symbols',
   );
   const labels = sheet.labels.filter((l) => l.source !== 'note');
@@ -677,13 +701,16 @@ export async function summary(input: CommandInput): Promise<string> {
     size: string;
     style: string;
   }> = [];
-  for (const p of rows(symbolDoc, 'places')) {
+  // A second plan's symbols are sized at its own scale, so a drain there
+  // is the same kind as one on the plan.
+  for (const p of [...rows(symbolDoc, 'places'), ...planPlaces]) {
     const x = num(p.x);
     const y = num(p.y);
     const shape = text(p.shape);
     const size = text(p.size);
     const style = text(p.layer);
-    const sizePt = ptPerM ? sizeMetres(size) * ptPerM : 0;
+    const placePtPerM = num(p.pt_per_m) || ptPerM;
+    const sizePt = placePtPerM ? sizeMetres(size) * placePtPerM : 0;
     const caption = sizePt ? captionOf(x, y, sizePt) : null;
     if (caption) {
       samples.push({ caption: caption.text.trim(), shape, size, style });
@@ -772,12 +799,38 @@ export async function summary(input: CommandInput): Promise<string> {
   // A sheet with no room named or measured on it is not a floor plan, and
   // its outline says nothing the owner asked.
   const areaRead = scale
-    ? await run(area, { exclude: [...exclude, ...detailBoxes] }, 'area')
+    ? await run(area, { exclude: [...exclude, ...viewBoxes] }, 'area')
     : null;
-  const areaDoc =
+  const mainFloor =
     rows(areaRead, 'spaces').length || rows(areaRead, 'rooms').length
       ? areaRead
       : null;
+  // A second plan's floor and rooms are added to the plan's.
+  const floors = [...(mainFloor ? [mainFloor] : []), ...planAreas];
+  const sumOf = (key: string) =>
+    round(
+      floors.reduce((t, f) => t + num(f[key]), 0),
+      2,
+    );
+  const listOf = (key: string) => floors.flatMap((f) => rows(f, key));
+  const areaDoc: Json | null = !floors.length
+    ? null
+    : floors.length === 1
+      ? (floors[0] as Json)
+      : {
+          ...(floors[0] as Json),
+          gross_m2: sumOf('gross_m2'),
+          net_m2: sumOf('net_m2'),
+          rooms_matched: sumOf('rooms_matched'),
+          spaces: listOf('spaces'),
+          rooms: listOf('rooms'),
+          voids: listOf('voids'),
+          recesses: listOf('recesses'),
+          warnings: floors.flatMap((f) =>
+            Array.isArray(f.warnings) ? (f.warnings as unknown[]) : [],
+          ),
+        };
+  const floorNote = planAreas.length ? secondPlanNote() : '';
   const spaces = rows(areaDoc, 'spaces');
   // How many of each kind lie in each room, in the order of kindList.
   const inRoom = spaces.map((s) =>
@@ -818,13 +871,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const passed = checks.filter((c) => c.result === 'pass').length;
   const open = checks.filter((c) => c.result !== 'pass').length;
   const total = systems.reduce((t, s) => t + num(s.length_m), 0);
-  const plans = [
-    ...new Set(apart.filter((v) => !v.detail).map((v) => `1:${v.ratio}`)),
-  ];
-  const secondPlans =
-    planGroups.length && plans.length
-      ? ` (includes a second plan at ${plans.join(', ')})`
-      : '';
+  const secondPlans = planGroups.length ? secondPlanNote() : '';
   const written =
     xlsxFlag === undefined
       ? null
@@ -942,7 +989,7 @@ export async function summary(input: CommandInput): Promise<string> {
         ? `${roomRows.length - roomsShown} more rooms, use --save or --full`
         : null,
     area: areaDoc
-      ? `gross ${num(areaDoc.gross_m2)} m², net ${num(areaDoc.net_m2)} m²${areaDoc.walls ? `; walls ${text(areaDoc.walls)}` : ''}`
+      ? `gross ${num(areaDoc.gross_m2)} m², net ${num(areaDoc.net_m2)} m²${floorNote}${areaDoc.walls ? `; walls ${text(areaDoc.walls)}` : ''}`
       : null,
     area_warnings:
       areaDoc && rows({ w: areaDoc.warnings }, 'w').length

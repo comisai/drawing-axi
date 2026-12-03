@@ -480,3 +480,55 @@ export function plantRoomSheet(): Buffer {
   c.text('DETAIL A | SCALE 1:20', ...detail(0, 1.5 + 18 / M20), 9);
   return buildPdf([{ width: 900, height: 600, content: c }]);
 }
+
+/** What the two-floor drainage sheet holds. */
+export const TWO_FLOORS = {
+  /** The ground floor plan at 1:100, as the plant room sheet draws it. */
+  ground: { drainage_m: 56, drains: 3, area_m2: 24 },
+  /** The roof plan at 1:50, 3 m by 2 m: a tank room, a pump room, a stair. */
+  roof: { drainage_m: 8.4, drains: 2, area_m2: 6 },
+  rooms: { 'PLANT ROOM': 12, STORE: 12, 'TANK ROOM': 2.4, 'PUMP ROOM': 2.4 },
+};
+
+/**
+ * The plant room floor at 1:100, captioned "GROUND FLOOR PLAN | SCALE 1:100",
+ * and beside it a roof plan at 1:50, captioned "ROOF PLAN | SCALE 1:50": a
+ * 3 m by 2 m floor of three rooms with three 2.8 m branches and two drains of
+ * the same 0.3 m size as the ground floor's.
+ */
+export function twoFloorsSheet(): Buffer {
+  const c = new Content();
+  const plan = (x: number, y: number): [number, number] => [
+    60 + x * M100,
+    80 + y * M100,
+  ];
+  c.grey(0, 2);
+  c.polyline([plan(0, 0), plan(6, 0), plan(6, 4), plan(0, 4)], 's');
+  c.polyline([plan(3, 0), plan(3, 4)]);
+  c.pen(0x008c33, 1);
+  for (let k = 0; k < 10; k++)
+    c.polyline([plan(0.2, 0.4 + k * 0.35), plan(5.8, 0.4 + k * 0.35)]);
+  c.grey(0, 0.6);
+  for (const x of [1, 2.2, 5]) drain(c, ...plan(x, 0.62), 0.15 * M100);
+  c.grey(0, 1);
+  c.text('PLANT ROOM', ...plan(0.6, 2.05), 7);
+  c.text('STORE', ...plan(4, 2.05), 7);
+  c.text('GROUND FLOOR PLAN | SCALE 1:100', ...plan(0, 4.6), 9);
+  const roof = (x: number, y: number): [number, number] => [
+    450 + x * M50,
+    80 + y * M50,
+  ];
+  c.grey(0, 2);
+  c.polyline([roof(0, 0), roof(3, 0), roof(3, 2), roof(0, 2)], 's');
+  c.polyline([roof(1.2, 0), roof(1.2, 2)]);
+  c.polyline([roof(2.4, 0), roof(2.4, 2)]);
+  c.pen(0x008c33, 1);
+  for (const y of [0.3, 0.75, 1.7]) c.polyline([roof(0.1, y), roof(2.9, y)]);
+  c.grey(0, 0.6);
+  for (const x of [0.6, 1.8]) drain(c, ...roof(x, 0.5), 0.15 * M50);
+  c.grey(0, 1);
+  c.text('TANK ROOM', ...roof(0.15, 1.3), 7);
+  c.text('PUMP ROOM', ...roof(1.3, 1.3), 7);
+  c.text('ROOF PLAN | SCALE 1:50', ...roof(0, 2 + 18 / M50), 9);
+  return buildPdf([{ width: 900, height: 600, content: c }]);
+}
