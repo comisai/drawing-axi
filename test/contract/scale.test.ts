@@ -8,6 +8,8 @@ import { before, describe, it } from 'node:test';
 import { buildPdf, Content } from '../fixtures/pdf.ts';
 import {
   barOnlySheet,
+  DETAIL_VIEW,
+  detailViewSheet,
   halfInchSheet,
   templateBarSheet,
   viewRatioSheet,
@@ -29,6 +31,7 @@ before(() => {
   writeFileSync(join(dir, 'template-bar.pdf'), templateBarSheet());
   writeFileSync(join(dir, 'views.pdf'), viewRatioSheet());
   writeFileSync(join(dir, 'bar-only.pdf'), barOnlySheet());
+  writeFileSync(join(dir, 'detail-view.pdf'), detailViewSheet());
 });
 
 describe('a stated scale among look-alikes', () => {
@@ -142,5 +145,63 @@ describe('lengths on a sheet with a detail at another scale', () => {
     assert.equal(rowsOf(body(detail.stdout), 'groups')[0]?.length_m, 0.8);
     assert.equal(cropped.code, 0, cropped.stdout);
     assert.equal(rowsOf(body(cropped.stdout), 'groups')[0]?.length_m, 5.1);
+  });
+});
+
+describe('a detail captioned with its own scale', () => {
+  it('keeps the plan scale for the sheet, however near the detail sits', async () => {
+    const doc = await scale('detail-view.pdf');
+    assert.equal(doc.scale, '1:100');
+    assert.equal(doc.pt_per_m, 28.346);
+    assert.equal(doc.stated, '1:100, 1:20');
+    assert.equal(doc.conflict, 'the sheet also states 1:20');
+  });
+
+  it('measures the summary at the plan scale and flags the detail', async () => {
+    const r = await runBinary(['summary', 'detail-view.pdf'], dir);
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.match(String(doc.scale), /^1:100, /);
+    assert.match(String(doc.summary), /^1:100; .*\(provisional\)/);
+    const systems = rowsOf(doc, 'systems');
+    assert.equal(systems.length, 1);
+    assert.equal(
+      systems[0]?.scale_warning,
+      'Verify view: 1:100 used, sheet also states 1:20.',
+    );
+    const checks = rowsOf(doc, 'checks');
+    const one = checks.find((row) => row.check === 'one scale');
+    assert.equal(one?.result, 'fail');
+    assert.match(String(one?.detail), /1:20/);
+  });
+
+  it('flags every run the detail draws', async () => {
+    const r = await runBinary(
+      ['runs', 'detail-view.pdf', '--layer', '(no layer)'],
+      dir,
+    );
+    assert.equal(r.code, 0, r.stdout);
+    const runs = rowsOf(body(r.stdout), 'runs');
+    assert.ok(runs.length >= 2, r.stdout);
+    for (const run of runs) assert.match(String(run.scale_warning), /1:20/);
+  });
+
+  it('gives the plan length once the caller leaves the detail out', async () => {
+    const r = await runBinary(
+      [
+        'measure',
+        'detail-view.pdf',
+        '--layer',
+        '(no layer)',
+        '--exclude',
+        DETAIL_VIEW.detailBox,
+      ],
+      dir,
+    );
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.match(String(doc.scale), /^1:100, /);
+    const total = DETAIL_VIEW.plan.reduce((sum, m) => sum + m, 0);
+    assert.equal(rowsOf(doc, 'groups')[0]?.length_m, total);
   });
 });

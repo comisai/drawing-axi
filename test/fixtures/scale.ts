@@ -1,5 +1,5 @@
 // Sheets whose stated scale is easy to misread. Every line, label and number
-// here is made up; each sheet is drawn at 1:100.
+// here is made up; each sheet's main view is drawn at 1:100.
 
 import { buildPdf, Content } from './pdf.ts';
 
@@ -98,4 +98,42 @@ export function barOnlySheet(): Buffer {
   c.text('As indicated', 400, 80, 12);
   c.text('VISUAL SCALE 1:50', 80, 200, 10);
   return buildPdf([{ width: 800, height: 500, content: c }]);
+}
+
+/** Points per metre at 1:20. */
+const PT_PER_M_20 = PT_PER_M_100 * 5;
+
+/**
+ * A drainage plan at 1:100, captioned by its title, and a detail of one of
+ * its pipes at 1:20 lower down, captioned "Detail ... | Scale 1:20". The
+ * plan's pipes run 18 m and 7 m; the detail draws the 7 m pipe again, five
+ * times larger. The detail's caption sits nearer the plan's short pipe than
+ * the title's caption does, so distance alone would choose 1:20.
+ */
+export const DETAIL_VIEW = {
+  width: 1280,
+  height: 800,
+  plan: [18, 7],
+  detailMetres: 7,
+  /** Round the detail and its caption, clear of the plan. */
+  detailBox: '40,480,1200,620',
+};
+
+export function detailViewSheet(): Buffer {
+  const c = new Content();
+  c.text('Drainage installation: grid K', 48, 40, 16);
+  c.text('Scale 1:100', 48, 62, 8);
+  c.pen(0x00943d, 2);
+  const [first, second] = DETAIL_VIEW.plan as [number, number];
+  const split = 85 + first * PT_PER_M_100;
+  c.line(85, 265, split, 265);
+  c.line(split, 265, split + second * PT_PER_M_100, 265);
+  c.text('K1 to K2', 89, 256);
+  c.text('K2 to K3', split + 4, 256);
+  c.text('Detail K2 to K3 | Scale 1:20', 85, 515);
+  c.line(85, 575, 85 + DETAIL_VIEW.detailMetres * PT_PER_M_20, 575);
+  c.text('K2 to K3', 89, 566);
+  return buildPdf([
+    { width: DETAIL_VIEW.width, height: DETAIL_VIEW.height, content: c },
+  ]);
 }

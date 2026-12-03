@@ -31,7 +31,8 @@ export interface Scale {
   stated: number[];
   /**
    * Set when the sheet states another ratio. The one used is the nearest to
-   * the largest view.
+   * the largest view, unless its caption names a detail or section view and
+   * another caption names none.
    */
   conflict?: string;
   /** The detected bar and its evidence, even when the nominal ratio is used. */
@@ -81,6 +82,13 @@ const BAR_CAPTION = /\b(?:visual|graphic|bar)\b/i;
 const scaleCaption = (text: string): boolean =>
   KEYWORD.test(text) && !BAR_CAPTION.test(text);
 
+// "Detail K2 | Scale 1:20" or "SECTION A-A 1:20" captions one view drawn
+// larger than the plan. Hebrew: \u05e4\u05e8\u05d8 (detail), \u05d7\u05ea\u05da
+// (section, \u05d7\u05ea\u05db before a suffix) and \u05d4\u05d2\u05d3\u05dc\u05d4
+// (enlargement).
+const DETAIL_CAPTION =
+  /\b(?:details?|sections?|enlarged|enlargement|typical)\b|\u05e4\u05e8\u05d8|\u05d7\u05ea[\u05da\u05db]|\u05d4\u05d2\u05d3\u05dc/i;
+
 interface Mention {
   ratio: number;
   x: number;
@@ -93,6 +101,8 @@ interface Mention {
    * detail does not decide the sheet when a scale caption is present.
    */
   keyed: boolean;
+  /** The caption's own text names a detail or section view. */
+  detail: boolean;
   text: string;
 }
 
@@ -137,6 +147,7 @@ function ratioMentions(sheet: Sheet): Mention[] {
       points,
       bar,
       keyed,
+      detail: DETAIL_CAPTION.test(label.text),
       text: label.text.trim(),
     });
   }
@@ -244,17 +255,23 @@ function chooseRatios(sheet: Sheet): ChosenRatios {
   if (!pool.length) return { ratios: [], ...(bar ? { bar } : {}) };
   const groups = new Map<
     number,
-    { points: number; places: Array<{ x: number; y: number }> }
+    {
+      points: number;
+      places: Array<{ x: number; y: number }>;
+      detail: boolean;
+    }
   >();
   for (const mention of pool) {
     const group = groups.get(mention.ratio);
     if (group) {
       group.points += mention.points;
       group.places.push({ x: mention.x, y: mention.y });
+      group.detail &&= mention.detail;
     } else
       groups.set(mention.ratio, {
         points: mention.points,
         places: [{ x: mention.x, y: mention.y }],
+        detail: mention.detail,
       });
   }
   const ranked = [...groups].sort((a, b) => b[1].points - a[1].points);
@@ -269,6 +286,10 @@ function chooseRatios(sheet: Sheet): ChosenRatios {
         return b[1].points - a[1].points;
       });
     }
+    // A detail is drawn larger than the plan, often right beside it, so a
+    // caption naming one never chooses the sheet's scale over one that does
+    // not, however near the largest view it sits. Its ratio stays stated.
+    ranked.sort((a, b) => Number(a[1].detail) - Number(b[1].detail));
   }
   // A bare detail caption cannot choose the main scale, but it still
   // matters to anyone adding lengths from the whole sheet.
@@ -281,7 +302,10 @@ function chooseRatios(sheet: Sheet): ChosenRatios {
   return { ratios, ...(bar ? { bar } : {}) };
 }
 
-/** Ratios the sheet states, the one nearest the largest view first. */
+/**
+ * Ratios the sheet states, the one nearest the largest view first, after
+ * every caption that names no detail or section view.
+ */
 export function statedRatios(sheet: Sheet): number[] {
   return chooseRatios(sheet).ratios;
 }
