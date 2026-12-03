@@ -3,7 +3,11 @@
 // pipes), so the scale, turn and shift that lay one on the other are found
 // from the lines themselves: the turn from the directions lines run in, the
 // shift from lines of the same length and direction, and both refined by
-// fitting each line to the nearest line of the other sheet.
+// fitting each line to the nearest line of the other sheet. An enlarged plan
+// cuts its grid lines and pipes at its own edge, so none of its lines may have
+// a length the general sheet draws; where its lines cross each other still
+// lies where the same lines cross on the general sheet, so those crossings
+// give the shift when lengths give none that fits.
 
 import { DeadlinePassed } from './extract.ts';
 
@@ -74,6 +78,14 @@ const SAMPLES = 40_000;
 const ROUNDS = 12;
 /** The best placements by vote that are fitted and compared. */
 const REFINED = 6;
+/** Below this share of lines lying close, the crossings are tried too. */
+const CROSSING_TRY = 0.2;
+/** A detail sheet's longest lines whose crossings vote for a shift. */
+const DETAIL_CROSSERS = 30;
+/** The general sheet's longest lines whose crossings take the votes. */
+const GENERAL_CROSSERS = 120;
+/** Lines that meet at less than this many degrees make no crossing. */
+const CROSS_DEG = 20;
 
 const at = (a: Float64Array | Int32Array, i: number): number => a[i] as number;
 
@@ -249,6 +261,205 @@ function shiftCandidates(
     if (out.some(([ox, oy]) => Math.hypot(ox - x, oy - y) < bin * 3)) continue;
     out.push([x, y]);
     if (out.length >= SHIFTS) break;
+  }
+  return out;
+}
+
+/**
+ * Where the `count` longest lines cross each other, as x, y pairs. Lines that
+ * end on each other, as at a corner, cross there too: `reach` is how far, in
+ * the sheet's points, a crossing may lie past a line's end.
+ */
+function crossings(ix: Indexed, count: number, reach: number): Float64Array {
+  const pick: number[] = [];
+  for (let k = ix.order.length - 1; k >= 0 && pick.length < count; k--)
+    pick.push(at(ix.order, k));
+  const sinMin = Math.sin((CROSS_DEG * Math.PI) / 180);
+  const out: number[] = [];
+  for (let p = 0; p < pick.length; p++) {
+    const i = (pick[p] as number) * 4;
+    const ax = at(ix.segs, i);
+    const ay = at(ix.segs, i + 1);
+    const ux = at(ix.segs, i + 2) - ax;
+    const uy = at(ix.segs, i + 3) - ay;
+    const lu = Math.hypot(ux, uy);
+    for (let q = p + 1; q < pick.length; q++) {
+      const j = (pick[q] as number) * 4;
+      const bx = at(ix.segs, j);
+      const by = at(ix.segs, j + 1);
+      const vx = at(ix.segs, j + 2) - bx;
+      const vy = at(ix.segs, j + 3) - by;
+      const lv = Math.hypot(vx, vy);
+      const cross = ux * vy - uy * vx;
+      if (!(lu > 0 && lv > 0) || Math.abs(cross) < sinMin * lu * lv) continue;
+      const t = ((bx - ax) * vy - (by - ay) * vx) / cross;
+      const u = ((bx - ax) * uy - (by - ay) * ux) / cross;
+      const tu = reach / lu;
+      const tv = reach / lv;
+      if (t < -tu || t > 1 + tu || u < -tv || u > 1 + tv) continue;
+      out.push(ax + t * ux, ay + t * uy);
+    }
+  }
+  return Float64Array.from(out);
+}
+
+/**
+ * Shifts for one turn and scale from crossings: each crossing of the detail
+ * votes for the shift that lays it on a crossing of the general sheet. The
+ * shift that lays most crossings on each other comes first, as the mean of
+ * the votes for it.
+ */
+function crossingShifts(
+  detail: Float64Array,
+  general: Float64Array,
+  angle: number,
+  scale: number,
+  bin: number,
+): Array<[number, number]> {
+  const a = scale * Math.cos(angle);
+  const b = scale * Math.sin(angle);
+  // Per bin: the votes, and the sums of the shifts they vote for.
+  const votes = new Map<number, [number, number, number]>();
+  const OFF = 1 << 15;
+  let work = 0;
+  for (let i = 0; i < detail.length; i += 2) {
+    const px = a * at(detail, i) - b * at(detail, i + 1);
+    const py = b * at(detail, i) + a * at(detail, i + 1);
+    for (let j = 0; j < general.length; j += 2) {
+      if (++work > 4_000_000) break;
+      const dx = at(general, j) - px;
+      const dy = at(general, j + 1) - py;
+      const ix = Math.round(dx / bin) + OFF;
+      const iy = Math.round(dy / bin) + OFF;
+      if (ix < 0 || iy < 0 || ix >= 2 * OFF || iy >= 2 * OFF) continue;
+      const key = ix * 2 * OFF + iy;
+      const v = votes.get(key);
+      if (v) {
+        v[0]++;
+        v[1] += dx;
+        v[2] += dy;
+      } else votes.set(key, [1, dx, dy]);
+    }
+  }
+  const summed: Array<[number, number, number]> = [];
+  for (const [key] of votes) {
+    const ix = Math.floor(key / (2 * OFF));
+    const iy = key % (2 * OFF);
+    let n = 0;
+    let sx = 0;
+    let sy = 0;
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++) {
+        const v = votes.get((ix + dx) * 2 * OFF + iy + dy);
+        if (!v) continue;
+        n += v[0];
+        sx += v[1];
+        sy += v[2];
+      }
+    if (n >= 2) summed.push([n, sx / n, sy / n]);
+  }
+  summed.sort((p, q) => q[0] - p[0]);
+  const out: Array<[number, number]> = [];
+  for (const [, x, y] of summed) {
+    if (out.some(([ox, oy]) => Math.hypot(ox - x, oy - y) < bin * 3)) continue;
+    out.push([x, y]);
+    if (out.length >= SHIFTS) break;
+  }
+  return out;
+}
+
+/**
+ * The similarity that lays the detail's crossings on the general sheet's,
+ * from a start `t`: each crossing is paired with the general crossing it
+ * lands nearest, within a distance that shrinks each round, so a crossing
+ * that lands near another by chance drops out. Crossings are points both
+ * sheets share exactly, so no line that falls near another line can draw this
+ * fit off; the result is null when no crossing pairs.
+ */
+function crossingFit(
+  detail: Float64Array,
+  general: Float64Array,
+  t: Transform,
+  bin: number,
+): Transform | null {
+  let out: Transform | null = null;
+  // The shift alone first, at the start's scale and turn; then all four.
+  for (const [r, free] of [
+    [bin, false],
+    [bin / 2, false],
+    [bin / 4, true],
+  ] as const) {
+    const p: number[] = [];
+    for (let i = 0; i < detail.length; i += 2) {
+      const [X, Y] = apply(out ?? t, at(detail, i), at(detail, i + 1));
+      let best = r;
+      let k = -1;
+      for (let j = 0; j < general.length; j += 2) {
+        const d = Math.hypot(at(general, j) - X, at(general, j + 1) - Y);
+        if (d <= best) {
+          best = d;
+          k = j;
+        }
+      }
+      if (k >= 0)
+        p.push(
+          at(detail, i),
+          at(detail, i + 1),
+          at(general, k),
+          at(general, k + 1),
+        );
+    }
+    if (p.length < (free ? 12 : 4)) return out;
+    if (!free) {
+      const base: Transform = out ?? t;
+      let sx = 0;
+      let sy = 0;
+      for (let k = 0; k < p.length; k += 4) {
+        const [X, Y] = apply(base, at_(p, k), at_(p, k + 1));
+        sx += at_(p, k + 2) - X;
+        sy += at_(p, k + 3) - Y;
+      }
+      const n = p.length / 4;
+      out = { ...base, tx: base.tx + sx / n, ty: base.ty + sy / n };
+      continue;
+    }
+    let sw = 0;
+    let spx = 0;
+    let spy = 0;
+    let sqx = 0;
+    let sqy = 0;
+    for (let k = 0; k < p.length; k += 4) {
+      sw++;
+      spx += at_(p, k);
+      spy += at_(p, k + 1);
+      sqx += at_(p, k + 2);
+      sqy += at_(p, k + 3);
+    }
+    const mpx = spx / sw;
+    const mpy = spy / sw;
+    const mqx = sqx / sw;
+    const mqy = sqy / sw;
+    let pp = 0;
+    let dot = 0;
+    let cross = 0;
+    for (let k = 0; k < p.length; k += 4) {
+      const px = at_(p, k) - mpx;
+      const py = at_(p, k + 1) - mpy;
+      const qx = at_(p, k + 2) - mqx;
+      const qy = at_(p, k + 3) - mqy;
+      pp += px * px + py * py;
+      dot += px * qx + py * qy;
+      cross += px * qy - py * qx;
+    }
+    if (!(pp > 0)) return out;
+    const a = dot / pp;
+    const b = cross / pp;
+    out = {
+      a,
+      b,
+      tx: mqx - (a * mpx - b * mpy),
+      ty: mqy - (b * mpx + a * mpy),
+    };
   }
   return out;
 }
@@ -606,47 +817,80 @@ export function register(
   const turns = turnCandidates(directions(d), general.directions);
   check();
   type Tried = { t: Transform; score: number };
+  const placing = (angle: number, tx: number, ty: number): Tried => {
+    const t: Transform = {
+      a: scale * Math.cos(angle),
+      b: scale * Math.sin(angle),
+      tx,
+      ty,
+    };
+    return { t, score: fit(coarse, t, grid, near).matched };
+  };
   const tried: Tried[] = [];
   const voteLen = Math.max(minLen * 2, near * 4);
   for (const angle of turns) {
     const shifts = shiftCandidates(di, gi, angle, scale, near, voteLen);
-    for (const [tx, ty] of shifts) {
-      const t: Transform = {
-        a: scale * Math.cos(angle),
-        b: scale * Math.sin(angle),
-        tx,
-        ty,
-      };
-      tried.push({ t, score: fit(coarse, t, grid, near).matched });
-    }
+    for (const [tx, ty] of shifts) tried.push(placing(angle, tx, ty));
     check();
   }
-  tried.sort((p, q) => q.score - p.score);
   // On a busy plan many lines find a parallel line nearby by chance; lines
   // that truly lie on each other stay together at a quarter of the distance.
   const close = near / 4;
   let best: { t: Transform; f: Fit; tight: Fit } | null = null;
-  for (const start of tried.slice(0, REFINED)) {
-    let t = start.t;
-    for (let round = 0; round < ROUNDS; round++) {
-      const r = near * (round < 4 ? 2 : round < 8 ? 1 : 0.5);
-      const next = solve(fit(coarse, t, grid, r), round < 4 ? scale : null);
-      if (!next) break;
-      t = next;
-    }
+  const keep = (t: Transform) => {
     const tight = fit(samples, t, grid, close);
     if (!best || tight.matched > best.tight.matched)
       best = { t, f: fit(samples, t, grid, near), tight };
-    check();
+  };
+  const refine = (starts: Tried[]) => {
+    starts.sort((p, q) => q.score - p.score);
+    for (const start of starts.slice(0, REFINED)) {
+      let t = start.t;
+      for (let round = 0; round < ROUNDS; round++) {
+        const r = near * (round < 4 ? 2 : round < 8 ? 1 : 0.5);
+        const next = solve(fit(coarse, t, grid, r), round < 4 ? scale : null);
+        if (!next) break;
+        t = next;
+      }
+      keep(t);
+      check();
+    }
+  };
+  refine(tried);
+  const fits = (b: typeof best): boolean =>
+    b !== null &&
+    b.tight.total > 0 &&
+    b.tight.matched / b.tight.total >= CROSSING_TRY;
+  let count = tried.length;
+  if (!fits(best)) {
+    const dc = crossings(di, DETAIL_CROSSERS, near / scale);
+    const gc = crossings(gi, GENERAL_CROSSERS, near);
+    // Laid by its crossings alone: few lines leave a line fit too few pairs
+    // to hold a line that lies near another by chance.
+    for (const angle of turns) {
+      for (const [tx, ty] of crossingShifts(dc, gc, angle, scale, near / 2)) {
+        count++;
+        const start: Transform = {
+          a: scale * Math.cos(angle),
+          b: scale * Math.sin(angle),
+          tx,
+          ty,
+        };
+        const t = crossingFit(dc, gc, start, near);
+        if (t) keep(t);
+      }
+      check();
+    }
   }
-  if (!best?.f.pairs) return null;
-  const { t, f, tight } = best;
+  const found = best as { t: Transform; f: Fit; tight: Fit } | null;
+  if (!found?.f.pairs) return null;
+  const { t, f, tight } = found;
   return {
     transform: t,
     share: f.total > 0 ? f.matched / f.total : 0,
     closeShare: tight.total > 0 ? tight.matched / tight.total : 0,
     rms: tight.matched > 0 ? Math.sqrt(tight.sq / tight.matched) : 0,
     box: tight.box,
-    tried: tried.length,
+    tried: count,
   };
 }

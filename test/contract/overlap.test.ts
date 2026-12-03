@@ -8,7 +8,10 @@ import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import {
   buildingSheet,
+  ENLARGED,
+  enlargedBay,
   generalPlan,
+  hallPlan,
   OVERLAP,
   otherBuilding,
 } from '../fixtures/overlap.ts';
@@ -44,6 +47,8 @@ before(() => {
     join(dir, 'building-lines.pdf'),
     buildingSheet({ lines: true }),
   );
+  writeFileSync(join(dir, 'hall.pdf'), hallPlan());
+  writeFileSync(join(dir, 'bay.pdf'), enlargedBay());
 });
 
 const system = (rows: Array<Record<string, unknown>>, color: string) => {
@@ -152,6 +157,26 @@ describe('overlap', () => {
     assert.ok(branch, 'the detail-only branch');
     near(branch.shared_m, 0, 'branch shared');
     assert.equal(branch.at_from.length, 2);
+  });
+
+  it('places an enlarged bay whose grid lines and pipes are cut at its edge', async () => {
+    const doc = await ok(
+      'overlap',
+      'hall.pdf',
+      'bay.pdf',
+      '--group',
+      `D=(no layer)@${ENLARGED.drain.color}`,
+    );
+    const [sheet] = rowsOf(doc, 'sheets');
+    assert.ok(sheet);
+    assert.equal(sheet.placed, 'yes');
+    near(sheet.turn, 0, 'turn', 0.05);
+    const [drain] = rowsOf(doc, 'systems');
+    near(drain?.general_m, ENLARGED.drain.general, 'drain general');
+    near(drain?.detail_m, ENLARGED.drain.detail, 'drain detail');
+    near(drain?.shared_m, ENLARGED.drain.shared, 'drain shared');
+    near(drain?.only_m, 0, 'drain only');
+    near(drain?.net_m, ENLARGED.drain.net, 'drain net');
   });
 
   it('refuses a missing detail sheet and an unknown flag', async () => {

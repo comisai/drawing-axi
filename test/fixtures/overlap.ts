@@ -332,3 +332,176 @@ export const onGeneral = (p: P): P =>
 /** Where a point of the building, in metres, lies on the building sheet of `overlapSegments`. */
 export const onDetail = (p: P, turn: number): P =>
   place({ metre: AT_100 * 2, origin: [1500, 900], turn }, p);
+
+/**
+ * A made-up hall on a 6 m grid, A to D across and 1 to 3 down, with drainage
+ * drawn as single lines, and an enlarged plan of grid bay B-C/1-3 at 1:50.
+ * The enlarged plan cuts every grid line and the main run at the bay's edge,
+ * so none of its lines has the length of a line on the general plan; it also
+ * draws a pit the general plan leaves out.
+ */
+export const ENLARGED = {
+  drain: { color: '#008c33', general: 30, detail: 13, shared: 13, net: 30 },
+  scale: 0.5,
+};
+
+/** Grid lines in metres on the ground: x of A-D, then y of 1-3. */
+const GRID_X = [0, 6, 12, 18];
+const GRID_Y = [0, 6, 12];
+/**
+ * The drainage of the general plan: the main run and two branches a bay
+ * apart, so the enlarged bay laid one bay to the left fits nearly as well.
+ */
+const DRAIN: Array<[P, P]> = [
+  [
+    [1, 9],
+    [17, 9],
+  ],
+  [
+    [8, 9],
+    [8, 2],
+  ],
+  [
+    [2, 9],
+    [2, 2],
+  ],
+];
+/** The same drainage as the enlarged plan draws it, cut at the bay's edge. */
+const DRAIN_BAY: Array<[P, P]> = [
+  [
+    [6, 9],
+    [12, 9],
+  ],
+  [
+    [8, 9],
+    [8, 2],
+  ],
+];
+/** A pit drawn on the enlarged plan only. */
+const PIT: Array<[P, P]> = [
+  [
+    [9.5, 3],
+    [11, 3],
+  ],
+  [
+    [11, 3],
+    [11, 5],
+  ],
+  [
+    [11, 5],
+    [9.5, 5],
+  ],
+  [
+    [9.5, 5],
+    [9.5, 3],
+  ],
+];
+
+/**
+ * A notes box on the enlarged plan's paper. Laid on the general plan, its
+ * right and top edges fall 0.1 m from grid lines D and 1, near enough to
+ * draw a loose fit off its place.
+ */
+const NOTES: Array<[P, P]> = [
+  [
+    [15, 0.1],
+    [17.9, 0.1],
+  ],
+  [
+    [17.9, 0.1],
+    [17.9, 2],
+  ],
+  [
+    [17.9, 2],
+    [15, 2],
+  ],
+  [
+    [15, 2],
+    [15, 0.1],
+  ],
+];
+
+/** Grid lines from `x0` to `x1` and from `y0` to `y1`, in metres. */
+function gridLines(
+  xs: readonly number[],
+  ys: readonly number[],
+  [x0, x1]: [number, number],
+  [y0, y1]: [number, number],
+): Array<[P, P]> {
+  return [
+    ...xs.map((x): [P, P] => [
+      [x, y0],
+      [x, y1],
+    ]),
+    ...ys.map((y): [P, P] => [
+      [x0, y],
+      [x1, y],
+    ]),
+  ];
+}
+
+const HALL: Drawn = { metre: AT_100, origin: [300, 200], turn: 0 };
+const BAY: Drawn = { metre: AT_100 * 2, origin: [-100, 150], turn: 0 };
+const HALL_GRID = gridLines(GRID_X, GRID_Y, [-1.5, 19.5], [-1.5, 13.5]);
+const BAY_GRID = gridLines([6, 12], GRID_Y, [5, 13], [-1, 13]);
+
+function drawLines(c: Content, d: Drawn, list: Array<[P, P]>): void {
+  for (const [a, b] of list) {
+    const [x0, y0] = place(d, a);
+    const [x1, y1] = place(d, b);
+    c.line(x0, y0, x1, y1);
+  }
+}
+
+function hallSheet(
+  d: Drawn,
+  grid: Array<[P, P]>,
+  drain: Array<[P, P]>,
+  pit: boolean,
+  scale: string,
+): Buffer {
+  const c = new Content();
+  c.grey(0.55, 0.4).dash([8, 3, 2, 3]);
+  drawLines(c, d, grid);
+  c.dash();
+  c.pen(0x008c33, 1.2);
+  drawLines(c, d, drain);
+  if (pit) {
+    c.grey(0.55, 0.8).dash([5, 3]);
+    drawLines(c, d, PIT);
+    c.dash();
+    c.grey(0, 1);
+    drawLines(c, d, NOTES);
+  }
+  titleBlock(c, scale);
+  return buildPdf([{ width: 3370, height: 2384, content: c }], {
+    compress: true,
+  });
+}
+
+/** The hall's general plan at 1:100. */
+export const hallPlan = (): Buffer =>
+  hallSheet(HALL, HALL_GRID, DRAIN, false, '1:100');
+
+/** Grid bay B-C/1-3 of the hall enlarged at 1:50. */
+export const enlargedBay = (): Buffer =>
+  hallSheet(BAY, BAY_GRID, DRAIN_BAY, true, '1:50');
+
+/** The two sheets' segments in points, for unit tests. */
+export function enlargedSegments(): {
+  general: Float64Array;
+  detail: Float64Array;
+} {
+  const segs = (d: Drawn, list: Array<[P, P]>) =>
+    Float64Array.from(
+      list.flatMap(([a, b]) => [...place(d, a), ...place(d, b)]),
+    );
+  return {
+    general: segs(HALL, [...HALL_GRID, ...DRAIN]),
+    detail: segs(BAY, [...BAY_GRID, ...DRAIN_BAY, ...PIT, ...NOTES]),
+  };
+}
+
+/** Where a point of the hall, in metres, lies on the general plan and on the enlarged plan. */
+export const onHall = (p: P): P => place(HALL, p);
+export const onBay = (p: P): P => place(BAY, p);
