@@ -613,6 +613,8 @@ function toColor(parts: number[]): number | null {
 }
 
 export interface ReadOptions {
+  /** Read ink on switched-off layers too, for inspection and edit verification. */
+  includeOff?: boolean;
   /** Epoch milliseconds after which reading stops with DeadlinePassed. */
   deadline?: number;
   now?: () => number;
@@ -935,14 +937,7 @@ export function readSheet(
   const formCache = new Map<Stream, Uint8Array>();
   const fontCache = new Map<Dict, Font>();
 
-  const layerOf = (resources: Dict, operand: Obj | Keyword | undefined) => {
-    if (!(operand instanceof Name)) return -1;
-    const properties = doc.dict(resources.get('Properties'));
-    const target = properties?.get(operand.name);
-    return ocLayer(target);
-  };
-  /** The layer an optional-content entry names; a membership names its first group. */
-  const ocLayer = (target: Obj | undefined): number => {
+  const groupIndex = (target: Obj | undefined): number => {
     if (target instanceof Ref) {
       const known = byObject.get(target.num);
       if (known !== undefined) return known;
@@ -965,15 +960,68 @@ export function readSheet(
       });
       return layers.length - 1;
     }
-    const groups = dict.get('OCGs');
-    if (groups instanceof Ref) return ocLayer(groups);
-    const list = doc.resolve(groups ?? null);
-    if (Array.isArray(list))
-      for (const g of list) {
-        const found = ocLayer(g);
-        if (found >= 0) return found;
-      }
     return -1;
+  };
+
+  /** Attribute a membership to a visible group if possible. */
+  const ocLayer = (target: Obj | undefined): number => {
+    const own = groupIndex(target);
+    if (own >= 0 || !target) return own;
+    const members = doc.dict(target)?.get('OCGs');
+    const list = doc.resolve(members ?? null);
+    if (!Array.isArray(list)) return groupIndex(members);
+    let first = -1;
+    for (const member of list) {
+      const layer = groupIndex(member);
+      if (layer < 0) continue;
+      if (options.includeOff || !layers[layer]?.hidden) return layer;
+      if (first < 0) first = layer;
+    }
+    return first;
+  };
+
+  // A marked sequence can belong to one group or to several with a
+  // visibility policy. Its display state is separate from its layer name.
+  const isOff = (target: Obj | undefined): boolean => {
+    if (!target || options.includeOff) return false;
+    const groupOff = (group: Obj): boolean =>
+      group instanceof Ref &&
+      layers[byObject.get(group.num) ?? -1]?.hidden === true;
+    if (groupOff(target)) return true;
+    const dict = doc.dict(target);
+    const membership = dict?.get('OCGs');
+    let termsRead = 0;
+    const visible = (expr: Obj, depth: number): boolean => {
+      if (++termsRead > MAX_LAYERS) throw new DrawingTooLarge();
+      const value = doc.resolve(expr);
+      if (!Array.isArray(value)) return !groupOff(expr);
+      if (depth >= MAX_FORM_DEPTH) throw new DrawingTooLarge();
+      const [op, ...terms] = value;
+      if (!(op instanceof Name)) return true;
+      if (op.name === 'Not' && terms.length === 1)
+        return !visible(terms[0] as Obj, depth + 1);
+      if (op.name === 'And')
+        return terms.every((term) => visible(term, depth + 1));
+      if (op.name === 'Or')
+        return terms.some((term) => visible(term, depth + 1));
+      return true;
+    };
+    const expr = dict?.get('VE');
+    if (expr) return !visible(expr, 0);
+    if (!membership) return false;
+    const resolved = doc.resolve(membership);
+    const groups = Array.isArray(resolved) ? resolved : [membership];
+    const policy = dict?.get('P');
+    switch (policy instanceof Name ? policy.name : 'AnyOn') {
+      case 'AllOn':
+        return groups.some(groupOff);
+      case 'AnyOff':
+        return !groups.some(groupOff);
+      case 'AllOff':
+        return !groups.every(groupOff);
+      default:
+        return groups.every(groupOff);
+    }
   };
 
   const run = (
@@ -986,7 +1034,8 @@ export function readSheet(
     const lex = new Lexer(data);
     const stack: GState[] = [];
     let gs: GState = { ...start };
-    const layerStack: number[] = [];
+    const layerStack: Array<[number, boolean]> = [];
+    let hidden = false;
     let layer = outerLayer;
     const operands: Array<Obj | Keyword> = [];
     // The path under construction, already in sheet coordinates.
@@ -1085,6 +1134,7 @@ export function readSheet(
       );
       const dash = dashText(gs.dash, scale);
       for (const pts of subpaths) {
+        if (hidden) break;
         if (pts.length < 4) continue;
         let sane = true;
         for (let i = 0; i < pts.length && sane; i += 2)
@@ -1203,7 +1253,11 @@ export function readSheet(
       ] as const;
       const xs = corners.map((c) => c[0]);
       const ys = corners.map((c) => c[1]);
-      if ((shown.text || shown.unreadable) && textRuns.length < MAX_LABELS)
+      if (
+        !hidden &&
+        (shown.text || shown.unreadable) &&
+        textRuns.length < MAX_LABELS
+      )
         textRuns.push({
           raw: shown.text,
           unreadable: shown.unreadable,
@@ -1243,7 +1297,7 @@ export function readSheet(
               }
             : {}),
         });
-      else if (textRuns.length >= MAX_LABELS)
+      else if (!hidden && textRuns.length >= MAX_LABELS)
         skipped.add('too many text runs to read');
       text.tm = mul([1, 0, 0, 1, advance, 0], text.tm);
     };
@@ -1401,20 +1455,27 @@ export function readSheet(
         }
         case 'BDC': {
           const tag = a[0];
-          const found =
+          const property = a[1];
+          const target =
             tag instanceof Name && tag.name === 'OC'
-              ? layerOf(resources, a[1])
-              : -1;
-          layerStack.push(layer);
+              ? property instanceof Name
+                ? doc.dict(resources.get('Properties'))?.get(property.name)
+                : property instanceof Map
+                  ? property
+                  : undefined
+              : undefined;
+          const found = ocLayer(target);
+          layerStack.push([layer, hidden]);
+          hidden ||= isOff(target);
           if (found >= 0) layer = found;
           break;
         }
         case 'BMC':
-          layerStack.push(layer);
+          layerStack.push([layer, hidden]);
           break;
         case 'EMC': {
           const outer = layerStack.pop();
-          if (outer !== undefined) layer = outer;
+          if (outer) [layer, hidden] = outer;
           break;
         }
         case 'BT':
@@ -1509,7 +1570,12 @@ export function readSheet(
           const named =
             a[0] instanceof Name ? (xobjects?.get(a[0].name) ?? null) : null;
           const target = doc.resolve(named);
-          if (!(target instanceof Stream)) break;
+          if (
+            !(target instanceof Stream) ||
+            hidden ||
+            isOff(target.dict.get('OC'))
+          )
+            break;
           const subtype = target.dict.get('Subtype');
           if (subtype instanceof Name && subtype.name === 'Image') {
             picture(gs.ctm, named instanceof Ref ? named.num : undefined);
@@ -1568,7 +1634,7 @@ export function readSheet(
             p++;
           }
           lex.pos = Math.min(end, p + 2);
-          picture(gs.ctm);
+          if (!hidden) picture(gs.ctm);
           break;
         }
         default:
@@ -1604,7 +1670,7 @@ export function readSheet(
   for (const entry of doc.array(page.dict.get('Annots'))) {
     if (comments.length >= MAX_LABELS) break;
     const annot = doc.dict(entry);
-    if (!annot) continue;
+    if (!annot || isOff(annot.get('OC'))) continue;
     const subtype = annot.get('Subtype');
     if (
       !(subtype instanceof Name) ||

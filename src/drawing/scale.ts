@@ -43,7 +43,32 @@ export const nominalPtPerM = (ratio: number): number =>
 
 // A pipe size such as 1/2" or 1 1/2" is not a ratio: no inch mark after it,
 // and no digit or slash before it.
-const RATIO = /(?:^|[^\d./])1\s*[:/]\s*(\d{1,5})(?![\d./"'\u201d\u2033\u05f4])/;
+const RATIO =
+  /(?:^|[^\d./])1\s*[:/]\s*(\d{1,5})(?![\d./]|\s*["'\u201c\u201d\u2033\u05f4])/;
+// Paper inches = actual feet and optional inches. Require both unit marks so
+// that a fractional pipe size cannot supply a drawing scale on its own.
+const IMPERIAL =
+  /(?:^|[^\d./-])(?:(\d{1,3})\s+)?(\d{1,4}(?:\.\d{1,4})?)(?:\s*\/\s*(\d{1,4}))?\s*["\u201c\u201d\u2033]\s*=\s*(\d{1,4})\s*['\u2018\u2019\u2032](?:\s*-?\s*(\d{1,2})\s*["\u201c\u201d\u2033])?(?!\s*[-\d./])/;
+
+function captionRatio(text: string): number | null {
+  const imperial = IMPERIAL.exec(text);
+  if (imperial) {
+    const [, whole, numerator, denominator, feet, inches] = imperial;
+    if (whole && !denominator) return null;
+    const paper =
+      Number(whole ?? 0) + Number(numerator) / Number(denominator ?? 1);
+    const actual = Number(feet) * 12 + Number(inches ?? 0);
+    const ratio = actual / paper;
+    return ratio >= 1 && ratio <= 50000 ? ratio : null;
+  }
+  const metric = RATIO.exec(text);
+  if (!metric) return null;
+  const ratio = Number(metric[1]);
+  // A bare 1/2 or 1/8 is a fraction. A ratio that small uses a colon.
+  if (metric[0].includes('/') && ratio < 10) return null;
+  return ratio >= 1 && ratio <= 50000 ? ratio : null;
+}
+
 // A caption written in a right-to-left font often comes out of the PDF in
 // pieces: "\u05e7\u05e0", a quote mark and "\u05de". The first piece alone is
 // still the caption.
@@ -89,12 +114,8 @@ function ratioMentions(sheet: Sheet): Mention[] {
   const bars = sheet.labels.filter((l) => BAR_CAPTION.test(l.text));
   const mentions: Mention[] = [];
   for (const label of sheet.labels) {
-    const m = RATIO.exec(label.text);
-    if (!m) continue;
-    const ratio = Number(m[1]);
-    if (!(ratio >= 1 && ratio <= 50000)) continue;
-    // 1/2 or 1/8 with a slash is a fraction; a scale that small has a colon.
-    if (m[0].includes('/') && ratio < 10) continue;
+    const ratio = captionRatio(label.text);
+    if (ratio === null) continue;
     const named = scaleCaption(label.text);
     const keyed = named || keywords.some((caption) => beside(label, caption));
     // A bare "1:50" printed on the bar caption is the bar's ratio too.
@@ -209,7 +230,6 @@ const NEAR_VIEW = 48;
 
 interface ChosenRatios {
   ratios: number[];
-  conflict?: string;
   bar?: string;
 }
 
@@ -250,16 +270,15 @@ function chooseRatios(sheet: Sheet): ChosenRatios {
       });
     }
   }
-  const ratios = ranked.map(([ratio]) => ratio);
-  const rest = ratios
-    .slice(1)
-    .map((ratio) => `1:${ratio}`)
-    .join(', ');
-  return {
-    ratios,
-    ...(rest ? { conflict: `the sheet also states ${rest}` } : {}),
-    ...(bar ? { bar } : {}),
-  };
+  // A bare detail caption cannot choose the main scale, but it still
+  // matters to anyone adding lengths from the whole sheet.
+  const ratios = [
+    ...new Set([
+      ...ranked.map(([ratio]) => ratio),
+      ...real.map((m) => m.ratio),
+    ]),
+  ];
+  return { ratios, ...(bar ? { bar } : {}) };
 }
 
 /** Ratios the sheet states, the one nearest the largest view first. */
@@ -906,10 +925,20 @@ export interface ScaleOptions {
 export function sheetScale(sheet: Sheet, options: ScaleOptions = {}): Scale {
   const chosen = chooseRatios(sheet);
   const stated = chosen.ratios;
-  const conflict = chosen.conflict;
+  const ratio =
+    options.ratio ??
+    (options.ptPerM === undefined
+      ? stated[0]
+      : Math.round(nominalPtPerM(1) / options.ptPerM));
+  if (ratio === undefined) throw new ScaleUnknown(stated, chosen.bar);
+  const others = stated.filter((n) => n !== ratio).map((n) => `1:${n}`);
+  const conflict =
+    stated.length > 1
+      ? `the sheet also states ${others.join(', ')}`
+      : undefined;
   if (options.ptPerM !== undefined) {
     return {
-      ratio: options.ratio ?? Math.round(nominalPtPerM(1) / options.ptPerM),
+      ratio,
       ptPerM: options.ptPerM,
       basis: 'flag',
       given: true,
@@ -917,8 +946,6 @@ export function sheetScale(sheet: Sheet, options: ScaleOptions = {}): Scale {
       ...(conflict ? { conflict } : {}),
     };
   }
-  const ratio = options.ratio ?? stated[0];
-  if (ratio === undefined) throw new ScaleUnknown(stated, chosen.bar);
   const given = options.ratio !== undefined;
   const bar = findScaleBar(sheet, ratio);
   const useBar =

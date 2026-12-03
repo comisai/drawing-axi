@@ -103,6 +103,12 @@ With a region, a restyle or a delete changes only the part of the run inside the
 
 ### One look first
 
+An architectural caption such as `1/8" = 1'-0"` gives a scale of `1:96`. Lengths are reported in metres.
+
+On a sheet with multiple stated scales, pipe lengths carry a `scale_warning` in the CLI, saved JSON and summary workbook. Isolate one view with `measure --region` or exclude an enlarged detail with `--exclude` before using the total.
+
+Takeoffs use the layers visible in the default PDF view. For an archived revision, `layers`, `runs` and `measure` accept `--include-off`.
+
 `summary` runs the reading commands on one read of the sheet and puts their figures side by side: the scale and whether a scale bar confirms it, each legend line measured in its colour with the legend box left out, every other colour that carries runs, the symbol kinds with the legend caption each one matches, and the rooms the sheet names, with the symbols in each. Then it checks them as a takeoff does. Each check is `pass`, `fail`, `look` (look at the picture) or `unchecked` (the sheet gives nothing to check against), and one that does not pass names the command that settles it. `--out` writes a picture of the whole sheet with labels and a grid; `--save` keeps every row, the runs and the symbol places.
 
 ```sh
@@ -163,7 +169,7 @@ file: plan.pdf
 page: 1 of 2
 sheet: 494 x 317 mm
 scale: "1:100, 27.78 pt per m (stated ratio, refined by the scale bar)"
-layers: "9 with ink on this page, 9 in the file (1 switched off)"
+layers: "8 with ink on this page, 9 in the file (1 switched off)"
 geometry: "243 strokes, 2 fills, 0 images"
 ink: "7 colours, 2 of them greys"
 labels: "24 stroke-font, 1 font text, 1 notes"

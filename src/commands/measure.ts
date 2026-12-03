@@ -71,7 +71,7 @@ import {
   takes,
   wholeSheet,
 } from './common.ts';
-import { scaleLine } from './info.ts';
+import { lengthWarning, scaleLine } from './info.ts';
 
 export interface Group {
   name: string;
@@ -585,6 +585,7 @@ export function runs(input: CommandInput): string {
   const groups = groupsOf(input, sheet);
   const settings = settingsOf(input);
   const scale = scaleOf(input.values, sheet);
+  const warning = lengthWarning(scale);
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
   const notes = emptyNotes();
@@ -601,6 +602,7 @@ export function runs(input: CommandInput): string {
     from: point(r.x0, r.y0),
     to: point(r.x1, r.y1),
     pieces: r.parts,
+    ...warning,
   }));
   const total = found.reduce((s, r) => s + r.length, 0) / scale.ptPerM;
   const saved = save(input.io, str(input.values, 'save'), {
@@ -621,7 +623,14 @@ export function runs(input: CommandInput): string {
       saved,
     },
     rows: shown,
-    columns: ['group', 'length_m', 'from', 'to', 'pieces'],
+    columns: [
+      'group',
+      'length_m',
+      'from',
+      'to',
+      'pieces',
+      ...Object.keys(warning),
+    ],
     full,
     narrower:
       'drawing-axi runs <file.pdf> --layer <layer> --region <x0,y0,x1,y1>',
@@ -660,6 +669,7 @@ export function measure(input: CommandInput): string {
   const reachMm = positiveNumber(input.values, 'reach', 1.5, 50);
   const plain = input.values.plain === true;
   const scale = scaleOf(input.values, sheet);
+  const warning = lengthWarning(scale);
   const limit = positiveInt(input.values, 'limit', 40);
   const full = input.values.full === true;
   const notes = emptyNotes();
@@ -778,6 +788,7 @@ export function measure(input: CommandInput): string {
       runs: mine.length,
       sized_m: round(m(length - unsized), 3),
       unsized_m: round(m(unsized), 3),
+      ...warning,
     };
   });
   const bySize = new Map<
@@ -836,6 +847,7 @@ export function measure(input: CommandInput): string {
           }
         : {}),
       runs: e.runs,
+      ...warning,
     }));
   // How the band runs a label sizes agree with their own width.
   const bandRuns = sized.filter((r) => r.width);
@@ -924,6 +936,7 @@ export function measure(input: CommandInput): string {
       label: e.label,
       labelled_m: round(m(e.length), 3),
       runs: e.runs,
+      ...warning,
     }));
   // Labels with a group's code that sit on no run: the sheet names a size
   // for the system there, and does not say which pipe.
@@ -1012,6 +1025,7 @@ export function measure(input: CommandInput): string {
       length_m: round(m(r.length), 3),
       from: [round(r.x0, 1), round(r.y0, 1)],
       to: [round(r.x1, 1), round(r.y1, 1)],
+      ...warning,
     })),
   });
   const anyUnsized = sized.some((r) => !r.size);
@@ -1031,6 +1045,7 @@ export function measure(input: CommandInput): string {
   const columns = anyBand
     ? ['group', 'size', 'length_m', 'labelled_m', 'width_m', 'od_mm', 'runs']
     : ['group', 'size', 'length_m', 'labelled_m', 'runs'];
+  columns.push(...Object.keys(warning));
   return bounded(
     {
       total: full ? sizeRows.length : Math.min(sizeRows.length, limit),
@@ -1055,7 +1070,14 @@ export function measure(input: CommandInput): string {
           groups: screen(groupRows).map((r) =>
             tableRow(
               r,
-              ['group', 'length_m', 'runs', 'sized_m', 'unsized_m'],
+              [
+                'group',
+                'length_m',
+                'runs',
+                'sized_m',
+                'unsized_m',
+                ...Object.keys(warning),
+              ],
               fieldLimit,
             ),
           ),
@@ -1076,7 +1098,14 @@ export function measure(input: CommandInput): string {
                   .map((r) =>
                     tableRow(
                       r,
-                      ['group', 'size', 'label', 'labelled_m', 'runs'],
+                      [
+                        'group',
+                        'size',
+                        'label',
+                        'labelled_m',
+                        'runs',
+                        ...Object.keys(warning),
+                      ],
                       fieldLimit,
                     ),
                   ),

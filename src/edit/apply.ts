@@ -115,6 +115,7 @@ export function readTraced(
   const shows = new Map<Label, Shown[]>();
   const sheet = readSheet(doc, pageIndex, {
     ...options,
+    includeOff: true,
     trace: {
       paint(s, e, m, d, sf, st, ff, ft) {
         const index = start.length;

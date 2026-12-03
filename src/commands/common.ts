@@ -61,36 +61,36 @@ export const LIMIT_FLAG = {
 } as const;
 export const FULL_FLAG = {
   type: 'boolean',
-  summary: 'Every row and field, without the size limit',
+  summary: 'All rows and full fields',
 } as const;
 export const SAVE_FLAG = {
   type: 'string',
   value: '<file.json>',
-  summary: 'Also write every row, untruncated, to this JSON file',
+  summary: 'Save all rows and full fields as JSON',
 } as const;
 export const SCALE_FLAGS = {
   scale: {
     type: 'string',
     value: '<1:N>',
-    summary: 'The scale, when the sheet states none or the wrong one',
+    summary: 'Set the view scale',
   },
   'pt-per-m': {
     type: 'string',
     value: '<n>',
-    summary: 'Points per metre you measured yourself; overrides --scale',
+    summary: 'Measured points per metre, overrides --scale',
   },
 } as const;
 export const AREA_FLAGS = {
   region: {
     type: 'string',
     value: '<x0,y0,x1,y1>',
-    summary: 'Only this box of the sheet, in points from the top-left corner',
+    summary: 'Only this box, in points from the top left',
   },
   exclude: {
     type: 'string',
     multiple: true,
     value: '<x0,y0,x1,y1>',
-    summary: 'Leave this box out, such as the legend or the title block',
+    summary: 'Omit this box, e.g. a legend or detail',
   },
 } as const;
 
@@ -355,18 +355,20 @@ export function openSheet(
     if (deadline !== undefined && input.io.now().getTime() > deadline)
       throw new DeadlinePassed();
     // A sheet read by an earlier command of this process is kept in memory.
-    const memoKey = `${page}:${createHash('sha256').update(opened.doc.buf).digest('hex')}`;
+    const includeOff = input.values['include-off'] === true;
+    const memoKey = `${includeOff}:${page}:${createHash('sha256').update(opened.doc.buf).digest('hex')}`;
     if (sheetMemo?.key === memoKey)
       return { ...opened, sheet: sheetMemo.sheet };
     // A sheet read by an earlier command on the same file is kept.
     const cache = SheetCache.open(input.io.env);
-    const key = cache?.keyOf(opened.doc.buf, page);
+    const key = cache?.keyOf(opened.doc.buf, page, includeOff);
     const kept = key === undefined ? null : (cache?.get(key) ?? null);
     if (kept) {
       remember(memoKey, kept);
       return { ...opened, sheet: kept };
     }
     const sheet = readSheet(opened.doc, page - 1, {
+      includeOff,
       ...(deadline === undefined ? {} : { deadline }),
       now: () => input.io.now().getTime(),
     });

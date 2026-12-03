@@ -22,6 +22,8 @@ drawing-axi summary plan.pdf --xlsx takeoff.xlsx   # the same tables as a workbo
 
 ## Which layer is which system?
 
+Read the visible revision first. If a previous revision is relevant, add `--include-off` to `layers`, `runs` or `measure` to include its switched-off layers.
+
 ```sh
 drawing-axi legend plan.pdf
 drawing-axi layers plan.pdf --limit 30
@@ -156,7 +158,9 @@ drawing-axi measure plan.pdf --layer SEWER --pt-per-m 27.78
 
 `pt_per_m` is the factor the measuring commands use. Compare it with `scale_bar_pt_per_m`, which comes from the bar's measured length in `scale_bar_length_pt` and its distance in metres. `scale_bar_label` shows the printed label when found. If the bar has no readable label with units, the distance in metres is inferred from the nominal ratio and the measured length. A bar that differs by more than 2% needs a separate drawn dimension to confirm it. The check looks for a horizontal or vertical dimension with a label in m, cm, or mm and a line crossing each end. Its factor must agree with the bar within 1%.
 
-A caption that names a graphic bar, such as `VISUAL SCALE 1:50` or `GRAPHIC SCALE`, is the template's bar and is never the sheet's scale. When that is the only ratio, `scale` fails with `scale_unknown` and names the caption. When the sheet states more than one ratio, the one nearest the largest view is used and `conflict` names the others.
+For a sheet marked `1/8" = 1'-0"`, `scale` reports `1:96` and `measure` returns metres. A pipe size such as `1/2"` on its own gives no scale.
+
+A caption that names a graphic bar, such as `VISUAL SCALE 1:50` or `GRAPHIC SCALE`, is the template's bar and is never the sheet's scale. When that is the only ratio, `scale` fails with `scale_unknown` and names the caption. When the sheet states more than one ratio, the one nearest the largest view is used and `conflict` names the others. Each pipe length then carries `scale_warning`. Use `render` to locate the view, then measure it with `--region` and its own `--scale`. To total the main plan, use `--exclude` for any enlarged detail that repeats a run.
 
 To measure the factor yourself, take two points a known distance apart from `runs` or `labels --each`: points between them, divided by the metres, is `--pt-per-m`.
 
