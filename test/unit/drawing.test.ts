@@ -713,6 +713,50 @@ describe('runs', () => {
       0,
     );
   });
+
+  it('carries each centre line on to the centre line of the pipe it meets', () => {
+    const edge = (x0: number, y0: number, x1: number, y1: number): Run => {
+      const length = Math.hypot(x1 - x0, y1 - y0);
+      return { x0, y0, x1, y1, length, parts: 1, drawn: [0, length] };
+    };
+    const total = (runs: Run[]) => runs.reduce((t, r) => t + r.length, 0);
+    // A corner: the centre line runs 0,2 to 100,2 to 100,102. Each inner
+    // edge stops at the other leg's near edge, 2 points short.
+    const corner = collapseEdgePairs([
+      edge(0, 0, 102, 0),
+      edge(102, 0, 102, 102),
+      edge(0, 4, 98, 4),
+      edge(98, 4, 98, 102),
+    ]);
+    assert.equal(corner.joined, 2);
+    near(total(corner.kept), 200, 'corner');
+    // A tee: a branch from the main's middle. The main's near edge comes
+    // joined across the branch's opening, and the main stays as drawn.
+    const tee = collapseEdgePairs([
+      edge(0, 0, 200, 0),
+      { ...edge(0, 4, 200, 4), drawn: [0, 98, 102, 200] },
+      edge(98, 4, 98, 100),
+      edge(102, 4, 102, 100),
+    ]);
+    near(total(tee.kept), 200 + 98, 'tee');
+    const branch = tee.kept.find((r) => r.x0 === r.x1) as Run;
+    near(Math.min(branch.y0, branch.y1), 2, 'branch reaches the main');
+    // A pipe that stops short of another, and one that runs past it, stay.
+    const apart = collapseEdgePairs([
+      edge(0, 0, 200, 0),
+      edge(0, 4, 200, 4),
+      edge(98, 12, 98, 100),
+      edge(102, 12, 102, 100),
+    ]);
+    near(total(apart.kept), 200 + 88, 'apart');
+    const past = collapseEdgePairs([
+      edge(0, 0, 90, 0),
+      edge(0, 4, 90, 4),
+      edge(98, 4, 98, 100),
+      edge(102, 4, 102, 100),
+    ]);
+    near(total(past.kept), 90 + 96, 'beside');
+  });
 });
 
 describe('sizes', () => {
