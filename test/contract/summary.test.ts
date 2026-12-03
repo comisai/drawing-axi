@@ -279,7 +279,7 @@ describe('summary --xlsx', () => {
     assert.equal(doc.workbook, join(dir, 'plumbing.xlsx'));
     assert.match(
       String(doc.workbook_sheets),
-      /^Systems 3, Symbols 1, Checks 3/,
+      /^Systems 3, Symbols 1, Checks 4/,
     );
     const xlsx = book('plumbing.xlsx');
     assert.equal(xlsx.names[0], 'Systems');
@@ -297,6 +297,11 @@ describe('summary --xlsx', () => {
     assert.equal(symbols[0]?.legend, 'Floor drain');
     const checks = records(xlsx, 'Checks');
     assert.equal(checks.length, rowsOf(doc, 'checks').length);
+    // The drainage, drawn as two edges like its legend sample, passes once.
+    assert.equal(
+      checks.find((c) => c.check === 'two edges, one pipe')?.result,
+      'pass',
+    );
     // A check that does not pass keeps the command that settles it.
     assert.match(
       String(checks.find((c) => c.check === 'symbol shape')?.next),
