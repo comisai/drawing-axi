@@ -280,8 +280,9 @@ interface ColourNote {
 interface RunNotes {
   shadows: number;
   shadowPt: number;
-  /** Pairs of pipe edges collapsed to one centre line. */
+  /** Pairs of pipe edges collapsed to one centre line, and per group. */
   joined: number;
+  pairs: number[];
   /** Band pipe stubs kept below the shortest run, and their length. */
   stubs: number;
   stubPt: number;
@@ -295,6 +296,7 @@ const emptyNotes = (): RunNotes => ({
   shadows: 0,
   shadowPt: 0,
   joined: 0,
+  pairs: [],
   stubs: 0,
   stubPt: 0,
   wider: [],
@@ -465,7 +467,10 @@ export function runsOf(
             built.all.reduce((s, r) => s + r.length, 0) -
             built.shadows.kept.reduce((s, r) => s + r.length, 0);
         }
-        if (notes) notes.joined += built.edges.joined;
+        if (notes) {
+          notes.joined += built.edges.joined;
+          notes.pairs[index] = (notes.pairs[index] ?? 0) + built.edges.joined;
+        }
         if (notes && !settings.groupGaps.has(group.name))
           widerPt += build(segs, gapMm * WIDER).edges.kept.reduce(
             (s, r) => s + r.length,
@@ -984,6 +989,7 @@ export function measure(input: CommandInput): string {
     groups: groupRows.map((row, index) => ({
       ...row,
       layers: (groups[index] as Group).picks.map((p) => p.name),
+      edge_pairs: notes.pairs[index] ?? 0,
     })),
     // Every size label that found no run, with its place, to look at.
     unplaced: placed.missed.map((l) => ({
