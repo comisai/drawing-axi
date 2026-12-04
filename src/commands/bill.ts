@@ -151,7 +151,6 @@ const WORDS = {
       coverage: 'coverage',
       fit: 'overlap fit',
       notRead: 'not read',
-      picture: 'picture page',
       notMeasured: 'not measured',
       sums: 'sizes add up',
     },
@@ -166,6 +165,9 @@ const WORDS = {
       'overlap could not place it: its pipe is counted whole and its overlap is unknown',
     pictureText: 'a picture page: nothing measured',
     noTotalsText: 'no lengths in this summary: nothing measured',
+    pictureGap: (p: number) => `page ${p} is a picture only: nothing measured`,
+    noTotalsGap: (p: number) =>
+      `page ${p}: no lengths in this summary: nothing measured`,
     unmatchedText: (m: number) =>
       `${m} m drawn on both sheets lies in systems this sheet's summary does not name: not taken off any row`,
     sumText: (s: number, a: number) =>
@@ -263,7 +265,6 @@ const WORDS = {
       coverage: 'כיסוי',
       fit: 'התאמת חפיפה',
       notRead: 'לא נקרא',
-      picture: 'גיליון תמונה',
       notMeasured: 'לא נמדד',
       sums: 'סכום הקטרים',
     },
@@ -278,6 +279,8 @@ const WORDS = {
       'החפיפה לא מיקמה אותו: הצנרת שלו נספרת במלואה והחפיפה אינה ידועה',
     pictureText: 'גיליון תמונה: לא נמדד דבר',
     noTotalsText: 'אין אורכים בסיכום הזה: לא נמדד דבר',
+    pictureGap: (p: number) => `עמוד ${p} הוא תמונה בלבד: לא נמדד דבר`,
+    noTotalsGap: (p: number) => `עמוד ${p}: אין אורכים בסיכום הזה: לא נמדד דבר`,
     unmatchedText: (m: number) =>
       `${m} מ' המצוירים בשני הגיליונות שייכים למערכות שסיכום הגיליון אינו מכיר: לא קוזזו מאף שורה`,
     sumText: (s: number, a: number) =>
@@ -317,6 +320,22 @@ interface OverlapIn {
 }
 
 const sheetKey = (file: string, page: number) => `${file}#${page}`;
+
+/**
+ * A saved page: a number, or "2 of 3" as `summary` saves a sheet with no
+ * stroked lines. None given is page 1.
+ */
+const pageOf = (v: unknown): number =>
+  (typeof v === 'string' ? Number(/^(\d+) of \d+$/.exec(v)?.[1]) : num(v)) || 1;
+
+/**
+ * Whether a summary is of a picture page. A sheet of fills and an empty page
+ * save a `picture` key too: the path of the image `--out` wrote.
+ */
+const isPicture = (doc: Json): boolean =>
+  'picture' in doc &&
+  !('knockout_walls' in doc) &&
+  doc.summary !== 'no lines on this page';
 
 /** Read a saved JSON file, or say which argument could not be read. */
 function readJson(input: CommandInput, file: string, what: string): Json {
@@ -372,7 +391,7 @@ function readSheets(input: CommandInput): SheetIn[] {
         'unsupported',
         `${what} is not a saved summary. Save one with \`drawing-axi summary <file.pdf> --save <sheet>.json\`.`,
       );
-    const page = num(doc.page) || 1;
+    const page = pageOf(doc.page);
     const key = sheetKey(name, page);
     if (seen.has(key))
       throw usage(`${what} is the same sheet and page as an earlier one.`);
@@ -385,7 +404,7 @@ function readSheets(input: CommandInput): SheetIn[] {
       page,
       key,
       doc,
-      picture: 'picture' in doc,
+      picture: isPicture(doc),
       measured: !!totals && typeof totals === 'object',
       assigned: num(totals?.assigned),
       unassignedM: num(totals?.unassigned),
@@ -406,7 +425,7 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
         `${what} is not a saved overlap. Save one with \`drawing-axi overlap <general.pdf> <detail.pdf> --save overlap.json\`.`,
       );
     const find = (d: Json, role: string): SheetIn => {
-      const s = byKey.get(sheetKey(text(d.file), num(d.page) || 1));
+      const s = byKey.get(sheetKey(text(d.file), pageOf(d.page)));
       if (!s)
         throw usage(
           `${what} nets a ${role} sheet that no summary given holds. Give a saved summary of each sheet it names.`,
@@ -624,6 +643,11 @@ export async function bill(input: CommandInput): Promise<string> {
     if (e.to === 'bill' && f && !floors.includes(f)) floors.push(f);
   }
   const sheetsOf = (floor: string) => sheets.filter((s) => s.floor === floor);
+  // A sheet in a message: with its page when the file name alone is not enough.
+  const nameOf = (s: SheetIn): string =>
+    s.page > 1 || sheets.some((o) => o !== s && o.file === s.file)
+      ? `${s.file} page ${s.page}`
+      : s.file;
 
   // Lengths by floor, system and size, from each sheet's sizes.
   const lines = new Map<string, Map<string, Line>>();
@@ -680,7 +704,7 @@ export async function bill(input: CommandInput): Promise<string> {
       line.byWidth += num(z.width_m);
     }
     if (Math.abs(sum - s.assigned) > SUM_SLACK)
-      sumFails.push(`${s.file}: ${w.sumText(round(sum, 2), s.assigned)}`);
+      sumFails.push(`${nameOf(s)}: ${w.sumText(round(sum, 2), s.assigned)}`);
     // Colours the owner's labels name, filed under their system.
     for (const u of rows(s.doc, 'unassigned')) {
       const hex = hexOf(text(u.selector));
@@ -954,7 +978,7 @@ export async function bill(input: CommandInput): Promise<string> {
         if (!d.placed) {
           roleText = w.roles.unplaced;
           check = w.unplacedText;
-          coverageFails.push(`${s.file}: ${w.unplacedText}`);
+          coverageFails.push(`${nameOf(s)}: ${w.unplacedText}`);
         } else if (!d.netted) {
           roleText = w.roles.apart;
           shared = round(d.sharedM, 1);
@@ -970,7 +994,7 @@ export async function bill(input: CommandInput): Promise<string> {
       } else if (measuredHere.length > 1) {
         roleText = w.roles.alone;
         check = w.coverageText(measuredHere.length);
-        coverageFails.push(`${s.file}: ${check}`);
+        coverageFails.push(`${nameOf(s)}: ${check}`);
       } else {
         roleText = w.roles.only;
         net = round(s.assigned, 1);
@@ -1055,9 +1079,13 @@ export async function bill(input: CommandInput): Promise<string> {
         w.gap.layers,
         `${text(y.system)}: ${text(y.selector)}`,
       );
-    if (s.picture) gap(s.floor, s.file, w.gap.picture, w.pictureText);
-    else if (!s.measured)
-      gap(s.floor, s.file, w.gap.notMeasured, w.noTotalsText);
+    if (s.picture || !s.measured)
+      gap(
+        s.floor,
+        s.file,
+        w.gap.notMeasured,
+        s.picture ? w.pictureGap(s.page) : w.noTotalsGap(s.page),
+      );
     for (const c of rows(s.doc, 'checks'))
       if (text(c.result) && text(c.result) !== 'pass')
         gap(
@@ -1192,7 +1220,7 @@ export async function bill(input: CommandInput): Promise<string> {
     checks.push({
       check: 'not measured',
       result: 'look',
-      detail: `${plural(notMeasured.length, 'sheet')} with no lengths: ${notMeasured.map((s) => s.file).join(', ')}`,
+      detail: `${plural(notMeasured.length, 'sheet')} with no lengths: ${notMeasured.map(nameOf).join(', ')}`,
     });
   const help: string[] = [];
   if (coverageFails.length)
