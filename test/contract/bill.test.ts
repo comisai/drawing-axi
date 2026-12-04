@@ -9,6 +9,9 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { parseCsv } from '../../src/commands/bill.ts';
+import { blankSheet, knockoutSheet } from '../fixtures/knockout.ts';
+import { buildPdf, Content, type PageSpec } from '../fixtures/pdf.ts';
+import { samplePages } from '../fixtures/sample.ts';
 import { readWorkbook, records, type Workbook } from '../fixtures/xlsx.ts';
 import {
   body,
@@ -553,6 +556,94 @@ describe('bill', () => {
     assert.equal(
       records(book('scan.xlsx'), 'Coverage')[0]?.role,
       'picture page',
+    );
+    assert.deepEqual(
+      records(book('scan.xlsx'), 'Gaps')
+        .filter((g) => g.item === 'not measured')
+        .map((g) => [g.sheet, g.detail]),
+      [['scan.pdf', 'page 1 is a picture: nothing measured']],
+    );
+  });
+
+  it('keys each page of a file by its true page, a picture page too', async () => {
+    // Page 2 is one picture and nothing else; pages 1 and 3 are drawn.
+    const picture = new Content();
+    picture.ops.push({
+      kind: 'raw',
+      text: 'q 200 0 0 100 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI Q',
+    });
+    const drawn = samplePages()[0] as PageSpec;
+    writeFileSync(
+      join(dir, 'set.pdf'),
+      buildPdf([drawn, { width: 200, height: 100, content: picture }, drawn]),
+    );
+    for (const page of ['1', '2', '3'])
+      await ok('summary', 'set.pdf', '--page', page, '--save', `p${page}.json`);
+    const one = await ok('bill', 'p1.json', '--xlsx', 'one.xlsx');
+    // The picture summary comes first, where it was read as page 1.
+    const doc = await ok(
+      'bill',
+      'p2.json',
+      'p1.json',
+      'p3.json',
+      '--xlsx',
+      'set.xlsx',
+    );
+    assert.ok(Number(one.set_total_m) > 0);
+    assert.ok(
+      Math.abs(Number(doc.set_total_m) - 2 * Number(one.set_total_m)) <= 0.2,
+      `${doc.set_total_m} vs twice ${one.set_total_m}`,
+    );
+    const checks = rowsOf(doc, 'checks');
+    assert.equal(
+      checks.find((c) => c.check === 'not measured')?.detail,
+      '1 sheet with no lengths: set.pdf page 2',
+    );
+    const xlsx = book('set.xlsx');
+    assert.deepEqual(
+      records(xlsx, 'Coverage').map((c) => [c.page, c.role === 'picture page']),
+      [
+        [2, true],
+        [1, false],
+        [3, false],
+      ],
+    );
+    assert.deepEqual(
+      records(xlsx, 'Gaps')
+        .filter((g) => g.item === 'not measured')
+        .map((g) => [g.sheet, g.detail]),
+      [['set.pdf', 'page 2 is a picture: nothing measured']],
+    );
+    // The same page twice is still refused.
+    const twice = await run('bill', 'p2.json', 'p2.json', '--xlsx', 'n.xlsx');
+    assert.equal(twice.code, 2, twice.stdout);
+  });
+
+  it('does not call a sheet of fills, or an empty page, a picture', async () => {
+    writeFileSync(join(dir, 'rooms.pdf'), knockoutSheet());
+    writeFileSync(join(dir, 'blank.pdf'), blankSheet());
+    writeFileSync(
+      join(dir, 'empty.pdf'),
+      buildPdf([{ width: 200, height: 100, content: new Content() }]),
+    );
+    for (const name of ['rooms', 'blank', 'empty'])
+      await ok('summary', `${name}.pdf`, '--save', `${name}.json`);
+    await ok(
+      'bill',
+      'rooms.json',
+      'blank.json',
+      'empty.json',
+      '--xlsx',
+      'fills.xlsx',
+    );
+    const xlsx = book('fills.xlsx');
+    assert.deepEqual(
+      records(xlsx, 'Coverage').map((c) => c.role),
+      ['not measured', 'not measured', 'not measured'],
+    );
+    assert.equal(
+      records(xlsx, 'Gaps').filter((g) => g.item === 'not measured').length,
+      3,
     );
   });
 
