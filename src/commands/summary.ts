@@ -6,7 +6,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
-import type { Label } from '../drawing/model.ts';
+import { isPale, type Label, type Sheet } from '../drawing/model.ts';
 import {
   nominalPtPerM,
   type Scale,
@@ -17,9 +17,12 @@ import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
 import { plural, type Row, recordOutput } from '../output/views.ts';
 import { type Cell, type Table, workbook } from '../output/xlsx.ts';
-import { area } from './area.ts';
+import { area, wallBandRows } from './area.ts';
 import {
+  areaOf,
   bandsOf,
+  knockoutRows,
+  knockoutsOf,
   openSheet,
   PICTURED,
   percent,
@@ -245,6 +248,293 @@ function scaleChecks(
   return out;
 }
 
+/** Whether the written room areas match the rooms `area` measured. */
+function roomAreasCheck(areaDoc: Json | null): Check[] {
+  const stated = rows(areaDoc, 'rooms');
+  if (!stated.length) return [];
+  const matched = num(areaDoc?.rooms_matched);
+  return [
+    matched >= Math.min(3, stated.length)
+      ? {
+          check: 'room areas',
+          result: 'pass',
+          detail: `${matched} of ${stated.length} written room areas match the measured rooms`,
+        }
+      : {
+          check: 'room areas',
+          result: 'fail',
+          detail: `only ${matched} of ${stated.length} written room areas match the measured rooms; this bears on floor areas, not on lengths or counts`,
+          next: 'Run `drawing-axi area <file.pdf> --out area.png` and check the outline and the scale',
+        },
+  ];
+}
+
+/** A sheet with no stroked line, and what its filled shapes hold. */
+interface Filled {
+  scale: Scale | null;
+  knockouts: ReturnType<typeof knockoutRows>;
+  bands: ReturnType<typeof wallBandRows>;
+}
+
+/**
+ * The walls of a sheet drawn only with filled shapes, or null when the sheet
+ * strokes a line, is mostly picture, or fills nothing but pale tints. Walls
+ * are told only at a scale. A sheet with a small picture and no wall is left
+ * to read as a picture page.
+ */
+function filledSheet(values: Values, sheet: Sheet): Filled | null {
+  if (sheet.strokes.length || sheet.pictureShare >= PICTURED) return null;
+  if (!sheet.fills.some((f) => !isPale(f.color))) return null;
+  let scale: Scale | null = null;
+  try {
+    scale = scaleOf(values, sheet);
+  } catch (error) {
+    if (!(error instanceof AxiError) || error.code !== 'scale_unknown')
+      throw error;
+  }
+  if (!scale) return { scale, knockouts: [], bands: [] };
+  const knockouts = knockoutRows(
+    sheet,
+    knockoutsOf(sheet, scale.ptPerM, areaOf({})),
+    scale.ptPerM,
+  );
+  const bands = wallBandRows(sheet, scale.ptPerM);
+  if (sheet.images && !knockouts.length && !bands.length) return null;
+  return { scale, knockouts, bands };
+}
+
+const NO_SCALE_CHECK: Check = {
+  check: 'scale',
+  result: 'fail',
+  detail: 'the sheet states no scale, so nothing is measured',
+  next: 'Ask for the scale, then run `drawing-axi summary <file.pdf> --scale 1:N`',
+};
+
+/** The scale checks, with next steps that need no stroked line. */
+function filledScaleChecks(scale: Scale, coverM: number): Check[] {
+  return scaleChecks(scale, coverM, null).map((c) => {
+    if (c.check === 'one scale')
+      return {
+        ...c,
+        next: 'Run `drawing-axi area <file.pdf> --region <view box> --scale 1:N` for each view',
+      };
+    if (c.check === 'scale' && c.result === 'unchecked')
+      return {
+        ...c,
+        detail: `1:${scale.ratio} as the sheet states it; no scale bar found to check it against. For a floor area, check one written dimension`,
+        next: 'Run `drawing-axi render <file.pdf> --out <file.png>` and check one written dimension against the drawing',
+      };
+    return c;
+  });
+}
+
+/**
+ * The summary of a sheet drawn only with filled shapes: the walls read from
+ * them and the floor `area` closes with those. It keeps the fields of a page
+ * with no lines and adds to them.
+ */
+async function filledSummary(
+  input: CommandInput,
+  sheet: Sheet,
+  name: string,
+  { scale, knockouts, bands }: Filled,
+  readArea: () => Promise<Json | null>,
+  gaps: string[],
+  picture: () => Promise<Json | null>,
+): Promise<string> {
+  const full = input.values.full === true;
+  const walls = [
+    [knockouts.reduce((n, k) => n + k.walls, 0), 'knock-out wall'] as const,
+    [bands.reduce((n, b) => n + b.bands, 0), 'filled wall band'] as const,
+  ]
+    .filter(([n]) => n > 0)
+    .map(([n, what]) => plural(n, what))
+    .join(' and ');
+  const read = walls ? await readArea() : null;
+  const areaDoc = typeof read?.gross_m2 === 'number' ? read : null;
+  const spaces = rows(areaDoc, 'spaces');
+  const others = rows(areaDoc, 'others');
+  const style = (knockouts[0] ?? bands[0])?.style;
+  const lines: Check = !scale
+    ? {
+        check: 'lines',
+        result: 'fail',
+        detail:
+          'no stroked lines: the sheet is drawn with filled shapes, and without a scale no wall can be told among them',
+      }
+    : !walls
+      ? {
+          check: 'lines',
+          result: 'fail',
+          detail:
+            'no stroked lines, and no filled shape reads as a wall: no length or floor area is measured',
+          next: 'Run `drawing-axi render <file.pdf> --out <file.png>` to see the sheet, and read sizes and values off it as stated',
+        }
+      : areaDoc
+        ? {
+            check: 'lines',
+            result: 'look',
+            detail: `no stroked lines: the sheet is drawn with filled shapes. \`area\` reads ${walls} for the floor; no pipe length is measured`,
+            next: 'Run `drawing-axi area <file.pdf> --out area.png` to see the outline over the walls',
+          }
+        : {
+            check: 'lines',
+            result: 'fail',
+            detail: `no stroked lines: ${walls} read, but \`area\` ${gaps.length ? 'could not measure them (see not_read)' : 'closes no floor outline from them'}; no length or floor area is measured`,
+            next: `Run \`drawing-axi area <file.pdf> --layer '${style}'\` with a wider --opening or a --region round one building`,
+          };
+  const checks: Check[] = [
+    lines,
+    ...(scale
+      ? filledScaleChecks(scale, sheet.width / scale.ptPerM)
+      : [NO_SCALE_CHECK]),
+    ...roomAreasCheck(areaDoc),
+  ];
+  const shown = await picture();
+  const passed = checks.filter((c) => c.result === 'pass').length;
+  const found = !scale
+    ? 'drawn with filled shapes: no wall can be told without a scale'
+    : !walls
+      ? 'drawn with filled shapes: none reads as a wall'
+      : `walls drawn as filled shapes: ${walls}; ${
+          areaDoc
+            ? `area measures gross ${round(num(areaDoc.gross_m2), 1)} m²${spaces.length ? `, ${plural(spaces.length, 'room')}` : ''}`
+            : gaps.length
+              ? 'area could not measure them'
+              : 'area closes no floor outline from them'
+        }`;
+  const head = `${scale ? `1:${scale.ratio}` : 'no scale'}; no stroked lines, ${found}; checks: ${passed} pass, ${checks.length - passed} open`;
+  const roomRows: Row[] = spaces.map((s) => ({
+    room: text(s.room),
+    area_m2: num(s.area_m2),
+    centre_m2: s.centre_m2 ?? '-',
+  }));
+  const areaText = areaDoc
+    ? `gross ${num(areaDoc.gross_m2)} m², net ${num(areaDoc.net_m2)} m²; walls ${text(areaDoc.walls)}${
+        others.length
+          ? `; the largest outline only: ${plural(others.length, 'other closed shape')} of these lines, ${round(
+              others.reduce((t, o) => t + num(o.area_m2), 0),
+              1,
+            )} m² in all, not in it`
+          : ''
+      }`
+    : null;
+  const page = `${sheet.page} of ${sheet.pages}`;
+  const xlsxFlag = str(input.values, 'xlsx');
+  const written =
+    xlsxFlag === undefined
+      ? {}
+      : writeWorkbook(input, xlsxFlag, [
+          ...(roomRows.length
+            ? [tableOf('Rooms', ['room', 'area_m2', 'centre_m2'], roomRows)]
+            : []),
+          tableOf('Checks', CHECK_COLUMNS, checks as unknown as Row[]),
+          tableOf(
+            'Drawing',
+            ['item', 'value'],
+            [
+              { item: 'file', value: name },
+              { item: 'page', value: page },
+              { item: 'scale', value: scale ? scaleLine(scale) : 'not stated' },
+              { item: 'sheet', value: sheetSize(sheet) },
+              ...(walls ? [{ item: 'walls read', value: walls }] : []),
+              ...(areaDoc
+                ? [
+                    { item: 'gross m²', value: num(areaDoc.gross_m2) },
+                    { item: 'net m²', value: num(areaDoc.net_m2) },
+                  ]
+                : []),
+            ],
+          ),
+        ]);
+  const tail = {
+    tiles: shown?.tiles ?? null,
+    picture:
+      str(input.values, 'out') === undefined
+        ? null
+        : resolvePath(input.io, str(input.values, 'out') as string),
+    ...written,
+  };
+  const saved = save(input.io, str(input.values, 'save'), {
+    summary: head,
+    file: name,
+    page,
+    sheet: sheetSize(sheet),
+    scale: scale
+      ? {
+          ratio: scale.ratio,
+          pt_per_m: round(scale.ptPerM, 3),
+          basis: scale.basis,
+          text: scaleLine(scale),
+        }
+      : null,
+    knockout_walls: knockouts,
+    wall_bands: bands,
+    rooms: spaces,
+    area: areaDoc
+      ? {
+          gross_m2: areaDoc.gross_m2,
+          net_m2: areaDoc.net_m2,
+          walls: areaDoc.walls ?? null,
+          voids: areaDoc.voids,
+          recesses: areaDoc.recesses,
+          others: areaDoc.others,
+          rooms: areaDoc.rooms,
+          rooms_matched: areaDoc.rooms_matched,
+          warnings: areaDoc.warnings,
+        }
+      : null,
+    checks,
+    not_read: gaps,
+    ...tail,
+  });
+  const help = [
+    ...new Set([
+      ...checks.flatMap((c) => (c.next ? [c.next] : [])),
+      ...(others.length
+        ? [
+            'Run `drawing-axi area <file.pdf> --region <x0,y0,x1,y1>` round each other closed shape to measure it',
+          ]
+        : []),
+    ]),
+  ].slice(0, 4);
+  const output = (shownRooms: number, whole: boolean) => {
+    const record: Row = {
+      summary: head,
+      file: name,
+      page,
+      sheet: sheetSize(sheet),
+      scale: scale ? scaleLine(scale) : 'not stated',
+      knockout_walls: knockouts.length ? knockouts : null,
+      wall_bands: bands.length ? bands : null,
+      rooms: roomRows.length ? roomRows.slice(0, shownRooms) : null,
+      rooms_more:
+        roomRows.length > shownRooms
+          ? `${roomRows.length - shownRooms} more rooms, use --save or --full`
+          : null,
+      area: areaText,
+      area_warnings: rows(areaDoc, 'warnings').length
+        ? areaDoc?.warnings
+        : null,
+      checks: checks.map(({ next: _n, ...c }) => c),
+      not_read: gaps.length ? gaps : null,
+      ...tail,
+    };
+    if (saved) record.saved = saved;
+    return recordOutput(
+      record,
+      whole,
+      'drawing-axi summary <file.pdf> --save <file.json>',
+      help,
+    );
+  };
+  if (full) return output(roomRows.length, true);
+  let shownRooms = Math.min(roomRows.length, ROOM_ROWS);
+  while (shownRooms > 0 && output(shownRooms, true).length > OUTPUT_LIMIT)
+    shownRooms--;
+  return output(shownRooms, false);
+}
+
 export async function summary(input: CommandInput): Promise<string> {
   const full = input.values.full === true;
   const outFlag = str(input.values, 'out');
@@ -304,6 +594,18 @@ export async function summary(input: CommandInput): Promise<string> {
     return decode(shown) as Json;
   };
 
+  const filled = filledSheet(input.values, sheet);
+  if (filled)
+    return filledSummary(
+      input,
+      sheet,
+      name,
+      filled,
+      () => run(area, {}, 'area'),
+      gaps,
+      () => picture({}),
+    );
+
   const checks: Check[] = [];
   const pictured =
     sheet.pictureShare >= PICTURED || (!sheet.strokes.length && sheet.images);
@@ -357,12 +659,7 @@ export async function summary(input: CommandInput): Promise<string> {
   } catch (error) {
     if (!(error instanceof AxiError) || error.code !== 'scale_unknown')
       throw error;
-    checks.push({
-      check: 'scale',
-      result: 'fail',
-      detail: 'the sheet states no scale, so nothing is measured',
-      next: 'Ask for the scale, then run `drawing-axi summary <file.pdf> --scale 1:N`',
-    });
+    checks.push(NO_SCALE_CHECK);
   }
   const coverM = scale ? sheet.width / scale.ptPerM : 0;
   // A view captioned at its own ratio is measured at that ratio. A detail
@@ -864,22 +1161,7 @@ export async function summary(input: CommandInput): Promise<string> {
       symbols: counts.join('; ') || '-',
     };
   });
-  const statedRooms = rows(areaDoc, 'rooms');
-  if (statedRooms.length)
-    checks.push(
-      num(areaDoc?.rooms_matched) >= Math.min(3, statedRooms.length)
-        ? {
-            check: 'room areas',
-            result: 'pass',
-            detail: `${num(areaDoc?.rooms_matched)} of ${statedRooms.length} written room areas match the measured rooms`,
-          }
-        : {
-            check: 'room areas',
-            result: 'fail',
-            detail: `only ${num(areaDoc?.rooms_matched)} of ${statedRooms.length} written room areas match the measured rooms; this bears on floor areas, not on lengths or counts`,
-            next: 'Run `drawing-axi area <file.pdf> --out area.png` and check the outline and the scale',
-          },
-    );
+  checks.push(...roomAreasCheck(areaDoc));
 
   const shown = await picture({ labels: true, grid: true });
   const passed = checks.filter((c) => c.result === 'pass').length;
