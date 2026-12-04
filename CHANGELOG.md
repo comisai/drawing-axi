@@ -3,7 +3,7 @@
 ## Unreleased
 
 - `bill` reads each summary's true page. A picture page and a sheet with no stroked lines save `page` as `"2 of 3"`, which `bill` read as page 1: beside the file's real page 1 the bill was refused as the same sheet and page twice, and alone such a page was shown as page 1. Saved summaries need not be made again.
-- `Gaps` lists a picture-only page as `not measured`, naming its page: `page 2 is a picture only: nothing measured`. The `picture page` item is gone. Any other sheet with no lengths names its page there too.
+- `Gaps` lists a picture-only page as `not measured`, naming its page: `page 2 is a picture: nothing measured`. The `picture page` item is gone. Any other sheet with no lengths names its page there too.
 - A sheet drawn only with filled shapes, and an empty page, are no longer called a `picture page` on `Coverage` and `Gaps`: they are `not measured`.
 - The `not measured`, `coverage` and `sizes add up` details name a sheet's page, as `set.pdf page 2`, when the file name alone does not say which sheet: a page after the first, or a file given more than once.
 - No length or total changes.

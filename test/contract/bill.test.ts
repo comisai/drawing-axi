@@ -561,7 +561,7 @@ describe('bill', () => {
       records(book('scan.xlsx'), 'Gaps')
         .filter((g) => g.item === 'not measured')
         .map((g) => [g.sheet, g.detail]),
-      [['scan.pdf', 'page 1 is a picture only: nothing measured']],
+      [['scan.pdf', 'page 1 is a picture: nothing measured']],
     );
   });
 
@@ -612,7 +612,7 @@ describe('bill', () => {
       records(xlsx, 'Gaps')
         .filter((g) => g.item === 'not measured')
         .map((g) => [g.sheet, g.detail]),
-      [['set.pdf', 'page 2 is a picture only: nothing measured']],
+      [['set.pdf', 'page 2 is a picture: nothing measured']],
     );
     // The same page twice is still refused.
     const twice = await run('bill', 'p2.json', 'p2.json', '--xlsx', 'n.xlsx');

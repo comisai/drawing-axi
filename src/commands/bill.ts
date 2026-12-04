@@ -165,7 +165,7 @@ const WORDS = {
       'overlap could not place it: its pipe is counted whole and its overlap is unknown',
     pictureText: 'a picture page: nothing measured',
     noTotalsText: 'no lengths in this summary: nothing measured',
-    pictureGap: (p: number) => `page ${p} is a picture only: nothing measured`,
+    pictureGap: (p: number) => `page ${p} is a picture: nothing measured`,
     noTotalsGap: (p: number) =>
       `page ${p}: no lengths in this summary: nothing measured`,
     unmatchedText: (m: number) =>
@@ -279,7 +279,7 @@ const WORDS = {
       'החפיפה לא מיקמה אותו: הצנרת שלו נספרת במלואה והחפיפה אינה ידועה',
     pictureText: 'גיליון תמונה: לא נמדד דבר',
     noTotalsText: 'אין אורכים בסיכום הזה: לא נמדד דבר',
-    pictureGap: (p: number) => `עמוד ${p} הוא תמונה בלבד: לא נמדד דבר`,
+    pictureGap: (p: number) => `עמוד ${p} הוא תמונה: לא נמדד דבר`,
     noTotalsGap: (p: number) => `עמוד ${p}: אין אורכים בסיכום הזה: לא נמדד דבר`,
     unmatchedText: (m: number) =>
       `${m} מ' המצוירים בשני הגיליונות שייכים למערכות שסיכום הגיליון אינו מכיר: לא קוזזו מאף שורה`,
