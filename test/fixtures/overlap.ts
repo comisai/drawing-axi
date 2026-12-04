@@ -515,3 +515,47 @@ export function enlargedSegments(): {
 /** Where a point of the hall, in metres, lies on the general plan and on the enlarged plan. */
 export const onHall = (p: P): P => place(HALL, p);
 export const onBay = (p: P): P => place(BAY, p);
+
+/**
+ * Forty pieces of one straight dashed line, of uneven lengths, 0.15 m apart:
+ * an edge drawn the same on two sheets and nothing else.
+ */
+const DASHES = Array.from({ length: 40 }, (_, i) => 0.6 + ((i * 7) % 5) * 0.15);
+
+function dashedLine(c: Content, x0: number, y: number, metre: number): void {
+  c.grey(0.5, 0.35);
+  let x = x0;
+  for (const len of DASHES) {
+    c.line(x, y, x + len * metre, y);
+    x += (len + 0.15) * metre;
+  }
+}
+
+/**
+ * A 1:100 plan with walls and the dashed line, and a 1:50 sheet holding only
+ * the same dashed line. Every line of the detail lies on one general line,
+ * so the fit is exact but places a box with no height: nothing says where
+ * across that line the detail sheet belongs.
+ */
+export function oneLinePlan(): Buffer {
+  const c = new Content();
+  c.grey(0.5, 0.35);
+  for (let k = 0; k < 12; k++)
+    c.line(400 + k * 150, 300, 400 + k * 150, 300 + (3 + (k % 4)) * AT_100);
+  for (let k = 0; k < 8; k++)
+    c.line(400, 1500 + k * 60, 400 + (5 + k) * AT_100, 1500 + k * 60);
+  dashedLine(c, 600, 1300, AT_100);
+  titleBlock(c, '1:100');
+  return buildPdf([{ width: 3370, height: 2384, content: c }], {
+    compress: true,
+  });
+}
+
+export function oneLineDetail(): Buffer {
+  const c = new Content();
+  dashedLine(c, 300, 900, AT_100 * 2);
+  titleBlock(c, '1:50');
+  return buildPdf([{ width: 3370, height: 2384, content: c }], {
+    compress: true,
+  });
+}

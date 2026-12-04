@@ -19,13 +19,14 @@
 - A sheet is read at its plan's scale when its sections are captioned with a separate ratio label. A ratio counted as a detail's only when its own text named a detail or section, so two ` 1 : 25` labels under `SECTION` titles outvoted the plan's ` 1 : 50`, and every length was halved. A ratio is now a detail's when a title just above it, in the same caption block (overlapping it across, within two line heights), names a detail or section, and repeated mentions of a detail's ratio no longer add up.
   - Such sections are listed under `views` and left out of the total. A view's box may now cross another's by a strip, at most a tenth of either, as a section drawn beside the plan often does.
   - `summary --scale` still tells views at their own ratios apart: the given ratio is the plan's, and a detail is not added back at it.
+- `overlap` no longer places a detail sheet on a fit that has collapsed. A fit that mapped the sheet to a point or a line fitted every line it kept, so it was placed with 100% close, RMS 0 and a box of no area, and all of its runs counted as detail-only. A sheet is now placed only when, besides 20% of its lines lying close, the fit's scale is within 10% of the stated one and its box on the general sheet covers at least 1% of the detail sheet laid there; otherwise `placed: no`, and `fits` ends `not placed: the fit collapsed: check the sheet's direction and scale`. A general scale read from a fit uses the same test.
 - Output that changes for a reader of `summary` (Comis skills that parse it). No field is renamed or removed.
   - On a sheet with hatch in a legend colour: a system's length, `totals`, `sizes`, `runs` and the headline lose the hatch, and `checks` gains `hatch`.
   - On a sheet whose swatch legend took plan labels: `legend`, `legend_box`, `systems` and `totals` lose the false rows, and colours they held may move to `unassigned`. `labels`, `legend` and every reading command no longer see labels off the page.
   - On a sheet whose plan is drawn turned beside an upright legend: `legend`, `legend_box`, `systems`, `totals` and `unassigned` change to the upright legend's.
   - On a sheet whose sections carry a separate ratio label: `scale`, every length, `views` and `checks` change to the plan's scale. With `--scale`, `views` can now be present, and its details are out of the totals.
   - On a sheet with no scale whose title block says as indicated: the `scale` check's `detail` and `next`, and the refusal message of other commands, name `overlap`.
-- Output that changes for a reader of `overlap`: on a general sheet with no scale, `overlap` answers where it refused, and `general.scale.basis` can be `fit`, with a `text` field.
+- Output that changes for a reader of `overlap`: on a general sheet with no scale, `overlap` answers where it refused, and `general.scale.basis` can be `fit`, with a `text` field. A detail sheet whose fit collapsed is `placed: no` where it was `yes`, and drops out of `net_m`.
 
 ## 0.3.5
 

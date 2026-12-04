@@ -63,6 +63,31 @@ const MAX_DETAILS = 12;
 /** A found scale this far from the stated scales is worth a word. */
 const SCALE_SLACK = 0.02;
 
+/** A fit's scale may differ from the stated one by this share and place. */
+const FIT_SCALE_SLACK = 0.1;
+
+/** A placed box covers at least this share of the detail sheet, laid on the general one. */
+const MIN_PLACED_SHARE = 0.01;
+
+/**
+ * Whether a fit places the detail: enough of its lines lie close, and the
+ * fit has not collapsed. A transform that maps the sheet to a point or a
+ * line fits every line it keeps, so its scale must be within 10% of the
+ * stated one and its box at least 1% of the detail sheet laid on the
+ * general sheet.
+ */
+function collapsed(
+  reg: Registration,
+  prior: number,
+  detail: { width: number; height: number },
+): boolean {
+  const r = scaleOfTransform(reg.transform);
+  if (!(r > 0) || Math.abs(r / prior - 1) > FIT_SCALE_SLACK) return true;
+  const box = reg.box;
+  const area = box ? (box.x1 - box.x0) * (box.y1 - box.y0) : 0;
+  return area < MIN_PLACED_SHARE * detail.width * detail.height * prior * prior;
+}
+
 /** The ratios a general sheet is tried at when it states none. */
 const STANDARD_RATIOS = [20, 25, 50, 100, 200, 250, 500];
 
@@ -252,7 +277,7 @@ interface Tally {
  */
 function scaleFromFits(
   details: ReadonlyArray<{
-    opened: { name: string };
+    opened: { name: string; sheet: Sheet };
     scale: Scale;
   }>,
   place: (index: number, prior: number) => Registration | null,
@@ -272,8 +297,14 @@ function scaleFromFits(
       return Math.abs(Math.log(a / want)) - Math.abs(Math.log(b / want));
     });
     for (const ratio of ratios) {
-      const reg = place(index, d.scale.ratio / ratio);
-      if (!reg || reg.closeShare < PLACED || mmOf(reg.rms) > FIT_RMS_MM)
+      const prior = d.scale.ratio / ratio;
+      const reg = place(index, prior);
+      if (
+        !reg ||
+        reg.closeShare < PLACED ||
+        mmOf(reg.rms) > FIT_RMS_MM ||
+        collapsed(reg, prior, d.opened.sheet)
+      )
         continue;
       const r = scaleOfTransform(reg.transform);
       if (!(r > 0)) continue;
@@ -424,7 +455,9 @@ export function overlap(input: CommandInput): string {
     }
     const prior = gScale.ptPerM / d.scale.ptPerM;
     const reg = placeOn(details.indexOf(d), prior);
-    const placed = reg !== null && reg.closeShare >= PLACED;
+    const fitted = reg !== null && reg.closeShare >= PLACED;
+    const fell = fitted && collapsed(reg, prior, sheet);
+    const placed = fitted && !fell;
     const dRuns = runsOf(sheet, groups, settings);
     const dm = (pt: number) => pt / d.scale.ptPerM;
     let sheetDetail = 0;
@@ -481,7 +514,7 @@ export function overlap(input: CommandInput): string {
     const off = found === null ? 0 : Math.abs(found / prior - 1);
     const mm = (pt: number) => round(pt * (25.4 / 72), 2);
     const fitText = reg
-      ? `scale ${(found as number).toFixed(4)} (stated ${prior.toFixed(4)}), turned ${round(turnOf(reg.transform), 2)}° anticlockwise, shifted ${round(reg.transform.tx, 1)},${round(reg.transform.ty, 1)} pt; ${percent(reg.closeShare)} of its lines within ${nearMm / 4} mm of a general line, ${percent(reg.share)} within ${nearMm} mm; RMS ${mm(reg.rms)} mm${off > SCALE_SLACK ? `; the lines fit a scale ${percent(off)} off the stated scales: check both with \`drawing-axi scale\`` : ''}`
+      ? `scale ${(found as number).toFixed(4)} (stated ${prior.toFixed(4)}), turned ${round(turnOf(reg.transform), 2)}° anticlockwise, shifted ${round(reg.transform.tx, 1)},${round(reg.transform.ty, 1)} pt; ${percent(reg.closeShare)} of its lines within ${nearMm / 4} mm of a general line, ${percent(reg.share)} within ${nearMm} mm; RMS ${mm(reg.rms)} mm${fell ? "; not placed: the fit collapsed: check the sheet's direction and scale" : off > SCALE_SLACK ? `; the lines fit a scale ${percent(off)} off the stated scales: check both with \`drawing-axi scale\`` : ''}`
       : 'too few lines to place: it may be a picture, or the region holds little';
     const place =
       placed && reg?.box

@@ -13,6 +13,8 @@ import {
   generalPlan,
   hallPlan,
   OVERLAP,
+  oneLineDetail,
+  oneLinePlan,
   otherBuilding,
 } from '../fixtures/overlap.ts';
 import {
@@ -55,6 +57,8 @@ before(() => {
     join(dir, 'building-25.pdf'),
     buildingSheet({ misCaptioned: true }),
   );
+  writeFileSync(join(dir, 'one-line-plan.pdf'), oneLinePlan());
+  writeFileSync(join(dir, 'one-line.pdf'), oneLineDetail());
   writeFileSync(join(dir, 'hall.pdf'), hallPlan());
   writeFileSync(join(dir, 'bay.pdf'), enlargedBay());
 });
@@ -264,6 +268,24 @@ describe('overlap on a general sheet that states no scale', () => {
     assert.match(
       scale.stdout,
       /gives the scale as indicated: run `drawing-axi overlap/,
+    );
+  });
+});
+
+describe('overlap of a fit that collapses', () => {
+  it('does not place a detail whose lines all lie on one general line', async () => {
+    const doc = await ok('overlap', 'one-line-plan.pdf', 'one-line.pdf');
+    const [sheet] = rowsOf(doc, 'sheets');
+    assert.equal(sheet?.placed, 'no');
+    assert.equal(sheet?.shared_m, null);
+    const fits = doc.fits as string[];
+    assert.match(
+      fits[0] ?? '',
+      /not placed: the fit collapsed: check the sheet's direction and scale$/,
+    );
+    assert.match(
+      String(doc.summary),
+      /Not placed, and left out of net: one-line\.pdf/,
     );
   });
 });
