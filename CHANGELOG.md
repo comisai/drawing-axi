@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.8
 
 - `bill` reads each summary's true page. A picture page and a sheet with no stroked lines save `page` as `"2 of 3"`, which `bill` read as page 1: beside the file's real page 1 the bill was refused as the same sheet and page twice, and alone such a page was shown as page 1. Saved summaries need not be made again.
 - `Gaps` lists a picture-only page as `not measured`, naming its page: `page 2 is a picture: nothing measured`. The `picture page` item is gone. Any other sheet with no lengths names its page there too.
