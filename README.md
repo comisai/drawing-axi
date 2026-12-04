@@ -46,7 +46,8 @@ drawing-axi legend <file.pdf>             legend lines paired with the layer and
 drawing-axi layers <file.pdf>             layers with the length of straight runs drawn on each
 drawing-axi layers <file.pdf> --split --by style
                                           one row per colour, line width and dash: a sheet in greys
-drawing-axi layers <file.pdf> --by fill   band pipes by colour; a colour the legend does not show, with its length by size and its labels
+drawing-axi layers <file.pdf> --by fill   band pipes by colour; a colour the legend does not show, with its length by size and its labels;
+                                          walls drawn as knock-outs, named apart from the pipes
 drawing-axi labels <file.pdf>             the text on the sheet: legend, notes, sizes
 drawing-axi tags <file.pdf>               riser tags with the size written beside each
 drawing-axi runs <file.pdf> --layer L     the straight runs on chosen layers, with their ends
@@ -63,7 +64,7 @@ drawing-axi area <file.pdf> --layer L --out f.png
                                           the walls named, and the outline drawn over them
 drawing-axi overlap <general.pdf> <detail.pdf>...
                                           place detail sheets on the general sheet; net the pipe drawn on both
-drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area, the page's pictures too
+drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area, with their fills and the page's pictures
 drawing-axi render <file.pdf> --region x0,y0,x1,y1 --zoom 2 --out f.png
                                           a sharp crop: 2 pixels a sheet point, to read part of a scanned schematic
 drawing-axi edit <file.pdf> --ops ops.json --out new.pdf --check
@@ -257,11 +258,13 @@ This is the made-up plan in `test/fixtures/area.ts`. `area` takes the walls from
 
 Walls drawn as filled bands are walls too. A grey band, or a coloured band too wide to be a pipe, is kept as the band itself; a coloured band of pipe width is the line already read along its middle. Either way a room is measured to the band's edges, the faces of the wall, not to the centre line, and `walls` states the thickness. A stroked line of the same layer and colour is read with the bands. A band counts as a wall when it is about 90 mm to 800 mm thick at the sheet's scale.
 
+Some exports draw a wall as a knock-out: they fill the outer face of the wall in a colour, then fill the room inside it white, or another pale colour, so the wall is the ring left between the two fills. `area` reads such a wall when the pale shape is drawn after the coloured one and lies inside it, and the wall across each of its sides, out to the coloured shape's edge or to the next room, is about 90 mm to 800 mm thick. The outer shape's edge is the outside face, so it gives `gross_m2`. Each pale shape is a room, measured inside the walls, and `centre_m2` to the middle of the ring. Several rooms knocked out of one coloured shape are rooms with walls between them. A ring drawn as one filled path with a hole, by the even-odd rule or wound the other way by the non-zero rule, is the same wall. The shapes are read as drawn, so an L-shaped or turned room measures its own outline, not its box. A pale shape drawn before the coloured one is covered by it, and one that only overlaps it is a tint: neither is a wall. The style is named like `(no layer)@#999999 knock-out` in `candidates`, `outline` and `--layer`, and `walls` says `knock-out walls`. `info` and `layers --by fill` count the fills read this way, `symbols` leaves them out, and `render` draws every fill in its own colour, in the order the sheet paints them.
+
 - **Voids** are spaces the sheet marks: a label that says void, shaft, courtyard, atrium or light well (also חלל, פיר, חצר), a cross drawn corner to corner, or a point given with `--void`. Each is measured from the lines round it, or taken from the area its label states. Voids from `--min-void` (1 m²) up are taken off for `net_m2`.
 - **Recesses** are notches closed on three sides and open to the outside, such as the gap between two wings. They are not in the gross area. `with_m2` is the area with the notch closed across its mouth.
 - **Attached spaces**, such as a stair or ramp drawn against the building with single lines, are left out. `left_out` says how much, and what the area is with them.
 - **Room labels** that state an area are summed, and each is compared with the room it sits in. When rooms match their labels, the scale is confirmed. When they all measure one factor off, the warning names the scale that factor implies.
-- **Named rooms** are listed under `spaces`, whether or not the sheet writes their area: each room a label sits in, named by its largest label, with `area_m2` inside its walls. When the walls are filled bands of one thickness, `centre_m2` is the room to the wall centre lines: its outline moved out by half a wall.
+- **Named rooms** are listed under `spaces`, whether or not the sheet writes their area: each room a label sits in, named by its largest label, with `area_m2` inside its walls. When the walls are filled bands or knock-outs of one thickness, `centre_m2` is the room to the wall centre lines: its outline moved out by half a wall. Such walls close each room apart from the floor's outer face, so a room may be most of the floor.
 - `--out` draws the outline in red over the chosen lines, voids in blue, recesses in orange and attached spaces in purple. Look at it before reporting a figure.
 
 ### Hebrew and PDF font text

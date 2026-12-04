@@ -388,7 +388,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       layer: {
         ...LAYER,
         summary:
-          'The walls: a layer, LAYER@#rrggbb or a --by style row; default: the style or band that closes most',
+          'The walls: a layer, LAYER@#rrggbb, a --by style row or a knock-out candidate; default: the style, band or knock-out that closes most',
       },
       opening: {
         type: 'string',

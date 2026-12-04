@@ -26,6 +26,9 @@ import {
   clipStrokes,
   inkOf,
   inkText,
+  knockoutLine,
+  knockoutRows,
+  knockoutsOf,
   LETTER_GAPS,
   labelsText,
   legendSystems,
@@ -106,6 +109,12 @@ export function layers(input: CommandInput): string {
     if (!(error instanceof AxiError) || error.code !== 'scale_unknown')
       throw error;
   }
+  // Walls drawn as a filled shape with a pale one over its inside: fills
+  // that are not pipes, said so beside the bands.
+  const knockouts =
+    by === 'fill' || by === 'style'
+      ? knockoutRows(sheet, knockoutsOf(sheet, ptPerM, area), ptPerM)
+      : [];
   const buckets = new Map<string, { layer: number; strokes: Stroke[] }>();
   const inArea = clipStrokes(sheet.strokes, area);
   for (const stroke of byFill ? bandsOf(inArea) : inArea) {
@@ -411,6 +420,7 @@ export function layers(input: CommandInput): string {
           : row,
     ),
     ...(unlisted.length ? { not_in_legend: unlistedSaved } : {}),
+    ...(knockouts.length ? { knockout_walls: knockouts } : {}),
   });
   const shown = input.values.full === true ? rows : rows.slice(0, limit);
   const what = byFill
@@ -441,6 +451,7 @@ export function layers(input: CommandInput): string {
       scale: scaleText,
       ink: inkNote,
       unlisted: unlistedLine,
+      walls: knockoutLine(knockouts),
       saved,
     },
     rows: shown,

@@ -1126,7 +1126,7 @@ export function readSheet(
         reopen = true;
       }
     };
-    const paint = (stroke: boolean, fill: boolean) => {
+    const paint = (stroke: boolean, fill: boolean, evenOdd = false) => {
       const strokeFrom = strokes.length;
       const fillFrom = fills.length;
       const scale = Math.sqrt(
@@ -1189,6 +1189,11 @@ export function readSheet(
             y1,
             area: Math.abs(twice) / 2,
             ...(turned ? { turned } : {}),
+            pts,
+            // The second ring of one path is part of the same shape: a
+            // hole, by the fill rule, or another piece of it.
+            ...(fills.length > fillFrom ? { joined: true } : {}),
+            ...(evenOdd ? { evenOdd: true } : {}),
           });
         }
         if (band) {
@@ -1386,17 +1391,24 @@ export function readSheet(
           break;
         case 'f':
         case 'F':
-        case 'f*':
           paint(false, true);
           break;
+        case 'f*':
+          paint(false, true, true);
+          break;
         case 'B':
-        case 'B*':
           paint(true, true);
           break;
+        case 'B*':
+          paint(true, true, true);
+          break;
         case 'b':
-        case 'b*':
           closePath();
           paint(true, true);
+          break;
+        case 'b*':
+          closePath();
+          paint(true, true, true);
           break;
         case 'n':
           subpaths = [];

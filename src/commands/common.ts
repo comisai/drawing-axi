@@ -18,11 +18,19 @@ import {
   DrawingTooLarge,
   readSheet,
 } from '../drawing/extract.ts';
+import {
+  type KnockoutWall,
+  knockoutWalls,
+  WALL_M,
+  WALL_PT,
+} from '../drawing/knockout.ts';
 import { type LegendEntry, readLegend } from '../drawing/legend.ts';
 import {
   BAND,
+  colorHex,
   type Fill,
   isGrey,
+  KNOCKOUT,
   type Label,
   MM_PER_PT,
   parseColor,
@@ -439,15 +447,16 @@ export interface LayerPick {
   /**
    * Only strokes with this dash: '' for solid, 'dashed' for any pattern, a
    * pattern such as '6-3' for that one, `BAND` for lines read from filled
-   * pipes, `WALL` for filled wall bands, or null for every line.
+   * pipes, `WALL` for filled wall bands, `KNOCKOUT` for knock-out walls, or
+   * null for every line.
    */
   dash: string | null;
 }
 
-/** The line style named at the end of a selector: ` w0.70`, ` solid`, ` dashed`, ` dash6-3`, ` band`, ` wall`. */
+/** The line style named at the end of a selector: ` w0.70`, ` solid`, ` dashed`, ` dash6-3`, ` band`, ` wall`, ` knock-out`. */
 const WIDTH_PART = /\s+w(\d{1,6}(?:\.\d{1,3})?)$/i;
 const DASH_PART =
-  /\s+(solid|dashed|band|wall|dash(\d{1,6}(?:\.\d)?(?:-\d{1,6}(?:\.\d)?){0,7}))$/i;
+  /\s+(solid|dashed|band|wall|knock-out|dash(\d{1,6}(?:\.\d)?(?:-\d{1,6}(?:\.\d)?){0,7}))$/i;
 
 /** Take a line style off the end of a selector: `NAME@#666666 w0.70 solid`. */
 function splitStyle(spec: string): {
@@ -466,7 +475,10 @@ function splitStyle(spec: string): {
       dash =
         word === 'solid'
           ? ''
-          : word === 'dashed' || word === BAND || word === WALL
+          : word === 'dashed' ||
+              word === BAND ||
+              word === WALL ||
+              word === KNOCKOUT
             ? word
             : (d[2] ?? '');
       rest = rest.slice(0, d.index);
@@ -626,6 +638,81 @@ export function fillsOf(sheet: Sheet, pick: LayerPick): Fill[] {
     (f) =>
       f.layer === pick.layer && (pick.color === null || pick.color === f.color),
   );
+}
+
+/** "(no layer)@#999999 knock-out", the name --layer takes for a knock-out wall. */
+export function knockoutStyle(
+  sheet: Sheet,
+  layer: number,
+  color: number,
+): string {
+  const name = layer < 0 ? NO_LAYER : (sheet.layers[layer]?.name ?? NO_LAYER);
+  return `${name}@${colorHex(color)} ${KNOCKOUT}`;
+}
+
+/**
+ * The knock-out walls on a sheet whose outer shape has its middle in the
+ * area: as thick as a wall on the ground at the sheet's scale, or, with no
+ * scale, as thick as a wall is drawn on paper.
+ */
+export function knockoutsOf(
+  sheet: Sheet,
+  ptPerM: number | null,
+  area: Area,
+): KnockoutWall[] {
+  const walls =
+    ptPerM === null
+      ? knockoutWalls(sheet.fills, WALL_PT.min, WALL_PT.max)
+      : knockoutWalls(sheet.fills, WALL_M.min * ptPerM, WALL_M.max * ptPerM);
+  return walls.filter((w) => {
+    const outer = sheet.fills[w.fills[0] as number] as Fill;
+    return inArea(area, (outer.x0 + outer.x1) / 2, (outer.y0 + outer.y1) / 2);
+  });
+}
+
+/** The knock-out walls by style: how many walls, and fills, each holds. */
+export function knockoutRows(
+  sheet: Sheet,
+  walls: readonly KnockoutWall[],
+  ptPerM: number | null,
+): Array<{
+  style: string;
+  walls: number;
+  fills: number;
+  thickness_mm: number | null;
+}> {
+  const by = new Map<
+    string,
+    { walls: number; fills: number; width: number; length: number }
+  >();
+  for (const w of walls) {
+    const style = knockoutStyle(sheet, w.layer, w.color);
+    const had = by.get(style) ?? { walls: 0, fills: 0, width: 0, length: 0 };
+    had.walls++;
+    had.fills += w.fills.length;
+    had.width += w.width * w.length;
+    had.length += w.length;
+    by.set(style, had);
+  }
+  return [...by].map(([style, b]) => ({
+    style,
+    walls: b.walls,
+    fills: b.fills,
+    thickness_mm:
+      ptPerM === null || !b.length
+        ? null
+        : Math.round((b.width / b.length / ptPerM) * 1000),
+  }));
+}
+
+/** What the knock-out walls are, in a line, or null when there are none. */
+export function knockoutLine(
+  rows: ReturnType<typeof knockoutRows>,
+): string | null {
+  if (!rows.length) return null;
+  const walls = rows.reduce((n, r) => n + r.walls, 0);
+  const fills = rows.reduce((n, r) => n + r.fills, 0);
+  return `${plural(walls, 'knock-out wall')}, read from ${plural(fills, 'fill')}: a filled shape with a pale one drawn over its inside, so the wall is the ring left between them. They are walls, not pipes or symbols. Measure the floor with \`drawing-axi area <file.pdf> --layer '${(rows[0] as { style: string }).style}'\`${rows.length > 1 ? ` (${rows.length} styles: ${rows.map((r) => r.style).join(', ')})` : ''}`;
 }
 
 /** Grey ink at or above this share of all ink makes a sheet one in greys. */
