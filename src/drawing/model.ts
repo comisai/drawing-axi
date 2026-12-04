@@ -41,6 +41,18 @@ export interface Fill {
    * otherwise.
    */
   turned?: number[];
+  /**
+   * The outline as drawn, x0, y0, x1, y1, ... in sheet points, closed or
+   * not. Absent only on a fill made elsewhere than from the page.
+   */
+  pts?: number[];
+  /**
+   * Part of one filled path with the fill before it: a hole in it, by the
+   * fill rule, or another piece of the same shape.
+   */
+  joined?: boolean;
+  /** The path is filled by the even-odd rule; otherwise by the non-zero rule. */
+  evenOdd?: boolean;
 }
 
 /**
@@ -161,6 +173,13 @@ export const BAND = 'band';
  * the band's edges, and `area` reports the thickness. It is not a stroke.
  */
 export const WALL = 'wall';
+
+/**
+ * The selector word for knock-out walls: a filled shape with a pale one
+ * drawn over its inside, so the wall is the ring left between the two.
+ * `area` reads the ring's two edges, as it reads a wall band's.
+ */
+export const KNOCKOUT = 'knock-out';
 
 /** The word for a dash: "solid", "dash6-3" or "band". */
 const dashWord = (dash: string): string =>

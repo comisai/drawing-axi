@@ -2,7 +2,13 @@
 // colours, with labels and a coordinate grid if asked. An agent turns it into
 // an image and looks at it when names and numbers are not enough.
 
-import type { Box, Label, Stroke } from './model.ts';
+import {
+  type Box,
+  colorHex,
+  type Fill,
+  type Label,
+  type Stroke,
+} from './model.ts';
 
 export interface SvgOptions {
   x0: number;
@@ -13,6 +19,12 @@ export interface SvgOptions {
   pictures?: readonly Box[];
   /** The sheet's own pictures, drawn under the lines. */
   images?: readonly { href: string; matrix: readonly number[] }[];
+  /**
+   * Filled shapes, drawn under the lines in their own colours and in the
+   * order given, which is the order the sheet paints them. A fill joined to
+   * the one before it is part of the same path, so a hole stays open.
+   */
+  fills?: readonly Fill[];
   /** Width of the picture in pixels. */
   width: number;
   /** Fit both dimensions within this many pixels for raster previews. */
@@ -81,6 +93,9 @@ export function renderSvg(
 ): {
   svg: string;
   strokes: number;
+  /** Fills drawn, and fills left out because the picture was full. */
+  fills: number;
+  fillsLeft: number;
   labels: number;
   width: number;
   height: number;
@@ -127,6 +142,46 @@ export function renderSvg(
     if (list) list.push(d);
     else paths.set(key, [d]);
   }
+  // Fills take what room the lines leave: a picture too full for its fills
+  // still shows every line.
+  const fillPaths: string[] = [];
+  let fillsShown = 0;
+  let fillsLeft = 0;
+  const fills = options.fills ?? [];
+  for (let i = 0; i < fills.length; ) {
+    let end = i + 1;
+    while (end < fills.length && (fills[end] as Fill).joined) end++;
+    const group = fills.slice(i, end);
+    i = end;
+    const first = group[0] as Fill;
+    if (
+      !group.some(
+        (f) => f.pts && !(f.x1 < x0 || f.x0 > x1 || f.y1 < y0 || f.y0 > y1),
+      )
+    )
+      continue;
+    let n = 0;
+    for (const f of group) n += f.pts?.length ?? 0;
+    if (coords + n > limit) {
+      fillsLeft += group.length;
+      continue;
+    }
+    coords += n;
+    let d = '';
+    for (const f of group) {
+      const p = f.pts;
+      if (!p || p.length < 6) continue;
+      d += `M${n1(p[0] as number)} ${n1(p[1] as number)}`;
+      for (let k = 2; k < p.length; k += 2)
+        d += `L${n1(p[k] as number)} ${n1(p[k + 1] as number)}`;
+      d += 'Z';
+    }
+    if (!d) continue;
+    fillPaths.push(
+      `<path fill="${colorHex(first.color)}"${first.evenOdd ? ' fill-rule="evenodd"' : ''} d="${d}"/>`,
+    );
+    fillsShown += group.length;
+  }
   const out: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${x0} ${y0} ${w} ${h}">`,
     `<rect x="${x0}" y="${y0}" width="${w}" height="${h}" fill="#ffffff"/>`,
@@ -136,6 +191,7 @@ export function renderSvg(
     out.push(
       `<image width="1" height="1" preserveAspectRatio="none" transform="matrix(${image.matrix.map((v) => Number(v.toPrecision(10))).join(' ')})" href="${image.href}"/>`,
     );
+  if (fillPaths.length) out.push('<g stroke="none">', ...fillPaths, '</g>');
   // A picture that is not drawn shows as a box with a cross, so lines
   // missing from the picture are not taken for absent.
   const inside = (options.pictures ?? []).filter(
@@ -210,6 +266,8 @@ export function renderSvg(
   return {
     svg: `${out.join('\n')}\n`,
     strokes: shown,
+    fills: fillsShown,
+    fillsLeft,
     labels: labelled,
     width,
     height,

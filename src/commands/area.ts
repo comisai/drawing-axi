@@ -15,8 +15,15 @@ import {
   voidKind,
 } from '../drawing/area.ts';
 import {
+  type KnockoutWall,
+  knockoutWalls,
+  WALL_M,
+} from '../drawing/knockout.ts';
+import {
   BAND,
   colorHex,
+  type Fill,
+  KNOCKOUT,
   type Label,
   type Sheet,
   type Stroke,
@@ -34,6 +41,7 @@ import {
   clipStrokes,
   deadlineOf,
   inArea,
+  knockoutStyle,
   list,
   NO_LAYER,
   openSheet,
@@ -86,10 +94,12 @@ const TRIAL_CELLS = 1_500_000;
  * A filled band this thick, in metres on the ground, is a wall. Thinner
  * bands are pipes; a painted floor is thicker.
  */
-const WALL_MIN_M = 0.09;
-const WALL_MAX_M = 0.8;
+const WALL_MIN_M = WALL_M.min;
+const WALL_MAX_M = WALL_M.max;
 /** Filled wall styles tried on their own, besides the solid line styles. */
 const WALL_CANDIDATES = 3;
+/** Knock-out wall styles tried on their own, besides the others. */
+const KNOCKOUT_CANDIDATES = 3;
 
 interface Marker {
   kind: VoidKind | 'cross' | 'named';
@@ -216,8 +226,13 @@ interface LineSource {
   key: string;
   strokes: Stroke[];
   bands: BandSample[];
-  /** Wall: the lines are band edges. Solid: they are stroked lines. */
-  kind: 'solid' | 'wall';
+  /**
+   * Wall: the lines are band edges. Knock-out: they are the edges of a
+   * filled shape and the pale shapes over it. Solid: they are stroked lines.
+   */
+  kind: 'solid' | 'wall' | 'knockout';
+  /** For a knock-out, the fills it is read from. */
+  fills?: number[];
 }
 
 /** Whether a band's width is a wall at this scale. */
@@ -294,6 +309,43 @@ function wallBandLines(
 }
 
 /**
+ * Knock-out walls in the area, as their closed faces: the outer shape's
+ * edge and each room's. One sample per wall gives its thickness.
+ */
+function knockoutLines(
+  walls: readonly KnockoutWall[],
+  area: Area,
+  pick: { layer: number; color: number | null } | null,
+): { strokes: Stroke[]; bands: BandSample[]; fills: number[] } {
+  const strokes: Stroke[] = [];
+  const bands: BandSample[] = [];
+  const fills: number[] = [];
+  for (const wall of walls) {
+    if (pick && wall.layer !== pick.layer) continue;
+    if (pick && pick.color !== null && wall.color !== pick.color) continue;
+    const faces = [wall.outer, ...wall.rooms].map((pts) => ({
+      layer: wall.layer,
+      color: wall.color,
+      width: 0,
+      dash: '',
+      pts,
+    }));
+    const clipped = clipStrokes(faces, area);
+    if (!clipped.length) continue;
+    strokes.push(...clipped);
+    bands.push({ width: wall.width, length: wall.length });
+    fills.push(...wall.fills);
+  }
+  return { strokes, bands, fills };
+}
+
+/** "a", "a and b", "a, b and c". */
+const joinAnd = (parts: readonly string[]): string =>
+  parts.length > 1
+    ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}`
+    : (parts[0] ?? '');
+
+/**
  * Stroked walls and filled bands of one layer and colour are read together.
  * The edges are not added twice: a wall source gains stroked lines, and a
  * stroked source gains filled bands.
@@ -309,7 +361,7 @@ function accompany(
   const { layer, color } = first;
   if (!source.strokes.every((s) => s.layer === layer && s.color === color))
     return source;
-  if (source.kind === 'wall') {
+  if (source.kind !== 'solid') {
     const extra = clipStrokes(
       sheet.strokes.filter(
         (s) => s.dash === '' && s.layer === layer && s.color === color,
@@ -421,10 +473,18 @@ export function area(input: CommandInput): string {
   let chosen: string[];
   let strokes: Stroke[];
   let bandSamples: BandSample[] = [];
+  let knockSamples: BandSample[] = [];
+  let knockFills: number[] = [];
   let withStrokes = false;
-  let wallKind = false;
+  let chosenKind: LineSource['kind'] = 'solid';
   let candidates: Row[] = [];
   let auto = false;
+  // Walls drawn as a filled shape with a pale one over its inside.
+  const knockouts = knockoutWalls(
+    sheet.fills,
+    WALL_MIN_M * ptPerM,
+    WALL_MAX_M * ptPerM,
+  );
   if (specs.length) {
     const picks = specs.flatMap((s) => pickLayers(sheet, s));
     const taken = omitWallCentres(
@@ -434,6 +494,20 @@ export function area(input: CommandInput): string {
     strokes = taken.strokes;
     withStrokes = taken.stroked;
     for (const pick of picks) {
+      // A layer and a knock-out selector take the knock-out walls of that
+      // colour.
+      if (
+        pick.width === null &&
+        (pick.dash === null || pick.dash === KNOCKOUT)
+      ) {
+        const k = knockoutLines(knockouts, area, {
+          layer: pick.layer,
+          color: pick.color,
+        });
+        strokes.push(...k.strokes);
+        knockSamples.push(...k.bands);
+        knockFills.push(...k.fills);
+      }
       // A solid or dashed style is stroked ink. A layer, a wall selector
       // and a band selector take the filled bands of that colour.
       if (pick.dash !== null && pick.dash !== WALL && pick.dash !== BAND)
@@ -446,7 +520,11 @@ export function area(input: CommandInput): string {
       strokes.push(...walls.strokes);
       bandSamples.push(...walls.bands);
     }
-    wallKind = bandSamples.length > 0;
+    chosenKind = bandSamples.length
+      ? 'wall'
+      : knockSamples.length
+        ? 'knockout'
+        : 'solid';
     chosen = picks.map((p) => p.name);
     if (picks.some((p) => p.color !== null || p.width !== null || p.dash))
       chosen = specs;
@@ -486,6 +564,26 @@ export function area(input: CommandInput): string {
     }
     for (const source of byWall.values())
       if (source.strokes.length >= 4) sources.push(source);
+    const byKnockout = new Map<string, LineSource>();
+    for (const wall of knockouts) {
+      const k = knockoutLines([wall], area, null);
+      if (!k.strokes.length) continue;
+      const key = knockoutStyle(sheet, wall.layer, wall.color);
+      const had = byKnockout.get(key);
+      if (had) {
+        had.strokes.push(...k.strokes);
+        had.bands.push(...k.bands);
+        had.fills?.push(...k.fills);
+      } else
+        byKnockout.set(key, {
+          key,
+          strokes: k.strokes,
+          bands: k.bands,
+          kind: 'knockout',
+          fills: k.fills,
+        });
+    }
+    for (const source of byKnockout.values()) sources.push(source);
     const solidRanked = sources
       .filter((s) => s.kind === 'solid')
       .map((s) => ({ source: s, length: lengthOf(s.strokes) }))
@@ -496,7 +594,12 @@ export function area(input: CommandInput): string {
       .map((s) => ({ source: s, length: lengthOf(s.strokes) }))
       .sort((a, b) => b.length - a.length)
       .slice(0, WALL_CANDIDATES);
-    const ranked = [...solidRanked, ...wallRanked];
+    const knockoutRanked = sources
+      .filter((s) => s.kind === 'knockout')
+      .map((s) => ({ source: s, length: lengthOf(s.strokes) }))
+      .sort((a, b) => b.length - a.length)
+      .slice(0, KNOCKOUT_CANDIDATES);
+    const ranked = [...solidRanked, ...wallRanked, ...knockoutRanked];
     const tried: Array<{
       source: LineSource;
       area: number;
@@ -553,8 +656,11 @@ export function area(input: CommandInput): string {
     const joined = accompany(sheet, area, ptPerM, best.source);
     chosen = [joined.key];
     strokes = joined.strokes;
-    bandSamples = joined.bands;
-    wallKind = joined.kind === 'wall';
+    chosenKind = joined.kind;
+    if (joined.kind === 'knockout') {
+      knockSamples = joined.bands;
+      knockFills = joined.fills ?? [];
+    } else bandSamples = joined.bands;
     withStrokes =
       joined.kind === 'solid' || joined.strokes.some((s) => s.width > 0);
   }
@@ -771,12 +877,24 @@ export function area(input: CommandInput): string {
   const voidTotal = voids.reduce((sum, v) => sum + (v.area_m2 ?? 0), 0);
   const net = gross - voidTotal;
 
+  // Walls read by both their faces close each room apart from the floor's
+  // outer face, so one room may be most of the floor: only a space as large
+  // as the floor less half its walls is the floor itself. Single lines close
+  // no such ring, and a space over half the floor is the floor.
+  const wallSamples = [...bandSamples, ...knockSamples];
+  const edgesOnly = wallSamples.length > 0 && !withStrokes;
+  const roomLimit = edgesOnly
+    ? outline.area -
+      (outline.perimeter *
+        wallSamples.reduce((min, b) => Math.min(min, b.width), Infinity)) /
+        2
+    : outline.area * ROOM_SHARE;
   // Rooms: each stated area beside the space it sits in.
   let matched = 0;
   const ratios: number[] = [];
   for (const r of rooms) {
     const face = outline.faceAt(r.x, r.y, reach);
-    if (!face || face.area > outline.area * ROOM_SHARE) continue;
+    if (!face || face.area > roomLimit) continue;
     const measured = m2(face.area);
     r.measured_m2 = round(measured, 2);
     ratios.push(measured / r.stated_m2);
@@ -789,18 +907,14 @@ export function area(input: CommandInput): string {
   // Spaces: every room a name sits in, measured whether or not the sheet
   // writes its area. Walls drawn as filled bands of one thickness also give
   // each room to the wall centre lines: its outline moved out by half a wall.
-  const halfWall =
-    bandSamples.length && !withStrokes
-      ? uniformThickness(bandSamples) / 2
-      : null;
+  const halfWall = edgesOnly ? uniformThickness(wallSamples) / 2 : null;
   const spaceOf = new Map<number, { face: Face; names: Label[] }>();
   for (const l of labels) {
     if (statedArea(l.text) !== null || !isRoomName(l.text)) continue;
     const { x, y } = middle(l);
     if (!outline.inside(x, y)) continue;
     const face = outline.faceAt(x, y, 0);
-    if (!face || face.area > outline.area * ROOM_SHARE || faces.has(face.id))
-      continue;
+    if (!face || face.area > roomLimit || faces.has(face.id)) continue;
     const had = spaceOf.get(face.id);
     if (had) had.names.push(l);
     else spaceOf.set(face.id, { face, names: [l] });
@@ -912,15 +1026,35 @@ export function area(input: CommandInput): string {
     );
 
   const widest = outline.openings[0];
-  const walls = bandSamples.length
-    ? `${withStrokes ? 'stroked lines and filled bands' : 'filled bands'} ${thicknessText(bandSamples, ptPerM)} thick; room outlines follow ${withStrokes ? 'the stroked lines and the band edges' : 'the band edges'}`
+  const wallKinds: string[] = [];
+  const wallEdges: string[] = [];
+  if (withStrokes) {
+    wallKinds.push('stroked lines');
+    wallEdges.push('the stroked lines');
+  }
+  if (bandSamples.length) {
+    wallKinds.push('filled bands');
+    wallEdges.push('the band edges');
+  }
+  if (knockSamples.length) {
+    wallKinds.push(
+      'knock-out walls (a filled shape with a pale one drawn over its inside)',
+    );
+    wallEdges.push('the edges of the knock-out fills');
+  }
+  const walls = wallSamples.length
+    ? `${joinAnd(wallKinds)} ${thicknessText(wallSamples, ptPerM)} thick; room outlines follow ${joinAnd(wallEdges)}`
     : null;
   const measured = walls
-    ? withStrokes
-      ? 'measured to the stroked lines and the band edges'
-      : 'measured to the band edges'
+    ? `measured to ${joinAnd(wallEdges)}`
     : 'measured to the middle of its outer lines';
-  const how = `${auto ? `${wallKind ? 'chosen as the filled wall band' : 'chosen as the solid line style'} that closes the largest outline along drawn lines: ` : ''}the largest shape closed by ${what}, ${measured}; ${outline.openings.length ? `${plural(outline.openings.length, 'opening')} up to ${openingM} m closed${widest ? `, the widest ${round(widest.width / ptPerM, 2)} m at ${at(widest.x, widest.y)}` : ''}` : 'no opening closed'}; ${Math.round(outline.onLine * 100)}% of its ${round(outline.perimeter / ptPerM, 1)} m runs on a drawn line`;
+  const chosenAs =
+    chosenKind === 'wall'
+      ? 'chosen as the filled wall band'
+      : chosenKind === 'knockout'
+        ? 'chosen as the knock-out wall, a filled shape with a pale one drawn over its inside,'
+        : 'chosen as the solid line style';
+  const how = `${auto ? `${chosenAs} that closes the largest outline along drawn lines: ` : ''}the largest shape closed by ${what}, ${measured}; ${outline.openings.length ? `${plural(outline.openings.length, 'opening')} up to ${openingM} m closed${widest ? `, the widest ${round(widest.width / ptPerM, 2)} m at ${at(widest.x, widest.y)}` : ''}` : 'no opening closed'}; ${Math.round(outline.onLine * 100)}% of its ${round(outline.perimeter / ptPerM, 1)} m runs on a drawn line`;
   const precision = round(
     ((outline.perimeter / ptPerM) * outline.cell) / ptPerM / 2,
     1,
@@ -968,10 +1102,15 @@ export function area(input: CommandInput): string {
         .map((v) => ring(v.polygon as number[], 0x1f5fff, bold * 0.8)),
       ring(floorPolygon, 0xe00000, bold),
     ];
+    // Knock-out walls show as drawn, under the lines and the outline.
+    const shownFills = [...new Set(knockFills)]
+      .sort((a, b) => a - b)
+      .map((i) => sheet.fills[i] as Fill);
     let picture: ReturnType<typeof renderSvg>;
     try {
       picture = renderSvg(overlay, [], {
         ...box,
+        fills: shownFills,
         width: 1600,
         ...(png ? { maxSide: MAX_PNG_SIDE } : {}),
         labels: false,

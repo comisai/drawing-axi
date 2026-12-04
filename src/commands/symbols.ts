@@ -3,6 +3,7 @@
 
 import { existsSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
+import type { KnockoutWall } from '../drawing/knockout.ts';
 import {
   aroundLevelTag,
   findLevelTags,
@@ -16,6 +17,8 @@ import {
   type Box,
   colorHex,
   type Fill,
+  isPale,
+  KNOCKOUT,
   type Label,
   MM_PER_PT,
   type Sheet,
@@ -45,6 +48,9 @@ import {
   deadlineOf,
   fillsOf,
   inArea,
+  knockoutLine,
+  knockoutRows,
+  knockoutsOf,
   type LayerPick,
   list,
   NO_LAYER,
@@ -565,12 +571,26 @@ export function symbols(input: CommandInput): string {
   >();
   const places: Row[] = [];
   const found: Array<{ layer: string; g: SymbolGroup }> = [];
+  // Knock-out walls (a filled shape with a pale one over its inside) are
+  // walls, not symbols: their fills are left out, and said so.
+  const knockouts = knockoutsOf(sheet, ptPerM, area);
+  const wallFills = new Set<Fill>();
+  for (const w of knockouts)
+    for (const i of w.fills) wallFills.add(sheet.fills[i] as Fill);
+  const leftWalls = new Set<KnockoutWall>();
   for (const pick of picks) {
+    const picked = fillsOf(sheet, pick).filter((f) =>
+      inArea(area, (f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2),
+    );
+    if (knockouts.length) {
+      const taken = new Set(picked);
+      for (const w of knockouts)
+        if (taken.has(sheet.fills[w.fills[0] as number] as Fill))
+          leftWalls.add(w);
+    }
     const { strokes, fills } = withoutBands(
       clipStrokes(strokesOf(sheet, pick), area),
-      fillsOf(sheet, pick).filter((f) =>
-        inArea(area, (f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2),
-      ),
+      picked.filter((f) => !wallFills.has(f)),
     );
     const buckets = byStyle
       ? styleBuckets(pick, strokes, fills)
@@ -831,6 +851,7 @@ export function symbols(input: CommandInput): string {
       level_tags: levelLine,
       depth_labels: depthLine,
       chambers: chamberLine,
+      walls: knockoutLine(knockoutRows(sheet, [...leftWalls], ptPerM)),
       saved,
     },
     rows: shown,
@@ -879,6 +900,49 @@ export function symbols(input: CommandInput): string {
           ]
         : ['Run `drawing-axi layers <file.pdf>` for the layers with ink'],
   });
+}
+
+/**
+ * The fills `render` draws: every fill, or those of the chosen layers with
+ * the pale shapes drawn over them, which cover them on the sheet. A path of
+ * several rings is taken whole.
+ */
+function fillsToDraw(sheet: Sheet, picks: readonly LayerPick[]): Fill[] {
+  if (!picks.length) return sheet.fills;
+  const out: Fill[] = [];
+  let bx0 = Infinity;
+  let by0 = Infinity;
+  let bx1 = -Infinity;
+  let by1 = -Infinity;
+  const fills = sheet.fills;
+  for (let i = 0; i < fills.length; ) {
+    let end = i + 1;
+    while (end < fills.length && (fills[end] as Fill).joined) end++;
+    const group = fills.slice(i, end);
+    i = end;
+    const head = group[0] as Fill;
+    const picked = picks.some(
+      (p) =>
+        p.width === null &&
+        (p.dash === null || p.dash === KNOCKOUT) &&
+        p.layer === head.layer &&
+        (p.color === null || p.color === head.color),
+    );
+    if (picked) {
+      out.push(...group);
+      for (const f of group) {
+        bx0 = Math.min(bx0, f.x0);
+        by0 = Math.min(by0, f.y0);
+        bx1 = Math.max(bx1, f.x1);
+        by1 = Math.max(by1, f.y1);
+      }
+    } else if (
+      isPale(head.color) &&
+      group.some((f) => f.x1 > bx0 && f.x0 < bx1 && f.y1 > by0 && f.y0 < by1)
+    )
+      out.push(...group);
+  }
+  return out;
 }
 
 export function renderCommand(input: CommandInput): string {
@@ -968,6 +1032,7 @@ export function renderCommand(input: CommandInput): string {
       ...region,
       pictures: notDrawn,
       images: drawn,
+      fills: fillsToDraw(sheet, picks),
       width,
       ...(png ? { maxSide: MAX_PNG_SIDE } : {}),
       labels: input.values.labels === true,
@@ -1029,6 +1094,10 @@ export function renderCommand(input: CommandInput): string {
     file: name,
     picture: `${picture.width} x ${picture.height} px, ${Buffer.byteLength(image)} bytes`,
     shows: `${picks.length ? plural(picks.length, 'layer') : 'every layer'}, ${plural(picture.strokes, 'stroke')}, ${plural(picture.labels, 'label')}`,
+    fills:
+      picture.fills || picture.fillsLeft
+        ? `${picture.fills} drawn under the lines in their own colours${picture.fillsLeft ? `; ${picture.fillsLeft} more left out because the picture is full: name fewer layers with --layer, or a smaller --region` : ''}`
+        : null,
     region: `${Math.round(region.x0)},${Math.round(region.y0)},${Math.round(region.x1)},${Math.round(region.y1)}`,
     pictures: picturesLine,
     ...(coarse

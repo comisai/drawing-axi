@@ -42,7 +42,7 @@ import type {
 } from './model.ts';
 
 /** Raised when the layout of an entry, or what a sheet holds once read, changes. */
-const FORMAT = 7;
+const FORMAT = 8;
 const MAGIC = 0x53584144; // "DAXS" read little-endian.
 const HEADER = 48;
 /** All entries together stay under this many bytes by default. */
@@ -546,7 +546,42 @@ function writeSheet(sheet: Sheet, w: Writer): void {
     }
   }
   if (wallUsed) w.push(new Uint8Array(wallChunk.buffer, 0, wallUsed * 8));
+  // Each fill's outline, and whether it is joined to the fill before it
+  // in one path and filled by the even-odd rule.
+  const fillFlags = new Uint8Array(fills.length);
+  const fillLengths = new Uint32Array(fills.length);
+  let fillPoints = 0;
+  for (let i = 0; i < fills.length; i++) {
+    const f = fills[i] as Fill;
+    fillFlags[i] =
+      (f.joined ? FILL_JOINED : 0) |
+      (f.evenOdd ? FILL_EVEN_ODD : 0) |
+      (f.pts ? FILL_OUTLINE : 0);
+    fillLengths[i] = f.pts?.length ?? 0;
+    fillPoints += f.pts?.length ?? 0;
+  }
+  for (const column of [fillFlags, fillLengths]) w.column(column);
+  w.u32([fillPoints]);
+  const fillChunk = new Float64Array(
+    Math.min(Math.max(fillPoints, 1), 131_072),
+  );
+  let fillUsed = 0;
+  for (const f of fills) {
+    const p = f.pts ?? [];
+    for (let k = 0; k < p.length; k++) {
+      fillChunk[fillUsed++] = p[k] as number;
+      if (fillUsed === fillChunk.length) {
+        w.push(new Uint8Array(fillChunk.buffer));
+        fillUsed = 0;
+      }
+    }
+  }
+  if (fillUsed) w.push(new Uint8Array(fillChunk.buffer, 0, fillUsed * 8));
 }
+
+const FILL_JOINED = 1;
+const FILL_EVEN_ODD = 2;
+const FILL_OUTLINE = 4;
 
 /** The key an entry was kept under, in hex. */
 function keyIn(data: Uint8Array): string {
@@ -703,6 +738,25 @@ function readPayload(r: Reader): Sheet | null {
       width: wallWidth[i] as number,
       pts,
     };
+  }
+  const fillFlags = r.bytes(fillCount);
+  const fillLengths = r.ints(fillCount);
+  let fillTotal = 0;
+  for (const n of fillLengths) fillTotal += n;
+  const fillPts = r.f64(fillTotal);
+  let fillAt = 0;
+  for (let i = 0; i < fillCount; i++) {
+    const fill = fills[i] as Fill;
+    const flags = fillFlags[i] as number;
+    const n = fillLengths[i] as number;
+    if (flags & FILL_OUTLINE) {
+      const pts: number[] = new Array(n);
+      for (let k = 0; k < n; k++) pts[k] = fillPts[fillAt + k] as number;
+      fill.pts = pts;
+    }
+    fillAt += n;
+    if (flags & FILL_JOINED) fill.joined = true;
+    if (flags & FILL_EVEN_ODD) fill.evenOdd = true;
   }
   return {
     page: page as number,

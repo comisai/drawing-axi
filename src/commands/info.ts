@@ -8,9 +8,13 @@ import { sizeLabels } from '../drawing/sizes.ts';
 import { AxiError } from '../errors.ts';
 import { type Row, recordOutput } from '../output/views.ts';
 import {
+  areaOf,
   bandsOf,
   inkOf,
   inkText,
+  knockoutLine,
+  knockoutRows,
+  knockoutsOf,
   openSheet,
   PICTURED,
   percent,
@@ -62,8 +66,11 @@ export function info(input: CommandInput): string {
   for (const label of sheet.labels) count[label.source]++;
   const sizes = sizeLabels(sheet.labels);
   let scale: string;
+  let ptPerM: number | null = null;
   try {
-    scale = scaleLine(scaleOf(input.values, sheet));
+    const found = scaleOf(input.values, sheet);
+    scale = scaleLine(found);
+    ptPerM = found.ptPerM;
   } catch (error) {
     if (!(error instanceof AxiError) || error.code !== 'scale_unknown')
       throw error;
@@ -109,6 +116,15 @@ export function info(input: CommandInput): string {
       `${bands.length} pipe${bands.length === 1 ? ' is' : 's are'} drawn as filled bands, in ${colors.size} colour${colors.size === 1 ? '' : 's'}: each is read as a line along its middle, as wide as the band, with the style word band.${swatches.length ? ` The legend's filled swatches name ${swatches.length} of these colours; the other ${other} ${other === 1 ? 'is' : 'are'} not in the legend, and ${other === 1 ? 'is' : 'are'} pipe all the same.` : ''} List them by colour and width with \`drawing-axi layers <file.pdf> --by fill\`, and measure every colour with \`drawing-axi measure <file.pdf> --bands\`.`,
     );
   }
+  // Walls drawn as a filled shape with a pale one over its inside.
+  const knockouts = knockoutRows(
+    sheet,
+    knockoutsOf(sheet, ptPerM, areaOf(input.values)),
+    ptPerM,
+  );
+  const knockoutNote = knockoutLine(knockouts);
+  if (knockoutNote) notes.push(`${knockoutNote}.`);
+  const knockoutFills = knockouts.reduce((n, r) => n + r.fills, 0);
   if (sheet.strokes.length && !sheet.labels.length)
     notes.push(
       'The file keeps no text. Sizes and names must come from looking at the sheet: `drawing-axi render`.',
@@ -125,7 +141,7 @@ export function info(input: CommandInput): string {
       .join(' / '),
     scale,
     layers: `${used} with ink on this page, ${sheet.layers.length} in the file${hidden ? ` (${hidden} switched off)` : ''}`,
-    geometry: `${sheet.strokes.length} strokes${bands.length ? ` (${bands.length} read from filled bands)` : ''}, ${sheet.fills.length} fills, ${sheet.images} images`,
+    geometry: `${sheet.strokes.length} strokes${bands.length ? ` (${bands.length} read from filled bands)` : ''}, ${sheet.fills.length} fills${knockoutFills ? ` (${knockoutFills} read as knock-out walls)` : ''}, ${sheet.images} images`,
     ...(sheet.strokes.length ? { ink: inkText(ink) } : {}),
     ...(sheet.images
       ? {

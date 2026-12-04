@@ -23,6 +23,7 @@ import {
 import { readSheet } from '../../src/drawing/extract.ts';
 import type { Sheet } from '../../src/drawing/model.ts';
 import { PdfDocument } from '../../src/pdf/document.ts';
+import { knockoutSheet, ringSheet } from '../fixtures/knockout.ts';
 import {
   greyDrawing,
   oddDrawing,
@@ -40,6 +41,14 @@ const sheets = (): Array<[string, Sheet]> => [
   [
     'a grey sheet with solid and dashed lines',
     readSheet(PdfDocument.open(greyDrawing(200)), 0),
+  ],
+  [
+    'a sheet of knock-out walls, with the fills’ outlines',
+    readSheet(PdfDocument.open(knockoutSheet()), 0),
+  ],
+  [
+    'a ring drawn as one path with an even-odd hole',
+    readSheet(PdfDocument.open(ringSheet('even-odd')), 0),
   ],
 ];
 
