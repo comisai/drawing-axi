@@ -532,3 +532,140 @@ export function twoFloorsSheet(): Buffer {
   c.text('ROOF PLAN | SCALE 1:50', ...roof(0, 2 + 18 / M50), 9);
   return buildPdf([{ width: 900, height: 600, content: c }]);
 }
+
+/**
+ * What the captions sheet holds: four systems whose legend captions carry
+ * invisible format characters, as some CAD exports write them, and the
+ * names `summary` gives them once those characters are taken out.
+ */
+export const CAPTIONS = {
+  systems: [
+    { name: 'Rainwater downpipe', colour: '#0040d9', m: 12 },
+    { name: 'Soil stack', colour: '#d91a1a', m: 9.5 },
+    { name: 'Condensate', colour: '#008c33', m: 6 },
+    { name: 'Vent', colour: '#8c00b3', m: 4 },
+  ],
+};
+
+/**
+ * Character map of the captions sheet's font: three ASCII marks the
+ * captions use in place of invisible format characters. `~` reads as a
+ * right-to-left mark, `|` as a zero-width space and `^` as a byte order mark.
+ */
+const CAPTION_MAP =
+  '3 beginbfchar <7E> <200F> <7C> <200B> <5E> <FEFF> endbfchar';
+
+/**
+ * A 1:100 sheet of four single-line systems whose legend captions hold a
+ * soft hyphen (U+00AD, written as WinAnsi byte AD), a right-to-left mark, a
+ * zero-width space and a byte order mark: format characters, not control
+ * characters.
+ */
+export function captionsSheet(): Buffer {
+  const c = new Content();
+  const ox = 60;
+  const oy = 110;
+  c.grey(0, 1.4);
+  c.polyline(
+    [
+      [ox, oy],
+      [ox + 26 * M100, oy],
+      [ox + 26 * M100, oy + 18 * M100],
+      [ox, oy + 18 * M100],
+    ],
+    's',
+  );
+  const captions = [
+    'Rain\xadwater down\xadpipe',
+    '~Soil stack~',
+    'Con|den|sate',
+    '^Vent',
+  ];
+  CAPTIONS.systems.forEach(({ colour, m }, i) => {
+    const y = oy + (3 + i * 4) * M100;
+    c.pen(Number.parseInt(colour.slice(1), 16), 1.2);
+    c.polyline([
+      [ox + 2 * M100, y],
+      [ox + (2 + m) * M100, y],
+    ]);
+  });
+  const lx = 900;
+  c.grey(0, 1);
+  c.text('LEGEND', lx, 100, 11);
+  CAPTIONS.systems.forEach(({ colour }, i) => {
+    const y = 140 + i * 26;
+    c.pen(Number.parseInt(colour.slice(1), 16), 1.2);
+    c.line(lx, y, lx + 50, y);
+    c.text(captions[i] as string, lx + 60, y + 3, 9);
+  });
+  c.grey(0, 1);
+  c.text('DRAINAGE PLAN', 900, 670, 11);
+  c.text('Scale 1:100', 900, 690, 9);
+  return buildPdf([{ ...A3, content: c }], { toUnicode: CAPTION_MAP });
+}
+
+/** What the many-colours sheet holds. */
+export const MANY_COLOURS = {
+  /** Systems the legend names, each 10 m. */
+  legend: [
+    { name: 'Supply', colour: '#0040d9', m: 10 },
+    { name: 'Return', colour: '#d91a1a', m: 10 },
+    { name: 'Drain', colour: '#008c33', m: 10 },
+  ],
+  /** Other colours, none in the legend: the i-th is 2 + i / 10 m long. */
+  others: 64,
+  /** At most this many groups go to one `measure`. */
+  measured: 60,
+};
+
+/** The i-th colour the legend does not name: saturated, never grey or pale. */
+export function otherColour(i: number): string {
+  // Hues round the wheel at two brightnesses, away from the legend's three.
+  const hue = (i * 360) / 32 + 3;
+  const v = i < 32 ? 0.8 : 0.55;
+  const f = (n: number) => {
+    const k = (n + hue / 60) % 6;
+    return v - v * 0.85 * Math.max(0, Math.min(k, 4 - k, 1));
+  };
+  return `#${[f(5), f(3), f(1)]
+    .map((x) =>
+      Math.round(x * 255)
+        .toString(16)
+        .padStart(2, '0'),
+    )
+    .join('')}`;
+}
+
+/**
+ * A 1:100 sheet with more colours carrying runs than one `measure` takes:
+ * three legend systems and 64 other colours, each one straight run.
+ */
+export function manyColoursSheet(): Buffer {
+  const c = new Content();
+  const lines: Array<[string, number]> = [
+    ...MANY_COLOURS.legend.map((s): [string, number] => [s.colour, s.m]),
+    ...Array.from({ length: MANY_COLOURS.others }, (_, i): [string, number] => [
+      otherColour(i),
+      2 + i / 10,
+    ]),
+  ];
+  lines.forEach(([colour, m], i) => {
+    const x = 40 + Math.floor(i / 17) * 210;
+    const y = 80 + (i % 17) * 40;
+    c.pen(Number.parseInt(colour.slice(1), 16), 1);
+    c.line(x, y, x + m * M100, y);
+  });
+  const lx = 900;
+  c.grey(0, 1);
+  c.text('LEGEND', lx, 100, 11);
+  MANY_COLOURS.legend.forEach(({ name, colour }, i) => {
+    const y = 140 + i * 26;
+    c.pen(Number.parseInt(colour.slice(1), 16), 1);
+    c.line(lx, y, lx + 50, y);
+    c.text(name, lx + 60, y + 3, 9);
+  });
+  c.grey(0, 1);
+  c.text('SERVICES PLAN', 900, 670, 11);
+  c.text('Scale 1:100', 900, 690, 9);
+  return buildPdf([{ ...A3, content: c }]);
+}

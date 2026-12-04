@@ -854,6 +854,19 @@ export function swatchLegend(sheet: Sheet): LegendEntry[] {
   );
 }
 
+/**
+ * A legend caption as a name: without the invisible format characters some
+ * CAD exports write into text (a soft hyphen, a direction mark, a zero-width
+ * space), and with each control character a space. The legend prints the
+ * caption as written; a name taken from it, which a command may be given
+ * back, holds only what can be seen and typed.
+ */
+export const captionName = (caption: string): string =>
+  caption
+    .replace(/\p{Cf}/gu, '')
+    .replace(/\p{Cc}/gu, ' ')
+    .trim();
+
 /** What the legend's filled swatches call each colour. */
 export const swatchesOf = (sheet: Sheet): Map<number, string> =>
   swatchNames(swatchLegend(sheet));
@@ -877,9 +890,11 @@ export function swatchNames(
   if (colours.size < SWATCH_LEGEND) return names;
   for (const e of entries) {
     if (!e.swatch) continue;
+    const text = captionName(e.text);
+    if (!text) continue;
     const had = names.get(e.color);
-    if (had === undefined || (!CODE.test(had) && CODE.test(e.text)))
-      names.set(e.color, e.text);
+    if (had === undefined || (!CODE.test(had) && CODE.test(text)))
+      names.set(e.color, text);
   }
   return names;
 }
@@ -960,7 +975,7 @@ export function legendSystems(entries: readonly LegendEntry[]): LegendSystem[] {
   const codes = new Map<number, string>();
   for (const e of entries) {
     if (!e.swatch || !names.has(e.color)) continue;
-    const text = e.text.trim();
+    const text = captionName(e.text);
     if (CODE.test(text)) {
       if (!codes.has(e.color)) codes.set(e.color, text.toUpperCase());
       continue;

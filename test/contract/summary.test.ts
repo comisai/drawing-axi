@@ -8,10 +8,15 @@ import { before, describe, it } from 'node:test';
 import { buildPdf, Content } from '../fixtures/pdf.ts';
 import { pictureDrawing } from '../fixtures/sample.ts';
 import {
+  CAPTIONS,
   CROWDED,
+  captionsSheet,
   crowdedSheet,
   FLAT,
   flatSheet,
+  MANY_COLOURS,
+  manyColoursSheet,
+  otherColour,
   PLUMBING,
   plumbingSheet,
   ZONES,
@@ -67,6 +72,8 @@ before(() => {
   writeFileSync(join(dir, 'zones.pdf'), zonesSheet());
   writeFileSync(join(dir, 'pair.pdf'), unlabelledPair());
   writeFileSync(join(dir, 'crowded.pdf'), crowdedSheet());
+  writeFileSync(join(dir, 'captions.pdf'), captionsSheet());
+  writeFileSync(join(dir, 'many-colours.pdf'), manyColoursSheet());
 });
 
 describe('scale bars drawn as one box per cell', () => {
@@ -248,6 +255,102 @@ describe('summary', () => {
     );
     const whole = await run('summary', 'crowded.pdf', '--full');
     assert.equal(rowsOf(body(whole.stdout), 'rooms').length, CROWDED.rooms);
+  });
+
+  it('names each system from a legend caption that holds invisible format characters', async () => {
+    const r = await run('summary', 'captions.pdf', '--save', 'captions.json');
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.equal(doc.not_read, undefined, String(doc.not_read));
+    const systems = rowsOf(doc, 'systems');
+    assert.deepEqual(
+      systems.map((s) => s.system).sort(),
+      CAPTIONS.systems.map((s) => s.name).sort(),
+    );
+    for (const { name, colour, m } of CAPTIONS.systems) {
+      const row = systems.find((s) => s.system === name);
+      near(row?.length_m, m, m * 0.03);
+      assert.equal(row?.in_legend, 'yes');
+      assert.equal(row?.selector, `(no layer)@${colour}`);
+    }
+    assert.doesNotMatch(r.stdout, /\\u00ad|\\u200[bf]|\\ufeff/);
+    const saved = JSON.parse(readFileSync(join(dir, 'captions.json'), 'utf8'));
+    for (const s of saved.systems)
+      assert.doesNotMatch(String(s.system), /[\p{Cc}\p{Cf}=+]/u);
+    // The legend itself still prints each caption as the sheet wrote it.
+    const legend = body((await run('legend', 'captions.pdf')).stdout);
+    assert.match(
+      String(rowsOf(legend, 'legend')[0]?.text),
+      /^Rain\\u00adwater/,
+    );
+  });
+
+  it('measures at most 60 colours, legend lines first, and names the rest', async () => {
+    const r = await run(
+      'summary',
+      'many-colours.pdf',
+      '--save',
+      'many-colours.json',
+      '--full',
+    );
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.equal(doc.not_read, undefined, String(doc.not_read));
+    const systems = rowsOf(doc, 'systems');
+    assert.equal(systems.length, MANY_COLOURS.measured);
+    for (const { name, m } of MANY_COLOURS.legend) {
+      const row = systems.find((s) => s.system === name);
+      near(row?.length_m, m, 0.05);
+      assert.equal(row?.in_legend, 'yes');
+    }
+    // The other colours with the longest runs fill the rest; the shortest
+    // are left out.
+    const left = MANY_COLOURS.others - (MANY_COLOURS.measured - 3);
+    const selectors = new Set(systems.map((s) => s.selector));
+    for (let i = 0; i < MANY_COLOURS.others; i++)
+      assert.equal(
+        selectors.has(`(no layer)@${otherColour(i)}`),
+        i >= left,
+        `colour ${i}, ${otherColour(i)}`,
+      );
+    const check = rowsOf(doc, 'checks').find(
+      (c) => c.check === 'colours measured',
+    );
+    assert.equal(check?.result, 'look');
+    assert.match(
+      String(check?.detail),
+      /^60 of 67 colours with runs measured, as many as one measure takes: the 3 legend lines and the 57 other colours with the longest runs\. Not measured: /,
+    );
+    for (let i = 0; i < left; i++)
+      assert.match(
+        String(check?.detail),
+        new RegExp(`\\(no layer\\)@${otherColour(i)} ${2 + i / 10} m`),
+      );
+    // The way to measure the rest is in help, and in the saved check.
+    assert.ok(
+      rowsOf(doc, 'help').some((h) =>
+        /drawing-axi measure <file\.pdf> --group/.test(String(h)),
+      ),
+    );
+    const saved = JSON.parse(
+      readFileSync(join(dir, 'many-colours.json'), 'utf8'),
+    );
+    assert.equal(saved.systems.length, MANY_COLOURS.measured);
+    const savedCheck = saved.checks.find(
+      (c: { check: string }) => c.check === 'colours measured',
+    );
+    assert.equal(savedCheck?.detail, check?.detail);
+    assert.match(
+      String(savedCheck?.next),
+      /drawing-axi measure <file\.pdf> --group/,
+    );
+  });
+
+  it('says nothing of colours measured when every colour fits one measure', async () => {
+    const doc = body((await run('summary', 'plumbing.pdf')).stdout);
+    assert.ok(
+      rowsOf(doc, 'checks').every((c) => c.check !== 'colours measured'),
+    );
   });
 
   it('says a picture is a picture and measures nothing on it', async () => {

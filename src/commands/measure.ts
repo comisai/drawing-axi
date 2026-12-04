@@ -98,7 +98,7 @@ export function groupsOf(input: CommandInput, sheet: Sheet): Group[] {
       );
     if (!GROUP_NAME.test(name))
       throw usage(
-        'A group name is 1 to 60 characters, without = or control characters. Use a short name such as sewer.',
+        'A group name is 1 to 60 characters, without =, control characters or invisible format characters such as a soft hyphen. Use a short name such as sewer.',
       );
     add(name, pickLayers(sheet, spec.slice(eq + 1)));
   }
@@ -115,7 +115,8 @@ export function groupsOf(input: CommandInput, sheet: Sheet): Group[] {
   return groups;
 }
 
-const MAX_GROUPS = 60;
+/** At most this many groups in one command. */
+export const MAX_GROUPS = 60;
 
 /** Band pipes of one layer and colour that no group takes. */
 interface Leftover {
@@ -194,7 +195,7 @@ export function bandGroups(
       });
       continue;
     }
-    let name = `${where}${legend.slice(0, 30)}`;
+    let name = `${where}${[...legend].slice(0, 30).join('')}`;
     if (groups.some((g) => g.name === name))
       name = `${name} ${colorHex(left.color)}`;
     const had = named.get(name);
