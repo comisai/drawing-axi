@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | `drawing-axi` 0.3.6 is on npm with signed provenance. Version 0.3.7 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
+| Status | `drawing-axi` 0.3.7 is on npm with signed provenance. Version 0.3.8 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Implementation plan | `drawing-axi-implementation-plan.md` (tasks T1 to T30, test plan) |
@@ -64,7 +64,8 @@ Updated 2026-11-20.
 | Release 0.3.4 | **Released** | Measures walls drawn as knock-outs, draws fills in `render`, and makes `summary --save` JSON match the printed summary beside views at their own scale |
 | Release 0.3.5 | **Released** | `summary` describes a sheet drawn only with filled shapes, and measures a sheet whose legend captions hold invisible format characters or that has more than 60 colours with runs, and adds up only what the legend names (a breaking change) |
 | Release 0.3.6 | **Released** | Leaves hatch out of pipe lengths, stops plan labels joining a swatch legend, keeps the legend of a sheet drawn turned, reads as-indicated and section-scale sheets at the plan's scale, refuses a collapsed `overlap` fit and names unassigned colours from their labels |
-| Release 0.3.7 | **Prepared** | Adds `bill`, which writes one bill workbook for a set of sheets from their saved summaries; reads picture legends; keeps wall greys and plan columns from being a legend on sheets with no layers; and words `timed_out` for the shell call's deadline |
+| Release 0.3.7 | **Released** | Adds `bill`, which writes one bill workbook for a set of sheets from their saved summaries; reads picture legends; keeps wall greys and plan columns from being a legend on sheets with no layers; and words `timed_out` for the shell call's deadline |
+| Release 0.3.8 | **Prepared** | Keys each summary in `bill` by its true page, so a picture page no longer collides with page 1, and lists picture-only pages as not measured |
 
 ## 3. Workstreams
 
