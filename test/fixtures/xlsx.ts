@@ -1,6 +1,7 @@
-// A small reader for the workbooks `summary --xlsx` writes, so the tests
-// check the file itself: the zip's central directory, each part's CRC, and
-// the cells of each sheet, numbers as numbers.
+// A small reader for the workbooks `summary --xlsx` and `bill` write, so the
+// tests check the file itself: the zip's central directory, each part's CRC,
+// and the cells of each sheet, numbers as numbers. A formula cell reads as
+// the value stored with it; its formula is kept by sheet and reference.
 
 import { crc32, inflateRawSync } from 'node:zlib';
 
@@ -13,6 +14,8 @@ export interface Workbook {
   names: string[];
   /** Each sheet's rows by name; a missing cell is null. */
   sheets: Map<string, Cell[][]>;
+  /** Each sheet's formulas by cell reference, such as F9. */
+  formulas: Map<string, Map<string, string>>;
 }
 
 /** Every part of a zip by name. Throws on a bad signature or CRC. */
@@ -78,11 +81,13 @@ export function readWorkbook(buf: Buffer): Workbook {
   }
   const names: string[] = [];
   const sheets = new Map<string, Cell[][]>();
+  const formulas = new Map<string, Map<string, string>>();
   for (const m of workbook.matchAll(/<sheet [^>]*?\/>/g)) {
     const name = unescapeXml(/name="([^"]*)"/.exec(m[0])?.[1] ?? '');
     const id = /r:id="([^"]+)"/.exec(m[0])?.[1] ?? '';
     const xml = parts.get(`xl/${target.get(id)}`) ?? '';
     const rows: Cell[][] = [];
+    const found = new Map<string, string>();
     for (const row of xml.matchAll(/<row [^>]*>([\s\S]*?)<\/row>/g)) {
       const cells: Cell[] = [];
       for (const c of (row[1] as string).matchAll(
@@ -91,7 +96,11 @@ export function readWorkbook(buf: Buffer): Workbook {
         const col = columnOf(c[1] as string);
         while (cells.length < col) cells.push(null);
         const inner = c[3] ?? '';
-        if (/t="inlineStr"/.test(c[2] as string))
+        const f = /<f>([^<]*)<\/f>/.exec(inner)?.[1];
+        if (f !== undefined) found.set(c[1] as string, unescapeXml(f));
+        if (/t="str"/.test(c[2] as string))
+          cells.push(unescapeXml(/<v>([^<]*)<\/v>/.exec(inner)?.[1] ?? ''));
+        else if (/t="inlineStr"/.test(c[2] as string))
           cells.push(
             unescapeXml(/<t[^>]*>([\s\S]*?)<\/t>/.exec(inner)?.[1] ?? ''),
           );
@@ -104,8 +113,9 @@ export function readWorkbook(buf: Buffer): Workbook {
     }
     names.push(name);
     sheets.set(name, rows);
+    formulas.set(name, found);
   }
-  return { parts, names, sheets };
+  return { parts, names, sheets, formulas };
 }
 
 /** A sheet's rows as records keyed by its header row. */

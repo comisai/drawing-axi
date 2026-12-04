@@ -3,6 +3,7 @@
 
 import { encode } from '@toon-format/toon';
 import { area } from '../commands/area.ts';
+import { bill } from '../commands/bill.ts';
 import {
   AREA_FLAGS,
   FULL_FLAG,
@@ -326,6 +327,51 @@ export const COMMANDS: readonly CommandSpec[] = [
     summary:
       'Net per system the pipe detail sheets share with the general sheet',
     run: overlap,
+  },
+  {
+    name: 'bill',
+    args: [
+      { name: '[<floor>=]<summary.json>', required: true, variadic: true },
+    ],
+    flags: {
+      xlsx: {
+        type: 'string',
+        required: true,
+        value: '<file.xlsx>',
+        summary:
+          'The workbook: bill rows per floor, system and size; coverage; unassigned colours; gaps',
+      },
+      overlap: {
+        type: 'string',
+        multiple: true,
+        value: '<overlap.json>',
+        summary: 'A saved overlap of a floor: pipe on both sheets counts once',
+      },
+      rows: {
+        type: 'string',
+        value: '<rows.csv>',
+        summary:
+          'Extra rows, such as counts and tags: floor, description, size, unit, quantity, basis, remarks; to = gaps for a gap',
+      },
+      assign: {
+        type: 'string',
+        multiple: true,
+        value: "'#rrggbb=<system>'",
+        summary: 'File a colour its labels name under a system',
+      },
+      lang: {
+        type: 'string',
+        value: '<en|he>',
+        summary: 'The language of the headers and notes, default en',
+      },
+      force: {
+        type: 'boolean',
+        summary: 'Replace the --xlsx file if it exists',
+      },
+      full: FULL_FLAG,
+    },
+    summary: 'A bill workbook from saved summaries, per floor',
+    run: bill,
   },
   {
     name: 'symbols',

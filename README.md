@@ -64,6 +64,9 @@ drawing-axi area <file.pdf> --layer L --out f.png
                                           the walls named, and the outline drawn over them
 drawing-axi overlap <general.pdf> <detail.pdf>...
                                           place detail sheets on the general sheet; net the pipe drawn on both
+drawing-axi bill [floor=]f.json... --overlap o.json --xlsx bill.xlsx
+                                          one bill workbook for a set of sheets, from their saved summaries:
+                                          rows per floor, system and size, coverage, unassigned colours, gaps
 drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area, with their fills and the page's pictures
 drawing-axi render <file.pdf> --region x0,y0,x1,y1 --zoom 2 --out f.png
                                           a sharp crop: 2 pixels a sheet point, to read part of a scanned schematic
@@ -163,6 +166,33 @@ workbook_sheets: "Rooms 3, Symbols 2, Unassigned 1, Checks 2, Drawing 12"
 | `Drawing` | `item`, `value`: the file, page, scale, sheet size and totals | always |
 
 The first sheet is the systems, or the rooms when the legend names none. Lengths, areas and counts are number cells. A cell the summary shows as `-` is empty. `Rooms` gets a column for each of the first 12 symbol kinds found in rooms, most numerous first. Further kinds are added up in `other kinds`. Text is never written as a formula, so a label that starts with `=` stays text. `--xlsx` refuses a file that is already there; add `--force` to replace it. A picture page writes only `Checks` and `Drawing`. A sheet drawn only with filled shapes also writes `Rooms`, with `room`, `area_m2` and `centre_m2`, when `area` finds named rooms.
+
+#### A bill for a set of sheets
+
+`bill` writes one workbook from the summaries several sheets saved, so a bill of a set needs no script either. Name each summary's floor before `=`; without one, its floor is its file name. Pass each floor's saved `overlap`, so pipe drawn on a placed detail and its general sheet counts once:
+
+```sh
+drawing-axi bill B1=b1-floor.json B1=b1-ceiling.json B2=b2.json --overlap b1-overlap.json --xlsx bill.xlsx
+```
+
+```text
+summary: "bill of 2 floors from 3 sheets: 102 m in 3 systems, 16 m drawn on two sheets counted once; 18 m unassigned, in no total"
+workbook: /work/bill.xlsx
+workbook_sheets: "Bill 10, Coverage 3, Unassigned 3, Gaps 14"
+set_total_m: 102
+floors[2]{floor,sheets,length_m,counted_once_m,unassigned_m}:
+  B1,2,84,16,18
+  B2,1,18,0,0
+```
+
+| Sheet | Columns |
+| --- | --- |
+| `Bill` | `item`, `floor`, `description` (the legend's words), `size`, `unit`, `quantity`, `labelled_m`, `counted_once_m`, `unit_price` (empty), `total` (a formula), `sheet`, `basis`, `remarks` (how each size was found). Each floor ends with its total in metres and its priced total, and the set with both, all formulas. |
+| `Coverage` | `floor`, `sheet`, `page`, `role`, `placed`, `sheet_m`, `unassigned_m`, `general_m`, `detail_m`, `shared_m`, `net_m`, `check` |
+| `Unassigned` | colours no legend names, by sheet, with their labels and the metres counted once; a last row adds up those not filed, in no total |
+| `Gaps` | `floor`, `sheet`, `item`, `detail`, `next`: scales, settings, the layers of each system, unsized pipe, checks that did not pass, fits, and gap rows from `--rows` |
+
+A detail `overlap` places, sharing 10% or more of its length with the general sheet, is the same pipe drawn again: its shared metres leave the row of the size it was measured at, matched run by run, or a row of their own, `drawn on both sheets, counted once`, when no saved run holds them. A detail sharing less shows other pipe, such as a ceiling sheet beside a floor-slab sheet, and its rows stay apart. The `coverage` check fails when a floor has several sheets and an overlap does not place each one: the bill is still written, each sheet counted whole, and `Gaps` says which. `--assign '#rrggbb=<system>'` files a colour its labels name under that system. `--rows rows.csv` adds rows the summaries do not hold, such as counts, tags and vertical runs: its first line names the columns, from `floor`, `description`, `size`, `unit`, `quantity`, `labelled_m`, `sheet`, `basis`, `remarks`, `item`, and `to` (`bill`, or `gaps` for a gap row with `detail` and `next`). A row in metres joins its floor's total. `--lang he` writes the headers and notes in Hebrew, right to left. The answer checks that the rows add up to the summaries' assigned totals, less what is counted once.
 
 ### A takeoff, step by step
 
