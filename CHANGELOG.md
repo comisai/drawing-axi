@@ -22,6 +22,8 @@
   - The `lines` check keeps its name. Its detail is new, and its result is `look` instead of `fail` when `area` measures a floor.
   - New fields: `scale`, `knockout_walls`, `wall_bands`, `rooms`, `rooms_more`, `area`, `area_warnings` and `not_read`. `--save` JSON adds `scale`, `knockout_walls`, `wall_bands`, `rooms`, `area` and `not_read`, with `scale`, `rooms` and `area` shaped as in the `summary` of other sheets, and `area.others` for the closed shapes outside the outline.
   - A sheet with no stroked line and nothing but pale fills, or none, still reads `no lines on this page`, and a picture page is unchanged.
+- Known limit: `summary` makes each colour that carries runs and that the legend does not name its own system, and adds it to the total. On a sheet with more than 60 colours, much of that total can be walls, furniture and other background lines. Before using it, read the rows whose `in_legend` is `yes` apart from the rest, and heed a `legend systems measured` check that fails.
+
 
 ## 0.3.4
 
