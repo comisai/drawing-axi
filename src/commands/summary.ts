@@ -21,6 +21,7 @@ import { area, wallBandRows } from './area.ts';
 import {
   areaOf,
   bandsOf,
+  captionName,
   knockoutRows,
   knockoutsOf,
   openSheet,
@@ -36,7 +37,7 @@ import {
 import { lengthWarning, scaleLine } from './info.ts';
 import { legend } from './labels.ts';
 import { layers } from './layers.ts';
-import { measure } from './measure.ts';
+import { MAX_GROUPS, measure } from './measure.ts';
 import { renderCommand, symbols } from './symbols.ts';
 
 type Json = Record<string, unknown>;
@@ -59,6 +60,8 @@ const LEGEND_MARGIN = 60;
 const SIZE_SHARE = 0.3;
 /** At most this many symbol kinds are shown; --save keeps them all. */
 const SYMBOL_ROWS = 10;
+/** At most this many colours left out of measure are named one by one. */
+const LEFT_ROWS = 12;
 /** At most this many rooms are shown; --save keeps them all. */
 const ROOM_ROWS = 30;
 /** The workbook's rooms get a count column for at most this many kinds. */
@@ -96,9 +99,12 @@ function insideRing(x: number, y: number, ring: unknown): boolean {
   return inside;
 }
 
-/** A group name measure takes: up to 60 characters, without = or +. */
+/**
+ * A group name measure takes: up to 60 characters, without = or +, and
+ * without the control and invisible format characters a caption may hold.
+ */
 function groupName(caption: string, taken: Set<string>): string {
-  let name = [...caption.replace(/[=+\p{Cc}]/gu, ' ').trim()]
+  let name = [...captionName(caption.replace(/[=+]/g, ' '))]
     .slice(0, 56)
     .join('')
     .trim();
@@ -687,6 +693,9 @@ export async function summary(input: CommandInput): Promise<string> {
 
   // The systems: each legend line in its colour, then each other colour.
   const taken = new Set<string>();
+  const runM = new Map<string, number>();
+  for (const r of rows(layerDoc, 'layers'))
+    runM.set(`${text(r.layer)}@${text(r.color)}`, num(r.run_m));
   const bySelector = new Map<string, { names: string[]; inLegend: boolean }>();
   for (const r of legendRows) {
     const selector = `${text(r.layer)}@${text(r.color)}`;
@@ -695,7 +704,12 @@ export async function summary(input: CommandInput): Promise<string> {
     else bySelector.set(selector, { names: [text(r.text)], inLegend: true });
   }
   const unlisted: Row[] = [];
-  for (const r of rows(layerDoc, 'layers')) {
+  // Longest runs first, so the colours one measure has no room for are the
+  // shortest.
+  const byRun = [...rows(layerDoc, 'layers')].sort(
+    (a, b) => num(b.run_m) - num(a.run_m),
+  );
+  for (const r of byRun) {
     const color = text(r.color);
     const selector = `${text(r.layer)}@${color}`;
     if (bySelector.has(selector) || num(r.run_m) < MIN_SYSTEM_M) continue;
@@ -709,9 +723,45 @@ export async function summary(input: CommandInput): Promise<string> {
     bySelector.set(selector, { names: [color], inLegend: false });
     unlisted.push({ colour: selector, run_m: num(r.run_m) });
   }
+  // One measure takes so many groups: every legend line first, then the
+  // other colours with the longest runs. The rest are named, not dropped.
+  const ranked = [...bySelector];
+  const left = ranked.slice(MAX_GROUPS);
+  if (left.length) {
+    const legendKept = ranked
+      .slice(0, MAX_GROUPS)
+      .filter(([, g]) => g.inLegend).length;
+    const otherKept = MAX_GROUPS - legendKept;
+    const shown = left.slice(0, LEFT_ROWS);
+    const restM = left
+      .slice(LEFT_ROWS)
+      .reduce((t, [selector]) => t + (runM.get(selector) ?? 0), 0);
+    const parts = shown.map(([selector, { names, inLegend }]) => {
+      const caption = inLegend ? ` (${captionName(names.join(' / '))})` : '';
+      return `${selector}${caption} ${round(runM.get(selector) ?? 0, 1)} m`;
+    });
+    const kept = [
+      legendKept ? `the ${plural(legendKept, 'legend line')}` : '',
+      otherKept
+        ? `the ${plural(otherKept, legendKept ? 'other colour' : 'colour')} with the longest runs`
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' and ');
+    if (left.length > shown.length)
+      parts.push(
+        `and ${left.length - shown.length} more, ${round(restM, 1)} m`,
+      );
+    checks.push({
+      check: 'colours measured',
+      result: 'look',
+      detail: `${MAX_GROUPS} of ${ranked.length} colours with runs measured, as many as one measure takes: ${kept}. Not measured: ${parts.join(', ')}. Their runs are in no system and no total`,
+      next: 'Run `drawing-axi measure <file.pdf> --group <name>=<layer>@#rrggbb` for the colours not measured, at most 60 groups at a time',
+    });
+  }
   const groups: string[] = [];
   const named = new Map<string, { selector: string; inLegend: string }>();
-  for (const [selector, { names, inLegend }] of bySelector) {
+  for (const [selector, { names, inLegend }] of ranked.slice(0, MAX_GROUPS)) {
     const system = groupName(names.join(' / '), taken);
     groups.push(`${system}=${selector}`);
     named.set(system, { selector, inLegend: inLegend ? 'yes' : 'no' });

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `summary` measures the systems of a sheet whose legend captions hold invisible format characters, such as a soft hyphen (U+00AD), a direction mark or a zero-width space. Before, `measure` refused the group name made from such a caption, and the whole sheet read `no systems measured`, with `measure: A group name is 1 to 60 characters, ...` under `not_read`. A system's name is now its caption without those characters: a caption `legend` prints as `Rain\u00adwater` is the system `Rainwater`. `legend` still prints each caption as the sheet writes it.
+  - The names a swatch legend gives its colours, which `measure --bands`, `overlap` and `layers --by fill` use, leave out the same characters, and a code such as `CW` written after a direction mark is read as a code.
+  - `measure`'s message for a refused group name now names invisible format characters.
+- `summary` measures a sheet with more than 60 colours that carry runs. Before, `measure` refused more than 60 groups, and the sheet read `no systems measured`, with `measure: At most 60 groups in one command.` under `not_read`. It now passes `measure` at most 60: every legend line first, then the colours the legend does not name with the longest runs. A new `colours measured` check, `look`, says how many were measured and names each colour left out with its length (12 by name, then how many more and their metres), and `help` says to measure them with `--group`. Their runs are in no system and no total.
+- Output that changes for a reader of `summary` (Comis skills that parse it). No field is renamed or removed, and no command, flag or error code is new.
+  - On a sheet whose legend captions hold invisible format characters, or that has more than 60 colours with runs, `systems`, `sizes`, `runs` and the totals are filled where they were empty, and `not_read` loses its `measure` line.
+  - On a sheet with more than 60 colours with runs, `checks` gains the `colours measured` check, in the answer, `--save` JSON and the `--xlsx` `Checks` sheet.
+  - A system named from a caption with such characters, and a `--bands` group named from such a swatch, no longer hold them.
+
 - `summary` of a sheet drawn only with filled shapes, with no stroked line, no longer says `no lines on this page` while `area` measures its walls. The `summary` line reads such as `1:200; no stroked lines, walls drawn as filled shapes: 2 knock-out walls; area measures gross 338 m², 1 room; checks: 0 pass, 2 open`. This closes the known limit named in 0.3.4.
   - It counts the walls read from the fills in two new lists: `knockout_walls` (`style`, `walls`, `fills`, `thickness_mm`) and `wall_bands` (`style`, `bands`, `thickness_mm`).
   - When `area` closes a floor, it adds `area`, a line that also says how many other closed shapes are not in the outline, `rooms` (`room`, `area_m2`, `centre_m2`) and `area_warnings`. No pipe length is measured.
