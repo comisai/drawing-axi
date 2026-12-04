@@ -62,6 +62,8 @@ const SIZE_SHARE = 0.3;
 const SYMBOL_ROWS = 10;
 /** At most this many colours left out of measure are named one by one. */
 const LEFT_ROWS = 12;
+/** Unassigned colours shown unless --full. */
+const UNASSIGNED_ROWS = 3;
 /** At most this many rooms are shown; --save keeps them all. */
 const ROOM_ROWS = 30;
 /** The workbook's rooms get a count column for at most this many kinds. */
@@ -727,6 +729,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // other colours with the longest runs. The rest are named, not dropped.
   const ranked = [...bySelector];
   const left = ranked.slice(MAX_GROUPS);
+  let coloursCheck: Check | null = null;
   if (left.length) {
     const legendKept = ranked
       .slice(0, MAX_GROUPS)
@@ -752,12 +755,13 @@ export async function summary(input: CommandInput): Promise<string> {
       parts.push(
         `and ${left.length - shown.length} more, ${round(restM, 1)} m`,
       );
-    checks.push({
+    coloursCheck = {
       check: 'colours measured',
       result: 'look',
       detail: `${MAX_GROUPS} of ${ranked.length} colours with runs measured, as many as one measure takes: ${kept}. Not measured: ${parts.join(', ')}. Their runs are in no system and no total`,
       next: 'Run `drawing-axi measure <file.pdf> --group <name>=<layer>@#rrggbb` for the colours not measured, at most 60 groups at a time',
-    });
+    };
+    checks.push(coloursCheck);
   }
   const groups: string[] = [];
   const named = new Map<string, { selector: string; inLegend: string }>();
@@ -773,6 +777,16 @@ export async function summary(input: CommandInput): Promise<string> {
         next: 'Run `drawing-axi layers <file.pdf> --split --by style` to tell them apart by width or dash',
       });
   }
+  // A sheet with more colours than one measure takes draws much besides its
+  // pipes in colour, so there a colour the legend does not name is no
+  // evidence of a system: it is listed apart and added into nothing.
+  const unnamed = new Set(
+    left.length
+      ? [...named].filter(([, g]) => g.inLegend === 'no').map(([n]) => n)
+      : [],
+  );
+  const assigned = (list: Json[]): Json[] =>
+    list.filter((g) => !unnamed.has(text(g.group)));
   const exclude = legendBox ? [legendBox.join(',')] : [];
   const measureDoc =
     scale && (groups.length || hasBands)
@@ -820,6 +834,12 @@ export async function summary(input: CommandInput): Promise<string> {
         `view ${i + 1} symbols`,
       );
       const measured = rows(doc, 'groups').filter((g) => num(g.length_m) > 0);
+      const lengthOf = (list: Json[]) =>
+        round(
+          list.reduce((t, g) => t + num(g.length_m), 0),
+          2,
+        );
+      const counted = assigned(measured);
       if (!view.detail) {
         planGroups.push(...measured);
         planSizes.push(...rows(doc, 'sizes'));
@@ -837,12 +857,16 @@ export async function summary(input: CommandInput): Promise<string> {
       const marks = rows(symbolsDoc, 'symbols');
       viewRows.push({
         view: `${viewName(view)}, ${viewRole(view)}`,
-        length_m: round(
-          measured.reduce((t, g) => t + num(g.length_m), 0),
-          2,
-        ),
+        length_m: lengthOf(counted),
+        ...(unnamed.size
+          ? {
+              unassigned_m: lengthOf(
+                measured.filter((g) => unnamed.has(text(g.group))),
+              ),
+            }
+          : {}),
         systems:
-          measured
+          counted
             .map((g) => `${text(g.group)} ${round(num(g.length_m), 2)} m`)
             .join('; ') || '-',
         symbols:
@@ -876,10 +900,11 @@ export async function summary(input: CommandInput): Promise<string> {
     }
     return [...out.values()];
   };
-  const systems: Row[] = merged(
+  const allGroups = merged(
     [...rows(measureDoc, 'groups'), ...planGroups],
     (g) => text(g.group),
-  ).map((g) => ({
+  );
+  const systems: Row[] = assigned(allGroups).map((g) => ({
     system: text(g.group),
     length_m: round(num(g.length_m), 2),
     runs: num(g.runs),
@@ -887,8 +912,33 @@ export async function summary(input: CommandInput): Promise<string> {
     selector: named.get(text(g.group))?.selector ?? text(g.group),
     ...warning,
   }));
+  const unassigned: Row[] = allGroups
+    .filter((g) => unnamed.has(text(g.group)))
+    .map((g) => ({
+      selector: named.get(text(g.group))?.selector ?? text(g.group),
+      length_m: round(num(g.length_m), 2),
+      runs: num(g.runs),
+      legend: false,
+      ...warning,
+    }))
+    .sort((a, b) => b.length_m - a.length_m);
+  const unassignedM = round(
+    unassigned.reduce((t, u) => t + num(u.length_m), 0),
+    1,
+  );
+  let unassignedNote: string | null = null;
+  if (unassigned.length && coloursCheck) {
+    const unread = left.filter(([, g]) => !g.inLegend);
+    const unreadM = round(
+      unread.reduce((t, [selector]) => t + (runM.get(selector) ?? 0), 0),
+      1,
+    );
+    const colours = `${plural(unassigned.length, 'colour')} the legend does not name`;
+    unassignedNote = `Not legend evidence: ${unassignedM} m in ${colours} (under unassigned)${unread.length ? `, and ${plural(unread.length, 'more colour')} not measured` : ''}. None of it is in a system, size or total: it may be walls, furniture or other background lines`;
+    coloursCheck.detail = `Unassigned, not legend evidence and in no total: ${unassignedM} m measured in ${colours}${unread.length ? `; ${plural(unread.length, 'colour')} not measured hold${unread.length === 1 ? 's' : ''} ${unreadM} m of runs` : ''}. ${coloursCheck.detail}`;
+  }
   const sizeRows = merged(
-    [...rows(measureDoc, 'sizes'), ...planSizes],
+    assigned([...rows(measureDoc, 'sizes'), ...planSizes]),
     (r) => `${text(r.group)}\u0000${text(r.size)}`,
   ).map(qualified);
   const sized = sizeRows.some(
@@ -923,7 +973,9 @@ export async function summary(input: CommandInput): Promise<string> {
     checks.push({
       check: 'legend',
       result: 'unchecked',
-      detail: 'no legend line found: systems are named by colour only',
+      detail: unnamed.size
+        ? 'no legend line found: no colour is taken for a system'
+        : 'no legend line found: systems are named by colour only',
       next: 'Run `drawing-axi labels <file.pdf> --match <legend word> --each`, then `drawing-axi legend <file.pdf> --region <box>`',
     });
   else if (unlisted.length)
@@ -952,7 +1004,10 @@ export async function summary(input: CommandInput): Promise<string> {
   // other pair may be two pipes side by side.
   const pairsOf = (doc: Json | null) =>
     new Map(rows(doc, 'groups').map((g) => [text(g.group), num(g.edge_pairs)]));
-  const paired = [...pairsOf(measureDoc)].filter(([, n]) => n > 0);
+  // Of an unassigned colour no pipe is claimed, so none is questioned.
+  const paired = [...pairsOf(measureDoc)].filter(
+    ([g, n]) => n > 0 && !unnamed.has(g),
+  );
   if (paired.length) {
     const sampled = legendBox
       ? pairsOf(
@@ -1227,6 +1282,8 @@ export async function summary(input: CommandInput): Promise<string> {
           workbookTables({
             systems,
             sizes,
+            unassigned,
+            unassignedM,
             spaces,
             roomRows,
             inRoom,
@@ -1298,8 +1355,13 @@ export async function summary(input: CommandInput): Promise<string> {
     summary: [
       scale ? `1:${scale.ratio}` : 'no scale',
       systems.length
-        ? `${plural(systems.length, 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}${secondPlans}`
-        : 'no systems measured',
+        ? `${plural(systems.length, unassigned.length ? 'legend system' : 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}${secondPlans}`
+        : unassigned.length
+          ? 'no legend system measured'
+          : 'no systems measured',
+      unassigned.length
+        ? `${plural(unassigned.length, 'colour')} not in the legend, ${unassignedM} m unassigned, in no total`
+        : null,
       ...viewRows
         .filter((_, i) => apart[i]?.detail)
         .map((r) => `${text(r.view).split(',')[0]} ${num(r.length_m)} m apart`),
@@ -1309,6 +1371,7 @@ export async function summary(input: CommandInput): Promise<string> {
     ]
       .filter(Boolean)
       .join('; '),
+    unassigned_note: unassignedNote,
     file: name,
     page: `${sheet.page} of ${sheet.pages}`,
     scale: scale ? scaleLine(scale) : 'not stated',
@@ -1320,6 +1383,13 @@ export async function summary(input: CommandInput): Promise<string> {
         ? `${systems.length - systemsShown} more, use --save or --full`
         : null,
     sizes: sizes.length && systemsShown >= systems.length ? sizes : null,
+    unassigned: unassigned.length
+      ? unassigned.slice(0, full ? unassigned.length : UNASSIGNED_ROWS)
+      : null,
+    unassigned_more:
+      !full && unassigned.length > UNASSIGNED_ROWS
+        ? `${unassigned.length - UNASSIGNED_ROWS} more, use --save or --full`
+        : null,
     views: viewRows.length ? viewRows : null,
     symbols: symbolRows.length ? symbolRows.slice(0, symbolsShown) : null,
     symbols_more:
@@ -1363,8 +1433,11 @@ export async function summary(input: CommandInput): Promise<string> {
     legend: legendRows,
     systems,
     sizes: sizeRows,
+    ...(unassigned.length
+      ? { unassigned_note: unassignedNote, unassigned }
+      : {}),
     views: viewRows,
-    runs: [...rows(measureDoc, 'runs'), ...planRuns].map(qualified),
+    runs: assigned([...rows(measureDoc, 'runs'), ...planRuns]).map(qualified),
     symbols: kindList.map((k) => {
       const row = symbolRows.find(
         (r) => r.shape === k.shape && r.size === k.size && r.style === k.style,
@@ -1410,7 +1483,14 @@ export async function summary(input: CommandInput): Promise<string> {
   ) => {
     const record = recordOf(symbolsShown, systemsShown, roomsShown);
     if (saved) record.saved = saved;
-    return recordOutput(record, whole, narrower, help);
+    // The headline and the unassigned line are read whole or not trusted.
+    return recordOutput(
+      record,
+      whole,
+      narrower,
+      help,
+      unassigned.length ? ['summary', 'unassigned_note'] : [],
+    );
   };
   if (full) return output(symbolRows.length, systems.length, roomRows.length);
   // Give up rows of the longer of symbol kinds and rooms, then systems past
@@ -1444,6 +1524,8 @@ interface Counted {
 function workbookTables(t: {
   systems: Row[];
   sizes: Row[];
+  unassigned: Row[];
+  unassignedM: number;
   spaces: Json[];
   roomRows: Row[];
   inRoom: number[][];
@@ -1454,7 +1536,9 @@ function workbookTables(t: {
   about: Row[];
 }): Table[] {
   const tables: Table[] = [];
-  const warningColumn = t.systems[0]?.scale_warning ? ['scale_warning'] : [];
+  const warningColumn = (t.systems[0] ?? t.unassigned[0])?.scale_warning
+    ? ['scale_warning']
+    : [];
   if (t.systems.length)
     tables.push(
       tableOf(
@@ -1479,7 +1563,15 @@ function workbookTables(t: {
       ),
     );
   if (t.viewRows.length)
-    tables.push(tableOf('Views', VIEW_COLUMNS, t.viewRows));
+    tables.push(
+      tableOf(
+        'Views',
+        'unassigned_m' in (t.viewRows[0] as Row)
+          ? [...VIEW_COLUMNS, 'unassigned_m']
+          : VIEW_COLUMNS,
+        t.viewRows,
+      ),
+    );
   if (t.roomRows.length) {
     const found = t.kindList
       .map((k, j) => ({ k, j }))
@@ -1519,7 +1611,21 @@ function workbookTables(t: {
         t.symbolRows,
       ),
     );
+  if (t.unassigned.length)
+    tables.push(
+      tableOf(
+        'Unassigned',
+        ['selector', 'length_m', 'runs', 'legend', ...warningColumn],
+        t.unassigned.map((u) => ({ ...u, legend: String(u.legend) })),
+      ),
+    );
   tables.push(tableOf('Checks', CHECK_COLUMNS, t.checks as unknown as Row[]));
-  tables.push(tableOf('Drawing', ['item', 'value'], t.about));
+  const about = t.unassigned.length
+    ? [
+        ...t.about,
+        { item: 'unassigned m, not in any total', value: t.unassignedM },
+      ]
+    : t.about;
+  tables.push(tableOf('Drawing', ['item', 'value'], about));
   return tables;
 }

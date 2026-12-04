@@ -10,7 +10,9 @@ import { pictureDrawing } from '../fixtures/sample.ts';
 import {
   CAPTIONS,
   CROWDED,
+  CROWDED_PLANS,
   captionsSheet,
+  crowdedPlansSheet,
   crowdedSheet,
   FLAT,
   flatSheet,
@@ -74,6 +76,12 @@ before(() => {
   writeFileSync(join(dir, 'crowded.pdf'), crowdedSheet());
   writeFileSync(join(dir, 'captions.pdf'), captionsSheet());
   writeFileSync(join(dir, 'many-colours.pdf'), manyColoursSheet());
+  writeFileSync(
+    join(dir, 'no-legend.pdf'),
+    manyColoursSheet({ legend: false }),
+  );
+  writeFileSync(join(dir, 'shared.pdf'), manyColoursSheet({ shared: 40 }));
+  writeFileSync(join(dir, 'crowded-plans.pdf'), crowdedPlansSheet());
 });
 
 describe('scale bars drawn as one box per cell', () => {
@@ -296,7 +304,7 @@ describe('summary', () => {
     assert.equal(r.code, 0, r.stdout);
     const doc = body(r.stdout);
     assert.equal(doc.not_read, undefined, String(doc.not_read));
-    const systems = rowsOf(doc, 'systems');
+    const systems = [...rowsOf(doc, 'systems'), ...rowsOf(doc, 'unassigned')];
     assert.equal(systems.length, MANY_COLOURS.measured);
     for (const { name, m } of MANY_COLOURS.legend) {
       const row = systems.find((s) => s.system === name);
@@ -319,7 +327,7 @@ describe('summary', () => {
     assert.equal(check?.result, 'look');
     assert.match(
       String(check?.detail),
-      /^60 of 67 colours with runs measured, as many as one measure takes: the 3 legend lines and the 57 other colours with the longest runs\. Not measured: /,
+      /60 of 67 colours with runs measured, as many as one measure takes: the 3 legend lines and the 57 other colours with the longest runs\. Not measured: /,
     );
     for (let i = 0; i < left; i++)
       assert.match(
@@ -335,7 +343,10 @@ describe('summary', () => {
     const saved = JSON.parse(
       readFileSync(join(dir, 'many-colours.json'), 'utf8'),
     );
-    assert.equal(saved.systems.length, MANY_COLOURS.measured);
+    assert.equal(
+      saved.systems.length + saved.unassigned.length,
+      MANY_COLOURS.measured,
+    );
     const savedCheck = saved.checks.find(
       (c: { check: string }) => c.check === 'colours measured',
     );
@@ -346,11 +357,137 @@ describe('summary', () => {
     );
   });
 
+  it('keeps colours the legend does not name out of every total', async () => {
+    const r = await run(
+      'summary',
+      'many-colours.pdf',
+      '--save',
+      'split.json',
+      '--force',
+      '--xlsx',
+      'split.xlsx',
+      '--full',
+    );
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    const metres = (list: Array<Record<string, unknown>>) =>
+      Math.round(list.reduce((t, x) => t + Number(x.length_m), 0) * 10) / 10;
+    // The three legend lines, 10 m each; the 57 other colours measured,
+    // 2.7 to 8.3 m; the 7 shortest, 2 to 2.6 m, not measured.
+    assert.match(
+      String(doc.summary),
+      /^1:100; 3 legend systems 30 m; 57 colours not in the legend, 313\.5 m unassigned, in no total; /,
+    );
+    assert.equal(
+      doc.unassigned_note,
+      'Not legend evidence: 313.5 m in 57 colours the legend does not name (under unassigned), and 7 more colours not measured. None of it is in a system, size or total: it may be walls, furniture or other background lines',
+    );
+    const legendNames = MANY_COLOURS.legend.map((x) => x.name);
+    assert.deepEqual(
+      rowsOf(doc, 'systems').map((x) => x.system),
+      legendNames,
+    );
+    const unassigned = rowsOf(doc, 'unassigned');
+    assert.equal(unassigned.length, 57);
+    assert.ok(unassigned.every((x) => x.legend === false));
+    assert.equal(metres(unassigned), 313.5);
+    assert.equal(unassigned[0]?.selector, `(no layer)@${otherColour(63)}`);
+    // The size written on an unnamed colour is in no size row.
+    assert.deepEqual(
+      [...new Set(rowsOf(doc, 'sizes').map((x) => x.system))].sort(),
+      [...legendNames].sort(),
+    );
+    const check = rowsOf(doc, 'checks').find(
+      (c) => c.check === 'colours measured',
+    );
+    assert.match(
+      String(check?.detail),
+      /^Unassigned, not legend evidence and in no total: 313\.5 m measured in 57 colours the legend does not name; 7 colours not measured hold 16\.1 m of runs\. 60 of 67 /,
+    );
+
+    const saved = JSON.parse(readFileSync(join(dir, 'split.json'), 'utf8'));
+    for (const key of ['systems', 'sizes', 'runs'])
+      assert.equal(metres(saved[key]), 30, key);
+    assert.equal(metres(saved.unassigned), 313.5);
+    assert.ok(saved.unassigned.every((x: { legend: boolean }) => !x.legend));
+    assert.equal(saved.unassigned_note, doc.unassigned_note);
+
+    const book = readWorkbook(readFileSync(join(dir, 'split.xlsx')));
+    assert.equal(records(book, 'Systems').length, 3);
+    assert.equal(metres(records(book, 'Sizes')), 30);
+    const sheet = records(book, 'Unassigned');
+    assert.equal(sheet.length, 57);
+    assert.ok(sheet.every((x) => x.legend === 'false'));
+    const about = new Map(
+      records(book, 'Drawing').map((x) => [x.item, x.value]),
+    );
+    assert.equal(about.get('systems total m'), 30);
+    assert.equal(about.get('unassigned m, not in any total'), 313.5);
+  });
+
+  it('keeps the headline and the unassigned line whole in a cut answer', async () => {
+    const r = await run('summary', 'shared.pdf');
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    // So many checks that long fields are cut.
+    assert.match(r.stdout, /truncated/);
+    assert.match(
+      String(doc.summary),
+      /^1:100; \d+ legend systems [\d.]+ m; \d+ colours not in the legend, [\d.]+ m unassigned, in no total; .*checks: \d+ pass, \d+ open$/,
+    );
+    assert.match(
+      String(doc.unassigned_note),
+      /^Not legend evidence: .*background lines$/,
+    );
+    assert.equal(rowsOf(doc, 'unassigned').length, 3);
+    assert.match(String(doc.unassigned_more), /^\d+ more/);
+  });
+
+  it('gives no headline length where the legend names no colour', async () => {
+    const r = await run('summary', 'no-legend.pdf', '--full');
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.match(
+      String(doc.summary),
+      /^1:100; no legend system measured; 60 colours not in the legend, 343\.5 m unassigned, in no total; /,
+    );
+    assert.equal(doc.systems, undefined);
+    assert.equal(doc.sizes, undefined);
+    assert.equal(rowsOf(doc, 'unassigned').length, 60);
+    assert.equal(
+      rowsOf(doc, 'checks').find((c) => c.check === 'legend')?.detail,
+      'no legend line found: no colour is taken for a system',
+    );
+  });
+
+  it("keeps them out of a second plan's length too", async () => {
+    const r = await run('summary', 'crowded-plans.pdf', '--full');
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    const { ground, roof, roofOther } = CROWDED_PLANS;
+    assert.match(
+      String(doc.summary),
+      new RegExp(
+        `^1:100; 3 legend systems ${3 * ground + roof} m \\(includes a second plan at 1:50\\); `,
+      ),
+    );
+    const view = rowsOf(doc, 'views')[0];
+    assert.equal(view?.length_m, roof);
+    assert.equal(view?.unassigned_m, roofOther);
+    assert.doesNotMatch(String(view?.systems), /#/);
+    const other = rowsOf(doc, 'unassigned').find(
+      (x) => x.selector === `(no layer)@${otherColour(62)}`,
+    );
+    assert.equal(other?.length_m, roofOther);
+  });
+
   it('says nothing of colours measured when every colour fits one measure', async () => {
     const doc = body((await run('summary', 'plumbing.pdf')).stdout);
     assert.ok(
       rowsOf(doc, 'checks').every((c) => c.check !== 'colours measured'),
     );
+    assert.equal(doc.unassigned, undefined);
+    assert.equal(doc.unassigned_note, undefined);
   });
 
   it('says a picture is a picture and measures nothing on it', async () => {

@@ -6,9 +6,14 @@
   - The names a swatch legend gives its colours, which `measure --bands`, `overlap` and `layers --by fill` use, leave out the same characters, and a code such as `CW` written after a direction mark is read as a code.
   - `measure`'s message for a refused group name now names invisible format characters.
 - `summary` measures a sheet with more than 60 colours that carry runs. Before, `measure` refused more than 60 groups, and the sheet read `no systems measured`, with `measure: At most 60 groups in one command.` under `not_read`. It now passes `measure` at most 60: every legend line first, then the colours the legend does not name with the longest runs. A new `colours measured` check, `look`, says how many were measured and names each colour left out with its length (12 by name, then how many more and their metres), and `help` says to measure them with `--group`. Their runs are in no system and no total.
+  - On such a sheet a colour the legend does not name is no evidence of a system, since much besides pipes is drawn in colour there. `systems`, `sizes`, `runs`, the views' lengths and every total hold the legend's colours alone. Each other measured colour is listed under `unassigned` as `selector`, `length_m`, `runs` and `legend: false`, longest first; the answer shows three, and `--save`, `--full` and a new `Unassigned` workbook sheet hold them all.
+  - The headline reads such as `3 legend systems 30 m; 57 colours not in the legend, 313.5 m unassigned, in no total`, or `no legend system measured; ...`. An `unassigned_note` line says the same in words. Both are printed whole even when other fields are cut to fit.
+  - The `colours measured` check starts with the unassigned length measured and the runs of the colours not measured.
+  - A sheet with 60 colours or fewer reads as before: there a colour the legend does not name is still its own system, in the total.
 - Output that changes for a reader of `summary` (Comis skills that parse it). No field is renamed or removed, and no command, flag or error code is new.
   - On a sheet whose legend captions hold invisible format characters, or that has more than 60 colours with runs, `systems`, `sizes`, `runs` and the totals are filled where they were empty, and `not_read` loses its `measure` line.
   - On a sheet with more than 60 colours with runs, `checks` gains the `colours measured` check, in the answer, `--save` JSON and the `--xlsx` `Checks` sheet.
+  - On a sheet with more than 60 colours with runs, and only there: `systems`, `sizes` and `runs` hold legend colours alone and can be empty or absent; `unassigned` and `unassigned_note` are new, in the answer and `--save` JSON, with `unassigned_more` in the answer; `views` rows add `unassigned_m`; the headline says `legend systems`; the `--xlsx` file adds the `Unassigned` sheet and an `unassigned m, not in any total` row in `Drawing`. To add up a takeoff, read `systems`, never `unassigned`.
   - A system named from a caption with such characters, and a `--bands` group named from such a swatch, no longer hold them.
 
 - `summary` of a sheet drawn only with filled shapes, with no stroked line, no longer says `no lines on this page` while `area` measures its walls. The `summary` line reads such as `1:200; no stroked lines, walls drawn as filled shapes: 2 knock-out walls; area measures gross 338 m², 1 room; checks: 0 pass, 2 open`. This closes the known limit named in 0.3.4.
@@ -22,7 +27,7 @@
   - The `lines` check keeps its name. Its detail is new, and its result is `look` instead of `fail` when `area` measures a floor.
   - New fields: `scale`, `knockout_walls`, `wall_bands`, `rooms`, `rooms_more`, `area`, `area_warnings` and `not_read`. `--save` JSON adds `scale`, `knockout_walls`, `wall_bands`, `rooms`, `area` and `not_read`, with `scale`, `rooms` and `area` shaped as in the `summary` of other sheets, and `area.others` for the closed shapes outside the outline.
   - A sheet with no stroked line and nothing but pale fills, or none, still reads `no lines on this page`, and a picture page is unchanged.
-- Known limit: `summary` makes each colour that carries runs and that the legend does not name its own system, and adds it to the total. On a sheet with more than 60 colours, much of that total can be walls, furniture and other background lines. Before using it, read the rows whose `in_legend` is `yes` apart from the rest, and heed a `legend systems measured` check that fails.
+- Known limit: on a sheet with 60 colours or fewer, `summary` still makes each colour that carries runs and that the legend does not name its own system, and adds it to the total. Rows with `in_legend` `no` there can be background lines too.
 
 ## 0.3.4
 

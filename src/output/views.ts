@@ -116,13 +116,17 @@ export function recordOutput(
   full: boolean,
   narrower: string,
   help: readonly string[] = [],
+  uncut: readonly string[] = [],
 ): string {
   return bounded(
     {
       total: 1,
       narrower,
-      build: (_shown, fieldLimit) =>
-        render(compact(doc, fieldLimit) as Row, help),
+      build: (_shown, fieldLimit) => {
+        const record = compact(doc, fieldLimit) as Row;
+        for (const key of uncut) if (key in record) record[key] = doc[key];
+        return render(record, help);
+      },
     },
     full,
   );
