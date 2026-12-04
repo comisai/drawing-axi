@@ -17,6 +17,7 @@ import {
 import {
   type KnockoutWall,
   knockoutWalls,
+  ROOM_M,
   WALL_M,
 } from '../drawing/knockout.ts';
 import {
@@ -484,6 +485,7 @@ export function area(input: CommandInput): string {
     sheet.fills,
     WALL_MIN_M * ptPerM,
     WALL_MAX_M * ptPerM,
+    ROOM_M * ptPerM,
   );
   if (specs.length) {
     const picks = specs.flatMap((s) => pickLayers(sheet, s));
