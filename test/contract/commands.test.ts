@@ -1304,6 +1304,15 @@ describe('errors', () => {
     });
     assert.equal(body(late.stdout).code, 'timed_out');
     assert.equal(late.code, 1);
+    // The time is the shell call's: more time is not the caller's to give,
+    // and a command started in the background keeps the time it started with.
+    const said = String(body(late.stdout).message);
+    assert.match(said, /This shell call's time ran out\./);
+    assert.match(
+      said,
+      /Run each sheet's command in its own call, in the foreground: a command started in the background keeps the time of the call that started it\./,
+    );
+    assert.doesNotMatch(said, /more time|in a worker/);
     const odd = await runBinary(['layers', 'plan.pdf'], dir, {
       COMIS_DEADLINE: 'soon',
     });

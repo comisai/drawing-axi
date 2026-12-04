@@ -303,10 +303,13 @@ export function readerError(error: unknown): unknown {
       'too_large',
       'The page holds more geometry than this tool reads at once. Split the drawing or read a simpler plot.',
     );
+  // The only deadline is COMIS_DEADLINE, the time of the shell call that ran
+  // the command: more time is not the caller's to give, and a command run in
+  // the background keeps the time of the call that started it.
   if (error instanceof DeadlinePassed)
     return new AxiError(
       'timed_out',
-      'The drawing took longer to read than this command is allowed. Run it again with more time, or in a worker.',
+      "The drawing took longer to read than COMIS_DEADLINE allows. This shell call's time ran out. Run each sheet's command in its own call, in the foreground: a command started in the background keeps the time of the call that started it.",
     );
   if (error instanceof PdfSyntaxError)
     return new AxiError(
