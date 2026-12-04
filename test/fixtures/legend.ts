@@ -146,3 +146,75 @@ export function repeatedCaptionLegend(): Buffer {
   c.text('SCALE 1:50', 500, 560, 9);
   return buildPdf([{ width: WIDTH * 1.2, height: HEIGHT * 1.5, content: c }]);
 }
+
+/** What the sheet with a turned plan holds. */
+export const TURNED_PLAN = {
+  rows: [
+    ['SAN sewer', '#ff7f00'],
+    ['DR drainage', '#8000ff'],
+    ['CW cold water', '#0080ff'],
+    ['HW hot water', '#d91a1a'],
+    ['FP fire', '#a00000'],
+    ['GAS gas', '#c8c800'],
+  ],
+  /** Each colour draws one pipe of 5 m on the plan. */
+  each_m: 5,
+};
+
+/**
+ * A 1:50 sheet whose plan is drawn turned: its 40 room labels read down the
+ * sheet, more letters than the legend's. The legend stands upright: six
+ * filled swatches with captions across. Beside it, a table of three notes
+ * reads down, each with a cyan fill before it, as a lift's notes are drawn.
+ */
+export function turnedPlanSheet(): Buffer {
+  const c = new Content();
+  const height = 841.89;
+  const long = 8 * MM;
+  /** Text read from top to bottom, left end at x, y. */
+  const down = (text: string, x: number, y: number, size = 8) =>
+    c.ops.push({
+      kind: 'raw',
+      text: `BT /F1 ${size} Tf 0 -1 1 0 ${x} ${height - y} Tm (${text}) Tj ET`,
+    });
+  TURNED_PLAN.rows.forEach(([caption, hex], i) => {
+    const y = 80 + i * 24;
+    c.pen(Number.parseInt((hex as string).slice(1), 16), 0.1);
+    c.polyline(
+      [
+        [60, y],
+        [60 + long, y],
+        [60 + long, y + 8],
+        [60, y + 8],
+      ],
+      'f',
+    );
+    c.grey(0, 1);
+    c.text(caption as string, 95, y + 7, 8);
+  });
+  // The plan, turned: room labels read down, pipes drawn down the sheet.
+  for (let i = 0; i < 40; i++)
+    down('STOREROOM', 320 + (i % 10) * 45, 380 + Math.floor(i / 10) * 100);
+  TURNED_PLAN.rows.forEach(([, hex], i) => {
+    c.pen(Number.parseInt((hex as string).slice(1), 16), 0.7);
+    c.line(300 + i * 80, 60, 300 + i * 80, 60 + TURNED_PLAN.each_m * M50);
+  });
+  // A table of notes reading down, each after a cyan fill.
+  [0x00c8c8, 0x00a0b4, 0x0090ff].forEach((colour, i) => {
+    const x = 1000 + i * 24;
+    c.pen(colour, 0.1);
+    c.polyline(
+      [
+        [x - 4, 100],
+        [x + 4, 100],
+        [x + 4, 100 + long],
+        [x - 4, 100 + long],
+      ],
+      'f',
+    );
+    c.grey(0, 1);
+    down(`LIFT NOTE ${['ONE', 'TWO', 'THREE'][i]}`, x - 3, 100 + long + 8);
+  });
+  c.text('SCALE 1:50', 900, 800, 9);
+  return buildPdf([{ width: 1190.55, height, content: c }]);
+}

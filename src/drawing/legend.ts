@@ -3,8 +3,8 @@
 // sample on its row says which layer and colour carries which system, in the
 // drawing's own words. Where pipes are drawn as filled bands, the sample is
 // a filled swatch in the pipe's colour instead. A turned page draws those
-// rows down the sheet; the search follows the captions' direction and then
-// reports the boxes in the sheet's own coordinates.
+// rows down the sheet. The legend is searched both ways, across and down,
+// and the boxes are reported in the sheet's own coordinates.
 
 import { type Fill, isGrey, type Label, type Stroke } from './model.ts';
 import { buildRuns, segmentsOf } from './runs.ts';
@@ -285,9 +285,13 @@ export function readLegend(
   options: LegendOptions,
   fills: readonly Fill[] = [],
 ): LegendEntry[] {
-  if (!rowsReadDown(labels))
-    return searchLegend(strokes, labels, options, fills);
-  return unturn(
+  // A legend is one block, so its own rows set its direction, not the
+  // plan's labels: a plan drawn turned on the sheet beside an upright
+  // legend reads down. Both directions are searched; the one whose rows show
+  // more kinds of sample wins, then the one with more rows. The direction
+  // most captions read breaks a tie.
+  const across = searchLegend(strokes, labels, options, fills);
+  const turned = unturn(
     searchLegend(
       turnStrokes(strokes),
       turnLabels(labels),
@@ -295,6 +299,14 @@ export function readLegend(
       turnFills(fills),
     ),
   );
+  const kinds = (entries: LegendEntry[]) =>
+    new Set(entries.map((e) => `${e.layer}|${e.color}`)).size;
+  const a = kinds(across);
+  const t = kinds(turned);
+  if (a !== t) return a > t ? across : turned;
+  if (across.length !== turned.length)
+    return across.length > turned.length ? across : turned;
+  return rowsReadDown(labels) ? turned : across;
 }
 
 function searchLegend(

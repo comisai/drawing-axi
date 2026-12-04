@@ -13,9 +13,11 @@
   - A caption reads the sample nearest it on its row: a label with another label between it and the sample is no caption unless it lines up with other rows' captions.
   - A caption written 10 or more times elsewhere on the sheet that names no system by word or code is a plan note, not a row.
   - Labels wholly off the page are no longer read by any command. `info` adds `N labels off the page` to its `notes`. The sheet cache format changes, so cached sheets are read again from the PDF.
+- `legend` finds an upright legend on a sheet whose plan is drawn turned. It decided once, from every label on the sheet, whether rows read across or down; a turned plan's labels outvoted the legend's own captions, and the search found a table of notes instead, so every system on the sheet was false. It now searches both ways and keeps the legend whose rows show more kinds of sample, then more rows; the direction most captions read only breaks a tie.
 - Output that changes for a reader of `summary` (Comis skills that parse it). No field is renamed or removed.
   - On a sheet with hatch in a legend colour: a system's length, `totals`, `sizes`, `runs` and the headline lose the hatch, and `checks` gains `hatch`.
   - On a sheet whose swatch legend took plan labels: `legend`, `legend_box`, `systems` and `totals` lose the false rows, and colours they held may move to `unassigned`. `labels`, `legend` and every reading command no longer see labels off the page.
+  - On a sheet whose plan is drawn turned beside an upright legend: `legend`, `legend_box`, `systems`, `totals` and `unassigned` change to the upright legend's.
 
 ## 0.3.5
 
