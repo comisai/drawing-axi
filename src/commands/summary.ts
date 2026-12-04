@@ -24,6 +24,8 @@ import {
   captionName,
   knockoutRows,
   knockoutsOf,
+  NO_LAYER,
+  NOT_IN_LEGEND,
   openSheet,
   PICTURED,
   percent,
@@ -64,6 +66,8 @@ const SYMBOL_ROWS = 10;
 const LEFT_ROWS = 12;
 /** Unassigned colours shown unless --full. */
 const UNASSIGNED_ROWS = 3;
+/** Labels named beside an unassigned colour; --full has no more. */
+const LABELS_SHOWN = 3;
 /** At most this many rooms are shown; --save keeps them all. */
 const ROOM_ROWS = 30;
 /** The workbook's rooms get a count column for at most this many kinds. */
@@ -706,6 +710,20 @@ export async function summary(input: CommandInput): Promise<string> {
     else bySelector.set(selector, { names: [text(r.text)], inLegend: true });
   }
   const unlisted: Row[] = [];
+  // A band pipe in a colour a swatch legend names is that system, on
+  // whatever layer it lies, as `measure --bands` and `layers --by fill` read it.
+  const swatchName = (selector: string): string | null => {
+    const bands = rows(fillDoc, 'layers').filter(
+      (r) =>
+        text(r.layer).startsWith(`${selector} `) &&
+        text(r.legend) &&
+        text(r.legend) !== NOT_IN_LEGEND,
+    );
+    const metres = bands.reduce((t, r) => t + num(r.run_m), 0);
+    return bands.length && metres * 2 >= (runM.get(selector) ?? 0)
+      ? text(bands[0]?.legend)
+      : null;
+  };
   // Longest runs first, so the colours one measure has no room for are the
   // shortest.
   const byRun = [...rows(layerDoc, 'layers')].sort(
@@ -722,12 +740,24 @@ export async function summary(input: CommandInput): Promise<string> {
     // Greys and black are walls, grids and text; pale tints are background.
     if (Math.max(r8, g8, b8) - Math.min(r8, g8, b8) <= 6) continue;
     if (Math.min(r8, g8, b8) >= 0xd8) continue;
+    const swatch = swatchName(selector);
+    if (swatch) {
+      // On a named layer the system says which, as `measure --bands` names it.
+      const layer = text(r.layer);
+      bySelector.set(selector, {
+        names: [layer === NO_LAYER ? swatch : `${layer}@${swatch}`],
+        inLegend: true,
+      });
+      continue;
+    }
     bySelector.set(selector, { names: [color], inLegend: false });
     unlisted.push({ colour: selector, run_m: num(r.run_m) });
   }
   // One measure takes so many groups: every legend line first, then the
   // other colours with the longest runs. The rest are named, not dropped.
-  const ranked = [...bySelector];
+  const ranked = [...bySelector].sort(
+    (a, b) => Number(b[1].inLegend) - Number(a[1].inLegend),
+  );
   const left = ranked.slice(MAX_GROUPS);
   let coloursCheck: Check | null = null;
   if (left.length) {
@@ -777,16 +807,22 @@ export async function summary(input: CommandInput): Promise<string> {
         next: 'Run `drawing-axi layers <file.pdf> --split --by style` to tell them apart by width or dash',
       });
   }
-  // A sheet with more colours than one measure takes draws much besides its
-  // pipes in colour, so there a colour the legend does not name is no
-  // evidence of a system: it is listed apart and added into nothing.
-  const unnamed = new Set(
-    left.length
-      ? [...named].filter(([, g]) => g.inLegend === 'no').map(([n]) => n)
-      : [],
-  );
+  // A colour the legend does not name is no evidence of a system: walls,
+  // furniture and notes are drawn in colour too. Only the legend's groups
+  // are systems and are added up; every other is listed apart. A group not
+  // named here is one `measure --bands` made, which says when it is not in
+  // the legend.
+  const isAssigned = (group: string): boolean => {
+    const own = named.get(group);
+    return own ? own.inLegend === 'yes' : !group.endsWith(NOT_IN_LEGEND);
+  };
   const assigned = (list: Json[]): Json[] =>
-    list.filter((g) => !unnamed.has(text(g.group)));
+    list.filter((g) => isAssigned(text(g.group)));
+  const lengthOf = (list: Json[]): number =>
+    round(
+      list.reduce((t, g) => t + num(g.length_m), 0),
+      2,
+    );
   const exclude = legendBox ? [legendBox.join(',')] : [];
   const measureDoc =
     scale && (groups.length || hasBands)
@@ -834,11 +870,6 @@ export async function summary(input: CommandInput): Promise<string> {
         `view ${i + 1} symbols`,
       );
       const measured = rows(doc, 'groups').filter((g) => num(g.length_m) > 0);
-      const lengthOf = (list: Json[]) =>
-        round(
-          list.reduce((t, g) => t + num(g.length_m), 0),
-          2,
-        );
       const counted = assigned(measured);
       if (!view.detail) {
         planGroups.push(...measured);
@@ -858,13 +889,9 @@ export async function summary(input: CommandInput): Promise<string> {
       viewRows.push({
         view: `${viewName(view)}, ${viewRole(view)}`,
         length_m: lengthOf(counted),
-        ...(unnamed.size
-          ? {
-              unassigned_m: lengthOf(
-                measured.filter((g) => unnamed.has(text(g.group))),
-              ),
-            }
-          : {}),
+        unassigned_m: lengthOf(
+          measured.filter((g) => !isAssigned(text(g.group))),
+        ),
         systems:
           counted
             .map((g) => `${text(g.group)} ${round(num(g.length_m), 2)} m`)
@@ -878,6 +905,9 @@ export async function summary(input: CommandInput): Promise<string> {
         caption: view.caption,
       });
     }
+  // The views say what they leave unassigned only when one of them does.
+  if (viewRows.every((r) => !num(r.unassigned_m)))
+    for (const r of viewRows) delete r.unassigned_m;
   const warning = told ? {} : lengthWarning(scale);
   // measure flags its rows on any sheet with two scales; here a row carries
   // the warning only when the summary's own totals do.
@@ -904,38 +934,101 @@ export async function summary(input: CommandInput): Promise<string> {
     [...rows(measureDoc, 'groups'), ...planGroups],
     (g) => text(g.group),
   );
+  // A band group `measure --bands` made has no selector but its own name.
+  const selectorOf = (group: string): string => {
+    const own = named.get(group)?.selector;
+    if (own) return own;
+    if (!group.endsWith(NOT_IN_LEGEND)) return group;
+    const style = group.slice(0, -NOT_IN_LEGEND.length).trim();
+    return style.includes('@') ? style : `${NO_LAYER}@${style}`;
+  };
   const systems: Row[] = assigned(allGroups).map((g) => ({
     system: text(g.group),
     length_m: round(num(g.length_m), 2),
     runs: num(g.runs),
-    in_legend: named.get(text(g.group))?.inLegend ?? 'no',
-    selector: named.get(text(g.group))?.selector ?? text(g.group),
+    in_legend: 'yes',
+    selector: selectorOf(text(g.group)),
     ...warning,
   }));
-  const unassigned: Row[] = allGroups
-    .filter((g) => unnamed.has(text(g.group)))
-    .map((g) => ({
-      selector: named.get(text(g.group))?.selector ?? text(g.group),
-      length_m: round(num(g.length_m), 2),
-      runs: num(g.runs),
-      legend: false,
-      ...warning,
-    }))
-    .sort((a, b) => b.length_m - a.length_m);
-  const unassignedM = round(
-    unassigned.reduce((t, u) => t + num(u.length_m), 0),
-    1,
+  const apartGroups = allGroups.filter(
+    (g) => !isAssigned(text(g.group)) && num(g.length_m) > 0,
   );
+  const measuredM = lengthOf(assigned(allGroups)) + lengthOf(apartGroups);
+  const shareOf = (m: number): number =>
+    measuredM ? Math.round((m / measuredM) * 100) : 0;
+  // What is written on a colour: the sizes `measure` paired with its runs,
+  // and the labels `layers --by fill` found along its bands.
+  const labelsOf = (group: string, selector: string): string => {
+    const found = [
+      ...new Set([
+        ...rows(measureDoc, 'labels')
+          .filter((l) => text(l.group) === group)
+          .map((l) => text(l.label)),
+        ...rows(fillDoc, 'not_in_legend')
+          .filter(
+            (b) => `${text(b.layer) || NO_LAYER}@${text(b.color)}` === selector,
+          )
+          .flatMap((b) => rows(b, 'labels').map((l) => text(l.text))),
+      ]),
+    ].filter(Boolean);
+    const more = found.length - LABELS_SHOWN;
+    return found.length
+      ? `${found.slice(0, LABELS_SHOWN).join('; ')}${more > 0 ? ` and ${more} more` : ''}`
+      : '-';
+  };
+  // A legend colour on another layer than its sample's is still not that
+  // system, but whoever reads the row is told whose colour it is.
+  const colourOf = (selector: string): string =>
+    selector.slice(selector.lastIndexOf('@') + 1).split(' ')[0] as string;
+  const legendColour = (selector: string): string =>
+    [
+      ...new Set(
+        legendRows
+          .filter((r) => text(r.color) === colourOf(selector))
+          .map((r) => captionName(text(r.text))),
+      ),
+    ].join(' / ');
+  const sharesColour = apartGroups.some((g) =>
+    legendColour(selectorOf(text(g.group))),
+  );
+  const unassigned: Row[] = apartGroups
+    .map((g) => {
+      const selector = selectorOf(text(g.group));
+      return {
+        selector,
+        length_m: round(num(g.length_m), 2),
+        runs: num(g.runs),
+        share_pct: shareOf(num(g.length_m)),
+        labels: labelsOf(text(g.group), selector),
+        ...(sharesColour
+          ? { legend_colour_of: legendColour(selector) || '-' }
+          : {}),
+        legend: false,
+        ...warning,
+      };
+    })
+    .sort((a, b) => b.length_m - a.length_m);
+  const totals = measureDoc
+    ? {
+        assigned: lengthOf(systems),
+        unassigned: lengthOf(apartGroups),
+        unassigned_share_pct: shareOf(lengthOf(apartGroups)),
+        ...warning,
+      }
+    : null;
+  const unassignedM = round(totals?.unassigned ?? 0, 1);
+  const unassignedShare = `${totals?.unassigned_share_pct ?? 0}% of the measured length`;
   let unassignedNote: string | null = null;
-  if (unassigned.length && coloursCheck) {
+  if (unassigned.length) {
     const unread = left.filter(([, g]) => !g.inLegend);
     const unreadM = round(
       unread.reduce((t, [selector]) => t + (runM.get(selector) ?? 0), 0),
       1,
     );
     const colours = `${plural(unassigned.length, 'colour')} the legend does not name`;
-    unassignedNote = `Not legend evidence: ${unassignedM} m in ${colours} (under unassigned)${unread.length ? `, and ${plural(unread.length, 'more colour')} not measured` : ''}. None of it is in a system, size or total: it may be walls, furniture or other background lines`;
-    coloursCheck.detail = `Unassigned, not legend evidence and in no total: ${unassignedM} m measured in ${colours}${unread.length ? `; ${plural(unread.length, 'colour')} not measured hold${unread.length === 1 ? 's' : ''} ${unreadM} m of runs` : ''}. ${coloursCheck.detail}`;
+    unassignedNote = `Not legend evidence: ${unassignedM} m (${unassignedShare}) in ${colours}, listed under unassigned${unread.length ? `, and ${plural(unread.length, 'more colour')} not measured` : ''}. None of it is in a system, size or total: it may be walls, furniture or other background lines, or a pipe the legend leaves out`;
+    if (coloursCheck)
+      coloursCheck.detail = `Unassigned, not legend evidence and in no total: ${unassignedM} m measured in ${colours}${unread.length ? `; ${plural(unread.length, 'colour')} not measured hold${unread.length === 1 ? 's' : ''} ${unreadM} m of runs` : ''}. ${coloursCheck.detail}`;
   }
   const sizeRows = merged(
     assigned([...rows(measureDoc, 'sizes'), ...planSizes]),
@@ -973,7 +1066,7 @@ export async function summary(input: CommandInput): Promise<string> {
     checks.push({
       check: 'legend',
       result: 'unchecked',
-      detail: unnamed.size
+      detail: unassigned.length
         ? 'no legend line found: no colour is taken for a system'
         : 'no legend line found: systems are named by colour only',
       next: 'Run `drawing-axi labels <file.pdf> --match <legend word> --each`, then `drawing-axi legend <file.pdf> --region <box>`',
@@ -1006,7 +1099,7 @@ export async function summary(input: CommandInput): Promise<string> {
     new Map(rows(doc, 'groups').map((g) => [text(g.group), num(g.edge_pairs)]));
   // Of an unassigned colour no pipe is claimed, so none is questioned.
   const paired = [...pairsOf(measureDoc)].filter(
-    ([g, n]) => n > 0 && !unnamed.has(g),
+    ([g, n]) => n > 0 && isAssigned(g),
   );
   if (paired.length) {
     const sampled = legendBox
@@ -1284,6 +1377,7 @@ export async function summary(input: CommandInput): Promise<string> {
             sizes,
             unassigned,
             unassignedM,
+            unassignedShare: totals?.unassigned_share_pct ?? 0,
             spaces,
             roomRows,
             inRoom,
@@ -1354,13 +1448,13 @@ export async function summary(input: CommandInput): Promise<string> {
   ): Row => ({
     summary: [
       scale ? `1:${scale.ratio}` : 'no scale',
-      systems.length
+      systems.length && (total > 0 || !unassigned.length)
         ? `${plural(systems.length, unassigned.length ? 'legend system' : 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}${secondPlans}`
         : unassigned.length
           ? 'no legend system measured'
           : 'no systems measured',
       unassigned.length
-        ? `${plural(unassigned.length, 'colour')} not in the legend, ${unassignedM} m unassigned, in no total`
+        ? `${plural(unassigned.length, 'colour')} not in the legend, ${unassignedM} m unassigned (${unassignedShare}), in no total`
         : null,
       ...viewRows
         .filter((_, i) => apart[i]?.detail)
@@ -1377,6 +1471,7 @@ export async function summary(input: CommandInput): Promise<string> {
     scale: scale ? scaleLine(scale) : 'not stated',
     sheet: `${sheetSize(sheet)}${scale ? `, covering ${round(sheet.width / scale.ptPerM, 1)} x ${round(sheet.height / scale.ptPerM, 1)} m` : ''}`,
     legend_box: legendBox ? legendBox.join(',') : null,
+    totals,
     systems: systems.length ? systems.slice(0, systemsShown) : null,
     systems_more:
       systems.length > systemsShown
@@ -1431,11 +1526,11 @@ export async function summary(input: CommandInput): Promise<string> {
       : null,
     legend_box: legendBox,
     legend: legendRows,
-    systems,
+    totals,
+    systems: systems.map((r) => ({ ...r, legend: true })),
     sizes: sizeRows,
-    ...(unassigned.length
-      ? { unassigned_note: unassignedNote, unassigned }
-      : {}),
+    ...(unassignedNote ? { unassigned_note: unassignedNote } : {}),
+    unassigned,
     views: viewRows,
     runs: assigned([...rows(measureDoc, 'runs'), ...planRuns]).map(qualified),
     symbols: kindList.map((k) => {
@@ -1526,6 +1621,7 @@ function workbookTables(t: {
   sizes: Row[];
   unassigned: Row[];
   unassignedM: number;
+  unassignedShare: number;
   spaces: Json[];
   roomRows: Row[];
   inRoom: number[][];
@@ -1615,7 +1711,18 @@ function workbookTables(t: {
     tables.push(
       tableOf(
         'Unassigned',
-        ['selector', 'length_m', 'runs', 'legend', ...warningColumn],
+        [
+          'selector',
+          'length_m',
+          'runs',
+          'share_pct',
+          'labels',
+          ...('legend_colour_of' in (t.unassigned[0] as Row)
+            ? ['legend_colour_of']
+            : []),
+          'legend',
+          ...warningColumn,
+        ],
         t.unassigned.map((u) => ({ ...u, legend: String(u.legend) })),
       ),
     );
@@ -1624,6 +1731,7 @@ function workbookTables(t: {
     ? [
         ...t.about,
         { item: 'unassigned m, not in any total', value: t.unassignedM },
+        { item: 'unassigned share %', value: t.unassignedShare },
       ]
     : t.about;
   tables.push(tableOf('Drawing', ['item', 'value'], about));

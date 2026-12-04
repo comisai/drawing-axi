@@ -378,6 +378,38 @@ export function greyDrawing(hatching = 2000): Buffer {
   return buildPdf([{ width, height, content: c }], { compress: true });
 }
 
+/**
+ * A legend of two filled swatches, so a sheet's one pipe colour is a system
+ * the legend names: `PIPE RUN` in that colour, and `SPARE RUN` in a colour
+ * no pipe is drawn in.
+ */
+export function swatchKey(
+  c: Content,
+  colour: number,
+  x: number,
+  y: number,
+): void {
+  const rows: Array<[number, string]> = [
+    [colour, 'PIPE RUN'],
+    [0x886611, 'SPARE RUN'],
+  ];
+  rows.forEach(([fill, caption], i) => {
+    const top = y + i * 26;
+    c.pen(fill, 0.1);
+    c.polyline(
+      [
+        [x, top],
+        [x + 18, top],
+        [x + 18, top + 18],
+        [x, top + 18],
+      ],
+      'f',
+    );
+    c.grey(0, 1);
+    c.text(caption, x + 28, top + 12, 8);
+  });
+}
+
 /** What the band sheet holds, at its stated 1:100. */
 export const BANDS = {
   /** Four orange runs of 25 m, each a filled band 2.2 points wide. */
@@ -620,6 +652,63 @@ export function swatchDrawing(): Buffer {
   return buildPdf([{ width, height, content: c, comments }], {
     compress: true,
   });
+}
+
+/**
+ * A 1:100 sheet whose legend swatches lie on a layer of their own, and whose
+ * pipes are filled bands on another: a 25 m orange band, which the swatch
+ * legend names by colour, a 15 m green band in no swatch colour, and a 20 m
+ * purple line, not a band, in a swatch's colour.
+ */
+export function layeredSwatchSheet(): Buffer {
+  const c = new Content();
+  const m = ((72 / 25.4) * 1000) / 100;
+  c.layer('Key');
+  swatchKey(c, 0xff7f00, 40, 40);
+  swatchKey(c, 0x8000ff, 40, 92);
+  c.end();
+  c.layer('Pipes');
+  c.pen(0xff7f00, 0.1);
+  band(c, 200, 300, 200 + 25 * m, 300, 2.2);
+  c.pen(0x33aa55, 0.1);
+  band(c, 200, 400, 200 + 15 * m, 400, 2.2);
+  c.pen(0x8000ff, 1.5);
+  c.line(200, 500, 200 + 20 * m, 500);
+  c.end();
+  c.grey(0, 1);
+  c.text('SCALE 1:100', 1000, 750, 12);
+  return buildPdf([{ width: 1190, height: 842, content: c }]);
+}
+
+/**
+ * A 1:100 sheet whose legend samples lie on a layer of their own: three
+ * lines. One 12 m pipe is drawn on another layer in the Supply colour, and
+ * one 8 m pipe on the samples' layer in the Return colour.
+ */
+export function legendLayerSheet(): Buffer {
+  const c = new Content();
+  const m = ((72 / 25.4) * 1000) / 100;
+  const keys: Array<[number, string]> = [
+    [0x0040d9, 'Supply'],
+    [0xd91a1a, 'Return'],
+    [0x008c33, 'Drain'],
+  ];
+  c.layer('Key');
+  keys.forEach(([colour, caption], i) => {
+    c.pen(colour, 1.5);
+    c.line(900, 80 + i * 24, 960, 80 + i * 24);
+    c.grey(0, 1);
+    c.text(caption, 975, 83 + i * 24, 10);
+  });
+  c.pen(0xd91a1a, 1.5);
+  c.line(100, 500, 100 + 8 * m, 500);
+  c.end();
+  c.layer('Pipes').pen(0x0040d9, 1.5);
+  c.line(100, 300, 100 + 12 * m, 300);
+  c.end();
+  c.grey(0, 1);
+  c.text('SCALE 1:100', 1000, 750, 12);
+  return buildPdf([{ width: 1190, height: 842, content: c }]);
 }
 
 /**

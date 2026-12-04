@@ -3,6 +3,7 @@
 // zones. Every line, label and number here is invented.
 
 import { buildPdf, Content } from './pdf.ts';
+import { swatchKey } from './sample.ts';
 
 /** Points per metre at 1:100 and at 1:50. */
 const M100 = ((72 / 25.4) * 1000) / 100;
@@ -478,6 +479,7 @@ export function plantRoomSheet(): Buffer {
   c.grey(0, 1);
   c.text('PLANT ROOM', ...detail(0.6, 1.2), 9);
   c.text('DETAIL A | SCALE 1:20', ...detail(0, 1.5 + 18 / M20), 9);
+  swatchKey(c, 0x008c33, 780, 500);
   return buildPdf([{ width: 900, height: 600, content: c }]);
 }
 
@@ -530,6 +532,7 @@ export function twoFloorsSheet(): Buffer {
   c.text('TANK ROOM', ...roof(0.15, 1.3), 7);
   c.text('PUMP ROOM', ...roof(1.3, 1.3), 7);
   c.text('ROOF PLAN | SCALE 1:50', ...roof(0, 2 + 18 / M50), 9);
+  swatchKey(c, 0x008c33, 780, 500);
   return buildPdf([{ width: 900, height: 600, content: c }]);
 }
 

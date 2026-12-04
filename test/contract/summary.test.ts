@@ -6,7 +6,14 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { buildPdf, Content } from '../fixtures/pdf.ts';
-import { pictureDrawing } from '../fixtures/sample.ts';
+import {
+  layeredSwatchSheet,
+  legendLayerSheet,
+  namedDrawing,
+  pictureDrawing,
+  UNLISTED,
+  unlistedDrawing,
+} from '../fixtures/sample.ts';
 import {
   CAPTIONS,
   CROWDED,
@@ -82,6 +89,10 @@ before(() => {
   );
   writeFileSync(join(dir, 'shared.pdf'), manyColoursSheet({ shared: 40 }));
   writeFileSync(join(dir, 'crowded-plans.pdf'), crowdedPlansSheet());
+  writeFileSync(join(dir, 'unlisted.pdf'), unlistedDrawing());
+  writeFileSync(join(dir, 'named.pdf'), namedDrawing());
+  writeFileSync(join(dir, 'layered-swatch.pdf'), layeredSwatchSheet());
+  writeFileSync(join(dir, 'legend-layer.pdf'), legendLayerSheet());
 });
 
 describe('scale bars drawn as one box per cell', () => {
@@ -376,11 +387,11 @@ describe('summary', () => {
     // 2.7 to 8.3 m; the 7 shortest, 2 to 2.6 m, not measured.
     assert.match(
       String(doc.summary),
-      /^1:100; 3 legend systems 30 m; 57 colours not in the legend, 313\.5 m unassigned, in no total; /,
+      /^1:100; 3 legend systems 30 m; 57 colours not in the legend, 313\.5 m unassigned \(91% of the measured length\), in no total; /,
     );
     assert.equal(
       doc.unassigned_note,
-      'Not legend evidence: 313.5 m in 57 colours the legend does not name (under unassigned), and 7 more colours not measured. None of it is in a system, size or total: it may be walls, furniture or other background lines',
+      'Not legend evidence: 313.5 m (91% of the measured length) in 57 colours the legend does not name, listed under unassigned, and 7 more colours not measured. None of it is in a system, size or total: it may be walls, furniture or other background lines, or a pipe the legend leaves out',
     );
     const legendNames = MANY_COLOURS.legend.map((x) => x.name);
     assert.deepEqual(
@@ -433,14 +444,121 @@ describe('summary', () => {
     assert.match(r.stdout, /truncated/);
     assert.match(
       String(doc.summary),
-      /^1:100; \d+ legend systems [\d.]+ m; \d+ colours not in the legend, [\d.]+ m unassigned, in no total; .*checks: \d+ pass, \d+ open$/,
+      /^1:100; \d+ legend systems [\d.]+ m; \d+ colours not in the legend, [\d.]+ m unassigned \(\d+% of the measured length\), in no total; .*checks: \d+ pass, \d+ open$/,
     );
     assert.match(
       String(doc.unassigned_note),
-      /^Not legend evidence: .*background lines$/,
+      /^Not legend evidence: .*the legend leaves out$/,
     );
     assert.equal(rowsOf(doc, 'unassigned').length, 3);
     assert.match(String(doc.unassigned_more), /^\d+ more/);
+  });
+
+  const total = (list: Array<Record<string, unknown>>) =>
+    Math.round(list.reduce((t, x) => t + Number(x.length_m), 0) * 10) / 10;
+  const summed = async (file: string) => {
+    const out = file.replace('.pdf', '-totals.json');
+    const r = await run('summary', file, '--full', '--save', out, '--force');
+    assert.equal(r.code, 0, r.stdout);
+    return {
+      doc: body(r.stdout),
+      saved: JSON.parse(readFileSync(join(dir, out), 'utf8')),
+    };
+  };
+
+  it('adds up legend colours only, on a sheet of a few colours too', async () => {
+    const { doc, saved } = await summed('unlisted.pdf');
+    const { san, green, blue, navy, line } = UNLISTED;
+    const other = green.metres + blue.metres + navy.metres + line.metres;
+    const share = Math.round((other / (san.metres + other)) * 100);
+    assert.match(
+      String(doc.summary),
+      new RegExp(
+        `^1:50; 3 legend systems ${san.metres} m; 4 colours not in the legend, ${other} m unassigned \\(${share}% of the measured length\\), in no total; `,
+      ),
+    );
+    const totals = {
+      assigned: san.metres,
+      unassigned: other,
+      unassigned_share_pct: share,
+    };
+    assert.deepEqual(doc.totals, totals);
+    assert.deepEqual(saved.totals, totals);
+    assert.equal(total(rowsOf(doc, 'systems')), san.metres);
+    assert.ok(saved.systems.every((x: { legend: boolean }) => x.legend));
+    for (const key of ['systems', 'sizes', 'runs'])
+      assert.equal(total(saved[key]), san.metres, key);
+    const rows = rowsOf(doc, 'unassigned');
+    assert.deepEqual(
+      rows.map((x) => [x.selector, x.length_m, x.legend]),
+      [green, blue, navy, line].map((p) => [
+        `(no layer)@${p.color}`,
+        p.metres,
+        false,
+      ]),
+    );
+    assert.equal(
+      rows[0]?.share_pct,
+      Math.round((green.metres / (san.metres + other)) * 100),
+    );
+    // What is written on a colour is shown beside it.
+    assert.equal(rows[0]?.labels, green.caption);
+    assert.match(String(rows[1]?.labels), /2"/);
+    assert.equal(rows[2]?.labels, '-');
+    assert.equal(rows[0]?.legend_colour_of, undefined);
+  });
+
+  it('keeps the layer of a band a swatch colour names, and counts it', async () => {
+    const { doc } = await summed('layered-swatch.pdf');
+    const named = rowsOf(doc, 'systems').find(
+      (x) => x.system === 'Pipes@PIPE RUN',
+    );
+    assert.equal(named?.length_m, 25);
+    assert.equal(named?.in_legend, 'yes');
+    assert.equal((doc.totals as { assigned: number }).assigned, 25);
+    // A line in a swatch's colour is not a band, so no swatch names it; the
+    // row says whose colour it is.
+    assert.deepEqual(
+      rowsOf(doc, 'unassigned').map((x) => [
+        x.selector,
+        x.length_m,
+        x.legend_colour_of,
+      ]),
+      [
+        ['Pipes@#8000ff', 20, 'PIPE RUN'],
+        ['Pipes@#33aa55', 15, '-'],
+      ],
+    );
+  });
+
+  it("says whose colour another layer's line is in, and leaves it out", async () => {
+    const { doc } = await summed('legend-layer.pdf');
+    assert.match(
+      String(doc.summary),
+      /^1:100; 3 legend systems 8 m; 1 colour not in the legend, 12 m unassigned \(60% of the measured length\), in no total; /,
+    );
+    const row = rowsOf(doc, 'unassigned')[0];
+    assert.equal(row?.selector, 'Pipes@#0040d9');
+    assert.equal(row?.legend_colour_of, 'Supply');
+  });
+
+  it('gives no headline length where the legend colours measure nothing', async () => {
+    const { doc } = await summed('named.pdf');
+    assert.match(
+      String(doc.summary),
+      /^1:50; no legend system measured; 3 colours not in the legend, 29 m unassigned \(100% of the measured length\), in no total; /,
+    );
+    assert.equal((doc.totals as { assigned: number }).assigned, 0);
+  });
+
+  it('adds nothing about unassigned colours where there is none', async () => {
+    const { doc, saved } = await summed('plumbing.pdf');
+    assert.doesNotMatch(String(doc.summary), /legend system|unassigned/);
+    assert.equal(doc.unassigned, undefined);
+    assert.equal(doc.unassigned_note, undefined);
+    assert.equal(saved.totals.unassigned, 0);
+    assert.deepEqual(saved.unassigned, []);
+    near(saved.totals.assigned, total(saved.systems), 0.05);
   });
 
   it('gives no headline length where the legend names no colour', async () => {
@@ -449,7 +567,7 @@ describe('summary', () => {
     const doc = body(r.stdout);
     assert.match(
       String(doc.summary),
-      /^1:100; no legend system measured; 60 colours not in the legend, 343\.5 m unassigned, in no total; /,
+      /^1:100; no legend system measured; 60 colours not in the legend, 343\.5 m unassigned \(100% of the measured length\), in no total; /,
     );
     assert.equal(doc.systems, undefined);
     assert.equal(doc.sizes, undefined);
