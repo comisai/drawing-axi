@@ -2,7 +2,8 @@
 // XML parts Excel, LibreOffice and openpyxl need. Each table is a sheet with
 // a bold header row frozen at the top.
 // - A number is a number cell; text is an inline string, never a formula,
-//   so text that starts with = stays text.
+//   so text that starts with = stays text. A formula is only ever a cell the
+//   tool builds itself, with the value it computed kept beside it.
 // - Text from a drawing goes through the text-safety layer, then loses what
 //   XML cannot hold.
 // - The zip carries a fixed date, so the same tables give the same bytes.
@@ -10,14 +11,29 @@
 import { crc32, deflateRawSync } from 'node:zlib';
 import { visibleString } from './text.ts';
 
-export type Cell = string | number | null;
+/** A formula the tool wrote, with the value it gives now. */
+export interface Formula {
+  formula: string;
+  value: number | string;
+}
+
+export type Cell = string | number | Formula | null;
 
 export interface Table {
   /** The sheet's name: up to 31 characters, none of []:*?/\ */
   name: string;
   columns: string[];
   rows: Cell[][];
+  /** Shown right to left, as Hebrew is read. */
+  rtl?: boolean;
 }
+
+export const isFormula = (cell: Cell): cell is Formula =>
+  typeof cell === 'object' && cell !== null;
+
+/** What a cell shows: the value of a formula, else the cell. */
+const shown = (cell: Cell): string | number | null =>
+  isFormula(cell) ? cell.value : cell;
 
 /** Excel holds at most this many characters in a cell. */
 const CELL_CHARS = 32_767;
@@ -46,6 +62,12 @@ function columnName(index: number): string {
 }
 
 function cellXml(value: Cell, ref: string, header: boolean): string {
+  if (isFormula(value)) {
+    const f = `<f>${escapeXml(value.formula)}</f>`;
+    return typeof value.value === 'number'
+      ? `<c r="${ref}">${f}<v>${Number.isFinite(value.value) ? value.value : 0}</v></c>`
+      : `<c r="${ref}" t="str">${f}<v>${escapeXml(cellText(value.value))}</v></c>`;
+  }
   if (typeof value === 'number')
     return Number.isFinite(value) ? `<c r="${ref}"><v>${value}</v></c>` : '';
   if (value === null || value === '') return '';
@@ -61,7 +83,7 @@ function sheetXml(table: Table): string {
       Math.max(
         8,
         ...all.map((r) => {
-          const v = r[i];
+          const v = shown(r[i] ?? null);
           return (typeof v === 'number' ? String(v) : (v ?? '')).length + 2;
         }),
       ),
@@ -79,7 +101,7 @@ function sheetXml(table: Table): string {
   return (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-    '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+    `<sheetViews><sheetView${table.rtl ? ' rightToLeft="1"' : ''} workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` +
     `${cols}<sheetData>${rows}</sheetData></worksheet>`
   );
 }
@@ -90,6 +112,10 @@ const REL =
 
 function parts(tables: Table[]): Array<[string, string]> {
   const sheets = tables.map((_, i) => i + 1);
+  // Formulas are worked out again when the workbook opens.
+  const calc = tables.some((t) => t.rows.some((r) => r.some(isFormula)))
+    ? '<calcPr fullCalcOnLoad="1"/>'
+    : '';
   return [
     [
       '[Content_Types].xml',
@@ -121,7 +147,7 @@ function parts(tables: Table[]): Array<[string, string]> {
               `<sheet name="${escapeXml(t.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`,
           )
           .join('') +
-        '</sheets></workbook>',
+        `</sheets>${calc}</workbook>`,
     ],
     [
       'xl/_rels/workbook.xml.rels',

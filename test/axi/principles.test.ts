@@ -232,7 +232,7 @@ describe('AXI principles', () => {
       listed,
       COMMANDS.map((c) => (c.name ? `drawing-axi ${c.name}` : 'drawing-axi')),
     );
-    assert.ok(top.stdout.length < 2000, `${top.stdout.length} characters`);
+    assert.ok(top.stdout.length < 2100, `${top.stdout.length} characters`);
     for (const command of COMMANDS.filter((c) => c.name)) {
       const r = await run(command.name, '--help');
       assert.equal(r.code, 0, command.name);

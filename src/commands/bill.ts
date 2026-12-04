@@ -1,0 +1,1298 @@
+// bill: one workbook for a set of sheets, built from their saved summaries.
+// - Bill: a row per floor, system and size, in the legend's words, then each
+//   floor's total and the set's, with empty unit prices and formula totals.
+//   A floor's sheets that an overlap placed on each other count shared pipe
+//   once: its metres leave the rows of the size it was measured at.
+// - Coverage: each sheet's own length beside general_m, shared_m and net_m,
+//   and whether every sheet of a floor with several is netted.
+// - Unassigned: colours no legend names, in no total.
+// - Gaps: scales, settings, unsized pipe, checks that did not pass, fits.
+// Extra rows (counts, tags, vertical runs) come from a CSV the caller writes.
+
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import type { CommandInput } from '../cli/table.ts';
+import { AxiError, usage } from '../errors.ts';
+import { listOutput, plural, type Row } from '../output/views.ts';
+import {
+  type Cell,
+  type Formula,
+  type Table,
+  workbook,
+} from '../output/xlsx.ts';
+import { list, MAX_FILE_BYTES, resolvePath, round, str } from './common.ts';
+
+type Json = Record<string, unknown>;
+
+/** At most this many saved files in one bill. */
+const MAX_FILES = 500;
+/** A CSV of extra rows is at most this large, and this many rows. */
+const MAX_CSV_BYTES = 4 * 1024 * 1024;
+const MAX_CSV_ROWS = 20_000;
+/** A detail that shares less than this share of its length shows other pipe. */
+const APART = 0.1;
+/** Run ends this close, in points, are the same run on both saves. */
+const SAME_END = 0.6;
+/** Sizes may add up to their sheet's total within this many metres. */
+const SUM_SLACK = 0.1;
+
+const rows = (doc: unknown, key: string): Json[] =>
+  doc && typeof doc === 'object' && Array.isArray((doc as Json)[key])
+    ? ((doc as Json)[key] as Json[]).filter(
+        (r): r is Json => !!r && typeof r === 'object',
+      )
+    : [];
+const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+const num = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) ? v : 0;
+const hexOf = (s: string): string | null =>
+  /#[0-9a-f]{6}\b/i.exec(s)?.[0].toLowerCase() ?? null;
+/** Text compared without format characters, = and +, or extra spaces. */
+const plain = (s: string): string =>
+  s
+    .replace(/[=+\p{Cc}\p{Cf}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+type Lang = 'en' | 'he';
+
+/** Every word the workbook writes itself, in each language. */
+const WORDS = {
+  en: {
+    bill: 'Bill',
+    coverage: 'Coverage',
+    unassigned: 'Unassigned',
+    gaps: 'Gaps',
+    billColumns: [
+      'item',
+      'floor',
+      'description',
+      'size',
+      'unit',
+      'quantity',
+      'labelled_m',
+      'counted_once_m',
+      'unit_price',
+      'total',
+      'sheet',
+      'basis',
+      'remarks',
+    ],
+    coverageColumns: [
+      'floor',
+      'sheet',
+      'page',
+      'role',
+      'placed',
+      'sheet_m',
+      'unassigned_m',
+      'general_m',
+      'detail_m',
+      'shared_m',
+      'net_m',
+      'check',
+    ],
+    unassignedColumns: [
+      'floor',
+      'sheet',
+      'colour',
+      'length_m',
+      'share_pct',
+      'labels',
+      'labels_name',
+      'legend_colour_of',
+      'counted_once_m',
+      'filed_under',
+    ],
+    gapColumns: ['floor', 'sheet', 'item', 'detail', 'next'],
+    metre: 'm',
+    each: 'each',
+    unsized: 'unsized',
+    allSizes: 'all sizes',
+    measured: 'measured',
+    filed: 'filed by labels',
+    overlapBasis: 'overlap: counted once',
+    floorTotal: 'floor total, m',
+    setTotal: 'all floors, m',
+    unassignedTotal: 'all floors: in no total',
+    roles: {
+      only: 'only sheet',
+      general: 'general',
+      detail: 'detail',
+      apart: 'detail, kept apart',
+      unplaced: 'detail, not placed',
+      alone: 'not netted',
+      picture: 'picture page',
+      none: 'not measured',
+    },
+    yes: 'yes',
+    no: 'no',
+    pass: 'pass',
+    sizedBy: (l: number, w: number, c: number) =>
+      [
+        l ? `by label ${l} m` : '',
+        w ? `by band width ${w} m` : '',
+        c ? `by connection ${c} m` : '',
+      ]
+        .filter(Boolean)
+        .join(', '),
+    noSize: 'no size label or band width: see Gaps',
+    bothSheets: (s: string) => `${s}: drawn on both sheets, counted once`,
+    filedRemark: (hex: string) => `colour ${hex}, not in the legend`,
+    floorRemark: (m: number) =>
+      `${m} m unassigned, in no total: see Unassigned`,
+    gap: {
+      scale: 'scale',
+      measured: 'measured',
+      sizeLabels: 'size labels',
+      layers: 'system layers',
+      unsized: 'unsized',
+      unassigned: 'unassigned',
+      coverage: 'coverage',
+      fit: 'overlap fit',
+      notRead: 'not read',
+      picture: 'picture page',
+      notMeasured: 'not measured',
+      sums: 'sizes add up',
+    },
+    unsizedText: (s: string, m: number) => `${s}: ${m} m with no size`,
+    unassignedText: (m: number, n: number) =>
+      `${m} m in ${plural(n, 'colour')} the legend does not name, in no total: ask the owner once`,
+    coverageText: (n: number) =>
+      `no --overlap places this sheet, and its floor has ${n} sheets: pipe drawn on both may be counted twice`,
+    apartText: (pct: number) =>
+      `shares ${pct}% of its length with the general sheet, under 10%: it shows other pipe, so its rows are kept apart, not netted`,
+    unplacedText:
+      'overlap could not place it: its pipe is counted whole and its overlap is unknown',
+    pictureText: 'a picture page: nothing measured',
+    noTotalsText: 'no lengths in this summary: nothing measured',
+    unmatchedText: (m: number) =>
+      `${m} m drawn on both sheets lies in systems this sheet's summary does not name: not taken off any row`,
+    sumText: (s: number, a: number) =>
+      `its sizes add up to ${s} m, its assigned total is ${a} m`,
+  },
+  he: {
+    bill: 'כתב כמויות',
+    coverage: 'כיסוי',
+    unassigned: 'לא משויך',
+    gaps: 'פערים והנחות',
+    billColumns: [
+      'סעיף',
+      'קומה',
+      'תיאור',
+      'קוטר',
+      'יחידה',
+      'כמות',
+      'מתוכה מתויג',
+      "חפיפה שקוזזה (מ')",
+      'מחיר יחידה',
+      'סה"כ',
+      'גיליון',
+      'בסיס',
+      'הערות',
+    ],
+    coverageColumns: [
+      'קומה',
+      'גיליון',
+      'עמוד',
+      'תפקיד',
+      'מוקם',
+      "אורך בגיליון (מ')",
+      "לא משויך (מ')",
+      "כללי (מ')",
+      "פרט (מ')",
+      "משותף (מ')",
+      "נטו (מ')",
+      'בדיקה',
+    ],
+    unassignedColumns: [
+      'קומה',
+      'גיליון',
+      'צבע',
+      "אורך (מ')",
+      'חלק (%)',
+      'תוויות',
+      'שם לפי תוויות',
+      'צבע מקרא של',
+      "חפיפה שקוזזה (מ')",
+      'שויך ל',
+    ],
+    gapColumns: ['קומה', 'גיליון', 'נושא', 'פירוט', 'צעד הבא'],
+    metre: "מ'",
+    each: "יח'",
+    unsized: 'ללא קוטר',
+    allSizes: 'כל הקטרים',
+    measured: 'נמדד',
+    filed: 'שויך לפי תוויות',
+    overlapBasis: 'חפיפה: נספר פעם אחת',
+    floorTotal: 'סה"כ קומה (מ\')',
+    setTotal: 'סה"כ כל הקומות (מ\')',
+    unassignedTotal: 'כל הקומות: מחוץ לכל סיכום',
+    roles: {
+      only: 'גיליון יחיד',
+      general: 'כללי',
+      detail: 'פרט',
+      apart: 'פרט, נשמר בנפרד',
+      unplaced: 'פרט, לא מוקם',
+      alone: 'לא קוזז',
+      picture: 'גיליון תמונה',
+      none: 'לא נמדד',
+    },
+    yes: 'כן',
+    no: 'לא',
+    pass: 'תקין',
+    sizedBy: (l: number, w: number, c: number) =>
+      [
+        l ? `לפי תווית ${l} מ'` : '',
+        w ? `לפי רוחב פס ${w} מ'` : '',
+        c ? `לפי חיבור ${c} מ'` : '',
+      ]
+        .filter(Boolean)
+        .join(', '),
+    noSize: 'אין תווית קוטר או רוחב פס: ראו פערים',
+    bothSheets: (s: string) => `${s}: מצויר בשני הגיליונות, נספר פעם אחת`,
+    filedRemark: (hex: string) => `צבע ${hex}, לא במקרא`,
+    floorRemark: (m: number) => `${m} מ' לא משויכים, מחוץ לסיכום: ראו לא משויך`,
+    gap: {
+      scale: 'קנה מידה',
+      measured: 'הגדרות מדידה',
+      sizeLabels: 'תוויות קוטר',
+      layers: 'שכבות המערכת',
+      unsized: 'ללא קוטר',
+      unassigned: 'לא משויך',
+      coverage: 'כיסוי',
+      fit: 'התאמת חפיפה',
+      notRead: 'לא נקרא',
+      picture: 'גיליון תמונה',
+      notMeasured: 'לא נמדד',
+      sums: 'סכום הקטרים',
+    },
+    unsizedText: (s: string, m: number) => `${s}: ${m} מ' ללא קוטר`,
+    unassignedText: (m: number, n: number) =>
+      `${m} מ' ב-${n} צבעים שאינם במקרא, מחוץ לכל סיכום: לשאול את הבעלים פעם אחת`,
+    coverageText: (n: number) =>
+      `אין --overlap שממקם את הגיליון, ובקומה ${n} גיליונות: צנרת המצוירת בשניהם עלולה להיספר פעמיים`,
+    apartText: (pct: number) =>
+      `חולק ${pct}% מאורכו עם הגיליון הכללי, פחות מ-10%: הוא מציג צנרת אחרת, ולכן שורותיו נשמרות בנפרד ולא קוזזו`,
+    unplacedText:
+      'החפיפה לא מיקמה אותו: הצנרת שלו נספרת במלואה והחפיפה אינה ידועה',
+    pictureText: 'גיליון תמונה: לא נמדד דבר',
+    noTotalsText: 'אין אורכים בסיכום הזה: לא נמדד דבר',
+    unmatchedText: (m: number) =>
+      `${m} מ' המצוירים בשני הגיליונות שייכים למערכות שסיכום הגיליון אינו מכיר: לא קוזזו מאף שורה`,
+    sumText: (s: number, a: number) =>
+      `סכום הקטרים ${s} מ', הסיכום המשויך ${a} מ'`,
+  },
+} as const;
+
+type Words = (typeof WORDS)[Lang];
+
+interface SheetIn {
+  /** The argument's place, from 1, for messages. */
+  index: number;
+  floor: string;
+  file: string;
+  page: number;
+  key: string;
+  doc: Json;
+  picture: boolean;
+  measured: boolean;
+  assigned: number;
+  unassignedM: number;
+}
+
+interface OverlapIn {
+  index: number;
+  doc: Json;
+  general: SheetIn;
+  details: Array<{
+    sheet: SheetIn;
+    doc: Json;
+    placed: boolean;
+    detailM: number;
+    sharedM: number;
+    /** Placed and sharing enough to be the same pipe drawn again. */
+    netted: boolean;
+  }>;
+}
+
+const sheetKey = (file: string, page: number) => `${file}#${page}`;
+
+/** Read a saved JSON file, or say which argument could not be read. */
+function readJson(input: CommandInput, file: string, what: string): Json {
+  const path = resolvePath(input.io, file);
+  let raw: string;
+  try {
+    if (statSync(path).size > MAX_FILE_BYTES)
+      throw new AxiError(
+        'too_large',
+        `${what} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`,
+      );
+    raw = readFileSync(path, 'utf8');
+  } catch (error) {
+    if (error instanceof AxiError) throw error;
+    throw new AxiError(
+      'not_found',
+      `${what} cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
+    );
+  }
+  try {
+    const doc = JSON.parse(raw) as unknown;
+    if (doc && typeof doc === 'object' && !Array.isArray(doc))
+      return doc as Json;
+  } catch {
+    // Said below.
+  }
+  throw new AxiError('unsupported', `${what} is not a JSON object.`);
+}
+
+/** "floor=file.json", or a file whose floor is its sheet's name. */
+function splitArg(
+  input: CommandInput,
+  arg: string,
+): { floor: string | null; file: string } {
+  const m = /^([^=/\\]{1,60})=(.+)$/.exec(arg);
+  if (m && !existsSync(resolvePath(input.io, arg)))
+    return { floor: (m[1] as string).trim(), file: m[2] as string };
+  return { floor: null, file: arg };
+}
+
+function readSheets(input: CommandInput): SheetIn[] {
+  if (input.positionals.length > MAX_FILES)
+    throw usage(`Give at most ${MAX_FILES} summaries.`);
+  const seen = new Set<string>();
+  return input.positionals.map((arg, i) => {
+    const what = `Summary ${i + 1}`;
+    const { floor, file } = splitArg(input, arg);
+    if (floor === '') throw usage(`${what} has an empty floor name before =.`);
+    const doc = readJson(input, file, what);
+    const name = text(doc.file);
+    if (!name || !Array.isArray(doc.checks))
+      throw new AxiError(
+        'unsupported',
+        `${what} is not a saved summary. Save one with \`drawing-axi summary <file.pdf> --save <sheet>.json\`.`,
+      );
+    const page = num(doc.page) || 1;
+    const key = sheetKey(name, page);
+    if (seen.has(key))
+      throw usage(`${what} is the same sheet and page as an earlier one.`);
+    seen.add(key);
+    const totals = doc.totals as Json | null | undefined;
+    return {
+      index: i + 1,
+      floor: floor ?? name.replace(/\.pdf$/i, ''),
+      file: name,
+      page,
+      key,
+      doc,
+      picture: 'picture' in doc,
+      measured: !!totals && typeof totals === 'object',
+      assigned: num(totals?.assigned),
+      unassignedM: num(totals?.unassigned),
+    };
+  });
+}
+
+function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
+  const byKey = new Map(sheets.map((s) => [s.key, s] as const));
+  const taken = new Map<string, number>();
+  return list(input.values, 'overlap').map((file, i) => {
+    const what = `Overlap ${i + 1}`;
+    const doc = readJson(input, file, what);
+    const general = doc.general as Json | undefined;
+    if (!general || !text(general.file) || !Array.isArray(doc.details))
+      throw new AxiError(
+        'unsupported',
+        `${what} is not a saved overlap. Save one with \`drawing-axi overlap <general.pdf> <detail.pdf> --save overlap.json\`.`,
+      );
+    const find = (d: Json, role: string): SheetIn => {
+      const s = byKey.get(sheetKey(text(d.file), num(d.page) || 1));
+      if (!s)
+        throw usage(
+          `${what} nets a ${role} sheet that no summary given holds. Give a saved summary of each sheet it names.`,
+        );
+      return s;
+    };
+    const g = find(general, 'general');
+    const details = rows(doc, 'details').map((d) => {
+      const sheet = find(d, 'detail');
+      const had = taken.get(sheet.key);
+      if (had !== undefined)
+        throw usage(
+          `${what} nets a detail sheet that overlap ${had} already nets. Net each detail once, with every detail of a floor in one overlap call.`,
+        );
+      taken.set(sheet.key, i + 1);
+      const placed = d.placed === true;
+      const detailM = num(d.detail_m);
+      const sharedM = num(d.shared_m);
+      return {
+        sheet,
+        doc: d,
+        placed,
+        detailM,
+        sharedM,
+        netted: placed && detailM > 0 && sharedM >= APART * detailM,
+      };
+    });
+    return { index: i + 1, doc, general: g, details };
+  });
+}
+
+/** A minimal CSV reader: commas, double quotes, and "" inside quotes. */
+export function parseCsv(source: string): string[][] {
+  const out: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  const s = source.replace(/^﻿/, '');
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i] as string;
+    if (quoted) {
+      if (ch === '"') {
+        if (s[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else quoted = false;
+      } else cell += ch;
+      continue;
+    }
+    if (ch === '"' && cell === '') quoted = true;
+    else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && s[i + 1] === '\n') i++;
+      row.push(cell);
+      cell = '';
+      if (row.some((c) => c.trim() !== '')) out.push(row);
+      row = [];
+    } else cell += ch;
+  }
+  row.push(cell);
+  if (row.some((c) => c.trim() !== '')) out.push(row);
+  return out;
+}
+
+const CSV_COLUMNS = [
+  'to',
+  'floor',
+  'description',
+  'size',
+  'unit',
+  'quantity',
+  'labelled_m',
+  'sheet',
+  'basis',
+  'remarks',
+  'item',
+  'detail',
+  'next',
+] as const;
+
+interface ExtraRow {
+  to: 'bill' | 'gaps';
+  values: Record<string, string>;
+}
+
+function readRows(input: CommandInput): ExtraRow[] {
+  const file = str(input.values, 'rows');
+  if (file === undefined) return [];
+  const path = resolvePath(input.io, file);
+  let source: string;
+  try {
+    if (statSync(path).size > MAX_CSV_BYTES)
+      throw new AxiError(
+        'too_large',
+        `The --rows file is larger than ${MAX_CSV_BYTES / 1024 / 1024} MB.`,
+      );
+    source = readFileSync(path, 'utf8');
+  } catch (error) {
+    if (error instanceof AxiError) throw error;
+    throw new AxiError(
+      'not_found',
+      `The --rows file cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
+    );
+  }
+  const [head, ...body] = parseCsv(source);
+  if (!head) return [];
+  if (body.length > MAX_CSV_ROWS)
+    throw new AxiError(
+      'too_large',
+      `The --rows file holds more than ${MAX_CSV_ROWS} rows.`,
+    );
+  const names = head.map((h) => h.trim().toLowerCase());
+  const known = new Set<string>(CSV_COLUMNS);
+  const unknown = names.filter((n) => !known.has(n));
+  if (
+    unknown.length ||
+    (!names.includes('description') && !names.includes('detail'))
+  )
+    throw usage(
+      `The --rows file's first line names its columns, from: ${CSV_COLUMNS.join(', ')}. A bill row needs description, unit and quantity; a gaps row (to = gaps) needs detail.`,
+    );
+  return body.map((cells, r) => {
+    const values: Record<string, string> = {};
+    names.forEach((n, c) => {
+      values[n] = (cells[c] ?? '').trim();
+    });
+    const to = (values.to || 'bill').toLowerCase();
+    if (to !== 'bill' && to !== 'gaps')
+      throw usage(
+        `Row ${r + 2} of the --rows file has to = something other than bill or gaps.`,
+      );
+    if (to === 'bill' && !values.floor)
+      throw usage(`Row ${r + 2} of the --rows file names no floor.`);
+    return { to, values };
+  });
+}
+
+/** --assign '#rrggbb=system': an unassigned colour filed under a system. */
+function readAssign(input: CommandInput): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const a of list(input.values, 'assign')) {
+    const m = /^#?([0-9a-f]{6})=(.{1,60})$/i.exec(a.trim());
+    if (!m || !(m[2] as string).trim())
+      throw usage(
+        "--assign takes a colour and a system: --assign '#rrggbb=<system>'.",
+      );
+    out.set(`#${(m[1] as string).toLowerCase()}`, (m[2] as string).trim());
+  }
+  return out;
+}
+
+/** A unit as the bill writes it: metres and each in the bill's language. */
+function unitOf(unit: string, w: Words): string {
+  const u = unit.trim().toLowerCase();
+  if (/^(m|metres?|meters?|מ['׳]?|מטר)$/.test(u)) return w.metre;
+  if (/^(each|ea|pcs?|no\.?|יח['׳]?|יחידה)$/.test(u)) return w.each;
+  return unit.trim();
+}
+
+const numberOr = (v: string): number | string =>
+  /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
+
+/** The column letters of an index from 0: A, B, ... Z, AA. */
+function col(index: number): string {
+  let name = '';
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26))
+    name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
+  return name;
+}
+
+interface Line {
+  system: string;
+  size: string;
+  length: number;
+  labelled: number | null;
+  byLabel: number;
+  byWidth: number;
+  once: number;
+  /** Each sheet's own length, in order. */
+  sheets: Map<string, number>;
+  filed: string | null;
+}
+
+/** The metres a line counts once: all of a row not split by size. */
+const onceOf = (l: Line, allSizes: string): number =>
+  l.size === allSizes ? l.once : Math.min(l.once, l.length);
+
+export async function bill(input: CommandInput): Promise<string> {
+  const xlsxFlag = str(input.values, 'xlsx');
+  if (xlsxFlag === undefined)
+    throw usage('Name the workbook to write: --xlsx <file.xlsx>.');
+  if (!/\.xlsx$/i.test(xlsxFlag)) throw usage('--xlsx must end in .xlsx.');
+  const langFlag = (str(input.values, 'lang') ?? 'en').toLowerCase();
+  if (langFlag !== 'en' && langFlag !== 'he')
+    throw usage('--lang takes en or he.');
+  const lang = langFlag as Lang;
+  const w: Words = WORDS[lang];
+  const xlsxPath = resolvePath(input.io, xlsxFlag);
+  if (input.values.force !== true && existsSync(xlsxPath))
+    throw new AxiError(
+      'exists',
+      'A file is already at the --xlsx path. Choose another name, or add --force to replace it.',
+    );
+  const assign = readAssign(input);
+  const extra = readRows(input);
+  const sheets = readSheets(input);
+  const overlaps = readOverlaps(input, sheets);
+
+  const floors: string[] = [];
+  for (const s of sheets) if (!floors.includes(s.floor)) floors.push(s.floor);
+  for (const e of extra) {
+    const f = e.values.floor ?? '';
+    if (e.to === 'bill' && f && !floors.includes(f)) floors.push(f);
+  }
+  const sheetsOf = (floor: string) => sheets.filter((s) => s.floor === floor);
+
+  // Lengths by floor, system and size, from each sheet's sizes.
+  const lines = new Map<string, Map<string, Line>>();
+  const lineOf = (
+    floor: string,
+    system: string,
+    size: string,
+    filed: string | null = null,
+  ): Line => {
+    let byFloor = lines.get(floor);
+    if (!byFloor) {
+      byFloor = new Map();
+      lines.set(floor, byFloor);
+    }
+    const key = `${system}\u0000${size}\u0000${filed ?? ''}`;
+    let line = byFloor.get(key);
+    if (!line) {
+      line = {
+        system,
+        size,
+        length: 0,
+        labelled: null,
+        byLabel: 0,
+        byWidth: 0,
+        once: 0,
+        sheets: new Map(),
+        filed,
+      };
+      byFloor.set(key, line);
+    }
+    return line;
+  };
+  const sumFails: string[] = [];
+  for (const s of sheets) {
+    if (!s.measured) continue;
+    let sum = 0;
+    for (const z of rows(s.doc, 'sizes')) {
+      const system = text(z.group) || text(z.system);
+      const length = num(z.length_m);
+      if (!system || !(length > 0)) continue;
+      sum += length;
+      const size = text(z.size);
+      const line = lineOf(
+        s.floor,
+        system,
+        !size || size === 'unsized' ? w.unsized : size,
+      );
+      line.length += length;
+      line.sheets.set(s.file, (line.sheets.get(s.file) ?? 0) + length);
+      if (typeof z.labelled_m === 'number') {
+        line.labelled = (line.labelled ?? 0) + z.labelled_m;
+        line.byLabel += z.labelled_m;
+      }
+      line.byWidth += num(z.width_m);
+    }
+    if (Math.abs(sum - s.assigned) > SUM_SLACK)
+      sumFails.push(`${s.file}: ${w.sumText(round(sum, 2), s.assigned)}`);
+    // Colours the owner's labels name, filed under their system.
+    for (const u of rows(s.doc, 'unassigned')) {
+      const hex = hexOf(text(u.selector));
+      const system = hex ? assign.get(hex) : undefined;
+      if (!system || !hex) continue;
+      const line = lineOf(s.floor, system, w.unsized, hex);
+      line.length += num(u.length_m);
+      line.sheets.set(s.file, (line.sheets.get(s.file) ?? 0) + num(u.length_m));
+    }
+  }
+
+  // Pipe drawn on a general sheet and a detail placed on it counts once.
+  const onceUnassigned = new Map<string, number>();
+  const unmatched = new Map<string, number>();
+  for (const o of overlaps) {
+    const netted = new Map(
+      o.details.filter((d) => d.netted).map((d) => [d.sheet.file, d] as const),
+    );
+    if (!netted.size) continue;
+    const used = new Set<Json>();
+    const saved = new Map<string, Json[]>();
+    for (const r of rows(o.doc, 'runs')) {
+      const d = netted.get(text(r.sheet));
+      const shared = num(r.shared_m);
+      if (!d || !(shared > 0)) continue;
+      const s = d.sheet;
+      let pool = saved.get(s.key);
+      if (!pool) {
+        pool = rows(s.doc, 'runs');
+        saved.set(s.key, pool);
+      }
+      const match = pool.find((m) => !used.has(m) && sameRun(m, r));
+      if (match) {
+        used.add(match);
+        const size = text(match.size);
+        const line = lineOf(
+          s.floor,
+          text(match.group),
+          !size || size === 'unsized' ? w.unsized : size,
+        );
+        line.once += Math.min(shared, num(match.length_m));
+        continue;
+      }
+      const system = text(r.system);
+      const named = systemNamed(system, [s, o.general]);
+      if (named) {
+        lineOf(s.floor, named, w.allSizes).once += shared;
+        continue;
+      }
+      const hex = hexOf(system);
+      const filed = hex ? assign.get(hex) : undefined;
+      if (hex && filed) {
+        lineOf(s.floor, filed, w.unsized, hex).once += shared;
+        continue;
+      }
+      if (
+        hex &&
+        rows(s.doc, 'unassigned').some((u) => hexOf(text(u.selector)) === hex)
+      ) {
+        const k = `${s.key}\u0000${hex}`;
+        onceUnassigned.set(k, (onceUnassigned.get(k) ?? 0) + shared);
+        continue;
+      }
+      unmatched.set(s.key, (unmatched.get(s.key) ?? 0) + shared);
+    }
+  }
+
+  // The bill: each floor's rows, its extra rows, then its total.
+  const C = Object.fromEntries(
+    WORDS.en.billColumns.map((c, i) => [c, i] as const),
+  ) as Record<(typeof WORDS.en.billColumns)[number], number>;
+  const billRows: Cell[][] = [];
+  const floorTotals: Array<{ row: number; metres: number }> = [];
+  const floorRows: Row[] = [];
+  const unsizedGaps: Array<{ floor: string; text: string }> = [];
+  const r1 = (n: number) => round(n, 1);
+  const unassignedOf = (floor: string) =>
+    sheetsOf(floor).reduce(
+      (t, s) =>
+        t +
+        rows(s.doc, 'unassigned')
+          .filter((u) => {
+            const hex = hexOf(text(u.selector));
+            return !(hex && assign.has(hex));
+          })
+          .reduce((a, u) => a + num(u.length_m), 0),
+      0,
+    );
+  floors.forEach((floor, f) => {
+    const first = billRows.length + 2;
+    let n = 0;
+    let metres = 0;
+    let once = 0;
+    const own = [...(lines.get(floor)?.values() ?? [])];
+    // Systems in the order first read; sizes in that order, unsized last.
+    const order = (l: Line) =>
+      l.size === w.allSizes ? 2 : l.size === w.unsized ? 1 : 0;
+    const systems = [...new Set(own.map((l) => l.system))];
+    own.sort(
+      (a, b) =>
+        systems.indexOf(a.system) - systems.indexOf(b.system) ||
+        (a.filed ? 1 : 0) - (b.filed ? 1 : 0) ||
+        order(a) - order(b),
+    );
+    for (const l of own) {
+      // Shared pipe no size row holds is taken off in a row of its own.
+      const onceM = r1(onceOf(l, w.allSizes));
+      const quantity =
+        l.size === w.allSizes ? -onceM : r1(Math.max(0, l.length - l.once));
+      if (!(l.length > 0) && !(onceM > 0)) continue;
+      n++;
+      const r = billRows.length + 2;
+      const cells: Cell[] = new Array(w.billColumns.length).fill(null);
+      cells[C.item] = `${f + 1}.${String(n).padStart(2, '0')}`;
+      cells[C.floor] = floor;
+      cells[C.description] =
+        l.size === w.allSizes ? w.bothSheets(l.system) : l.system;
+      cells[C.size] = l.size;
+      cells[C.unit] = w.metre;
+      cells[C.quantity] = quantity;
+      cells[C.labelled_m] = l.labelled === null ? null : r1(l.labelled);
+      cells[C.counted_once_m] = onceM || null;
+      cells[C.total] = priceFormula(r);
+      const own = [...l.sheets];
+      cells[C.sheet] =
+        own.length > 1
+          ? own.map(([s, m]) => `${s} ${r1(m)} m`).join('; ')
+          : (own[0]?.[0] ?? null);
+      cells[C.basis] = l.filed
+        ? w.filed
+        : l.size === w.allSizes
+          ? w.overlapBasis
+          : w.measured;
+      cells[C.remarks] = l.filed
+        ? w.filedRemark(l.filed)
+        : l.size === w.unsized
+          ? w.noSize
+          : l.size === w.allSizes
+            ? null
+            : w.sizedBy(
+                r1(l.byLabel),
+                r1(l.byWidth),
+                r1(Math.max(0, l.length - l.byLabel - l.byWidth)),
+              ) || null;
+      billRows.push(cells);
+      metres += quantity;
+      once += onceM;
+      if (l.size === w.unsized && !l.filed)
+        unsizedGaps.push({
+          floor,
+          text: w.unsizedText(l.system, r1(l.length)),
+        });
+    }
+    for (const e of extra) {
+      if (e.to !== 'bill' || (e.values.floor ?? '') !== floor) continue;
+      n++;
+      const r = billRows.length + 2;
+      const v = e.values;
+      const cells: Cell[] = new Array(w.billColumns.length).fill(null);
+      cells[C.item] = v.item || `${f + 1}.${String(n).padStart(2, '0')}`;
+      cells[C.floor] = floor;
+      cells[C.description] = v.description || null;
+      cells[C.size] = v.size || null;
+      const unit = unitOf(v.unit ?? '', w);
+      cells[C.unit] = unit || null;
+      const q = numberOr(v.quantity ?? '');
+      cells[C.quantity] = q === '' ? null : q;
+      cells[C.labelled_m] = v.labelled_m ? numberOr(v.labelled_m) : null;
+      cells[C.total] = priceFormula(r);
+      cells[C.sheet] = v.sheet || null;
+      cells[C.basis] = v.basis || null;
+      cells[C.remarks] = v.remarks || null;
+      billRows.push(cells);
+      if (unit === w.metre && typeof q === 'number') metres += q;
+    }
+    const last = billRows.length + 1;
+    const r = billRows.length + 2;
+    const un = r1(unassignedOf(floor));
+    const total: Cell[] = new Array(w.billColumns.length).fill(null);
+    total[C.floor] = floor;
+    total[C.description] = w.floorTotal;
+    total[C.unit] = w.metre;
+    const q = col(C.quantity);
+    const u = col(C.unit);
+    const t = col(C.total);
+    total[C.quantity] =
+      last >= first
+        ? {
+            formula: `SUMIF(${u}${first}:${u}${last},"${w.metre}",${q}${first}:${q}${last})`,
+            value: round(metres, 1),
+          }
+        : 0;
+    total[C.counted_once_m] = once ? r1(once) : null;
+    total[C.total] =
+      last >= first
+        ? { formula: `SUM(${t}${first}:${t}${last})`, value: 0 }
+        : null;
+    total[C.remarks] = un ? w.floorRemark(un) : null;
+    billRows.push(total);
+    floorTotals.push({ row: r, metres: round(metres, 1) });
+    floorRows.push({
+      floor,
+      sheets: sheetsOf(floor).length,
+      length_m: round(metres, 1),
+      counted_once_m: r1(once),
+      unassigned_m: un,
+    });
+  });
+  const set: Cell[] = new Array(w.billColumns.length).fill(null);
+  set[C.description] = w.setTotal;
+  set[C.unit] = w.metre;
+  const setMetres = round(
+    floorTotals.reduce((a, t) => a + t.metres, 0),
+    1,
+  );
+  if (floorTotals.length) {
+    set[C.quantity] = {
+      formula: floorTotals.map((t) => `${col(C.quantity)}${t.row}`).join('+'),
+      value: setMetres,
+    };
+    set[C.total] = {
+      formula: floorTotals.map((t) => `${col(C.total)}${t.row}`).join('+'),
+      value: 0,
+    };
+  }
+  billRows.push(set);
+
+  // Coverage: every sheet, its own length, and how it was netted.
+  const coverage: Cell[][] = [];
+  const coverageFails: string[] = [];
+  const roleOf = new Map<
+    string,
+    { o: OverlapIn; d?: OverlapIn['details'][number] }
+  >();
+  for (const o of overlaps) {
+    roleOf.set(o.general.key, { o });
+    for (const d of o.details) roleOf.set(d.sheet.key, { o, d });
+  }
+  const gapRows: Cell[][] = [];
+  const gap = (
+    floor: string | null,
+    sheet: string | null,
+    item: string,
+    detail: string,
+    next: string | null = null,
+  ) => gapRows.push([floor, sheet, item, detail, next]);
+  for (const floor of floors) {
+    const here = sheetsOf(floor);
+    const measuredHere = here.filter((s) => s.measured);
+    for (const s of here) {
+      const role = roleOf.get(s.key);
+      let roleText: string;
+      let check: string = w.pass;
+      let general: number | null = null;
+      let detail: number | null = null;
+      let shared: number | null = null;
+      let net: number | null = null;
+      let placed: string | null = null;
+      if (s.picture || !s.measured) {
+        roleText = s.picture ? w.roles.picture : w.roles.none;
+        check = s.picture ? w.pictureText : w.noTotalsText;
+      } else if (role && !role.d) {
+        roleText = w.roles.general;
+        const totals = role.o.doc.totals as Json | undefined;
+        general = round(num(totals?.general_m), 1);
+        net = general;
+      } else if (role?.d) {
+        const d = role.d;
+        placed = d.placed ? w.yes : w.no;
+        detail = round(d.detailM, 1);
+        if (!d.placed) {
+          roleText = w.roles.unplaced;
+          check = w.unplacedText;
+          coverageFails.push(`${s.file}: ${w.unplacedText}`);
+        } else if (!d.netted) {
+          roleText = w.roles.apart;
+          shared = round(d.sharedM, 1);
+          net = detail;
+          check = w.apartText(
+            d.detailM > 0 ? Math.round((d.sharedM / d.detailM) * 100) : 0,
+          );
+        } else {
+          roleText = w.roles.detail;
+          shared = round(d.sharedM, 1);
+          net = round(d.detailM - d.sharedM, 1);
+        }
+      } else if (measuredHere.length > 1) {
+        roleText = w.roles.alone;
+        check = w.coverageText(measuredHere.length);
+        coverageFails.push(`${s.file}: ${check}`);
+      } else {
+        roleText = w.roles.only;
+        net = round(s.assigned, 1);
+      }
+      coverage.push([
+        floor,
+        s.file,
+        s.page,
+        roleText,
+        placed,
+        s.measured ? round(s.assigned, 1) : null,
+        s.measured ? round(s.unassignedM, 1) : null,
+        general,
+        detail,
+        shared,
+        net,
+        check,
+      ]);
+    }
+  }
+
+  // Unassigned colours: each sheet's, in no total.
+  const unassigned: Cell[][] = [];
+  let unassignedAll = 0;
+  const colours = new Set<string>();
+  for (const s of sheets)
+    for (const u of rows(s.doc, 'unassigned')) {
+      const hex = hexOf(text(u.selector));
+      const filed = hex ? (assign.get(hex) ?? null) : null;
+      const once = hex ? onceUnassigned.get(`${s.key}\u0000${hex}`) : undefined;
+      if (!filed) {
+        unassignedAll += num(u.length_m);
+        colours.add(hex ?? text(u.selector));
+      }
+      unassigned.push([
+        s.floor,
+        s.file,
+        text(u.selector) || null,
+        round(num(u.length_m), 1),
+        typeof u.share_pct === 'number' ? u.share_pct : null,
+        text(u.labels) && text(u.labels) !== '-' ? text(u.labels) : null,
+        text(u.labels_name) && text(u.labels_name) !== '-'
+          ? text(u.labels_name)
+          : null,
+        text(u.legend_colour_of) || null,
+        once ? round(once, 1) : null,
+        filed,
+      ]);
+    }
+  if (unassigned.length) {
+    const L = col(3);
+    const J = col(9);
+    unassigned.push([
+      null,
+      null,
+      w.unassignedTotal,
+      {
+        formula: `SUMIF(${J}2:${J}${unassigned.length + 1},"",${L}2:${L}${unassigned.length + 1})`,
+        value: round(unassignedAll, 1),
+      },
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+  }
+
+  // Gaps: what the figures rest on, and what they leave open.
+  for (const s of sheets) {
+    const scale = s.doc.scale as Json | null | undefined;
+    if (text(scale?.text)) gap(s.floor, s.file, w.gap.scale, text(scale?.text));
+    if (text(s.doc.measured))
+      gap(s.floor, s.file, w.gap.measured, text(s.doc.measured));
+    if (text(s.doc.size_labels))
+      gap(s.floor, s.file, w.gap.sizeLabels, text(s.doc.size_labels));
+    for (const y of rows(s.doc, 'systems'))
+      gap(
+        s.floor,
+        s.file,
+        w.gap.layers,
+        `${text(y.system)}: ${text(y.selector)}`,
+      );
+    if (s.picture) gap(s.floor, s.file, w.gap.picture, w.pictureText);
+    else if (!s.measured)
+      gap(s.floor, s.file, w.gap.notMeasured, w.noTotalsText);
+    for (const c of rows(s.doc, 'checks'))
+      if (text(c.result) && text(c.result) !== 'pass')
+        gap(
+          s.floor,
+          s.file,
+          `${text(c.check)}: ${text(c.result)}`,
+          text(c.detail),
+          text(c.next) || null,
+        );
+    for (const t of Array.isArray(s.doc.not_read) ? s.doc.not_read : [])
+      if (typeof t === 'string') gap(s.floor, s.file, w.gap.notRead, t);
+    const lost = unmatched.get(s.key);
+    if (lost) gap(s.floor, s.file, w.gap.coverage, w.unmatchedText(r1(lost)));
+  }
+  for (const s of sumFails) gap(null, null, w.gap.sums, s);
+  for (const u of unsizedGaps) gap(u.floor, null, w.gap.unsized, u.text);
+  for (const floor of floors) {
+    const here = sheetsOf(floor);
+    const m = unassignedOf(floor);
+    const n = new Set(
+      here.flatMap((s) =>
+        rows(s.doc, 'unassigned')
+          .map((u) => hexOf(text(u.selector)) ?? text(u.selector))
+          .filter((h) => !assign.has(h)),
+      ),
+    ).size;
+    if (m > 0) gap(floor, null, w.gap.unassigned, w.unassignedText(r1(m), n));
+  }
+  for (const c of coverage)
+    if (c[11] !== w.pass && c[3] !== w.roles.picture && c[3] !== w.roles.none)
+      gap(c[0] as string, c[1] as string, w.gap.coverage, String(c[11]));
+  for (const o of overlaps)
+    for (const d of o.details) {
+      const fit = d.doc.fit as Json | undefined;
+      if (text(fit?.text))
+        gap(
+          d.sheet.floor,
+          d.sheet.file,
+          w.gap.fit,
+          `${o.general.file}: ${text(fit?.text)}`,
+        );
+    }
+  for (const e of extra)
+    if (e.to === 'gaps')
+      gap(
+        e.values.floor || null,
+        e.values.sheet || null,
+        e.values.item || '',
+        e.values.detail || e.values.description || '',
+        e.values.next || null,
+      );
+
+  const rtl = lang === 'he';
+  const tables: Table[] = [
+    { name: w.bill, columns: [...w.billColumns], rows: billRows, rtl },
+    { name: w.coverage, columns: [...w.coverageColumns], rows: coverage, rtl },
+    ...(unassigned.length
+      ? [
+          {
+            name: w.unassigned,
+            columns: [...w.unassignedColumns],
+            rows: unassigned,
+            rtl,
+          },
+        ]
+      : []),
+    { name: w.gaps, columns: [...w.gapColumns], rows: gapRows, rtl },
+  ];
+  try {
+    writeFileSync(xlsxPath, workbook(tables));
+  } catch (error) {
+    throw new AxiError(
+      'not_found',
+      `The file given to --xlsx cannot be written (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
+    );
+  }
+
+  // The checks the figures passed, and what is left open.
+  const assignedAll = sheets.reduce((a, s) => a + s.assigned, 0);
+  const filedAll = [...lines.values()]
+    .flatMap((m) => [...m.values()])
+    .filter((l) => l.filed)
+    .reduce((a, l) => a + l.length, 0);
+  const onceAll = [...lines.values()]
+    .flatMap((m) => [...m.values()])
+    .reduce((a, l) => a + onceOf(l, w.allSizes), 0);
+  const billM = floorRows.reduce((a, r) => a + num(r.length_m), 0);
+  const expected = assignedAll + filedAll - onceAll;
+  const pipeRows = billRows.filter(
+    (r) => r[C.basis] === w.measured || r[C.basis] === w.filed,
+  ).length;
+  const measuredBill = billRows
+    .filter(
+      (r) =>
+        r[C.basis] === w.measured ||
+        r[C.basis] === w.filed ||
+        r[C.basis] === w.overlapBasis,
+    )
+    .reduce((a, r) => a + num(r[C.quantity]), 0);
+  const slack = 0.05 * (pipeRows + 1) + SUM_SLACK * sheets.length;
+  const notMeasured = sheets.filter((s) => !s.measured);
+  const checks: Row[] = [
+    {
+      check: 'bill total',
+      result: Math.abs(measuredBill - expected) <= slack ? 'pass' : 'fail',
+      detail: `the measured rows add up to ${round(measuredBill, 1)} m; the summaries' assigned totals are ${round(assignedAll, 1)} m${filedAll ? `, plus ${round(filedAll, 1)} m filed with --assign` : ''}${onceAll ? `, less ${round(onceAll, 1)} m counted once` : ''}`,
+    },
+    {
+      check: 'sizes add up',
+      result: sumFails.length ? 'fail' : 'pass',
+      detail: sumFails.length
+        ? sumFails.join('; ')
+        : `each sheet's sizes add up to its assigned total within ${SUM_SLACK} m`,
+    },
+    {
+      check: 'coverage',
+      result: coverageFails.length ? 'fail' : 'pass',
+      detail: coverageFails.length
+        ? coverageFails.join('; ')
+        : overlaps.length
+          ? `every sheet of a floor with several is in an overlap: ${plural(overlaps.length, 'overlap')}, shared_m for each placed detail`
+          : 'each floor has one measured sheet',
+    },
+  ];
+  if (unassignedAll > 0)
+    checks.push({
+      check: 'unassigned',
+      result: 'look',
+      detail: `${round(unassignedAll, 1)} m in ${plural(colours.size, 'colour')} the legends do not name, on the Unassigned sheet and in no total: ask the owner once, or file a colour its labels name with --assign`,
+    });
+  if (notMeasured.length)
+    checks.push({
+      check: 'not measured',
+      result: 'look',
+      detail: `${plural(notMeasured.length, 'sheet')} with no lengths: ${notMeasured.map((s) => s.file).join(', ')}`,
+    });
+  const help: string[] = [];
+  if (coverageFails.length)
+    help.push(
+      'Run `drawing-axi overlap <general.pdf> <detail.pdf> --save overlap.json` with every sheet of the floor, then this command again with --overlap overlap.json',
+    );
+  if (unassignedAll > 0)
+    help.push(
+      "Run `drawing-axi layers <file.pdf> --by fill --save fill.json` to name a colour from its labels, then file it with --assign '#rrggbb=<system>'",
+    );
+  if (!help.length)
+    help.push(
+      'Run `drawing-axi summary <file.pdf> --save <sheet>.json` for each sheet to add, then this command again with --force',
+    );
+  const workbookSheets = tables
+    .map((t) => `${t.name} ${t.rows.length}`)
+    .join(', ');
+  const systemsN = new Set(
+    [...lines.values()].flatMap((m) => [...m.values()].map((l) => l.system)),
+  ).size;
+  return listOutput({
+    key: 'floors',
+    summary: `bill of ${plural(floors.length, 'floor')} from ${plural(sheets.length, 'sheet')}: ${round(billM, 1)} m in ${plural(systemsN, 'system')}${onceAll ? `, ${round(onceAll, 1)} m drawn on two sheets counted once` : ''}${unassignedAll > 0 ? `; ${round(unassignedAll, 1)} m unassigned, in no total` : ''}`,
+    head: {
+      workbook: xlsxPath,
+      workbook_sheets: workbookSheets,
+      set_total_m: setMetres,
+    },
+    rows: floorRows,
+    columns: ['floor', 'sheets', 'length_m', 'counted_once_m', 'unassigned_m'],
+    tables: [
+      {
+        key: 'checks',
+        rows: checks,
+        columns: ['check', 'result', 'detail'],
+      },
+    ],
+    help: help.slice(0, 3),
+    full: input.values.full === true,
+    narrower: 'fewer summaries',
+  });
+}
+
+/** The row's total: its quantity times its unit price, empty until priced. */
+function priceFormula(row: number): Formula {
+  // F is the quantity column and I the unit price.
+  return {
+    formula: `IF(I${row}="","",F${row}*I${row})`,
+    value: '',
+  };
+}
+
+/** Whether a saved summary run and an overlap run are the same run. */
+function sameRun(m: Json, r: Json): boolean {
+  const end = (v: unknown): [number, number] | null =>
+    Array.isArray(v) && typeof v[0] === 'number' && typeof v[1] === 'number'
+      ? [v[0], v[1]]
+      : null;
+  const a0 = end(m.from);
+  const a1 = end(m.to);
+  const b0 = end(r.from);
+  const b1 = end(r.to);
+  if (!a0 || !a1 || !b0 || !b1) return false;
+  const near = (p: [number, number], q: [number, number]) =>
+    Math.abs(p[0] - q[0]) <= SAME_END && Math.abs(p[1] - q[1]) <= SAME_END;
+  const ends = (near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0));
+  const la = num(m.length_m);
+  const lb = num(r.length_m);
+  return ends && Math.abs(la - lb) <= Math.max(0.05, 0.01 * Math.max(la, lb));
+}
+
+/**
+ * The legend system of these sheets an overlap system is: the same name,
+ * the same caption cut short, or the same colour as its selector.
+ */
+function systemNamed(name: string, sheets: SheetIn[]): string | null {
+  const systems = sheets.flatMap((s) => rows(s.doc, 'systems'));
+  const exact = systems.find((y) => text(y.system) === name);
+  if (exact) return text(exact.system);
+  // A band system is named "LAYER@caption" or "caption #rrggbb".
+  const bare = plain(
+    name.replace(/^[^@#]{1,30}@(?=[^#])/, '').replace(/\s#[0-9a-f]{6}$/i, ''),
+  );
+  if (bare && !name.includes('not in the legend')) {
+    // A short caption must match whole; a long one may be cut at 30.
+    const cut = systems.find((y) =>
+      bare.length < 4
+        ? plain(text(y.system)) === bare
+        : plain(text(y.system)).startsWith(bare),
+    );
+    if (cut) return text(cut.system);
+  }
+  const hex = hexOf(name);
+  if (!hex || name.includes('not in the legend')) return null;
+  const layer = /^([^@]{1,30})@#/.exec(name)?.[1];
+  const byColour = systems.find((y) => {
+    const sel = text(y.selector);
+    return (
+      hexOf(sel) === hex && (layer === undefined || sel.startsWith(`${layer}@`))
+    );
+  });
+  return byColour ? text(byColour.system) : null;
+}
