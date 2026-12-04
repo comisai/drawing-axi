@@ -89,4 +89,36 @@ describe('workbook', () => {
     );
     assert.deepEqual(book.sheets.get('T')?.[1], [null, 1]);
   });
+
+  it('writes a formula with its value, and a sheet right to left', () => {
+    const book = readWorkbook(
+      workbook([
+        {
+          name: 'Bill',
+          columns: ['quantity', 'total'],
+          rows: [
+            [2, { formula: 'IF(B2="","",A2*B2)', value: '' }],
+            [{ formula: 'SUM(A2:A2)', value: 2 }, null],
+          ],
+          rtl: true,
+        },
+      ]),
+    );
+    assert.deepEqual(book.sheets.get('Bill')?.slice(1), [[2, ''], [2]]);
+    assert.deepEqual(
+      [...(book.formulas.get('Bill') ?? [])],
+      [
+        ['B2', 'IF(B2="","",A2*B2)'],
+        ['A3', 'SUM(A2:A2)'],
+      ],
+    );
+    assert.match(
+      book.parts.get('xl/worksheets/sheet1.xml') ?? '',
+      /rightToLeft="1"/,
+    );
+    assert.match(book.parts.get('xl/workbook.xml') ?? '', /fullCalcOnLoad="1"/);
+    // A workbook with no formula is not recalculated on opening.
+    const plain = readWorkbook(workbook(tables));
+    assert.doesNotMatch(plain.parts.get('xl/workbook.xml') ?? '', /calcPr/);
+  });
 });

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- New command `bill` writes one bill workbook for a set of sheets from their saved summaries, so a worker no longer writes a several-sheet workbook script. `drawing-axi bill [floor=]<summary.json>... [--overlap overlap.json]... [--rows rows.csv] [--assign '#rrggbb=<system>']... [--lang en|he] --xlsx bill.xlsx`.
+  - `Bill`: a row per floor, system and size from each summary's `sizes`, in the legend's words, with `labelled_m`, how each size was found, an empty `unit_price` and a `total` formula; each floor's metres and priced total, and the set's, as formulas stored with their values.
+  - `--overlap`: a detail the saved overlap places, sharing 10% or more of its length, counts its shared pipe once. The metres leave the size row of the summary run at the same ends, or a row of their own, `drawn on both sheets, counted once`. A detail sharing less keeps its rows apart, as the drawing-takeoff skill's ceiling-sheet rule does.
+  - `Coverage`: each sheet's role, own length, `general_m`, `detail_m`, `shared_m` and `net_m`. The `coverage` check fails when a floor of several sheets has one that no overlap places; the bill is still written, each sheet counted whole.
+  - `Unassigned`: colours no legend names, in no total; `--assign` files a colour under a system. `Gaps`: scales, settings, system layers, unsized pipe, checks that did not pass and fits.
+  - `--rows` adds counts, tags and vertical runs from a CSV; a row in metres joins its floor's total.
+  - The answer checks that the rows add up to the summaries' assigned totals, less what is counted once, and that each sheet's sizes add up to its total.
+- The workbook writer can write a formula cell with its computed value, and a sheet right to left. A workbook with formulas is recalculated when opened. `summary --xlsx` is unchanged.
+- The top-level help may be up to 2,100 characters, for the 17th command.
+
 ## 0.3.6
 
 - Hatch drawn in a pipe's colour is no longer measured as pipe. A tank, a pit or a wall hatched with short strokes in, say, the cold-water blue joined into hundreds of short runs, and `summary` counted them in that system: one hatched tank could add thousands of metres. A field of 8 or more short parallel runs side by side, under 5.3 mm apart on paper and within 3 degrees of one direction, is now hatch and is left out of every length `runs`, `measure`, `summary` and `overlap` give. Two pipes side by side are 2 runs and stay, pieces of one line drawn over each other stay, and a bundle of pipes stays: when a tenth or more of a field's runs end at a bend into another run, the pipes turn corners together, as hatch strokes do not. A run a size label sits on, a centre line of two edges and a band pipe are never hatch.
