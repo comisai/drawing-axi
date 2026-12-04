@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.5
 
 - `summary` measures the systems of a sheet whose legend captions hold invisible format characters, such as a soft hyphen (U+00AD), a direction mark or a zero-width space. Before, `measure` refused the group name made from such a caption, and the whole sheet read `no systems measured`, with `measure: A group name is 1 to 60 characters, ...` under `not_read`. A system's name is now its caption without those characters: a caption `legend` prints as `Rain\u00adwater` is the system `Rainwater`. `legend` still prints each caption as the sheet writes it.
   - The names a swatch legend gives its colours, which `measure --bands`, `overlap` and `layers --by fill` use, leave out the same characters, and a code such as `CW` written after a direction mark is read as a code.
