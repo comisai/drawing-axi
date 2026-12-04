@@ -21,7 +21,7 @@ function labelsPdf(
   options: PdfOptions,
   comments: PageSpec['comments'] = [],
 ) {
-  return buildPdf([{ width: 250, height: 150, content, comments }], options);
+  return buildPdf([{ width: 250, height: 200, content, comments }], options);
 }
 
 async function readLabels(dir: string, pdf: Buffer, ...flags: string[]) {

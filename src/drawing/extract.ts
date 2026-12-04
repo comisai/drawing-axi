@@ -880,6 +880,13 @@ export function readSheet(
   const within = (x: number, y: number): boolean =>
     x >= -reach && x <= width + reach && y >= -reach && y <= height + reach;
   let outside = 0;
+  /**
+   * Labels wholly off the page are not on the sheet: a viewer never shows
+   * them, and a legend or a plan must not read them.
+   */
+  let offPage = 0;
+  const onPage = (box: { x0: number; y0: number; x1: number; y1: number }) =>
+    box.x1 >= 0 && box.y1 >= 0 && box.x0 <= width && box.y0 <= height;
   /** A label lies on or near the sheet and is no larger than it. */
   const labelFits = (box: {
     x0: number;
@@ -1668,6 +1675,7 @@ export function readSheet(
     const { label, unreadable } = piece;
     if (!unreadable && !label.raw.trim()) continue;
     if (!labelFits(label)) outside++;
+    else if (!onPage(label)) offPage++;
     else if (unreadable) unreadableText++;
     else if (texts.length < MAX_LABELS) {
       texts.push(label);
@@ -1707,6 +1715,10 @@ export function readSheet(
       outside++;
       continue;
     }
+    if (!onPage({ x0, y0, x1, y1 })) {
+      offPage++;
+      continue;
+    }
     const author = doc.text(annot.get('T')) ?? '';
     comments.push({
       text: '',
@@ -1740,8 +1752,12 @@ export function readSheet(
     images,
     pictures,
     pictureShare: pictureShare(pictures, width, height),
-    skipped: outside
-      ? [...skipped, `${outside} items far outside the sheet`]
-      : [...skipped],
+    skipped: [
+      ...skipped,
+      ...(outside ? [`${outside} items far outside the sheet`] : []),
+      ...(offPage
+        ? [`${offPage} label${offPage === 1 ? '' : 's'} off the page`]
+        : []),
+    ],
   };
 }

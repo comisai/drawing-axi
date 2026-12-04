@@ -137,6 +137,70 @@ function compositeSample(
   };
 }
 
+/**
+ * Words that name a system, in English and Hebrew, and a system code such
+ * as CW, SAN-B or DR (the whole caption, or a coded part of it such as
+ * CW-D): a caption with one names a system.
+ */
+const SYSTEM_WORD =
+  /water|sewer|sewage|soil|waste|drain|vent|rain|storm|fire|sprinkler|hydrant|gas|pipe|supply|return|heat|cool|chill|condens|air|steam|oil|fuel|\u05de\u05d9\u05dd|\u05d1\u05d9\u05d5\u05d1|\u05e0\u05d9\u05e7\u05d5\u05d6|\u05d3\u05dc\u05d5\u05d7\u05d9\u05df|\u05e9\u05d5\u05e4\u05db\u05d9\u05df|\u05d0\u05d5\u05d5\u05e8\u05d5\u05e8|\u05d2\u05e9\u05dd|\u05de\u05e8\u05d6\u05d1|\u05db\u05d9\u05d1\u05d5\u05d9|\u05e9\u05e8\u05d9\u05e4\u05d4|\u05e1\u05e4\u05e8\u05d9\u05e0\u05e7\u05dc\u05e8|\u05d2\u05d6|\u05e6\u05e0\u05e8\u05ea|\u05e6\u05d9\u05e0\u05d5\u05e8|\u05de\u05d9\u05d6\u05d5\u05d2|\u05e2\u05d9\u05d1\u05d5\u05d9|\u05d7\u05e9\u05de\u05dc/iu;
+const SYSTEM_CODE =
+  /^[A-Z]{1,4}(?:[-.][A-Z0-9]{1,3})?$|(?:^|[^\p{L}])[A-Z]{1,4}[-.][A-Z0-9]{1,3}(?:$|[^\p{L}])/u;
+
+/** A caption written this many times or more elsewhere is a plan note. */
+const PLAN_REPEATS = 10;
+
+/**
+ * A plan note, such as a wheel-stop or parking label, beside a short line
+ * the legend's length: written many times over the plan, it names no system
+ * by word or code, so it is no legend row.
+ */
+function planNote(
+  label: Label,
+  labels: readonly Label[],
+  kept: ReadonlyArray<{ label: Label }>,
+): boolean {
+  const text = label.text.trim();
+  if (SYSTEM_WORD.test(text) || SYSTEM_CODE.test(text)) return false;
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const { label: l } of kept) {
+    x0 = Math.min(x0, l.x0);
+    y0 = Math.min(y0, l.y0);
+    x1 = Math.max(x1, l.x1);
+    y1 = Math.max(y1, l.y1);
+  }
+  let repeats = 0;
+  for (const other of labels) {
+    if (other.text.trim() !== text) continue;
+    const cx = (other.x0 + other.x1) / 2;
+    const cy = (other.y0 + other.y1) / 2;
+    if (cx >= x0 && cx <= x1 && cy >= y0 && cy <= y1) continue;
+    if (++repeats >= PLAN_REPEATS) return true;
+  }
+  return false;
+}
+
+/** Whether another label lies on the row between a caption and its sample. */
+function captionBetween(
+  label: Label,
+  sample: Sample,
+  labels: readonly Label[],
+): boolean {
+  const right = label.x0 >= sample.x1;
+  const from = right ? sample.x1 : label.x1;
+  const to = right ? label.x0 : sample.x0;
+  const half = (label.y1 - label.y0) / 2;
+  return labels.some((other) => {
+    if (other === label || other.vertical) return false;
+    const cy = (other.y0 + other.y1) / 2;
+    if (cy < sample.y0 - half || cy > sample.y1 + half) return false;
+    return other.x0 >= from - 1 && other.x1 <= to + 1;
+  });
+}
+
 /** How many letters a caption contributes to the direction of the rows. */
 function letterWeight(text: string): number {
   let letters = 0;
@@ -375,8 +439,13 @@ function searchLegend(
       kinds: Set<string>;
       x0: number;
       length: number;
-      /** Every sample so far is a filled swatch. */
+      /**
+       * Most of its rows are filled swatches: a short line of the plan that
+       * happens to start in the column does not make it a column of lines.
+       */
       swatch: boolean;
+      swatches: Set<Label>;
+      lines: Set<Label>;
     }
     const fits = (column: Column, sample: Sample) =>
       Math.abs(sample.x0 - column.x0) <= 6 &&
@@ -389,7 +458,8 @@ function searchLegend(
       if (column) {
         column.labels.add(label);
         column.kinds.add(kind);
-        column.swatch &&= sample.swatch;
+        (sample.swatch ? column.swatches : column.lines).add(label);
+        column.swatch = column.swatches.size > column.lines.size;
       } else
         columns.push({
           labels: new Set([label]),
@@ -397,6 +467,8 @@ function searchLegend(
           x0: sample.x0,
           length: sample.x1 - sample.x0,
           swatch: sample.swatch,
+          swatches: new Set(sample.swatch ? [label] : []),
+          lines: new Set(sample.swatch ? [] : [label]),
         });
     }
     // A legend shows many systems, so its samples differ; a table of notes
@@ -427,41 +499,92 @@ function searchLegend(
     const right = median([...column.labels].map((l) => l.x1));
     const aligned = (label: Label) =>
       Math.abs(label.x0 - left) <= 4 || Math.abs(label.x1 - right) <= 4;
+    const legendLength = (sample: Sample) =>
+      Math.abs(sample.x1 - sample.x0 - column.length) <=
+      Math.max(4, column.length * 0.1);
+    // A column of filled swatches admits only swatches: a short line of the
+    // plan beside a caption has the swatch's length, but is no swatch.
     const belongs = ({ label, sample }: { label: Label; sample: Sample }) =>
-      fits(column, sample) ||
-      (aligned(label) &&
-        Math.abs(sample.x1 - sample.x0 - column.length) <=
-          Math.max(4, column.length * 0.1));
+      (!column.swatch || sample.swatch) &&
+      (fits(column, sample) || (aligned(label) && legendLength(sample)));
     // The legend runs on while its rows follow each other closely: from the
     // column's own rows, a row joins when it is within 60 points of the
     // legend so far. A line of the background plan that happens to cross a
-    // caption's row is neither the legend's length nor in its column.
+    // caption's row is neither the legend's length nor in its column. A row
+    // whose sample is not in the column joins only when the sample starts
+    // inside the rows kept so far, widened by one sample's length: a plan
+    // label far to the side does not widen the legend.
     const candidates = pairs.filter(belongs);
     let top = Infinity;
     let bottom = -Infinity;
-    for (const label of column.labels) {
+    let west = Infinity;
+    let east = -Infinity;
+    for (const { label, sample } of pairs) {
+      if (!column.labels.has(label) || !fits(column, sample)) continue;
+      if (column.swatch && !sample.swatch) continue;
       top = Math.min(top, label.y0);
       bottom = Math.max(bottom, label.y1);
+      west = Math.min(west, label.x0, sample.x0);
+      east = Math.max(east, label.x1, sample.x1);
     }
+    const inFrame = ({ sample }: { sample: Sample }) =>
+      fits(column, sample) ||
+      (sample.x0 >= west - column.length && sample.x0 <= east + column.length);
     const inside = new Set<(typeof pairs)[number]>();
     for (let grew = true; grew; ) {
       grew = false;
       for (const pair of candidates) {
-        if (inside.has(pair)) continue;
+        if (inside.has(pair) || !inFrame(pair)) continue;
         if (pair.label.y1 >= top - 60 && pair.label.y0 <= bottom + 60) {
           inside.add(pair);
           top = Math.min(top, pair.label.y0);
           bottom = Math.max(bottom, pair.label.y1);
+          west = Math.min(west, pair.label.x0, pair.sample.x0);
+          east = Math.max(east, pair.label.x1, pair.sample.x1);
           grew = true;
         }
       }
     }
     kept = candidates.filter((pair) => inside.has(pair));
+    // One sample per caption: the one that fits the column best, by where
+    // it starts and then by its length.
+    const misfit = (sample: Sample) => [
+      Math.abs(sample.x0 - column.x0),
+      Math.abs(sample.x1 - sample.x0 - column.length),
+    ];
+    const bestOf = new Map<Label, (typeof pairs)[number]>();
+    for (const pair of kept) {
+      const had = bestOf.get(pair.label);
+      if (!had) {
+        bestOf.set(pair.label, pair);
+        continue;
+      }
+      const [a0, a1] = misfit(pair.sample) as [number, number];
+      const [b0, b1] = misfit(had.sample) as [number, number];
+      if (a0 < b0 || (a0 === b0 && a1 < b1)) bestOf.set(pair.label, pair);
+    }
+    kept = kept.filter((pair) => bestOf.get(pair.label) === pair);
+    // A caption reads the sample nearest it on its row. With another label
+    // between them, such as the code beside a swatch, the far label is a
+    // note of the plan, unless it lines up with other rows' captions, as a
+    // caption written after its code does.
+    const lined = (label: Label) =>
+      kept.some(
+        (pair) =>
+          pair.label !== label &&
+          (Math.abs(pair.label.x0 - label.x0) <= 4 ||
+            Math.abs(pair.label.x1 - label.x1) <= 4),
+      );
+    kept = kept.filter(
+      ({ label, sample }) =>
+        !captionBetween(label, sample, labels) || lined(label),
+    );
     // A sample drawn as several pieces, such as a line between two dashes,
     // matches no single length. Keep the caption when the pieces together
-    // cover the column, and take the colour through the middle.
+    // cover the column, and take the colour through the middle. A column of
+    // swatches takes no such line.
     const keptLabels = new Set(kept.map((pair) => pair.label));
-    for (const label of labels) {
+    for (const label of column.swatch ? [] : labels) {
       if (label.unreliable || keptLabels.has(label) || label.vertical) continue;
       if ([...label.text.trim()].filter((c) => /\p{L}/u.test(c)).length < 3)
         continue;
@@ -470,6 +593,7 @@ function searchLegend(
       const sample = compositeSample(label, strokes, column);
       if (sample) kept.push({ label, sample });
     }
+    kept = kept.filter(({ label }) => !planNote(label, labels, kept));
   }
   const seen = new Set<string>();
   const entries: LegendEntry[] = [];

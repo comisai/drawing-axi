@@ -6,7 +6,16 @@
   - `settings` adds `N fields of parallel short lines, X m, left out as hatch`.
   - `measure` adds a `hatch` line naming each group and colour that lost a field, its metres and where the first lies; `--save` adds `hatch` and a `hatch_fields` list (`group`, `layer`, `colour`, `fields`, `length_m`, `at`).
   - `summary` adds a `hatch` check, `look`, for each legend system that lost a field, with where to render; it is in the answer, `--save` JSON and the `--xlsx` `Checks` sheet.
-- Output that changes for a reader of `summary` (Comis skills that parse it), only on a sheet with such hatch: a system's length, `totals`, `sizes`, `runs` and the headline lose the hatch, and `checks` gains `hatch`. No field is renamed or removed.
+- A legend of filled swatches no longer takes plan labels and plan lines for rows. Plan labels such as parking notes, each beside a short black or grey plan line the swatches' length, became legend rows, and the plan's black or grey lines were then measured as a system: thousands of metres of non-pipe on a crowded sheet.
+  - A legend column whose rows are mostly filled swatches admits only swatches, and reads no line sample through its rows.
+  - Each caption keeps one sample, the one that fits the column best.
+  - A row whose sample is outside the column joins only when it starts inside the rows kept so far, widened by one sample length; a plan label beside the legend no longer widens `legend_box`.
+  - A caption reads the sample nearest it on its row: a label with another label between it and the sample is no caption unless it lines up with other rows' captions.
+  - A caption written 10 or more times elsewhere on the sheet that names no system by word or code is a plan note, not a row.
+  - Labels wholly off the page are no longer read by any command. `info` adds `N labels off the page` to its `notes`. The sheet cache format changes, so cached sheets are read again from the PDF.
+- Output that changes for a reader of `summary` (Comis skills that parse it). No field is renamed or removed.
+  - On a sheet with hatch in a legend colour: a system's length, `totals`, `sizes`, `runs` and the headline lose the hatch, and `checks` gains `hatch`.
+  - On a sheet whose swatch legend took plan labels: `legend`, `legend_box`, `systems` and `totals` lose the false rows, and colours they held may move to `unassigned`. `labels`, `legend` and every reading command no longer see labels off the page.
 
 ## 0.3.5
 
