@@ -839,10 +839,85 @@ export function legendOf(
       aligned: wholeSheet(area),
       maxSwatch: paperMm(15),
     },
-    sheet.fills.filter((f) =>
+    [...sheet.fills, ...pictureSwatches(sheet)].filter((f) =>
       inArea(area, (f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2),
     ),
   );
+}
+
+/**
+ * A picture's colour this close to an ink of the sheet, channel by channel,
+ * is that ink: a picture's pixels round the colour it was made from.
+ */
+const PICTURE_INK = 24;
+
+/**
+ * The legend samples drawn as pictures of a pipe, as filled swatches in the
+ * sheet's ink nearest their colour, on the layer that holds most of that
+ * ink. A colour no ink comes near stays the picture's own.
+ */
+export function pictureSwatches(sheet: Sheet): Fill[] {
+  const pictures = sheet.pictures.filter((p) => p.color !== undefined);
+  if (!pictures.length) return [];
+  // How much of each ink, by colour and then by layer.
+  const inks = new Map<number, Map<number, number>>();
+  const add = (color: number, layer: number, amount: number) => {
+    if (isGrey(color)) return;
+    const layers = inks.get(color) ?? new Map<number, number>();
+    layers.set(layer, (layers.get(layer) ?? 0) + amount);
+    inks.set(color, layers);
+  };
+  for (const stroke of sheet.strokes) {
+    const p = stroke.pts;
+    let length = 0;
+    for (let i = 0; i + 3 < p.length; i += 2)
+      length += Math.hypot(
+        (p[i + 2] as number) - (p[i] as number),
+        (p[i + 3] as number) - (p[i + 1] as number),
+      );
+    add(stroke.color, stroke.layer, length);
+  }
+  for (const fill of sheet.fills)
+    add(fill.color, fill.layer, Math.sqrt(Math.max(fill.area, 0)));
+  const nearest = new Map<number, { color: number; layer: number }>();
+  const inkOf = (color: number): { color: number; layer: number } => {
+    const known = nearest.get(color);
+    if (known) return known;
+    let best = { color, layer: -1 };
+    let gap = PICTURE_INK + 1;
+    for (const [ink, layers] of inks) {
+      const d = Math.max(
+        Math.abs(((ink >> 16) & 255) - ((color >> 16) & 255)),
+        Math.abs(((ink >> 8) & 255) - ((color >> 8) & 255)),
+        Math.abs((ink & 255) - (color & 255)),
+      );
+      if (d >= gap) continue;
+      gap = d;
+      let layer = -1;
+      let most = -1;
+      for (const [l, amount] of layers)
+        if (amount > most) {
+          most = amount;
+          layer = l;
+        }
+      best = { color: ink, layer };
+    }
+    nearest.set(color, best);
+    return best;
+  };
+  return pictures.map((p) => {
+    const { color, layer } = inkOf(p.color as number);
+    return {
+      layer,
+      color,
+      x0: p.x0,
+      y0: p.y0,
+      x1: p.x1,
+      y1: p.y1,
+      area: (p.x1 - p.x0) * (p.y1 - p.y0),
+      picture: true as const,
+    };
+  });
 }
 
 /**
@@ -861,7 +936,7 @@ export function swatchLegend(sheet: Sheet): LegendEntry[] {
       aligned: true,
       maxSwatch: paperMm(15),
     },
-    sheet.fills,
+    [...sheet.fills, ...pictureSwatches(sheet)],
   );
 }
 

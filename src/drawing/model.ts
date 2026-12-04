@@ -34,6 +34,8 @@ export interface Fill {
   y1: number;
   /** Enclosed area in square points. */
   area: number;
+  /** A legend sample drawn as a picture of a pipe, read as a swatch. */
+  picture?: true;
   /**
    * The four corners of the smallest box round the fill, as x0, y0, x1, y1,
    * ..., when that box is turned on the sheet and clearly smaller than the
@@ -110,6 +112,12 @@ export interface Picture extends Box {
    */
   object?: number;
   matrix?: number[];
+  /**
+   * The one colour a picture the size of a legend sample is drawn in, as
+   * 0xRRGGBB: some exports draw a legend's samples as pictures of a pipe.
+   * Absent for any other picture.
+   */
+  color?: number;
 }
 
 export interface Sheet {

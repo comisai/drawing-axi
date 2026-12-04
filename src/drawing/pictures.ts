@@ -347,3 +347,219 @@ export function drawPicture(
     throw error;
   }
 }
+
+/** A swatch picture with more pixels than this is not read for its colour. */
+const MAX_SWATCH_PIXELS = 4_000_000;
+
+/** At most this many of a swatch picture's pixels are looked at. */
+const SWATCH_SAMPLES = 40_000;
+
+/** A pixel whose channels spread this little is white, black or grey. */
+const PIXEL_GREY = 40;
+
+/** The share of a swatch's pixels in colour, and in its one colour. */
+const SWATCH_COLOURED = 0.2;
+const SWATCH_ONE_HUE = 0.6;
+
+/** Two pixels within this many degrees of hue are shades of one colour. */
+const SWATCH_HUE = 20;
+
+/** A JPEG swatch is drawn this many pixels across and down to read it. */
+export const JPEG_CELL = { width: 120, height: 20 };
+
+/** At most this many JPEG swatches are drawn to read their colours. */
+export const MAX_JPEG_SWATCHES = 400;
+
+function hueOf(r: number, g: number, b: number): number {
+  const max = Math.max(r, g, b);
+  const spread = max - Math.min(r, g, b);
+  if (spread === 0) return 0;
+  if (max === r) return 60 * (((g - b) / spread + 6) % 6);
+  if (max === g) return 60 * ((b - r) / spread + 2);
+  return 60 * ((r - g) / spread + 4);
+}
+
+/**
+ * The one colour of a swatch's pixels, given as RGB triples or with an
+ * alpha after each: the commonest pixel in colour, when most of the
+ * coloured pixels are shades of it. Null when few pixels have colour, or
+ * they have many, as in a logo or a photo.
+ */
+export function pixelColour(
+  pixels: Uint8Array,
+  channels: 3 | 4,
+): number | null {
+  const counts = new Map<number, number>();
+  const hues: number[] = [];
+  let looked = 0;
+  for (let at = 0; at + 2 < pixels.length; at += channels) {
+    const r = pixels[at] as number;
+    const g = pixels[at + 1] as number;
+    const b = pixels[at + 2] as number;
+    looked++;
+    if (Math.max(r, g, b) - Math.min(r, g, b) <= PIXEL_GREY) continue;
+    const c = (r << 16) | (g << 8) | b;
+    counts.set(c, (counts.get(c) ?? 0) + 1);
+    hues.push(hueOf(r, g, b));
+  }
+  if (!hues.length || hues.length < looked * SWATCH_COLOURED) return null;
+  let colour = 0;
+  let most = 0;
+  for (const [c, n] of counts)
+    if (n > most) {
+      most = n;
+      colour = c;
+    }
+  const hue = hueOf((colour >> 16) & 255, (colour >> 8) & 255, colour & 255);
+  let near = 0;
+  for (const h of hues) {
+    const turn = Math.abs(h - hue) % 360;
+    if (Math.min(turn, 360 - turn) <= SWATCH_HUE) near++;
+  }
+  return near >= hues.length * SWATCH_ONE_HUE ? colour : null;
+}
+
+/**
+ * The pixels of a picture the size of a legend sample, read to find its
+ * colour: RGB triples, at most a few tens of thousands, for a picture this
+ * reader decodes; the JPEG's bytes, for a JPEG a viewer reads as it is; or
+ * null for a picture with no colour of its own (grey, a stencil) or one it
+ * does not read.
+ */
+export function swatchPixels(
+  doc: PdfDocument,
+  picture: Picture,
+): { rgb: Uint8Array } | { jpeg: Uint8Array } | null {
+  if (picture.object === undefined) return null;
+  try {
+    const stream = doc.resolve(new Ref(picture.object, 0));
+    if (!(stream instanceof Stream)) return null;
+    const dict = stream.dict;
+    if (doc.resolve(dict.get('ImageMask') ?? dict.get('IM') ?? null) === true)
+      return null;
+    const width = int(doc.resolve(dict.get('Width') ?? dict.get('W') ?? null));
+    const height = int(
+      doc.resolve(dict.get('Height') ?? dict.get('H') ?? null),
+    );
+    if (width <= 0 || height <= 0 || width * height > MAX_SWATCH_PIXELS)
+      return null;
+    const space = coloursOf(
+      doc,
+      dict.get('ColorSpace') ?? dict.get('CS') ?? null,
+    );
+    if (!space || space.kind === 'grey') return null;
+    if (space.kind === 'palette' && space.base === 'grey') return null;
+    const filters = filtersOf(doc, dict);
+    if (filters.some((f) => f === 'DCTDecode' || f === 'DCT')) {
+      // Drawn as it is, as `render` draws it, unless its colours are inks.
+      if (filters.length !== 1 || space.kind !== 'rgb') return null;
+      return { jpeg: doc.rawStream(stream) };
+    }
+    const bits = int(
+      doc.resolve(dict.get('BitsPerComponent') ?? dict.get('BPC') ?? null),
+    );
+    if (bits !== 8 && !(space.kind === 'palette' && [1, 2, 4].includes(bits)))
+      return null;
+    const inks = space.kind === 'palette' ? 1 : space.kind === 'rgb' ? 3 : 4;
+    const stride = Math.ceil((width * inks * bits) / 8);
+    const data = doc.streamBytes(stream);
+    if (data.length < stride * height) return null;
+    const top = (1 << bits) - 1;
+    const step = Math.max(1, Math.sqrt((width * height) / SWATCH_SAMPLES));
+    const out: number[] = [];
+    const cmyk = (c: number, m: number, y: number, k: number) =>
+      out.push(
+        255 - Math.min(255, c + k),
+        255 - Math.min(255, m + k),
+        255 - Math.min(255, y + k),
+      );
+    for (let y = 0; y < height; y += step)
+      for (let x = 0; x < width; x += step) {
+        const at = Math.floor(y) * stride;
+        const c = Math.floor(x);
+        if (space.kind === 'rgb') {
+          for (let i = 0; i < 3; i++) out.push(data[at + c * 3 + i] as number);
+          continue;
+        }
+        if (space.kind === 'cmyk') {
+          const p = at + c * 4;
+          cmyk(
+            data[p] as number,
+            data[p + 1] as number,
+            data[p + 2] as number,
+            data[p + 3] as number,
+          );
+          continue;
+        }
+        const bit = c * bits;
+        const index =
+          bits === 8
+            ? (data[at + c] as number)
+            : ((data[at + (bit >> 3)] as number) >> (8 - bits - (bit & 7))) &
+              top;
+        const t = space.table;
+        if (space.base === 'rgb')
+          for (let i = 0; i < 3; i++) out.push(t[index * 3 + i] ?? 0);
+        else
+          cmyk(
+            t[index * 4] ?? 0,
+            t[index * 4 + 1] ?? 0,
+            t[index * 4 + 2] ?? 0,
+            t[index * 4 + 3] ?? 0,
+          );
+      }
+    return { rgb: Uint8Array.from(out) };
+  } catch (error) {
+    if (error instanceof UnsupportedFilter) return null;
+    if (error instanceof PdfSyntaxError) return null;
+    throw error;
+  }
+}
+
+/**
+ * JPEG swatches drawn each in a cell of its own, row by row, as an SVG for
+ * the rasterizer to turn into pixels: one drawing reads them all.
+ */
+export function jpegSwatchSheet(jpegs: readonly Uint8Array[]): {
+  svg: string;
+  width: number;
+  height: number;
+  across: number;
+} {
+  const n = Math.min(jpegs.length, MAX_JPEG_SWATCHES);
+  const across = Math.max(1, Math.min(n, 10));
+  const down = Math.max(1, Math.ceil(n / across));
+  const width = across * JPEG_CELL.width;
+  const height = down * JPEG_CELL.height;
+  const cells = jpegs.slice(0, n).map((bytes, i) => {
+    const x = (i % across) * JPEG_CELL.width;
+    const y = Math.floor(i / across) * JPEG_CELL.height;
+    return `<image x="${x}" y="${y}" width="${JPEG_CELL.width}" height="${JPEG_CELL.height}" preserveAspectRatio="none" href="data:image/jpeg;base64,${Buffer.from(bytes).toString('base64')}"/>`;
+  });
+  return {
+    svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${cells.join('')}</svg>`,
+    width,
+    height,
+    across,
+  };
+}
+
+/** The RGBA pixels of cell `i` of a JPEG swatch sheet `width` pixels wide. */
+export function jpegCell(
+  rgba: Uint8Array,
+  width: number,
+  across: number,
+  i: number,
+): Uint8Array {
+  const x0 = (i % across) * JPEG_CELL.width;
+  const y0 = Math.floor(i / across) * JPEG_CELL.height;
+  const out = new Uint8Array(JPEG_CELL.width * JPEG_CELL.height * 4);
+  for (let y = 0; y < JPEG_CELL.height; y++) {
+    const from = ((y0 + y) * width + x0) * 4;
+    out.set(
+      rgba.subarray(from, from + JPEG_CELL.width * 4),
+      y * JPEG_CELL.width * 4,
+    );
+  }
+  return out;
+}
