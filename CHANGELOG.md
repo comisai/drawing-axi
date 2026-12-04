@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.6
 
 - Hatch drawn in a pipe's colour is no longer measured as pipe. A tank, a pit or a wall hatched with short strokes in, say, the cold-water blue joined into hundreds of short runs, and `summary` counted them in that system: one hatched tank could add thousands of metres. A field of 8 or more short parallel runs side by side, under 5.3 mm apart on paper and within 3 degrees of one direction, is now hatch and is left out of every length `runs`, `measure`, `summary` and `overlap` give. Two pipes side by side are 2 runs and stay, pieces of one line drawn over each other stay, and a bundle of pipes stays: when a tenth or more of a field's runs end at a bend into another run, the pipes turn corners together, as hatch strokes do not. A run a size label sits on, a centre line of two edges and a band pipe are never hatch.
   - `settings` adds `N fields of parallel short lines, X m, left out as hatch`.
