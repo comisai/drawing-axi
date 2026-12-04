@@ -448,6 +448,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const viewRows: Row[] = [];
   const planGroups: Json[] = [];
   const planSizes: Json[] = [];
+  const planRuns: Json[] = [];
   const planPlaces: Json[] = [];
   const planAreas: Json[] = [];
   if (measureDoc)
@@ -475,6 +476,13 @@ export async function summary(input: CommandInput): Promise<string> {
       if (!view.detail) {
         planGroups.push(...measured);
         planSizes.push(...rows(doc, 'sizes'));
+        // A run from a second plan says which scale measured it.
+        for (const run of rows(doc, 'runs'))
+          planRuns.push({
+            ...run,
+            scale: `1:${view.ratio}`,
+            note: `${viewName(view)}, ${viewRole(view)}`,
+          });
         for (const place of rows(symbolsDoc, 'places'))
           planPlaces.push({ ...place, pt_per_m: nominalPtPerM(view.ratio) });
         if (floor) planAreas.push(floor);
@@ -500,6 +508,12 @@ export async function summary(input: CommandInput): Promise<string> {
       });
     }
   const warning = told ? {} : lengthWarning(scale);
+  // measure flags its rows on any sheet with two scales; here a row carries
+  // the warning only when the summary's own totals do.
+  const qualified = ({ scale_warning: _w, ...row }: Json): Json => ({
+    ...row,
+    ...warning,
+  });
   // A second plan's runs join the system of the same name.
   const merged = (list: Json[], key: (r: Json) => string): Json[] => {
     const out = new Map<string, Json>();
@@ -507,10 +521,10 @@ export async function summary(input: CommandInput): Promise<string> {
       const had = out.get(key(r));
       if (!had) out.set(key(r), { ...r });
       else {
-        had.length_m = num(had.length_m) + num(r.length_m);
         had.runs = num(had.runs) + num(r.runs);
-        if (typeof r.labelled_m === 'number')
-          had.labelled_m = num(had.labelled_m) + r.labelled_m;
+        for (const k of ['length_m', 'labelled_m', 'width_m'])
+          if (typeof r[k] === 'number') had[k] = round(num(had[k]) + r[k], 3);
+        if (typeof r.od_mm === 'number') had.od_mm ??= r.od_mm;
       }
     }
     return [...out.values()];
@@ -529,7 +543,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const sizeRows = merged(
     [...rows(measureDoc, 'sizes'), ...planSizes],
     (r) => `${text(r.group)}\u0000${text(r.size)}`,
-  );
+  ).map(qualified);
   const sized = sizeRows.some(
     (s) => text(s.size) && text(s.size) !== 'unsized',
   );
@@ -1018,7 +1032,7 @@ export async function summary(input: CommandInput): Promise<string> {
     systems,
     sizes: sizeRows,
     views: viewRows,
-    runs: rows(measureDoc, 'runs'),
+    runs: [...rows(measureDoc, 'runs'), ...planRuns].map(qualified),
     symbols: kindList.map((k) => {
       const row = symbolRows.find(
         (r) => r.shape === k.shape && r.size === k.size && r.style === k.style,

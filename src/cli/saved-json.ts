@@ -67,13 +67,13 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   ],
   summary: [
     `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, legend: {text, layer, color, at: string}[],`,
-    " systems: {system: string, length_m, runs: number, in_legend: 'yes' | 'no', selector: string}[], sizes, runs: as in measure,",
+    " systems: {system: string, length_m, runs: number, in_legend: 'yes' | 'no', selector: string}[], sizes: as in measure, runs: as in measure, each also with scale?, note?: string,",
     ' views: {view: string, length_m: number, area_m2: number | string, systems, symbols, box, caption: string}[],',
     ' symbols: {shape, size: string, count: number, legend: string, style, first_at: string, legend_shape: string | null, places: {x, y: number}[]}[], legend_samples: {caption, shape, size, style: string}[],',
     ' rooms: as spaces in area, with symbols: string, area: {gross_m2, net_m2: number, walls: string | null, voids, recesses, rooms, rooms_matched, warnings} | null, measured, size_labels: string,',
     " checks: {check: string, result: 'pass' | 'fail' | 'look' | 'unchecked', detail: string, next?: string}[], not_read: string[]}",
-    'A picture page saves {file, page, sheet, checks, tiles, picture}. systems are measured in the legend colours, with the legend box left out; a colour with runs the legend does not name is its own system, named by its colour. symbols leave out the legend samples and the scale bar; legend names the sample of the same style and size. rooms and area are present when the sheet names rooms. views: views at another scale, each read at its own. A detail is left out of every total; a second plan is added to them. box is x0,y0,x1,y1. next is the command that settles a check that does not pass.',
-    lengthWarning,
+    "A picture page saves {file, page, sheet, checks, tiles, picture}. systems are measured in the legend colours, with the legend box left out; a colour with runs the legend does not name is its own system, named by its colour. symbols leave out the legend samples and the scale bar; legend names the sample of the same style and size. rooms and area are present when the sheet names rooms. views: views at another scale, each read at its own. A detail is listed only here and left out of systems, sizes, runs and every total; a second plan is added to them, and its runs carry its scale, such as 1:50, and a note. The scale object is the sheet's. box is x0,y0,x1,y1. next is the command that settles a check that does not pass.",
+    'scale_warning is on systems, sizes and runs only when a stated ratio belongs to no view in views.',
   ],
   overlap: [
     `{general: {file: string, page: number, scale}, details: {file: string, page: number, scale, placed: boolean, detail_m, shared_m, fit: {text: string, scale, stated_scale, turn_deg, transform: {a, b, tx, ty}, close_share, share, rms_mm, place: ${box}}}[], settings: {near_mm, gap_mm, min_mm, systems: 'bands' | 'layers' | 'groups', region, exclude}, totals: {general_m, detail_m, shared_m, only_m, net_m}, systems: {system: string, general_m, detail_m, shared_m, only_m, net_m, other_m, on_general: boolean}[], runs: {sheet, system: string, length_m, shared_m, from, to, at_from, at_to}[]}`,

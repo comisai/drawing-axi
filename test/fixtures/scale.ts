@@ -2,6 +2,7 @@
 // here is made up; each sheet's main view is drawn at 1:100.
 
 import { buildPdf, Content } from './pdf.ts';
+import { band } from './sample.ts';
 
 /** Points per metre at 1:100. */
 export const PT_PER_M_100 = ((72 / 25.4) * 1000) / 100;
@@ -145,14 +146,33 @@ export function detailViewSheet(): Buffer {
  */
 export const TWO_PLANS = { ground: 20, roof: 6 };
 
-export function twoPlansSheet(): Buffer {
+export function twoPlansSheet({ stray = false } = {}): Buffer {
   const c = new Content();
+  // A ratio no drawn view is near: nothing explains it.
+  if (stray) c.text('Detail A | Scale 1:20', 900, 760, 10);
   c.pen(0xcc2200, 2);
   const pipe = (x: number, y: number, metres: number, ptPerM: number) => {
     const end = x + metres * ptPerM;
     for (let at = x; at < end; at += 100)
       c.line(at, y, Math.min(at + 100, end), y);
   };
+  pipe(80, 200, TWO_PLANS.ground / 2, PT_PER_M_100);
+  pipe(80, 260, TWO_PLANS.ground / 2, PT_PER_M_100);
+  c.text('GROUND FLOOR PLAN  SCALE 1:100', 80, 300, 10);
+  pipe(80, 520, TWO_PLANS.roof, PT_PER_M_100 * 2);
+  c.text('ROOF PLAN  SCALE 1:50', 80, 560, 10);
+  return buildPdf([{ width: 1280, height: 800, content: c }]);
+}
+
+/**
+ * The two plans again, with each pipe a filled band of 160 mm and no size
+ * label, so each is sized by its width at its own plan's scale.
+ */
+export function twoBandPlansSheet(): Buffer {
+  const c = new Content();
+  c.pen(0xcc2200, 0.1);
+  const pipe = (x: number, y: number, metres: number, ptPerM: number) =>
+    band(c, x, y, x + metres * ptPerM, y, 0.16 * ptPerM);
   pipe(80, 200, TWO_PLANS.ground / 2, PT_PER_M_100);
   pipe(80, 260, TWO_PLANS.ground / 2, PT_PER_M_100);
   c.text('GROUND FLOOR PLAN  SCALE 1:100', 80, 300, 10);
