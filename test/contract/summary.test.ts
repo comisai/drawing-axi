@@ -25,6 +25,7 @@ import {
   flatSheet,
   MANY_COLOURS,
   manyColoursSheet,
+  oddCentimetresSheet,
   otherColour,
   PLUMBING,
   plumbingSheet,
@@ -93,6 +94,7 @@ before(() => {
   writeFileSync(join(dir, 'named.pdf'), namedDrawing());
   writeFileSync(join(dir, 'layered-swatch.pdf'), layeredSwatchSheet());
   writeFileSync(join(dir, 'legend-layer.pdf'), legendLayerSheet());
+  writeFileSync(join(dir, 'odd-cm.pdf'), oddCentimetresSheet());
 });
 
 describe('scale bars drawn as one box per cell', () => {
@@ -455,7 +457,7 @@ describe('summary', () => {
   });
 
   const total = (list: Array<Record<string, unknown>>) =>
-    Math.round(list.reduce((t, x) => t + Number(x.length_m), 0) * 10) / 10;
+    Math.round(list.reduce((t, x) => t + Number(x.length_m), 0) * 100) / 100;
   const summed = async (file: string) => {
     const out = file.replace('.pdf', '-totals.json');
     const r = await run('summary', file, '--full', '--save', out, '--force');
@@ -549,6 +551,13 @@ describe('summary', () => {
       /^1:50; no legend system measured; 3 colours not in the legend, 29 m unassigned \(100% of the measured length\), in no total; /,
     );
     assert.equal((doc.totals as { assigned: number }).assigned, 0);
+  });
+
+  it('gives totals that are the sum of the rows listed', async () => {
+    const { saved } = await summed('odd-cm.pdf');
+    assert.equal(saved.unassigned.length, 4);
+    assert.equal(saved.totals.assigned, total(saved.systems));
+    assert.equal(saved.totals.unassigned, total(saved.unassigned));
   });
 
   it('adds nothing about unassigned colours where there is none', async () => {

@@ -1008,11 +1008,12 @@ export async function summary(input: CommandInput): Promise<string> {
       };
     })
     .sort((a, b) => b.length_m - a.length_m);
+  // Each total is the sum of the rows listed under it, to the centimetre.
   const totals = measureDoc
     ? {
         assigned: lengthOf(systems),
-        unassigned: lengthOf(apartGroups),
-        unassigned_share_pct: shareOf(lengthOf(apartGroups)),
+        unassigned: lengthOf(unassigned),
+        unassigned_share_pct: shareOf(lengthOf(unassigned)),
         ...warning,
       }
     : null;
@@ -1066,9 +1067,10 @@ export async function summary(input: CommandInput): Promise<string> {
     checks.push({
       check: 'legend',
       result: 'unchecked',
-      detail: unassigned.length
-        ? 'no legend line found: no colour is taken for a system'
-        : 'no legend line found: systems are named by colour only',
+      // A filled-swatch legend can name colours with no legend line found.
+      detail: systems.length
+        ? 'no legend line found: only the colours a filled-swatch legend names are systems'
+        : 'no legend line found: no colour is taken for a system',
       next: 'Run `drawing-axi labels <file.pdf> --match <legend word> --each`, then `drawing-axi legend <file.pdf> --region <box>`',
     });
   else if (unlisted.length)

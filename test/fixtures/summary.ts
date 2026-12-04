@@ -735,3 +735,32 @@ export function crowdedPlansSheet(): Buffer {
   });
   return buildPdf([{ width: 1280, height: 800, content: c }]);
 }
+
+/**
+ * Four pipes at 1:100, each 2.004 m long, in colours the legend does not
+ * name, and a legend of three lines with one 2.004 m pipe each: lengths that
+ * do not end at a whole centimetre.
+ */
+export function oddCentimetresSheet(): Buffer {
+  const c = new Content();
+  const length = 2.004 * M100;
+  const legend: Array<[number, string]> = [
+    [0x0040d9, 'Supply'],
+    [0xd91a1a, 'Return'],
+    [0x008c33, 'Drain'],
+  ];
+  legend.forEach(([colour, caption], i) => {
+    c.pen(colour, 1);
+    c.line(100, 100 + i * 30, 100 + length, 100 + i * 30);
+    c.line(900, 80 + i * 24, 960, 80 + i * 24);
+    c.grey(0, 1);
+    c.text(caption, 975, 83 + i * 24, 10);
+  });
+  [0xff00ff, 0xff8000, 0x8000ff, 0x00bfff].forEach((colour, i) => {
+    c.pen(colour, 1);
+    c.line(100, 300 + i * 30, 100 + length, 300 + i * 30);
+  });
+  c.grey(0, 1);
+  c.text('SCALE 1:100', 1000, 750, 12);
+  return buildPdf([{ ...A3, content: c }]);
+}
