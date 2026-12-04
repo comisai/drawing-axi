@@ -12,6 +12,8 @@ import {
   DETAIL_VIEW,
   detailViewSheet,
   halfInchSheet,
+  planAndSectionsSheet,
+  SECTIONS,
   TWO_PLANS,
   templateBarSheet,
   twoBandPlansSheet,
@@ -56,6 +58,7 @@ before(() => {
   );
   writeFileSync(join(dir, 'two-band-plans.pdf'), twoBandPlansSheet());
   writeFileSync(join(dir, 'plant-room.pdf'), plantRoomSheet());
+  writeFileSync(join(dir, 'sections.pdf'), planAndSectionsSheet());
   writeFileSync(join(dir, 'two-floors.pdf'), twoFloorsSheet());
   writeFileSync(join(dir, 'zones.pdf'), zonesSheet());
   writeFileSync(join(dir, 'zones-detail.pdf'), zonesDetailSheet());
@@ -458,4 +461,24 @@ describe("a summary's saved JSON, beside views at their own scale", () => {
     near(metres(doc.runs), total);
     near(metres(ofSecondPlan(doc.runs)), TWO_PLANS.roof);
   });
+});
+
+describe('sections titled above a separate ratio', () => {
+  for (const given of [[], ['--scale', '1:50']])
+    it(`reads the plan at 1:50 and keeps both sections apart${given.length ? ', with --scale 1:50' : ''}`, async () => {
+      const r = await runBinary(['summary', 'sections.pdf', ...given], dir);
+      assert.equal(r.code, 0, r.stdout);
+      const doc = body(r.stdout);
+      assert.match(String(doc.scale), /^1:50, /);
+      const views = rowsOf(doc, 'views');
+      assert.equal(views.length, SECTIONS.sections);
+      for (const view of views) {
+        assert.match(String(view.view), /^detail at 1:25, not in the total/);
+        assert.equal(view.length_m, SECTIONS.section_m);
+        assert.match(String(view.caption), /^SECTION [AB] 1 : 25$/);
+      }
+      const systems = rowsOf(doc, 'systems');
+      assert.equal(systems[0]?.length_m, SECTIONS.plan_m);
+      assert.equal(systems[0]?.scale_warning, undefined);
+    });
 });

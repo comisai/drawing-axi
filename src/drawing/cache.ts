@@ -42,7 +42,7 @@ import type {
 } from './model.ts';
 
 /** Raised when the layout of an entry, or what a sheet holds once read, changes. */
-const FORMAT = 8;
+const FORMAT = 9;
 const MAGIC = 0x53584144; // "DAXS" read little-endian.
 const HEADER = 48;
 /** All entries together stay under this many bytes by default. */

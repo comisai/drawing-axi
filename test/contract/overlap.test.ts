@@ -13,6 +13,8 @@ import {
   generalPlan,
   hallPlan,
   OVERLAP,
+  oneLineDetail,
+  oneLinePlan,
   otherBuilding,
 } from '../fixtures/overlap.ts';
 import {
@@ -47,6 +49,16 @@ before(() => {
     join(dir, 'building-lines.pdf'),
     buildingSheet({ lines: true }),
   );
+  writeFileSync(
+    join(dir, 'site-as-indicated.pdf'),
+    generalPlan({ asIndicated: true }),
+  );
+  writeFileSync(
+    join(dir, 'building-25.pdf'),
+    buildingSheet({ misCaptioned: true }),
+  );
+  writeFileSync(join(dir, 'one-line-plan.pdf'), oneLinePlan());
+  writeFileSync(join(dir, 'one-line.pdf'), oneLineDetail());
   writeFileSync(join(dir, 'hall.pdf'), hallPlan());
   writeFileSync(join(dir, 'bay.pdf'), enlargedBay());
 });
@@ -186,5 +198,94 @@ describe('overlap', () => {
     assert.match(r.stdout, /<detail\.pdf>/);
     const bad = await run('overlap', 'site.pdf', 'building.pdf', '--near', 'x');
     assert.equal(bad.code, 2);
+  });
+});
+
+describe('overlap on a general sheet that states no scale', () => {
+  it('reads the general scale from where a detail fits', async () => {
+    const doc = await ok(
+      'overlap',
+      'site-as-indicated.pdf',
+      'building.pdf',
+      '--save',
+      'as-indicated.json',
+    );
+    assert.equal(
+      doc.general,
+      'site-as-indicated.pdf, 1:100 from the fit of building.pdf (stated 1:50) at 0.5000',
+    );
+    const [sheet] = rowsOf(doc, 'sheets');
+    assert.equal(sheet?.placed, 'yes');
+    const rows = rowsOf(doc, 'systems');
+    near(
+      system(rows, OVERLAP.water.color).shared_m,
+      OVERLAP.water.shared,
+      'water',
+    );
+    near(
+      system(rows, OVERLAP.sewer.color).shared_m,
+      OVERLAP.sewer.shared,
+      'sewer',
+    );
+    const saved = JSON.parse(
+      readFileSync(join(dir, 'as-indicated.json'), 'utf8'),
+    );
+    assert.equal(saved.general.scale.ratio, 100);
+    assert.equal(saved.general.scale.basis, 'fit');
+    assert.match(
+      saved.general.scale.text,
+      /^1:100 from the fit of building\.pdf/,
+    );
+  });
+
+  it('refuses when no detail fits, and when the details disagree', async () => {
+    const none = await run('overlap', 'site-as-indicated.pdf', 'elsewhere.pdf');
+    assert.equal(none.code, 1);
+    assert.match(none.stdout, /code: scale_unknown/);
+    assert.match(none.stdout, /no detail sheet fits on it closely enough/);
+    const two = await run(
+      'overlap',
+      'site-as-indicated.pdf',
+      'building.pdf',
+      'building-25.pdf',
+    );
+    assert.equal(two.code, 1);
+    assert.match(
+      two.stdout,
+      /fits disagree: building\.pdf reads 1:100 and building-25\.pdf reads 1:200/,
+    );
+  });
+
+  it('summary still refuses the general sheet, and names overlap as the way', async () => {
+    const doc = await ok('summary', 'site-as-indicated.pdf');
+    const check = rowsOf(doc, 'checks').find((c) => c.check === 'scale');
+    assert.equal(check?.result, 'fail');
+    assert.match(String(check?.detail), /title block gives it as indicated/);
+    const help = JSON.stringify(doc.help);
+    assert.match(help, /drawing-axi overlap <file\.pdf> <detail\.pdf>/);
+    const scale = await run('scale', 'site-as-indicated.pdf');
+    assert.equal(scale.code, 1);
+    assert.match(
+      scale.stdout,
+      /gives the scale as indicated: run `drawing-axi overlap/,
+    );
+  });
+});
+
+describe('overlap of a fit that collapses', () => {
+  it('does not place a detail whose lines all lie on one general line', async () => {
+    const doc = await ok('overlap', 'one-line-plan.pdf', 'one-line.pdf');
+    const [sheet] = rowsOf(doc, 'sheets');
+    assert.equal(sheet?.placed, 'no');
+    assert.equal(sheet?.shared_m, null);
+    const fits = doc.fits as string[];
+    assert.match(
+      fits[0] ?? '',
+      /not placed: the fit collapsed: check the sheet's direction and scale$/,
+    );
+    assert.match(
+      String(doc.summary),
+      /Not placed, and left out of net: one-line\.pdf/,
+    );
   });
 });

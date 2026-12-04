@@ -7,7 +7,9 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
 import { isPale, type Label, type Sheet } from '../drawing/model.ts';
+import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
+  asIndicated,
   nominalPtPerM,
   type Scale,
   type ViewApart,
@@ -322,6 +324,21 @@ const NO_SCALE_CHECK: Check = {
   next: 'Ask for the scale, then run `drawing-axi summary <file.pdf> --scale 1:N`',
 };
 
+/**
+ * The check for a sheet with no scale. A title block that gives the scale
+ * as indicated leaves it to the views: a detail of the same floor that
+ * states one gives it through `overlap`.
+ */
+const noScaleCheck = (sheet: Sheet): Check =>
+  asIndicated(sheet)
+    ? {
+        ...NO_SCALE_CHECK,
+        detail:
+          'the sheet states no scale, and its title block gives it as indicated, so nothing is measured',
+        next: 'Run `drawing-axi overlap <file.pdf> <detail.pdf>` with a detail of the same floor to read the scale from where the detail fits, then run `drawing-axi summary <file.pdf> --scale 1:N`',
+      }
+    : NO_SCALE_CHECK;
+
 /** The scale checks, with next steps that need no stroked line. */
 function filledScaleChecks(scale: Scale, coverM: number): Check[] {
   return scaleChecks(scale, coverM, null).map((c) => {
@@ -399,7 +416,7 @@ async function filledSummary(
     lines,
     ...(scale
       ? filledScaleChecks(scale, sheet.width / scale.ptPerM)
-      : [NO_SCALE_CHECK]),
+      : [noScaleCheck(sheet)]),
     ...roomAreasCheck(areaDoc),
   ];
   const shown = await picture();
@@ -671,14 +688,16 @@ export async function summary(input: CommandInput): Promise<string> {
   } catch (error) {
     if (!(error instanceof AxiError) || error.code !== 'scale_unknown')
       throw error;
-    checks.push(NO_SCALE_CHECK);
+    checks.push(noScaleCheck(sheet));
   }
   const coverM = scale ? sheet.width / scale.ptPerM : 0;
   // A view captioned at its own ratio is measured at that ratio. A detail
   // repeats part of the plan, so nothing in it counts towards the sheet's
   // totals; a second plan is added to them. When those views account for
   // every other ratio the sheet states, no length needs a warning.
-  const apart = scale && !scale.given ? viewsApart(sheet, scale.ratio) : [];
+  // A scale the caller gives is the plan's: the views at their own ratios
+  // are still told apart, so a detail is not folded back into the plan.
+  const apart = scale ? viewsApart(sheet, scale.ratio) : [];
   const viewBoxes = apart.map((v) => boxFlag(v.box));
   const told =
     apart.length > 0 &&
@@ -976,6 +995,15 @@ export async function summary(input: CommandInput): Promise<string> {
       ? `${found.slice(0, LABELS_SHOWN).join('; ')}${more > 0 ? ` and ${more} more` : ''}`
       : '-';
   };
+  // The system a band colour's own labels name, as `layers --by fill` gives
+  // it in `named`: evidence for whoever files the colour, not an assignment.
+  const labelsNameOf = (selector: string): string =>
+    rows(fillDoc, 'not_in_legend')
+      .filter(
+        (b) => `${text(b.layer) || NO_LAYER}@${text(b.color)}` === selector,
+      )
+      .map((b) => text(b.named))
+      .find(Boolean) ?? '-';
   // A legend colour on another layer than its sample's is still not that
   // system, but whoever reads the row is told whose colour it is.
   const colourOf = (selector: string): string =>
@@ -1000,6 +1028,7 @@ export async function summary(input: CommandInput): Promise<string> {
         runs: num(g.runs),
         share_pct: shareOf(num(g.length_m)),
         labels: labelsOf(text(g.group), selector),
+        labels_name: labelsNameOf(selector),
         ...(sharesColour
           ? { legend_colour_of: legendColour(selector) || '-' }
           : {}),
@@ -1139,6 +1168,25 @@ export async function summary(input: CommandInput): Promise<string> {
         next: 'Run `drawing-axi runs <file.pdf> --group <system>=<selector>` and render the longest run to see one pipe or two',
       });
   }
+  // Short parallel lines in a system's colour, such as the hatch of a tank,
+  // are left out of its length; whoever reads the total is told where.
+  const hatched = rows(measureDoc, 'hatch_fields').filter((h) =>
+    isAssigned(text(h.group)),
+  );
+  if (hatched.length)
+    checks.push({
+      check: 'hatch',
+      result: 'look',
+      detail: `${hatched
+        .map(
+          (h) =>
+            `${plural(num(h.fields), 'field')} of parallel short lines in ${text(h.colour) === '-' ? text(h.layer) : text(h.colour)} (${text(h.group)}), ${round(num(h.length_m), 1)} m, left out as hatch; first at ${text(h.at)}`,
+        )
+        .join(
+          '. ',
+        )}. A field is ${HATCH_FIELD} or more parallel runs side by side, under 5.3 mm apart on paper`,
+      next: 'Run `drawing-axi render <file.pdf> --region <x0,y0,x1,y1> --out hatch.png` round the first field to see it is hatch, not pipe',
+    });
   const bandsLeft = measureDoc?.bands_left_out;
   if (bandsLeft && (!Array.isArray(bandsLeft) || bandsLeft.length))
     checks.push({
@@ -1719,6 +1767,7 @@ function workbookTables(t: {
           'runs',
           'share_pct',
           'labels',
+          'labels_name',
           ...('legend_colour_of' in (t.unassigned[0] as Row)
             ? ['legend_colour_of']
             : []),

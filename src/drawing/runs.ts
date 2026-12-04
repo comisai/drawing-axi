@@ -617,6 +617,192 @@ export function collapseEdgePairs(runs: readonly Run[]): {
   return { kept, joined: centres.length };
 }
 
+/** Hatch strokes may differ in direction by this many degrees. */
+const HATCH_ANGLE = 3;
+/** The farthest apart, in points, two strokes of one hatch lie (5.3 mm). */
+const HATCH_SPACING = 15;
+/** So many parallel strokes side by side, or more, are a hatch. */
+export const HATCH_FIELD = 8;
+/** Strokes of one hatch lie at least this far apart across, in points. */
+const HATCH_ACROSS = 1;
+/** The cell of the grid the neighbour search uses, in points. */
+const HATCH_CELL = 20;
+/** A run ends at a bend when another run's end lies this close, in points. */
+const BEND_REACH = 2;
+/** A bend turns by at least this many degrees. */
+const BEND_ANGLE = 60;
+/** A field is a bundle of pipes when at least this share of its runs bends. */
+const BUNDLE_SHARE = 0.1;
+
+/**
+ * A field of short parallel lines side by side: the hatch of a tank, a pit
+ * or a wall, drawn in a pipe's colour. Two runs are neighbours when their
+ * directions differ by at most 3 degrees, their middles lie at least 1 and
+ * at most 15 points (5.3 mm on paper) apart across that direction, and at most half
+ * their summed lengths apart along it. Neighbours join into fields; a field
+ * of 8 or more runs is hatch, and its runs are left out. Two pipes side by
+ * side in a trench are 2 runs, not 8. Pipes run in bundles too, but they
+ * turn corners together: a field where a tenth or more of the runs end at
+ * a bend, another run's end within 2 points at 60 degrees or more, is a
+ * bundle of pipes and stays. A hatch stroke ends free. A run `keep` names (one a size label
+ * sits on, or a centre line of two edges) is never left out, though it
+ * joins its neighbours into a field. A run `skip` names (a band pipe) takes
+ * no part at all.
+ */
+export function dropHatch<R extends Run>(
+  runs: readonly R[],
+  keep: (run: R) => boolean = () => false,
+  skip: (run: R) => boolean = () => false,
+): { kept: R[]; fields: R[][] } {
+  const n = runs.length;
+  if (n < HATCH_FIELD) return { kept: [...runs], fields: [] };
+  const sinMax = Math.sin((HATCH_ANGLE * Math.PI) / 180);
+  const ux = new Float64Array(n);
+  const uy = new Float64Array(n);
+  const mx = new Float64Array(n);
+  const my = new Float64Array(n);
+  const part = new Uint8Array(n);
+  const grid = new Map<string, number[]>();
+  const cell = (x: number, y: number) =>
+    `${Math.floor(x / HATCH_CELL)},${Math.floor(y / HATCH_CELL)}`;
+  for (let i = 0; i < n; i++) {
+    const r = runs[i] as R;
+    if (!(r.length > 0) || skip(r)) continue;
+    part[i] = 1;
+    ux[i] = (r.x1 - r.x0) / r.length;
+    uy[i] = (r.y1 - r.y0) / r.length;
+    mx[i] = (r.x0 + r.x1) / 2;
+    my[i] = (r.y0 + r.y1) / 2;
+    const key = cell(mx[i] as number, my[i] as number);
+    const list = grid.get(key);
+    if (list) list.push(i);
+    else grid.set(key, [i]);
+  }
+  const parent = Int32Array.from({ length: n }, (_, i) => i);
+  const find = (i: number): number => {
+    let r = i;
+    while (parent[r] !== r) r = parent[r] as number;
+    while (parent[i] !== r) {
+      const next = parent[i] as number;
+      parent[i] = r;
+      i = next;
+    }
+    return r;
+  };
+  for (let i = 0; i < n; i++) {
+    if (!part[i]) continue;
+    const a = runs[i] as R;
+    const ax = ux[i] as number;
+    const ay = uy[i] as number;
+    const cx = mx[i] as number;
+    const cy = my[i] as number;
+    // A neighbour's middle lies in a strip along this run, as long as the
+    // run either way: a longer neighbour finds this run from its own strip.
+    const cells = new Set<string>();
+    const step = HATCH_CELL / 2;
+    for (let t = -a.length; t <= a.length + step; t += step) {
+      const along = Math.min(t, a.length);
+      const px = cx + ax * along;
+      const py = cy + ay * along;
+      for (
+        let gx = Math.floor((px - HATCH_SPACING) / HATCH_CELL);
+        gx <= Math.floor((px + HATCH_SPACING) / HATCH_CELL);
+        gx++
+      )
+        for (
+          let gy = Math.floor((py - HATCH_SPACING) / HATCH_CELL);
+          gy <= Math.floor((py + HATCH_SPACING) / HATCH_CELL);
+          gy++
+        )
+          cells.add(`${gx},${gy}`);
+    }
+    for (const key of cells)
+      for (const j of grid.get(key) ?? []) {
+        if (j === i) continue;
+        const b = runs[j] as R;
+        if (Math.abs(ax * (uy[j] as number) - ay * (ux[j] as number)) > sinMax)
+          continue;
+        const vx = (mx[j] as number) - cx;
+        const vy = (my[j] as number) - cy;
+        const across = Math.abs(vx * ay - vy * ax);
+        // Pieces of one line, end to end, are not side by side.
+        if (across >= HATCH_SPACING || across < HATCH_ACROSS) continue;
+        if (Math.abs(vx * ax + vy * ay) >= (a.length + b.length) / 2) continue;
+        const ri = find(i);
+        const rj = find(j);
+        if (ri !== rj) parent[ri] = rj;
+      }
+  }
+  const members = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    if (!part[i]) continue;
+    const root = find(i);
+    const list = members.get(root);
+    if (list) list.push(i);
+    else members.set(root, [i]);
+  }
+  // Run ends on a grid, to find the bends.
+  const ends = new Map<string, number[]>();
+  const endCell = (x: number, y: number) =>
+    `${Math.floor(x / BEND_REACH)},${Math.floor(y / BEND_REACH)}`;
+  for (let i = 0; i < n; i++) {
+    const r = runs[i] as R;
+    if (!(r.length > 0)) continue;
+    for (const key of [endCell(r.x0, r.y0), endCell(r.x1, r.y1)]) {
+      const list = ends.get(key);
+      if (list) list.push(i);
+      else ends.set(key, [i]);
+    }
+  }
+  const sinBend = Math.sin((BEND_ANGLE * Math.PI) / 180);
+  const bends = (i: number): boolean => {
+    const a = runs[i] as R;
+    const ax = (a.x1 - a.x0) / a.length;
+    const ay = (a.y1 - a.y0) / a.length;
+    for (const [ex, ey] of [
+      [a.x0, a.y0],
+      [a.x1, a.y1],
+    ] as const) {
+      const gx = Math.floor(ex / BEND_REACH);
+      const gy = Math.floor(ey / BEND_REACH);
+      for (let dx = -1; dx <= 1; dx++)
+        for (let dy = -1; dy <= 1; dy++)
+          for (const j of ends.get(`${gx + dx},${gy + dy}`) ?? []) {
+            if (j === i) continue;
+            const b = runs[j] as R;
+            const bx = (b.x1 - b.x0) / b.length;
+            const by = (b.y1 - b.y0) / b.length;
+            if (Math.abs(ax * by - ay * bx) < sinBend) continue;
+            if (
+              Math.min(
+                Math.hypot(b.x0 - ex, b.y0 - ey),
+                Math.hypot(b.x1 - ex, b.y1 - ey),
+              ) <= BEND_REACH
+            )
+              return true;
+          }
+    }
+    return false;
+  };
+  const out = new Uint8Array(n);
+  const fields: R[][] = [];
+  for (const list of members.values()) {
+    if (list.length < HATCH_FIELD) continue;
+    let bent = 0;
+    for (const i of list) if (bends(i)) bent++;
+    if (bent >= BUNDLE_SHARE * list.length) continue;
+    const field: R[] = [];
+    for (const i of list) {
+      const r = runs[i] as R;
+      if (keep(r)) continue;
+      out[i] = 1;
+      field.push(r);
+    }
+    if (field.length) fields.push(field);
+  }
+  return { kept: runs.filter((_, i) => !out[i]), fields };
+}
+
 /** Slack, in points, past half a pipe's width where its edges meet another. */
 const MEET_SLACK = 0.75;
 

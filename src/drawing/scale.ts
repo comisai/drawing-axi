@@ -39,6 +39,17 @@ export interface Scale {
   bar?: ScaleBar;
 }
 
+/**
+ * A title block that gives the scale as "as indicated" or "as shown": each
+ * view states its own, and a general sheet may state none it can be read at.
+ */
+const AS_INDICATED =
+  /\bas\s+(?:indicated|shown|noted)\b|\u05db\u05de\u05e6\u05d5\u05d9\u05df/i;
+
+export function asIndicated(sheet: Sheet): boolean {
+  return sheet.labels.some((l) => AS_INDICATED.test(l.text));
+}
+
 export const nominalPtPerM = (ratio: number): number =>
   ((72 / 25.4) * 1000) / ratio;
 
@@ -101,7 +112,10 @@ interface Mention {
    * detail does not decide the sheet when a scale caption is present.
    */
   keyed: boolean;
-  /** The caption's own text names a detail or section view. */
+  /**
+   * The caption names a detail or section view: its own text, or the title
+   * written directly above it, as "SECTION A" over a separate "1 : 25".
+   */
   detail: boolean;
   text: string;
 }
@@ -117,6 +131,30 @@ function beside(label: Label, other: Label): boolean {
     Math.abs((other.x0 + other.x1) / 2 - cx) < BESIDE_X &&
     Math.abs((other.y0 + other.y1) / 2 - cy) < BESIDE_Y
   );
+}
+
+/**
+ * The title of a view written above its ratio, in the same caption block,
+ * that names a detail or section: it overlaps the ratio across, and the gap
+ * between them is at most two of the ratio's line heights, so a subtitle
+ * line may sit between them.
+ */
+function detailTitleAbove(
+  label: Label,
+  labels: readonly Label[],
+): Label | null {
+  const height = Math.max(label.y1 - label.y0, 1);
+  let best: Label | null = null;
+  for (const other of labels) {
+    if (other === label || other.vertical) continue;
+    if (other.x1 < label.x0 || other.x0 > label.x1) continue;
+    const gap = label.y0 - other.y1;
+    if (gap < -height / 2 || gap > 2 * height) continue;
+    if ((other.y0 + other.y1) / 2 >= (label.y0 + label.y1) / 2) continue;
+    if (!DETAIL_CAPTION.test(other.text)) continue;
+    if (!best || other.y1 > best.y1) best = other;
+  }
+  return best;
 }
 
 function ratioMentions(sheet: Sheet): Mention[] {
@@ -140,6 +178,9 @@ function ratioMentions(sheet: Sheet): Mention[] {
     const cy = (label.y0 + label.y1) / 2;
     if (keywords.some((caption) => beside(label, caption))) points += 10;
     if (/^\s*1\s*[:/]\s*\d+\s*$/.test(label.text)) points += 2;
+    const own = DETAIL_CAPTION.test(label.text);
+    const title = own || bar ? null : detailTitleAbove(label, sheet.labels);
+    const titled = title !== null;
     mentions.push({
       ratio,
       x: cx,
@@ -147,8 +188,10 @@ function ratioMentions(sheet: Sheet): Mention[] {
       points,
       bar,
       keyed,
-      detail: DETAIL_CAPTION.test(label.text),
-      text: label.text.trim(),
+      detail: own || titled,
+      text: titled
+        ? `${(title as Label).text.trim()} ${label.text.trim()}`
+        : label.text.trim(),
     });
   }
   return mentions;
@@ -253,6 +296,8 @@ function chooseRatios(sheet: Sheet): ChosenRatios {
   const keyed = real.filter((mention) => mention.keyed);
   const pool = keyed.length ? keyed : real;
   if (!pool.length) return { ratios: [], ...(bar ? { bar } : {}) };
+  // Mentions of one ratio add up, except a detail's: two sections at 1:25
+  // do not outvote one plan at 1:50.
   const groups = new Map<
     number,
     {
@@ -264,7 +309,9 @@ function chooseRatios(sheet: Sheet): ChosenRatios {
   for (const mention of pool) {
     const group = groups.get(mention.ratio);
     if (group) {
-      group.points += mention.points;
+      group.points = mention.detail
+        ? Math.max(group.points, mention.points)
+        : group.points + mention.points;
       group.places.push({ x: mention.x, y: mention.y });
       group.detail &&= mention.detail;
     } else
@@ -414,8 +461,23 @@ function inkViews(sheet: Sheet): InkView[] {
   return out;
 }
 
-const overlaps = (a: ViewBox, b: ViewBox): boolean =>
-  a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1;
+/** The share of a's box that b's box covers, from 0 to 1. */
+function covered(a: ViewBox, b: ViewBox): number {
+  const w = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0);
+  const h = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+  const area = (a.x1 - a.x0) * (a.y1 - a.y0);
+  if (w <= 0 || h <= 0) return 0;
+  return area > 0 ? (w * h) / area : 1;
+}
+
+/**
+ * Two views' boxes cross by no more than a strip: at most a tenth of either.
+ * A section drawn beside the plan often reaches a little into the plan's box
+ * without any of its ink.
+ */
+const VIEW_STRIP = 0.1;
+const apartFrom = (a: ViewBox, b: ViewBox): boolean =>
+  covered(a, b) <= VIEW_STRIP && covered(b, a) <= VIEW_STRIP;
 
 /**
  * The views drawn at a ratio other than the sheet's `ratio`: each one a
@@ -463,7 +525,7 @@ export function viewsApart(sheet: Sheet, ratio: number): ViewApart[] {
       distToBox(caption.x, caption.y, v),
     );
     if (!view || distance > CAPTION_REACH || apart.has(view)) continue;
-    if (kept.has(view) || (largest && overlaps(view, largest))) continue;
+    if (kept.has(view) || (largest && !apartFrom(view, largest))) continue;
     const claim = nearest(captions, (c) => distToBox(c.x, c.y, view)).best;
     if (claim?.ratio !== caption.ratio) continue;
     const box = {
@@ -472,7 +534,8 @@ export function viewsApart(sheet: Sheet, ratio: number): ViewApart[] {
       x1: view.x1 + VIEW_PAD,
       y1: view.y1 + VIEW_PAD,
     };
-    if (views.some((other) => other !== view && overlaps(box, other))) continue;
+    if (views.some((other) => other !== view && !apartFrom(box, other)))
+      continue;
     apart.set(view, {
       ratio: caption.ratio,
       detail: caption.detail,

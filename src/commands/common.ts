@@ -39,7 +39,12 @@ import {
   WALL,
   widthKey,
 } from '../drawing/model.ts';
-import { type Scale, ScaleUnknown, sheetScale } from '../drawing/scale.ts';
+import {
+  asIndicated,
+  type Scale,
+  ScaleUnknown,
+  sheetScale,
+} from '../drawing/scale.ts';
 import {
   alongFit,
   followLeaders,
@@ -412,9 +417,12 @@ export function scaleOf(values: Values, sheet: Sheet): Scale {
       const bar = caption
         ? ` Its graphic bar is captioned "${caption}", and that caption is not the view's scale.`
         : '';
+      const fit = asIndicated(sheet)
+        ? ' Its title block gives the scale as indicated: run `drawing-axi overlap <this.pdf> <detail.pdf>` with a detail of the same floor to read the scale from where the detail fits.'
+        : '';
       throw new AxiError(
         'scale_unknown',
-        `The sheet states no scale.${bar} Read it from the title block and pass --scale 1:N, or measure a known length and pass --pt-per-m.`,
+        `The sheet states no scale.${bar}${fit} Read it from the title block and pass --scale 1:N, or measure a known length and pass --pt-per-m.`,
       );
     }
     throw error;

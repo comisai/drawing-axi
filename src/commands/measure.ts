@@ -12,7 +12,10 @@ import {
 import {
   buildRuns,
   collapseEdgePairs,
+  distanceToRun,
+  dropHatch,
   dropShadows,
+  HATCH_FIELD,
   type Run,
   segmentsOf,
   splitAtWidths,
@@ -269,6 +272,9 @@ function groupGapsOf(input: CommandInput): Map<string, number> {
   return out;
 }
 
+/** How far from a run, in mm on paper, a size label keeps it from hatch. */
+const HATCH_LABEL_MM = 1.5;
+
 /** What building runs left out or would have found at a wider gap. */
 interface ColourNote {
   group: number;
@@ -291,6 +297,19 @@ interface RunNotes {
   wider: Array<{ group: number; gapMm: number; pt: number; widerPt: number }>;
   /** A group measured on a layer of more than one colour. */
   colours: ColourNote[];
+  /** Fields of short parallel lines left out as hatch, by group and colour. */
+  hatch: HatchNote[];
+}
+
+interface HatchNote {
+  group: number;
+  layer: string;
+  color: number | null;
+  fields: number;
+  pt: number;
+  /** The middle of a run of the first field, top to bottom. */
+  x: number;
+  y: number;
 }
 
 const emptyNotes = (): RunNotes => ({
@@ -302,6 +321,7 @@ const emptyNotes = (): RunNotes => ({
   stubPt: 0,
   wider: [],
   colours: [],
+  hatch: [],
 });
 
 export type NamedRun = GroupedRun & { layer: string };
@@ -395,6 +415,38 @@ export function runsOf(
       short: found.filter((r) => r.length < min),
     };
   };
+  // A run a size label sits on is pipe, never hatch.
+  let sized: SizeLabel[] | null = null;
+  const reach = paperMm(HATCH_LABEL_MM);
+  const sizedRun = (run: Run): boolean => {
+    sized ??= sizeLabels(labelsIn(sheet, settings.area));
+    return sized.some((l) => {
+      const half = Math.min(l.x1 - l.x0, l.y1 - l.y0) / 2;
+      return (
+        distanceToRun((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2, run) <= half + reach
+      );
+    });
+  };
+  // A field of short parallel lines is hatch, left out. The first runs
+  // collapseEdgePairs returns are centre lines of two edges: a pipe, never
+  // hatch; and a band pipe takes no part.
+  const unhatched = (
+    edges: { kept: Run[]; joined: number },
+    pieces: WidePiece[],
+  ) => {
+    const centres = new Set(edges.kept.slice(0, edges.joined));
+    const whole: Array<Run & { width?: number; centre?: boolean }> = [];
+    for (const one of edges.kept)
+      for (const run of pieces.length
+        ? splitAtWidths(one, near(pieces, one), min)
+        : [one as Run & { width?: number }])
+        whole.push(centres.has(one) ? { ...run, centre: true } : run);
+    return dropHatch(
+      whole,
+      (run) => !!run.centre || sizedRun(run),
+      (run) => !!run.width,
+    );
+  };
   let legend: Map<number, number[]> | null = null;
   const namedByLegend = (layer: number): number[] => {
     if (!legend) legend = legendColours(sheet);
@@ -426,19 +478,36 @@ export function runsOf(
         // where its width changes, and its labels sit beside its edge.
         const pieces = widePieces(subset);
         let subsetPt = 0;
-        for (const whole of built.edges.kept)
-          for (const run of pieces.length
-            ? splitAtWidths(whole, near(pieces, whole), min)
-            : [whole as Run & { width?: number }]) {
-            out.push({
-              ...run,
-              group: index,
-              layer: pick.name,
-              edge: (run.width ?? 0) / 2,
-            });
-            pt += run.length;
-            subsetPt += run.length;
-          }
+        const hatch = unhatched(built.edges, pieces);
+        if (notes && hatch.fields.length) {
+          const first = hatch.fields
+            .map((f) => f[0] as Run)
+            .sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)[0] as Run;
+          notes.hatch.push({
+            group: index,
+            layer: pick.name,
+            color:
+              color ??
+              pick.color ??
+              (byColour.size === 1
+                ? ([...byColour.keys()][0] as number)
+                : null),
+            fields: hatch.fields.length,
+            pt: hatch.fields.flat().reduce((s, r) => s + r.length, 0),
+            x: (first.x0 + first.x1) / 2,
+            y: (first.y0 + first.y1) / 2,
+          });
+        }
+        for (const { centre: _c, ...run } of hatch.kept) {
+          out.push({
+            ...run,
+            group: index,
+            layer: pick.name,
+            edge: (run.width ?? 0) / 2,
+          });
+          pt += run.length;
+          subsetPt += run.length;
+        }
         if (pipeWidth && pieces.length)
           for (const short of built.short)
             for (const run of splitAtWidths(short, near(pieces, short), min)) {
@@ -473,10 +542,10 @@ export function runsOf(
           notes.pairs[index] = (notes.pairs[index] ?? 0) + built.edges.joined;
         }
         if (notes && !settings.groupGaps.has(group.name))
-          widerPt += build(segs, gapMm * WIDER).edges.kept.reduce(
-            (s, r) => s + r.length,
-            0,
-          );
+          widerPt += unhatched(
+            build(segs, gapMm * WIDER).edges,
+            pieces,
+          ).kept.reduce((s, r) => s + r.length, 0);
       }
       const parts = [...tracked].filter(([, length]) => length > 0);
       if (notes && parts.length > 1)
@@ -498,6 +567,34 @@ export function runsOf(
       notes.wider.push({ group: index, gapMm: gapMm * WIDER, pt, widerPt });
   });
   return out;
+}
+
+/** The hatch left out, by group and colour, for `measure --save`. */
+function hatchRows(
+  notes: RunNotes,
+  groups: Group[],
+  m: (pt: number) => number,
+): Row[] {
+  return notes.hatch.map((h) => ({
+    group: (groups[h.group] as Group).name,
+    layer: h.layer,
+    colour: h.color === null ? '-' : colorHex(h.color),
+    fields: h.fields,
+    length_m: round(m(h.pt), 3),
+    at: point(h.x, h.y),
+  }));
+}
+
+/** "CW #0080ff: 2 fields of parallel short lines, 18.4 m, first at 120,340". */
+function hatchText(rows: Row[]): string {
+  return `${rows
+    .map(
+      (r) =>
+        `${r.group}${r.colour === '-' ? '' : ` ${r.colour}`}: ${plural(Number(r.fields), 'field')} of parallel short lines, ${round(Number(r.length_m), 1)} m, first at ${r.at}`,
+    )
+    .join(
+      '; ',
+    )}. Left out as hatch: ${HATCH_FIELD} or more parallel runs side by side, under 5.3 mm apart on paper; a run a size label sits on, or one of two edges, is kept. Render the place to check`;
 }
 
 /** The straight pieces of the bands among strokes, each with its width. */
@@ -558,7 +655,14 @@ const settingsLine = (
     .map(([name, mm]) => `; group ${name} joins pieces up to ${mm} mm apart`)
     .join(
       '',
-    )}; runs under ${s.minMm} mm on paper are left out${notes?.stubs && m ? `, except ${plural(notes.stubs, 'band pipe stub')}, ${round(m(notes.stubPt), 1)} m, each a standard size and at least ${STUB_WIDTHS} times as long as it is wide` : ''}${notes?.shadows && m ? `; ${notes.shadows} run${notes.shadows === 1 ? '' : 's'} that ride${notes.shadows === 1 ? 's' : ''} along another, ${round(m(notes.shadowPt), 1)} m, left out as linetype lettering` : ''}${notes?.joined ? `; edge pairs: ${notes.joined} joined` : ''}${extra}; ${areaText(s.area)}`;
+    )}; runs under ${s.minMm} mm on paper are left out${notes?.stubs && m ? `, except ${plural(notes.stubs, 'band pipe stub')}, ${round(m(notes.stubPt), 1)} m, each a standard size and at least ${STUB_WIDTHS} times as long as it is wide` : ''}${notes?.shadows && m ? `; ${notes.shadows} run${notes.shadows === 1 ? '' : 's'} that ride${notes.shadows === 1 ? 's' : ''} along another, ${round(m(notes.shadowPt), 1)} m, left out as linetype lettering` : ''}${
+    notes?.hatch.length && m
+      ? `; ${plural(
+          notes.hatch.reduce((t, h) => t + h.fields, 0),
+          'field',
+        )} of parallel short lines, ${round(m(notes.hatch.reduce((t, h) => t + h.pt, 0)), 1)} m, left out as hatch`
+      : ''
+  }${notes?.joined ? `; edge pairs: ${notes.joined} joined` : ''}${extra}; ${areaText(s.area)}`;
 
 /** The labels whose middle lies in the area. */
 const labelsIn = (sheet: Sheet, area: Area): Label[] =>
@@ -770,6 +874,8 @@ export function measure(input: CommandInput): string {
   );
   const m = (pt: number) => pt / scale.ptPerM;
   const coloursLine = coloursText(notes, groups, m);
+  const hatched = hatchRows(notes, groups, m);
+  const hatchLine = hatched.length ? hatchText(hatched) : null;
   const gapsLine = notes.wider
     .map(({ group, gapMm, pt, widerPt }) => {
       const name = (groups[group] as Group).name;
@@ -987,6 +1093,7 @@ export function measure(input: CommandInput): string {
     ...(picturesLine ? { pictures: picturesLine } : {}),
     ...(gapsLine ? { gaps: gapsLine } : {}),
     ...(coloursLine ? { colours: coloursLine } : {}),
+    ...(hatchLine ? { hatch: hatchLine, hatch_fields: hatched } : {}),
     ...(bandsLine ? { band_widths: bandsLine } : {}),
     ...(leftLine ? { bands_left_out: leftLine } : {}),
     ...(noBands ? { bands_note: noBands } : {}),
@@ -1064,6 +1171,7 @@ export function measure(input: CommandInput): string {
           ...(picturesLine ? { pictures: picturesLine } : {}),
           ...(gapsLine ? { gaps: gapsLine } : {}),
           ...(coloursLine ? { colours: coloursLine } : {}),
+          ...(hatchLine ? { hatch: hatchLine } : {}),
           ...(bandsLine ? { band_widths: bandsLine } : {}),
           ...(leftLine ? { bands_left_out: leftLine } : {}),
           ...(noBands ? { bands_note: noBands } : {}),
