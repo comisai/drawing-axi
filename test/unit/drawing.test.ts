@@ -1567,6 +1567,50 @@ describe('tags, symbols and the legend', () => {
     );
   });
 
+  it('takes a longer picture centred on a swatch column, and not a filled path', () => {
+    // Three swatches 34 points long in one column, and a fourth sample half
+    // as long again, centred on the same line: a legend of pictures draws
+    // its samples so; a piece of a band pipe in the plan may lie so by chance.
+    const swatch = (x0: number, x1: number, y: number, color: number) => ({
+      layer: -1,
+      color,
+      x0,
+      y0: y - 3,
+      x1,
+      y1: y + 3,
+      area: (x1 - x0) * 6,
+    });
+    const fills: Fill[] = [
+      swatch(100, 134, 100, 0xff7f00),
+      swatch(100, 134, 124, 0x0080ff),
+      swatch(100, 134, 148, 0x8000ff),
+    ];
+    const long = swatch(91.5, 142.5, 172, 0xff0000);
+    const labels = [
+      label('SAN SEWER', 150, 96, 200, 104),
+      label('CW COLD WATER', 150, 120, 220, 128),
+      label('DR DRAINAGE', 150, 144, 210, 152),
+      label('SP SPRINKLER', 150, 168, 214, 176),
+    ];
+    const options = {
+      gap: 8 * MM,
+      minSample: 4 * MM,
+      maxSample: 60 * MM,
+      reach: 110 * MM,
+      aligned: true,
+      maxSwatch: 15 * MM,
+    };
+    const read = (fourth: Fill) =>
+      readLegend([], labels, options, [...fills, fourth]).map((e) => e.text);
+    assert.deepEqual(read({ ...long, picture: true }), [
+      'SAN SEWER',
+      'CW COLD WATER',
+      'DR DRAINAGE',
+      'SP SPRINKLER',
+    ]);
+    assert.deepEqual(read(long), ['SAN SEWER', 'CW COLD WATER', 'DR DRAINAGE']);
+  });
+
   it('finds no legend on a sheet without one', () => {
     const plan: Sheet = {
       ...sheet,

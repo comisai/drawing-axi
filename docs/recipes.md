@@ -32,6 +32,8 @@ drawing-axi layers plan.pdf --split --match WATER
 
 The legend gives the drawing's own words. `layers` shows what the legend leaves out. `--split` shows when one layer holds two colours; then name the colour: `WATER@#0000ff`. `--own` leaves out the layers of referenced files, which are mostly the architect's background: `drawing-axi layers plan.pdf --own --split --save layers.json` is every layer of the drawing itself, by colour, as a file.
 
+On a sheet that keeps no layers, only a colour names a system: a grey or black line beside a caption is no legend sample there, and a column of rows among the plan's walls and pipes, such as room names or pipe tags beside short plan lines, is passed over unless at least half its captions name what a system carries. A legend whose samples are small pictures of a pipe is read as swatches, each in the sheet's ink nearest the picture's colour.
+
 If `legend` finds nothing, find the legend's place and draw a box round it:
 
 ```sh

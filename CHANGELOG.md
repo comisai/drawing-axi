@@ -11,6 +11,22 @@
   - The answer checks that the rows add up to the summaries' assigned totals, less what is counted once, and that each sheet's sizes add up to its total.
 - The workbook writer can write a formula cell with its computed value, and a sheet right to left. A workbook with formulas is recalculated when opened. `summary --xlsx` is unchanged.
 - The top-level help may be up to 2,100 characters, for the 17th command.
+- `legend` reads a legend whose samples are small pictures of a pipe. Some exports of a sheet that keeps no layers draw each legend sample as a picture: a band of one colour, shaded, with a dark outline. Such a legend was invisible, so a column of room names or pipe tags beside short plan lines was taken for it, and walls and furniture became systems of thousands of metres.
+  - A picture 4 to 60 mm long on paper, at most 15 mm across, and at least twice as long as it is across, is read for its one colour: the commonest pixel in colour, when most of its coloured pixels are shades of it. A picture with no colour of its own, such as a logo, a photo or a grey picture, gives none.
+  - The colour is the sheet's ink nearest it, within 24 in each of red, green and blue, on the layer that holds most of that ink. A colour no ink comes near stays the picture's own.
+  - Such a sample is a filled swatch. It pairs with its caption as a swatch does, and `layers --by fill`, `measure --bands`, `overlap` and `summary` name band pipes of its colour from it.
+  - A JPEG picture is drawn with the renderer `render` uses, all of a sheet's in one drawing, to read its colours. One that cannot be drawn in time gives no colour.
+  - A legend of pictures may centre samples of two lengths on one line. A picture whose middle is within 2 points of the column's, and half to twice its length, is in the column. A filled path is not, since a piece of a band pipe in the plan can be centred on a column by chance.
+  - The sheet cache format changes, so cached sheets are read again from the PDF.
+- On a sheet that keeps no layers, a grey or black line is no legend sample. Walls, furniture, grids and text share the greys and black there, so a room's name beside a wall, or a tag beside its leader, made a legend row whose system was every wall on the sheet. Only a colour names a system on such a sheet. A sheet with layers is unchanged: there the sample's layer names it.
+- On a sheet that keeps no layers, a legend sits apart from the plan. The column with the most kinds of sample was the legend wherever it lay, so a column of pipe or level tags, each beside a short piece of its pipe among the walls, could outrank the real legend.
+  - Inside the box round a column's rows, other line work than its samples and its captions' lettering may come to at most 0.06 points of line per square point: a legend's own table rules come to a few hundredths, and the walls, furniture and pipes of a plan to a tenth or more. A column with more is passed over for the next.
+  - A column drawn over the plan is still the legend when at least half its captions name what a system carries, such as water, sewer, drain, fire or gas, in English or Hebrew.
+- `timed_out` now says that the shell call's time ran out, and to run each sheet's command in its own call, in the foreground: a command started in the background keeps the time of the call that started it. The only deadline is `COMIS_DEADLINE`, which the caller's shell call sets. The message no longer says to run the command again with more time, or in a worker, which sent agents to read the tool's source and set `COMIS_DEADLINE` by hand.
+- Output that changes for a reader of `summary` (Comis skills that parse it). No field is renamed or removed.
+  - On a sheet with no layers whose legend samples are pictures: `legend`, `legend_box`, `systems`, `sizes`, `totals` and the headline change to the systems the pictures show, in the inks of the plan. A colour that was a system only because of a false legend moves to `unassigned`, and greys and black leave the totals.
+  - On a sheet with no layers whose legend was taken from room names or tags beside grey, black or plan lines: those rows and their systems are gone. With no other legend, the headline reads `no legend system measured`.
+  - The `timed_out` message.
 
 ## 0.3.6
 

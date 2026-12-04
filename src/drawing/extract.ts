@@ -23,11 +23,20 @@ import {
   isPale,
   type Label,
   type Layer,
+  MM_PER_PT,
   type Picture,
   type Sheet,
   type Stroke,
   type WallBand,
 } from './model.ts';
+import {
+  jpegCell,
+  jpegSwatchSheet,
+  MAX_JPEG_SWATCHES,
+  pixelColour,
+  swatchPixels,
+} from './pictures.ts';
+import { renderPixels } from './png.ts';
 import { decodeLabels, visualToLogical } from './shx.ts';
 import { turnedCorners } from './symbols.ts';
 
@@ -43,6 +52,15 @@ const MAX_SHEET = 288_000;
 const MAX_LAYERS = 10_000;
 /** The most picture boxes a sheet keeps; the count goes on past it. */
 const MAX_PICTURES = 5000;
+/**
+ * A picture the size of a legend sample, on paper: 4 to 60 mm long, at most
+ * 15 mm across, and at least twice as long as it is across.
+ */
+const SWATCH_PICTURE = {
+  min: 4 / MM_PER_PT,
+  max: 60 / MM_PER_PT,
+  across: 15 / MM_PER_PT,
+};
 /** Cells along each side when measuring how much pictures cover. */
 const SHARE_CELLS = 100;
 
@@ -610,6 +628,55 @@ function toColor(parts: number[]): number | null {
     );
   }
   return null;
+}
+
+/**
+ * Give each picture the size of a legend sample its one colour, when it has
+ * one: some exports draw a legend's samples as pictures of a pipe. A JPEG
+ * is drawn to read it, all of a sheet's in one picture; one that cannot be
+ * drawn in time has no colour.
+ */
+function colourSwatches(
+  doc: PdfDocument,
+  pictures: Picture[],
+  deadline: number | undefined,
+  now: () => number,
+): void {
+  const colourOf = new Map<number, number | null>();
+  const jpegs = new Map<number, Uint8Array>();
+  const swatches: Picture[] = [];
+  for (const p of pictures) {
+    if (p.object === undefined) continue;
+    const long = Math.max(p.x1 - p.x0, p.y1 - p.y0);
+    const across = Math.min(p.x1 - p.x0, p.y1 - p.y0);
+    if (long < SWATCH_PICTURE.min || long > SWATCH_PICTURE.max) continue;
+    if (across > SWATCH_PICTURE.across || long < across * 2) continue;
+    swatches.push(p);
+    if (colourOf.has(p.object) || jpegs.has(p.object)) continue;
+    const pixels = swatchPixels(doc, p);
+    if (pixels && 'jpeg' in pixels) {
+      if (jpegs.size < MAX_JPEG_SWATCHES) jpegs.set(p.object, pixels.jpeg);
+      else colourOf.set(p.object, null);
+    } else colourOf.set(p.object, pixels ? pixelColour(pixels.rgb, 3) : null);
+  }
+  if (jpegs.size) {
+    const objects = [...jpegs.keys()];
+    const sheet = jpegSwatchSheet([...jpegs.values()]);
+    const left = deadline === undefined ? Infinity : deadline - now();
+    const rgba = renderPixels(sheet.svg, sheet.width, sheet.height, left);
+    objects.forEach((object, i) => {
+      colourOf.set(
+        object,
+        rgba
+          ? pixelColour(jpegCell(rgba, sheet.width, sheet.across, i), 4)
+          : null,
+      );
+    });
+  }
+  for (const p of swatches) {
+    const color = colourOf.get(p.object as number);
+    if (color !== null && color !== undefined) p.color = color;
+  }
 }
 
 export interface ReadOptions {
@@ -1794,6 +1861,7 @@ export function readSheet(
   const joined = joinHalfBands(bands);
   meetAtCorners(joined);
   for (const band of joined) strokes.push(band);
+  colourSwatches(doc, pictures, options.deadline, now);
 
   return {
     page: pageIndex + 1,

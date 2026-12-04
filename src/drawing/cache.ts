@@ -42,7 +42,7 @@ import type {
 } from './model.ts';
 
 /** Raised when the layout of an entry, or what a sheet holds once read, changes. */
-const FORMAT = 9;
+const FORMAT = 10;
 const MAGIC = 0x53584144; // "DAXS" read little-endian.
 const HEADER = 48;
 /** All entries together stay under this many bytes by default. */
@@ -514,6 +514,12 @@ function writeSheet(sheet: Sheet, w: Writer): void {
   });
   w.column(objects);
   w.column(matrices);
+  // The one colour of a picture drawn as a legend sample, or -1.
+  const pictureColours = new Int32Array(sheet.pictures.length);
+  sheet.pictures.forEach((p, i) => {
+    pictureColours[i] = p.color ?? -1;
+  });
+  w.column(pictureColours);
   const walls = sheet.wallBands;
   const wallLayer = new Int32Array(walls.length);
   const wallColor = new Uint32Array(walls.length);
@@ -701,9 +707,11 @@ function readPayload(r: Reader): Sheet | null {
   const corners = r.f64(pictureCount * 4);
   const pictureObjects = r.i32(pictureCount);
   const matrices = r.f64(pictureCount * 6);
+  const pictureColours = r.i32(pictureCount);
   const pictures: Picture[] = [];
   for (let i = 0; i < pictureCount; i++) {
     const object = pictureObjects[i] as number;
+    const color = pictureColours[i] as number;
     pictures.push({
       x0: corners[i * 4] as number,
       y0: corners[i * 4 + 1] as number,
@@ -715,6 +723,7 @@ function readPayload(r: Reader): Sheet | null {
             matrix: Array.from(matrices.subarray(i * 6, i * 6 + 6)),
           }
         : {}),
+      ...(color >= 0 ? { color } : {}),
     });
   }
   const wallCount = r.peek();

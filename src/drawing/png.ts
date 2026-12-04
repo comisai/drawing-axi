@@ -40,3 +40,28 @@ export function renderPng(
     );
   return result.stdout;
 }
+
+/**
+ * The RGBA pixels of an SVG `width` by `height` pixels, or null when it
+ * cannot be drawn in time: for reading pictures, never shown.
+ */
+export function renderPixels(
+  svg: string,
+  width: number,
+  height: number,
+  remainingMs: number,
+): Buffer | null {
+  const timeout = Math.min(MAX_RASTER_MS, remainingMs);
+  if (timeout <= 0) return null;
+  const bytes = width * height * 4;
+  const result = spawnSync(process.execPath, [rasterizer, 'pixels'], {
+    input: svg,
+    timeout,
+    killSignal: 'SIGKILL',
+    maxBuffer: bytes + 1024,
+    windowsHide: true,
+  });
+  if (result.error || result.status !== 0 || result.stdout.length !== bytes)
+    return null;
+  return result.stdout;
+}
