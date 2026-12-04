@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { buildPdf, Content } from '../fixtures/pdf.ts';
+import { swatchKey } from '../fixtures/sample.ts';
 import {
   barOnlySheet,
   DETAIL_VIEW,
@@ -118,7 +119,9 @@ describe('lengths on a sheet with a detail at another scale', () => {
   it('flags length rows and lets the caller isolate the main view', async () => {
     const c = new Content();
     c.layer('Feed').pen(0x1166bb).line(20, 80, 200, 80);
-    c.line(600, 270, 720, 270).end();
+    c.line(600, 270, 720, 270);
+    swatchKey(c, 0x1166bb, 660, 20);
+    c.end();
     c.text('Scale 1:80', 20, 48).text('1:20', 600, 240);
     const file = 'detail.pdf';
     writeFileSync(
@@ -193,10 +196,10 @@ describe('a detail captioned with its own scale', () => {
     assert.match(String(doc.scale), /^1:100, /);
     assert.match(
       String(doc.summary),
-      /^1:100; 1 system 25 m; detail at 1:20 7 m apart;/,
+      /^1:100; 2 systems 25 m; detail at 1:20 7 m apart;/,
     );
     const systems = rowsOf(doc, 'systems');
-    assert.equal(systems.length, 1);
+    assert.equal(systems.length, 2);
     assert.equal(systems[0]?.length_m, 25);
     assert.equal(systems[0]?.scale_warning, undefined);
     const views = rowsOf(doc, 'views');
@@ -226,7 +229,7 @@ describe('a detail captioned with its own scale', () => {
     assert.match(
       String(doc.summary),
       new RegExp(
-        `^1:100; 1 system ${total} m \\(includes a second plan at 1:50\\);`,
+        `^1:100; 2 systems ${total} m \\(includes a second plan at 1:50\\);`,
       ),
     );
     const systems = rowsOf(doc, 'systems');
@@ -253,7 +256,7 @@ describe('a detail captioned with its own scale', () => {
     assert.match(
       String(doc.summary),
       new RegExp(
-        `^1:100; 1 system ${ground.drainage_m + roof.drainage_m} m ${note};`,
+        `^1:100; 2 systems ${ground.drainage_m + roof.drainage_m} m ${note};`,
       ),
     );
     // At the sheet's 1:100 the roof's drains would read 0.6 m, a kind of
@@ -324,7 +327,8 @@ describe('a detail captioned with its own scale', () => {
     const doc = body(
       (await runBinary(['summary', 'zones-detail.pdf'], dir)).stdout,
     );
-    for (const key of ['systems', 'symbols', 'rooms'])
+    // This sheet's legend names no pipe, so its pipe is unassigned.
+    for (const key of ['unassigned', 'symbols', 'rooms'])
       assert.deepEqual(rowsOf(doc, key), rowsOf(plain, key), key);
     assert.equal(doc.area, plain.area);
     assert.equal(rowsOf(doc, 'views').length, 1);
@@ -338,6 +342,7 @@ describe('a detail captioned with its own scale', () => {
     c.pen(0x00943d, 2).line(85, 265, 85 + 10 * 28.346, 265);
     c.line(85, 400, 85 + 2 * 141.732, 400);
     c.text('Detail A | Scale 1:20', 85, 300);
+    swatchKey(c, 0x00943d, 1100, 40);
     writeFileSync(
       join(dir, 'unsure.pdf'),
       buildPdf([{ width: 1280, height: 800, content: c }]),

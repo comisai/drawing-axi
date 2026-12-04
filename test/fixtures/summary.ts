@@ -3,6 +3,7 @@
 // zones. Every line, label and number here is invented.
 
 import { buildPdf, Content } from './pdf.ts';
+import { swatchKey } from './sample.ts';
 
 /** Points per metre at 1:100 and at 1:50. */
 const M100 = ((72 / 25.4) * 1000) / 100;
@@ -478,6 +479,7 @@ export function plantRoomSheet(): Buffer {
   c.grey(0, 1);
   c.text('PLANT ROOM', ...detail(0.6, 1.2), 9);
   c.text('DETAIL A | SCALE 1:20', ...detail(0, 1.5 + 18 / M20), 9);
+  swatchKey(c, 0x008c33, 780, 500);
   return buildPdf([{ width: 900, height: 600, content: c }]);
 }
 
@@ -530,6 +532,7 @@ export function twoFloorsSheet(): Buffer {
   c.text('TANK ROOM', ...roof(0.15, 1.3), 7);
   c.text('PUMP ROOM', ...roof(1.3, 1.3), 7);
   c.text('ROOF PLAN | SCALE 1:50', ...roof(0, 2 + 18 / M50), 9);
+  swatchKey(c, 0x008c33, 780, 500);
   return buildPdf([{ width: 900, height: 600, content: c }]);
 }
 
@@ -640,7 +643,7 @@ export function otherColour(i: number): string {
  * A 1:100 sheet with more colours carrying runs than one `measure` takes:
  * three legend systems and 64 other colours, each one straight run.
  */
-export function manyColoursSheet(): Buffer {
+export function manyColoursSheet({ legend = true, shared = 0 } = {}): Buffer {
   const c = new Content();
   const lines: Array<[string, number]> = [
     ...MANY_COLOURS.legend.map((s): [string, number] => [s.colour, s.m]),
@@ -655,11 +658,23 @@ export function manyColoursSheet(): Buffer {
     c.pen(Number.parseInt(colour.slice(1), 16), 1);
     c.line(x, y, x + m * M100, y);
   });
-  const lx = 900;
+  // A size written on the first legend line, and one on the longest colour
+  // the legend does not name.
   c.grey(0, 1);
+  c.text('Ø110-1%', 100, 76, 7);
+  c.text('Ø160-1%', 720, 676, 7);
+  const lx = 900;
   c.text('LEGEND', lx, 100, 11);
-  MANY_COLOURS.legend.forEach(({ name, colour }, i) => {
-    const y = 140 + i * 26;
+  // `shared` more captions repeat the first legend colours, two to a colour.
+  const entries = [
+    ...(legend ? MANY_COLOURS.legend : []),
+    ...Array.from({ length: shared }, (_, i) => ({
+      name: `Branch ${i + 1}`,
+      colour: otherColour(MANY_COLOURS.others - 1 - Math.floor(i / 2)),
+    })),
+  ];
+  entries.forEach(({ name, colour }, i) => {
+    const y = 140 + i * 18;
     c.pen(Number.parseInt(colour.slice(1), 16), 1);
     c.line(lx, y, lx + 50, y);
     c.text(name, lx + 60, y + 3, 9);
@@ -667,5 +682,85 @@ export function manyColoursSheet(): Buffer {
   c.grey(0, 1);
   c.text('SERVICES PLAN', 900, 670, 11);
   c.text('Scale 1:100', 900, 690, 9);
+  return buildPdf([{ ...A3, content: c }]);
+}
+
+/** A ground plan at 1:100 and a second plan at 1:50, in over 60 colours. */
+export const CROWDED_PLANS = {
+  legend: [
+    { name: 'Supply', colour: '#0040d9' },
+    { name: 'Return', colour: '#d91a1a' },
+    { name: 'Drain', colour: '#008c33' },
+  ],
+  /** Metres of each legend line on the ground plan. */
+  ground: 10,
+  /** Metres of Supply on the second plan. */
+  roof: 6,
+  /** Metres of one colour the legend does not name, on the second plan. */
+  roofOther: 4,
+};
+
+export function crowdedPlansSheet(): Buffer {
+  const c = new Content();
+  const pen = (colour: string) =>
+    c.pen(Number.parseInt(colour.slice(1), 16), 1.5);
+  const supply = CROWDED_PLANS.legend[0]?.colour as string;
+  CROWDED_PLANS.legend.forEach(({ colour }, i) => {
+    const y = 188 + i * 12;
+    pen(colour);
+    c.line(80, y, 80 + CROWDED_PLANS.ground * M100, y);
+  });
+  // 62 colours the legend does not name, each 2 m, inside the ground plan.
+  for (let i = 0; i < 62; i++) {
+    pen(otherColour(i));
+    const x = 80 + (i % 7) * 75;
+    const y = 224 + Math.floor(i / 7) * 9;
+    c.line(x, y, x + 2 * M100, y);
+  }
+  c.grey(0, 1);
+  c.text('GROUND FLOOR PLAN  SCALE 1:100', 80, 320, 10);
+  pen(supply);
+  c.line(80, 560, 80 + CROWDED_PLANS.roof * M100 * 2, 560);
+  pen(otherColour(62));
+  c.line(80, 575, 80 + CROWDED_PLANS.roofOther * M100 * 2, 575);
+  c.grey(0, 1);
+  c.text('ROOF PLAN  SCALE 1:50', 80, 605, 10);
+  c.text('LEGEND', 900, 100, 11);
+  CROWDED_PLANS.legend.forEach(({ name, colour }, i) => {
+    const y = 140 + i * 26;
+    pen(colour);
+    c.line(900, y, 950, y);
+    c.grey(0, 1);
+    c.text(name, 960, y + 3, 9);
+  });
+  return buildPdf([{ width: 1280, height: 800, content: c }]);
+}
+
+/**
+ * Four pipes at 1:100, each 2.004 m long, in colours the legend does not
+ * name, and a legend of three lines with one 2.004 m pipe each: lengths that
+ * do not end at a whole centimetre.
+ */
+export function oddCentimetresSheet(): Buffer {
+  const c = new Content();
+  const length = 2.004 * M100;
+  const legend: Array<[number, string]> = [
+    [0x0040d9, 'Supply'],
+    [0xd91a1a, 'Return'],
+    [0x008c33, 'Drain'],
+  ];
+  legend.forEach(([colour, caption], i) => {
+    c.pen(colour, 1);
+    c.line(100, 100 + i * 30, 100 + length, 100 + i * 30);
+    c.line(900, 80 + i * 24, 960, 80 + i * 24);
+    c.grey(0, 1);
+    c.text(caption, 975, 83 + i * 24, 10);
+  });
+  [0xff00ff, 0xff8000, 0x8000ff, 0x00bfff].forEach((colour, i) => {
+    c.pen(colour, 1);
+    c.line(100, 300 + i * 30, 100 + length, 300 + i * 30);
+  });
+  c.grey(0, 1);
+  c.text('SCALE 1:100', 1000, 750, 12);
   return buildPdf([{ ...A3, content: c }]);
 }

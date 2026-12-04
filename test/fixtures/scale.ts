@@ -2,7 +2,7 @@
 // here is made up; each sheet's main view is drawn at 1:100.
 
 import { buildPdf, Content } from './pdf.ts';
-import { band } from './sample.ts';
+import { band, swatchKey } from './sample.ts';
 
 /** Points per metre at 1:100. */
 export const PT_PER_M_100 = ((72 / 25.4) * 1000) / 100;
@@ -134,6 +134,7 @@ export function detailViewSheet(): Buffer {
   c.text('Detail K2 to K3 | Scale 1:20', 85, 515);
   c.line(85, 575, 85 + DETAIL_VIEW.detailMetres * PT_PER_M_20, 575);
   c.text('K2 to K3', 89, 566);
+  swatchKey(c, 0x00943d, 1100, 40);
   return buildPdf([
     { width: DETAIL_VIEW.width, height: DETAIL_VIEW.height, content: c },
   ]);
@@ -161,6 +162,7 @@ export function twoPlansSheet({ stray = false } = {}): Buffer {
   c.text('GROUND FLOOR PLAN  SCALE 1:100', 80, 300, 10);
   pipe(80, 520, TWO_PLANS.roof, PT_PER_M_100 * 2);
   c.text('ROOF PLAN  SCALE 1:50', 80, 560, 10);
+  swatchKey(c, 0xcc2200, 1100, 40);
   return buildPdf([{ width: 1280, height: 800, content: c }]);
 }
 
@@ -178,5 +180,6 @@ export function twoBandPlansSheet(): Buffer {
   c.text('GROUND FLOOR PLAN  SCALE 1:100', 80, 300, 10);
   pipe(80, 520, TWO_PLANS.roof, PT_PER_M_100 * 2);
   c.text('ROOF PLAN  SCALE 1:50', 80, 560, 10);
+  swatchKey(c, 0xcc2200, 1100, 40);
   return buildPdf([{ width: 1280, height: 800, content: c }]);
 }
