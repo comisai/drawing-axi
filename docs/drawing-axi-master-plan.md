@@ -62,7 +62,7 @@ Updated 2026-11-20.
 | Release 0.3.2 | **Released** | Takes off visible layers by default, flags mixed-scale lengths and reads architectural scales in inches per foot |
 | Release 0.3.3 | **Released** | Keeps a detail or section caption from setting the sheet's scale; `summary` leaves a detail out of the totals and adds a second plan at its own scale |
 | Release 0.3.4 | **Released** | Measures walls drawn as knock-outs, draws fills in `render`, and makes `summary --save` JSON match the printed summary beside views at their own scale |
-| Release 0.3.5 | **Prepared** | `summary` describes a sheet drawn only with filled shapes, and measures a sheet whose legend captions hold invisible format characters or that has more than 60 colours with runs |
+| Release 0.3.5 | **Prepared** | `summary` describes a sheet drawn only with filled shapes, and measures a sheet whose legend captions hold invisible format characters or that has more than 60 colours with runs, and adds up only what the legend names (a breaking change) |
 
 ## 3. Workstreams
 

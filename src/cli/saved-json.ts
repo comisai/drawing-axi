@@ -67,12 +67,13 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   ],
   summary: [
     `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, legend: {text, layer, color, at: string}[],`,
-    " systems: {system: string, length_m, runs: number, in_legend: 'yes' | 'no', selector: string}[], sizes, runs: as in measure; runs add scale?, note?: string,",
+    " totals: {assigned, unassigned, unassigned_share_pct} | null, systems: {system: string, length_m, runs: number, in_legend: 'yes', legend: true, selector: string}[], sizes, runs: as in measure; runs add scale?, note?,",
+    ' unassigned: {selector: string, length_m, share_pct: number, labels, legend_colour_of?: string, legend: false}[], unassigned_note?,',
     ' views: {view: string, length_m: number, area_m2: number | string, systems, symbols, box, caption: string}[],',
     ' symbols: {shape, size: string, count: number, legend: string, style, first_at: string, legend_shape: string | null, places: {x, y: number}[]}[], legend_samples: {caption, shape, size, style: string}[],',
     ' rooms: as spaces in area, with symbols: string, area: {gross_m2, net_m2: number, walls: string | null, voids, recesses, rooms, rooms_matched, warnings} | null, measured, size_labels: string,',
     " checks: {check: string, result: 'pass' | 'fail' | 'look' | 'unchecked', detail: string, next?: string}[], not_read: string[]}",
-    'A picture page saves {file, page, sheet, checks, tiles, picture}. Fills only adds knockout_walls, wall_bands. systems: the legend colours, legend box left out; another colour is its own system, but past 60 colours it is in no total, under unassigned?: {selector, length_m, runs, legend: false}[] with unassigned_note. symbols omit legend samples and scale bar; legend: the sample of that style and size. rooms, area: when rooms are named. views: other scales; a detail is in no total, a second plan is, its runs with scale and note. box is x0,y0,x1,y1. next settles a check.',
+    'A picture page saves {file, page, sheet, checks, tiles, picture}. Fills only adds knockout_walls, wall_bands. systems, sizes, runs: legend colours only, legend box left out; every other colour is unassigned, in no total. symbols omit legend samples and scale bar; legend: the sample of that style and size. rooms, area: when rooms are named. views: other scales; a detail is in no total, a second plan is, its runs with scale and note. box is x0,y0,x1,y1. next settles a check.',
     'scale_warning: only when a stated ratio fits no view.',
   ],
   overlap: [

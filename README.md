@@ -110,24 +110,29 @@ On a sheet with multiple stated scales, pipe lengths carry a `scale_warning` in 
 
 Takeoffs use the layers visible in the default PDF view. For an archived revision, `layers`, `runs` and `measure` accept `--include-off`.
 
-`summary` runs the reading commands on one read of the sheet and puts their figures side by side: the scale and whether a scale bar confirms it, each legend line measured in its colour with the legend box left out, every other colour that carries runs, the symbol kinds with the legend caption each one matches, and the rooms the sheet names, with the symbols in each. A system takes the legend caption as its name, without the invisible characters some exports write into text, such as a soft hyphen or a direction mark. One `measure` takes at most 60 colours: every legend line first, then the other colours with the longest runs. On a sheet with more, a colour the legend does not name is no evidence of a system, since such a sheet draws much besides its pipes in colour. `systems`, `sizes`, `runs` and the totals then hold the legend's colours alone; each other measured colour is listed under `unassigned` with `legend: false`; the headline and the `unassigned_note` line give their length apart, never added to a total; and the `colours measured` check reads `look`, says how much length is unassigned and names each colour left out, with its length. The answer shows the three longest unassigned colours, and `--save`, `--full` and the workbook's `Unassigned` sheet hold them all. Then it checks them as a takeoff does. Each check is `pass`, `fail`, `look` (look at the picture) or `unchecked` (the sheet gives nothing to check against), and one that does not pass names the command that settles it. `--out` writes a picture of the whole sheet with labels and a grid; `--save` keeps every row, the runs and the symbol places.
+`summary` runs the reading commands on one read of the sheet and puts their figures side by side: the scale and whether a scale bar confirms it, each legend line measured in its colour with the legend box left out, every other colour that carries runs, the symbol kinds with the legend caption each one matches, and the rooms the sheet names, with the symbols in each. A system takes the legend caption as its name, without the invisible characters some exports write into text, such as a soft hyphen or a direction mark. Only what the legend names is a system: a legend line in its layer and colour, or a band pipe in a colour a filled-swatch legend names. A colour the legend does not name is no evidence of one, since walls, furniture and notes are drawn in colour too. `systems`, `sizes`, `runs`, each view's `length_m`, the headline length and the workbook's total count legend systems alone. Every other colour is listed under `unassigned` with `legend: false`, its length, its share of the measured length, the labels read on it and, when a legend sample on another layer has its colour, `legend_colour_of`; none of it is added to a total. `totals` gives `assigned`, `unassigned` and `unassigned_share_pct`. When there is unassigned length, the headline and the `unassigned_note` line say so, and a sheet whose legend names none of its colours says `no legend system measured`. The answer shows the three longest unassigned colours, and `--save`, `--full` and the workbook's `Unassigned` sheet hold them all. One `measure` takes at most 60 colours: every legend system first, then the other colours with the longest runs; on a sheet with more, the `colours measured` check reads `look` and names each colour left out, with its length. Then it checks them as a takeoff does. Each check is `pass`, `fail`, `look` (look at the picture) or `unchecked` (the sheet gives nothing to check against), and one that does not pass names the command that settles it. `--out` writes a picture of the whole sheet with labels and a grid; `--save` keeps every row, the runs and the symbol places.
 
 ```sh
 drawing-axi summary plumbing.pdf --out plumbing.png --save plumbing.json
 ```
 
 ```text
-summary: "1:100; 3 systems 93.1 m; 1 symbol kind; checks: 2 pass, 1 open"
+summary: "1:100; 3 systems 93.5 m; 1 symbol kind; checks: 3 pass, 1 open"
 scale: "1:100, 28.35 pt per m (stated ratio, refined by the scale bar)"
+totals:
+  assigned: 93.5
+  unassigned: 0
+  unassigned_share_pct: 0
 systems[3]{system,length_m,runs,in_legend,selector}:
   Cold water,41,4,yes,(no layer)@#0040d9
   Hot water,28.5,4,yes,(no layer)@#d91a1a
-  "Drainage (drawn to scale, 200 mm)",23.6,3,yes,(no layer)@#008c33
+  "Drainage (drawn to scale, 200 mm)",24,3,yes,(no layer)@#008c33
 symbols[1]{shape,size,count,legend,style,first_at}:
   circle with cross,0.5 x 0.5 m,7,Floor drain,(no layer)@#008c33 w0.60 solid,"202,195"
-checks[3]{check,result,detail}:
+checks[4]{check,result,detail}:
   scale,pass,"the scale bar's 5 m agrees with 1:100 within 0%"
   legend,pass,every colour with runs is one of the 3 legend lines
+  "two edges, one pipe",pass,"3 runs of Drainage (drawn to scale, 200 mm) drawn as two parallel edges, as the legend sample is, measured once: on the centre line between the edges, carried on to the centre line of each run they meet"
   symbol shape,look,"the legend's Floor drain is a circle; the 7 on the plan in its style and size are circle with cross, first at 202,195: look at one of each in the picture before counting it as the legend's"
 ```
 
@@ -143,20 +148,21 @@ drawing-axi summary zones.pdf --xlsx zones.xlsx
 
 ```text
 workbook: /work/zones.xlsx
-workbook_sheets: "Systems 1, Rooms 3, Symbols 2, Checks 2, Drawing 11"
+workbook_sheets: "Rooms 3, Symbols 2, Unassigned 1, Checks 2, Drawing 12"
 ```
 
 | Sheet | Columns | Present when |
 | --- | --- | --- |
-| `Systems` | `system`, `length_m`, `runs`, `in_legend`, `selector` | runs are measured |
+| `Systems` | `system`, `length_m`, `runs`, `in_legend`, `selector` | the legend names systems |
 | `Sizes` | `system`, `size`, `length_m`, `labelled_m` | labels give pipe sizes |
 | `Views` | `view`, `length_m`, `systems`, `symbols`, `area_m2`, `box`, `caption`: a detail (out of the totals) or a second plan (in them), measured at its own scale | a caption marks a view at another scale |
 | `Rooms` | `room`, `area_m2`, `centre_m2`, then a count for each symbol kind, such as `circle with rays 0.35 x 0.35 m` | the sheet names rooms |
+| `Unassigned` | `selector`, `length_m`, `runs`, `share_pct`, `labels`, `legend_colour_of` (when a colour is also a legend sample's), `legend`: colours the legend does not name, in no total | there is such a colour |
 | `Symbols` | `shape`, `size`, `count`, `legend`, `style`, `first_at` | symbols are counted |
 | `Checks` | `check`, `result`, `detail`, `next` (the command that settles it) | always |
 | `Drawing` | `item`, `value`: the file, page, scale, sheet size and totals | always |
 
-The first sheet is the systems, or the rooms when nothing is measured. Lengths, areas and counts are number cells. A cell the summary shows as `-` is empty. `Rooms` gets a column for each of the first 12 symbol kinds found in rooms, most numerous first. Further kinds are added up in `other kinds`. Text is never written as a formula, so a label that starts with `=` stays text. `--xlsx` refuses a file that is already there; add `--force` to replace it. A picture page writes only `Checks` and `Drawing`. A sheet drawn only with filled shapes also writes `Rooms`, with `room`, `area_m2` and `centre_m2`, when `area` finds named rooms.
+The first sheet is the systems, or the rooms when the legend names none. Lengths, areas and counts are number cells. A cell the summary shows as `-` is empty. `Rooms` gets a column for each of the first 12 symbol kinds found in rooms, most numerous first. Further kinds are added up in `other kinds`. Text is never written as a formula, so a label that starts with `=` stays text. `--xlsx` refuses a file that is already there; add `--force` to replace it. A picture page writes only `Checks` and `Drawing`. A sheet drawn only with filled shapes also writes `Rooms`, with `room`, `area_m2` and `centre_m2`, when `area` finds named rooms.
 
 ### A takeoff, step by step
 
