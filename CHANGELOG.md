@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `summary --save` JSON now matches the printed summary on a sheet with views at another scale. This closes the known limits named in 0.3.3.
+  - `runs` lists a second plan's runs, so they add up to the same lengths as `systems` and `sizes`. Each of those runs has two more string fields: `scale`, such as `1:50`, and `note`, `second plan at 1:50, in the total`. The plan's own runs have neither.
+  - Rows of `sizes` and `runs` carry `scale_warning` only when `systems` does: when some stated ratio belongs to no view that was told apart.
+  - A detail stays out of `systems`, `sizes` and `runs`. It is listed under `views`, as before.
+- Where a plan and a second plan share a size of pipes drawn as bands, `width_m` in the saved `sizes` now adds both. It held the plan's alone.
+
 ## 0.3.3
 
 - A scale caption that names a detail or section view (`detail`, `section`, `enlarged`, `typical`; Hebrew `פרט`, `חתך`, `הגדלה`) no longer sets the sheet's scale while another scale caption names no such view, however near the detail sits to the largest drawing. A plan captioned `Scale 1:100` by its title with `Detail ... | Scale 1:20` beside its pipes now reads 1:100. The detail's ratio stays in `stated` and `conflict`, and length rows from `layers`, `runs` and `measure` still carry `scale_warning`: leave the detail out with `--exclude`, or measure it with `--region` and its own `--scale`.

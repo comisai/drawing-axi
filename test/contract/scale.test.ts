@@ -13,6 +13,7 @@ import {
   halfInchSheet,
   TWO_PLANS,
   templateBarSheet,
+  twoBandPlansSheet,
   twoPlansSheet,
   viewRatioSheet,
 } from '../fixtures/scale.ts';
@@ -28,6 +29,11 @@ import { readWorkbook } from '../fixtures/xlsx.ts';
 import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
 let dir: string;
+const near = (actual: unknown, expected: number) =>
+  assert.ok(
+    Math.abs(Number(actual) - expected) < 0.2,
+    `${actual}, expected ${expected}`,
+  );
 const scale = async (file: string) => {
   const r = await runBinary(['scale', file], dir);
   assert.equal(r.code, 0, r.stdout);
@@ -43,6 +49,11 @@ before(() => {
   writeFileSync(join(dir, 'bar-only.pdf'), barOnlySheet());
   writeFileSync(join(dir, 'detail-view.pdf'), detailViewSheet());
   writeFileSync(join(dir, 'two-plans.pdf'), twoPlansSheet());
+  writeFileSync(
+    join(dir, 'two-plans-stray.pdf'),
+    twoPlansSheet({ stray: true }),
+  );
+  writeFileSync(join(dir, 'two-band-plans.pdf'), twoBandPlansSheet());
   writeFileSync(join(dir, 'plant-room.pdf'), plantRoomSheet());
   writeFileSync(join(dir, 'two-floors.pdf'), twoFloorsSheet());
   writeFileSync(join(dir, 'zones.pdf'), zonesSheet());
@@ -369,5 +380,77 @@ describe('a detail captioned with its own scale', () => {
     assert.match(String(doc.scale), /^1:100, /);
     const total = DETAIL_VIEW.plan.reduce((sum, m) => sum + m, 0);
     assert.equal(rowsOf(doc, 'groups')[0]?.length_m, total);
+  });
+});
+
+describe("a summary's saved JSON, beside views at their own scale", () => {
+  type Saved = Record<'sizes' | 'runs' | 'systems' | 'views', Row[]>;
+  type Row = Record<string, unknown>;
+  const saved = async (file: string) => {
+    const out = file.replace('.pdf', '.json');
+    const r = await runBinary(['summary', file, '--save', out], dir);
+    assert.equal(r.code, 0, r.stdout);
+    const text = readFileSync(join(dir, out), 'utf8');
+    return { text, doc: JSON.parse(text) as Saved, shown: body(r.stdout) };
+  };
+  const metres = (list: Row[]) =>
+    Math.round(list.reduce((t, r) => t + Number(r.length_m), 0) * 100) / 100;
+  const ofSecondPlan = (list: Row[]) => list.filter((r) => 'note' in r);
+
+  it("lists a second plan's runs with their scale and a note", async () => {
+    const { text, doc } = await saved('two-plans.pdf');
+    const total = TWO_PLANS.ground + TWO_PLANS.roof;
+    assert.equal(metres(doc.runs), total);
+    assert.equal(metres(doc.sizes), total);
+    assert.equal(metres(doc.systems), total);
+    const second = ofSecondPlan(doc.runs);
+    assert.equal(metres(second), TWO_PLANS.roof);
+    for (const run of second) {
+      assert.equal(run.scale, '1:50');
+      assert.equal(run.note, 'second plan at 1:50, in the total');
+      assert.equal(run.group, doc.systems[0]?.system);
+    }
+    // The plan's own runs are at the sheet's scale and say nothing more.
+    for (const run of doc.runs.filter((r) => !('note' in r)))
+      assert.equal(run.scale, undefined);
+    assert.doesNotMatch(text, /scale_warning/);
+  });
+
+  it('keeps a detail in its own list, out of runs and sizes', async () => {
+    const { text, doc } = await saved('detail-view.pdf');
+    const total = DETAIL_VIEW.plan.reduce((sum, m) => sum + m, 0);
+    assert.equal(metres(doc.runs), total);
+    assert.equal(metres(doc.sizes), total);
+    assert.deepEqual(ofSecondPlan(doc.runs), []);
+    assert.deepEqual(
+      doc.views.map((v) => [v.view, v.length_m]),
+      [
+        [
+          'detail at 1:20, not in the total (enlargement of part of the plan)',
+          DETAIL_VIEW.detailMetres,
+        ],
+      ],
+    );
+    assert.doesNotMatch(text, /scale_warning/);
+  });
+
+  it('keeps the warning on every length where the summary keeps it', async () => {
+    const { doc, shown } = await saved('two-plans-stray.pdf');
+    assert.match(String(shown.summary), /\(provisional\)/);
+    const warning = rowsOf(shown, 'systems')[0]?.scale_warning;
+    assert.match(String(warning), /1:100 used/);
+    assert.ok(ofSecondPlan(doc.runs).length, 'second plan runs are listed');
+    for (const row of [...doc.systems, ...doc.sizes, ...doc.runs])
+      assert.equal(row.scale_warning, warning);
+  });
+
+  it("adds a second plan's band width to its size", async () => {
+    const { doc } = await saved('two-band-plans.pdf');
+    const total = TWO_PLANS.ground + TWO_PLANS.roof;
+    assert.equal(doc.sizes.length, 1, JSON.stringify(doc.sizes));
+    near(doc.sizes[0]?.length_m, total);
+    near(doc.sizes[0]?.width_m, total);
+    near(metres(doc.runs), total);
+    near(metres(ofSecondPlan(doc.runs)), TWO_PLANS.roof);
   });
 });
