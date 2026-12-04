@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | `drawing-axi` 0.3.2 is on npm with signed provenance. Version 0.3.3 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
+| Status | `drawing-axi` 0.3.3 is on npm with signed provenance. Version 0.3.4 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Implementation plan | `drawing-axi-implementation-plan.md` (tasks T1 to T30, test plan) |
@@ -60,7 +60,8 @@ Updated 2026-11-20.
 | Release 0.3.0 | **Released** | Adds `summary`, which reads a sheet once and gives the scale and its check, each legend system's length, unlisted colours, symbol kinds by legend caption and named rooms in one call, with checks that name the command to settle each; reads a scale bar drawn as one box per cell; and lists every named room in `area`, to the wall centre lines for band walls |
 | Release 0.3.1 | **Released** | Writes the summary tables as a workbook with `--xlsx`; places an enlarged plan from where its lines cross when no shared length places it; and measures a two-edge pipe on its centre line through each corner and tee, with a `two edges, one pipe` check |
 | Release 0.3.2 | **Released** | Takes off visible layers by default, flags mixed-scale lengths and reads architectural scales in inches per foot |
-| Release 0.3.3 | **Prepared** | Keeps a detail or section caption from setting the sheet's scale; `summary` leaves a detail out of the totals and adds a second plan at its own scale |
+| Release 0.3.3 | **Released** | Keeps a detail or section caption from setting the sheet's scale; `summary` leaves a detail out of the totals and adds a second plan at its own scale |
+| Release 0.3.4 | **Prepared** | Measures walls drawn as knock-outs, draws fills in `render`, and makes `summary --save` JSON match the printed summary beside views at their own scale |
 
 ## 3. Workstreams
 
