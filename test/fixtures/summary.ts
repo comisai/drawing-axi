@@ -426,8 +426,11 @@ export const PLANT_ROOM = {
   /** The floor, 6 m by 4 m at 1:100: the plant room and a store. */
   area_m2: 24,
   rooms: { 'PLANT ROOM': 12, STORE: 12 },
-  /** Ten drainage branches, each 5.6 m. */
-  drainage_m: 56,
+  /**
+   * Seven drainage branches, each 5.6 m, 5 mm apart on paper: fewer than a
+   * field of hatch.
+   */
+  drainage_m: 45.2,
   drains: 3,
   /** The detail's two branches, 1.8 m each at 1:20, and its two drains. */
   detail_m: 3.6,
@@ -442,7 +445,7 @@ function drain(c: Content, cx: number, cy: number, r: number): void {
 }
 
 /**
- * A 6 m by 4 m floor at 1:100, a plant room and a store, with ten drainage
+ * A 6 m by 4 m floor at 1:100, a plant room and a store, with seven drainage
  * branches and three floor drains, captioned "PLANT ROOM PLAN | SCALE 1:100", and beside it a
  * detail of its 2 m by 1.5 m corner at 1:20, named PLANT ROOM again, with
  * two branches and two of the drains. On paper the detail's walls close a
@@ -458,14 +461,24 @@ export function plantRoomSheet(): Buffer {
   c.polyline([plan(0, 0), plan(6, 0), plan(6, 4), plan(0, 4)], 's');
   c.polyline([plan(3, 0), plan(3, 4)]);
   c.pen(0x008c33, 1);
-  for (let k = 0; k < 10; k++)
-    c.polyline([plan(0.2, 0.4 + k * 0.35), plan(5.8, 0.4 + k * 0.35)]);
+  for (let k = 0; k < 7; k++)
+    c.polyline([plan(0.2, 0.4 + k * 0.5), plan(5.8, 0.4 + k * 0.5)]);
+  for (const x of [0.2, 5.8]) c.polyline([plan(x, 0.4), plan(x, 3.4)]);
   c.grey(0, 0.6);
   for (const x of [1, 2.2, 5]) drain(c, ...plan(x, 0.62), 0.15 * M100);
   c.grey(0, 1);
   c.text('PLANT ROOM', ...plan(0.6, 2.05), 7);
   c.text('STORE', ...plan(4, 2.05), 7);
   c.text('PLANT ROOM PLAN | SCALE 1:100', ...plan(0, 4.6), 9);
+  // Dimension lines outside the floor, two rows on each side, so the plan
+  // holds more ink than the larger detail beside it.
+  c.grey(0.4, 0.25);
+  for (const d of [0.7, 1.1]) {
+    c.line(...plan(0, -d), ...plan(6, -d));
+    c.line(...plan(-d, 0), ...plan(-d, 4));
+  }
+  for (const x of [0, 3, 6]) c.line(...plan(x, -1.2), ...plan(x, -0.4));
+  for (const y of [0, 4]) c.line(...plan(-1.2, y), ...plan(-0.4, y));
   const detail = (x: number, y: number): [number, number] => [
     450 + x * M20,
     80 + y * M20,
@@ -486,7 +499,7 @@ export function plantRoomSheet(): Buffer {
 /** What the two-floor drainage sheet holds. */
 export const TWO_FLOORS = {
   /** The ground floor plan at 1:100, as the plant room sheet draws it. */
-  ground: { drainage_m: 56, drains: 3, area_m2: 24 },
+  ground: { drainage_m: 45.2, drains: 3, area_m2: 24 },
   /** The roof plan at 1:50, 3 m by 2 m: a tank room, a pump room, a stair. */
   roof: { drainage_m: 8.4, drains: 2, area_m2: 6 },
   rooms: { 'PLANT ROOM': 12, STORE: 12, 'TANK ROOM': 2.4, 'PUMP ROOM': 2.4 },
@@ -508,8 +521,9 @@ export function twoFloorsSheet(): Buffer {
   c.polyline([plan(0, 0), plan(6, 0), plan(6, 4), plan(0, 4)], 's');
   c.polyline([plan(3, 0), plan(3, 4)]);
   c.pen(0x008c33, 1);
-  for (let k = 0; k < 10; k++)
-    c.polyline([plan(0.2, 0.4 + k * 0.35), plan(5.8, 0.4 + k * 0.35)]);
+  for (let k = 0; k < 7; k++)
+    c.polyline([plan(0.2, 0.4 + k * 0.5), plan(5.8, 0.4 + k * 0.5)]);
+  for (const x of [0.2, 5.8]) c.polyline([plan(x, 0.4), plan(x, 3.4)]);
   c.grey(0, 0.6);
   for (const x of [1, 2.2, 5]) drain(c, ...plan(x, 0.62), 0.15 * M100);
   c.grey(0, 1);

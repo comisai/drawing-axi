@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Hatch drawn in a pipe's colour is no longer measured as pipe. A tank, a pit or a wall hatched with short strokes in, say, the cold-water blue joined into hundreds of short runs, and `summary` counted them in that system: one hatched tank could add thousands of metres. A field of 8 or more short parallel runs side by side, under 5.3 mm apart on paper and within 3 degrees of one direction, is now hatch and is left out of every length `runs`, `measure`, `summary` and `overlap` give. Two pipes side by side are 2 runs and stay. A run a size label sits on, a centre line of two edges and a band pipe are never hatch.
+  - `settings` adds `N fields of parallel short lines, X m, left out as hatch`.
+  - `measure` adds a `hatch` line naming each group and colour that lost a field, its metres and where the first lies; `--save` adds `hatch` and a `hatch_fields` list (`group`, `layer`, `colour`, `fields`, `length_m`, `at`).
+  - `summary` adds a `hatch` check, `look`, for each legend system that lost a field, with where to render; it is in the answer, `--save` JSON and the `--xlsx` `Checks` sheet.
+- Output that changes for a reader of `summary` (Comis skills that parse it), only on a sheet with such hatch: a system's length, `totals`, `sizes`, `runs` and the headline lose the hatch, and `checks` gains `hatch`. No field is renamed or removed.
+
 ## 0.3.5
 
 **Breaking change: `summary` adds up only what the legend names, on every sheet.** `systems`, `sizes`, `runs`, `views[].length_m`, the headline length, the workbook's `Systems` and `Sizes` sheets and its `systems total m` kept their names and changed meaning: they no longer hold any colour the legend does not name. Before, each such colour with runs was a system of its own and part of the total, so a total could be mostly walls, furniture or other background lines. A program that reads these fields now gets smaller figures, and none at all from a sheet with no legend. Read the left-out length from `totals.unassigned` and `unassigned`.

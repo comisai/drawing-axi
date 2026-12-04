@@ -4,7 +4,13 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildRuns, type RunOptions } from '../../src/drawing/runs.ts';
+import {
+  buildRuns,
+  dropHatch,
+  HATCH_FIELD,
+  type Run,
+  type RunOptions,
+} from '../../src/drawing/runs.ts';
 import { referenceRuns } from '../fixtures/runs-reference.ts';
 
 /** A fixed generator, so a failing case fails again. */
@@ -231,5 +237,89 @@ describe('Runs: dense background hatching', () => {
     // direction 0.5 s. The bound is loose, for slow machines: it catches a
     // return to work that grows with the density of the hatching.
     assert.ok(took < 2500, `took ${Math.round(took)} ms`);
+  });
+});
+
+describe('Runs: hatch, a field of short parallel lines', () => {
+  /** A run from (x0, y0) to (x1, y1), drawn whole. */
+  const run = (x0: number, y0: number, x1: number, y1: number): Run => {
+    const length = Math.hypot(x1 - x0, y1 - y0);
+    return { x0, y0, x1, y1, length, parts: 1, drawn: [0, length] };
+  };
+  /** `count` runs at `degrees`, each `length` long, `apart` points apart. */
+  const field = (
+    count: number,
+    degrees: number,
+    length: number,
+    apart: number,
+    at = 100,
+  ): Run[] => {
+    const a = (degrees * Math.PI) / 180;
+    const ux = Math.cos(a);
+    const uy = Math.sin(a);
+    return Array.from({ length: count }, (_, i) => {
+      const mx = at - uy * i * apart;
+      const my = at + ux * i * apart;
+      return run(
+        mx - (ux * length) / 2,
+        my - (uy * length) / 2,
+        mx + (ux * length) / 2,
+        my + (uy * length) / 2,
+      );
+    });
+  };
+
+  it('leaves out 8 or more parallel runs side by side, and keeps 7', () => {
+    const eight = dropHatch(field(HATCH_FIELD, 45, 40, 8.5));
+    assert.equal(eight.kept.length, 0);
+    assert.equal(eight.fields.length, 1);
+    const seven = dropHatch(field(HATCH_FIELD - 1, 45, 40, 8.5));
+    assert.equal(seven.kept.length, HATCH_FIELD - 1);
+    assert.equal(seven.fields.length, 0);
+  });
+
+  it('keeps runs farther apart than 15 points, or turned more than 3 degrees', () => {
+    assert.equal(dropHatch(field(12, 72, 60, 16)).kept.length, 12);
+    // Every other run turned 5 degrees about its middle: each neighbour is
+    // turned, and the next one alike is 16 points away.
+    const turned = field(12, 0, 60, 8).map((r, i) => {
+      if (i % 2 === 0) return r;
+      const mx = (r.x0 + r.x1) / 2;
+      const my = (r.y0 + r.y1) / 2;
+      const a = (5 * Math.PI) / 180;
+      const dx = Math.cos(a) * 30;
+      const dy = Math.sin(a) * 30;
+      return run(mx - dx, my - dy, mx + dx, my + dy);
+    });
+    assert.equal(dropHatch(turned).fields.length, 0);
+  });
+
+  it('joins long strokes whose middles lie far apart along them', () => {
+    // 145 mm strokes, each offset along the last by a third of its length.
+    const long = field(12, 72, 411, 11.3).map((r, i) => {
+      const shift = (i % 3) * 137;
+      const ux = (r.x1 - r.x0) / r.length;
+      const uy = (r.y1 - r.y0) / r.length;
+      return run(
+        r.x0 + ux * shift,
+        r.y0 + uy * shift,
+        r.x1 + ux * shift,
+        r.y1 + uy * shift,
+      );
+    });
+    assert.equal(dropHatch(long).kept.length, 0);
+  });
+
+  it('keeps a run it is told to keep, and leaves a skipped run out of the field', () => {
+    const runs = field(10, 30, 40, 8.5);
+    const kept = dropHatch(runs, (r) => r === runs[4]);
+    assert.deepEqual(kept.kept, [runs[4]]);
+    // With three runs skipped, seven are left: no field.
+    const skipped = dropHatch(runs, undefined, (r) => runs.indexOf(r) < 3);
+    assert.equal(skipped.kept.length, 10);
+  });
+
+  it('keeps two pipes side by side', () => {
+    assert.equal(dropHatch(field(2, 0, 450, 8.5)).kept.length, 2);
   });
 });

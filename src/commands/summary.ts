@@ -7,6 +7,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
 import { isPale, type Label, type Sheet } from '../drawing/model.ts';
+import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
   nominalPtPerM,
   type Scale,
@@ -1139,6 +1140,25 @@ export async function summary(input: CommandInput): Promise<string> {
         next: 'Run `drawing-axi runs <file.pdf> --group <system>=<selector>` and render the longest run to see one pipe or two',
       });
   }
+  // Short parallel lines in a system's colour, such as the hatch of a tank,
+  // are left out of its length; whoever reads the total is told where.
+  const hatched = rows(measureDoc, 'hatch_fields').filter((h) =>
+    isAssigned(text(h.group)),
+  );
+  if (hatched.length)
+    checks.push({
+      check: 'hatch',
+      result: 'look',
+      detail: `${hatched
+        .map(
+          (h) =>
+            `${plural(num(h.fields), 'field')} of parallel short lines in ${text(h.colour) === '-' ? text(h.layer) : text(h.colour)} (${text(h.group)}), ${round(num(h.length_m), 1)} m, left out as hatch; first at ${text(h.at)}`,
+        )
+        .join(
+          '. ',
+        )}. A field is ${HATCH_FIELD} or more parallel runs side by side, under 5.3 mm apart on paper`,
+      next: 'Run `drawing-axi render <file.pdf> --region <x0,y0,x1,y1> --out hatch.png` round the first field to see it is hatch, not pipe',
+    });
   const bandsLeft = measureDoc?.bands_left_out;
   if (bandsLeft && (!Array.isArray(bandsLeft) || bandsLeft.length))
     checks.push({
