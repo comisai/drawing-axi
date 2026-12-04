@@ -995,6 +995,15 @@ export async function summary(input: CommandInput): Promise<string> {
       ? `${found.slice(0, LABELS_SHOWN).join('; ')}${more > 0 ? ` and ${more} more` : ''}`
       : '-';
   };
+  // The system a band colour's own labels name, as `layers --by fill` gives
+  // it in `named`: evidence for whoever files the colour, not an assignment.
+  const labelsNameOf = (selector: string): string =>
+    rows(fillDoc, 'not_in_legend')
+      .filter(
+        (b) => `${text(b.layer) || NO_LAYER}@${text(b.color)}` === selector,
+      )
+      .map((b) => text(b.named))
+      .find(Boolean) ?? '-';
   // A legend colour on another layer than its sample's is still not that
   // system, but whoever reads the row is told whose colour it is.
   const colourOf = (selector: string): string =>
@@ -1019,6 +1028,7 @@ export async function summary(input: CommandInput): Promise<string> {
         runs: num(g.runs),
         share_pct: shareOf(num(g.length_m)),
         labels: labelsOf(text(g.group), selector),
+        labels_name: labelsNameOf(selector),
         ...(sharesColour
           ? { legend_colour_of: legendColour(selector) || '-' }
           : {}),
@@ -1757,6 +1767,7 @@ function workbookTables(t: {
           'runs',
           'share_pct',
           'labels',
+          'labels_name',
           ...('legend_colour_of' in (t.unassigned[0] as Row)
             ? ['legend_colour_of']
             : []),

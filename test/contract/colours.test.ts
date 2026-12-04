@@ -404,3 +404,38 @@ describe('line colours the legend does not show', () => {
     assert.equal(grey?.legend ?? null, null);
   });
 });
+
+describe('summary: the system an unassigned colour’s labels name', () => {
+  it('gives each unassigned row labels_name, and keeps it out of every total', async () => {
+    const doc = await ok(
+      'summary',
+      'named.pdf',
+      '--full',
+      '--save',
+      'named-summary.json',
+    );
+    const rows = rowsOf(doc, 'unassigned');
+    const name = (color: string) =>
+      rows.find((r) => String(r.selector).endsWith(`@${color}`))?.labels_name;
+    assert.equal(name(NAMED.blue.color), 'CW, 1 of 1 label');
+    assert.equal(name(NAMED.green.color), 'SAN, 2 of 2 labels');
+    // The brown's labels disagree: no system is named.
+    assert.equal(name(NAMED.brown.color), '-');
+    const totals = doc.totals as Record<string, unknown>;
+    assert.equal(totals.assigned, 0);
+    assert.equal(
+      totals.unassigned,
+      NAMED.blue.metres + NAMED.green.metres + NAMED.brown.metres,
+    );
+    const saved = JSON.parse(
+      readFileSync(join(dir, 'named-summary.json'), 'utf8'),
+    );
+    const green = saved.unassigned.find((r: { selector: string }) =>
+      r.selector.endsWith(`@${NAMED.green.color}`),
+    );
+    assert.equal(green.labels_name, 'SAN, 2 of 2 labels');
+    assert.ok(
+      saved.systems.every((s: { length_m: number }) => s.length_m === 0),
+    );
+  });
+});
