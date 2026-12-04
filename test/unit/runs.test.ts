@@ -322,4 +322,27 @@ describe('Runs: hatch, a field of short parallel lines', () => {
   it('keeps two pipes side by side', () => {
     assert.equal(dropHatch(field(2, 0, 450, 8.5)).kept.length, 2);
   });
+
+  it('keeps the pieces of one line, each over the end of the last', () => {
+    // A riser drawn floor by floor, each piece running on over the next.
+    const pieces = Array.from({ length: 12 }, (_, i) =>
+      run(300, 100 + i * 30, 300, 140 + i * 30),
+    );
+    assert.equal(dropHatch(pieces).kept.length, pieces.length);
+  });
+
+  it('keeps a bundle of pipes that turn a corner together', () => {
+    // Ten pipes 8.5 points apart run along, then each turns down: every
+    // run ends where the next one of its pipe starts, at a right angle.
+    const bundle: Run[] = [];
+    for (let i = 0; i < 10; i++) {
+      const y = 100 + i * 8.5;
+      const x = 400 - i * 8.5;
+      bundle.push(run(50, y, x, y), run(x, y, x, 300));
+    }
+    assert.equal(dropHatch(bundle).kept.length, bundle.length);
+    // The same runs with their bends cut off are hatch.
+    const free = bundle.filter((_, i) => i % 2 === 0);
+    assert.equal(dropHatch(free).kept.length, 0);
+  });
 });

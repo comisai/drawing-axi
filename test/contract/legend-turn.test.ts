@@ -10,6 +10,7 @@ import {
   TURNED_PLAN,
   turnedPlanSheet,
   turnedSwatchLegend,
+  turnedWallKeySheet,
 } from '../fixtures/legend.ts';
 import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
@@ -20,6 +21,7 @@ before(() => {
   writeFileSync(join(dir, 'flat.pdf'), flatSwatchLegend());
   writeFileSync(join(dir, 'turned.pdf'), turnedSwatchLegend());
   writeFileSync(join(dir, 'turned-plan.pdf'), turnedPlanSheet());
+  writeFileSync(join(dir, 'wall-key.pdf'), turnedWallKeySheet());
 });
 
 const legend = async (file: string) => {
@@ -59,5 +61,12 @@ describe('an upright legend beside a plan drawn turned', () => {
       systems.map((s) => [s.system, s.length_m]),
       TURNED_PLAN.rows.map(([caption]) => [caption, TURNED_PLAN.each_m]),
     );
+  });
+});
+
+describe('a small key read the other way from the sheet', () => {
+  it('is no legend: the direction the sheet reads is kept', async () => {
+    const doc = await legend('wall-key.pdf');
+    assert.deepEqual(rowsOf(doc, 'legend'), []);
   });
 });

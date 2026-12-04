@@ -142,3 +142,42 @@ export function hatchedSheet(): Buffer {
   c.text('SCALE 1:50', 900, 780, 9);
   return buildPdf([{ ...A3, content: c }]);
 }
+
+/**
+ * What the bundle sheet holds: ten pipes, each 3 m down and from 6 m along,
+ * each 0.15 m longer than the one before as the bundle turns.
+ */
+export const BUNDLE = { pipes: 10, cold_m: 96.75 };
+
+/**
+ * Ten cold-water pipes 3 mm apart on paper, as risers to flats are drawn
+ * in a shaft: each runs about 6 m along, then turns down for 3 m. They are
+ * parallel and close like a hatch, but each turns a corner.
+ */
+export function bundleSheet(): Buffer {
+  const c = new Content();
+  c.pen(0x0080ff, 0.5);
+  for (let i = 0; i < BUNDLE.pipes; i++) {
+    const y = 100 + i * 3 * MM;
+    const x = 60 + 6 * M50 + i * 3 * MM;
+    c.polyline([
+      [60, y],
+      [x, y],
+      [x, y + 3 * M50],
+    ]);
+  }
+  c.grey(0, 1);
+  c.text('LEGEND', 950, 80, 11);
+  for (const [i, colour, caption] of [
+    [0, 0x0080ff, 'Cold water'],
+    [1, 0xd91a1a, 'Hot water'],
+    [2, 0x008c33, 'Waste'],
+  ] as const) {
+    c.pen(colour, 0.5);
+    c.line(950, 120 + i * 26, 1000, 120 + i * 26);
+    c.grey(0, 1);
+    c.text(caption, 1010, 123 + i * 26, 9);
+  }
+  c.text('SCALE 1:50', 900, 780, 9);
+  return buildPdf([{ ...A3, content: c }]);
+}

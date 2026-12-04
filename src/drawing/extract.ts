@@ -854,6 +854,42 @@ function joinBaselineRuns(runs: readonly TextRun[]): JoinedRun[] {
   return joined;
 }
 
+/** Labels off the page are dropped while less than this share of line ink is off it. */
+const OFF_PAGE_INK = 0.1;
+
+/** The share of the strokes' length that lies wholly off the page. */
+function inkOffPage(
+  strokes: readonly Stroke[],
+  width: number,
+  height: number,
+): number {
+  let on = 0;
+  let off = 0;
+  for (const { pts } of strokes) {
+    let length = 0;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (let i = 0; i + 1 < pts.length; i += 2) {
+      const x = pts[i] as number;
+      const y = pts[i + 1] as number;
+      if (i)
+        length += Math.hypot(
+          x - (pts[i - 2] as number),
+          y - (pts[i - 1] as number),
+        );
+      x0 = Math.min(x0, x);
+      y0 = Math.min(y0, y);
+      x1 = Math.max(x1, x);
+      y1 = Math.max(y1, y);
+    }
+    if (x1 >= 0 && y1 >= 0 && x0 <= width && y0 <= height) on += length;
+    else off += length;
+  }
+  return on + off > 0 ? off / (on + off) : 0;
+}
+
 export function readSheet(
   doc: PdfDocument,
   pageIndex: number,
@@ -882,9 +918,13 @@ export function readSheet(
   let outside = 0;
   /**
    * Labels wholly off the page are not on the sheet: a viewer never shows
-   * them, and a legend or a plan must not read them.
+   * them, and a legend or a plan must not read them. They are set aside, and
+   * dropped at the end unless the drawing itself runs off the page.
    */
   let offPage = 0;
+  const offTexts: Array<{ label: Label; runs: JoinedRun['runs'] }> = [];
+  const offComments: Label[] = [];
+  let offUnreadable = 0;
   const onPage = (box: { x0: number; y0: number; x1: number; y1: number }) =>
     box.x1 >= 0 && box.y1 >= 0 && box.x0 <= width && box.y0 <= height;
   /** A label lies on or near the sheet and is no larger than it. */
@@ -1675,8 +1715,10 @@ export function readSheet(
     const { label, unreadable } = piece;
     if (!unreadable && !label.raw.trim()) continue;
     if (!labelFits(label)) outside++;
-    else if (!onPage(label)) offPage++;
-    else if (unreadable) unreadableText++;
+    else if (!onPage(label)) {
+      if (unreadable) offUnreadable++;
+      else offTexts.push({ label, runs: piece.runs });
+    } else if (unreadable) unreadableText++;
     else if (texts.length < MAX_LABELS) {
       texts.push(label);
       if (options.trace)
@@ -1715,12 +1757,8 @@ export function readSheet(
       outside++;
       continue;
     }
-    if (!onPage({ x0, y0, x1, y1 })) {
-      offPage++;
-      continue;
-    }
     const author = doc.text(annot.get('T')) ?? '';
-    comments.push({
+    (onPage({ x0, y0, x1, y1 }) ? comments : offComments).push({
       text: '',
       raw,
       source: /SHX/i.test(author) ? 'shx' : 'note',
@@ -1731,6 +1769,25 @@ export function readSheet(
       y1,
       vertical: raw.trim().length > 1 && y1 - y0 > (x1 - x0) * 1.2,
     });
+  }
+  // A page that frames its drawing has almost all its line work on it. When
+  // much of the drawing runs off the page, as when the page box was cut
+  // smaller than the drawing, its labels off the page belong to lines that
+  // are read, and stay.
+  if (offTexts.length || offComments.length || offUnreadable) {
+    if (inkOffPage(strokes, width, height) < OFF_PAGE_INK) {
+      offPage = offTexts.length + offComments.length + offUnreadable;
+    } else {
+      unreadableText += offUnreadable;
+      for (const { label, runs } of offTexts) {
+        if (texts.length >= MAX_LABELS) break;
+        texts.push(label);
+        if (options.trace)
+          for (const r of runs) if (r.shown) options.trace.show(label, r.shown);
+      }
+      for (const c of offComments)
+        if (comments.length < MAX_LABELS) comments.push(c);
+    }
   }
   decodeLabels(comments);
   for (const t of texts) t.text = visualToLogical(t.raw);

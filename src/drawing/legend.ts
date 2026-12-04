@@ -39,6 +39,9 @@ export interface LegendOptions {
   maxSwatch?: number;
 }
 
+/** Samples whose ends lie this close, in points, and which touch, are one. */
+const SAME_SPAN = 2;
+
 interface Sample {
   layer: number;
   color: number;
@@ -285,11 +288,11 @@ export function readLegend(
   options: LegendOptions,
   fills: readonly Fill[] = [],
 ): LegendEntry[] {
-  // A legend is one block, so its own rows set its direction, not the
-  // plan's labels: a plan drawn turned on the sheet beside an upright
-  // legend reads down. Both directions are searched; the one whose rows show
-  // more kinds of sample wins, then the one with more rows. The direction
-  // most captions read breaks a tie.
+  // A legend is one block, so its own rows can set its direction against
+  // the plan's labels: a plan drawn turned on the sheet beside an upright
+  // legend reads down. Both directions are searched. The direction most
+  // captions read is kept unless the other finds a clearly fuller legend:
+  // at least four kinds of sample, and twice as many as the first.
   const across = searchLegend(strokes, labels, options, fills);
   const turned = unturn(
     searchLegend(
@@ -301,13 +304,14 @@ export function readLegend(
   );
   const kinds = (entries: LegendEntry[]) =>
     new Set(entries.map((e) => `${e.layer}|${e.color}`)).size;
-  const a = kinds(across);
-  const t = kinds(turned);
-  if (a !== t) return a > t ? across : turned;
-  if (across.length !== turned.length)
-    return across.length > turned.length ? across : turned;
-  return rowsReadDown(labels) ? turned : across;
+  const down = rowsReadDown(labels);
+  const [read, other] = down ? [turned, across] : [across, turned];
+  const k = kinds(other);
+  return k >= FULLER_KINDS && k >= 2 * kinds(read) ? other : read;
 }
+
+/** The other direction's legend wins with this many kinds, and twice as many. */
+const FULLER_KINDS = 4;
 
 function searchLegend(
   strokes: readonly Stroke[],
@@ -559,7 +563,8 @@ function searchLegend(
     }
     kept = candidates.filter((pair) => inside.has(pair));
     // One sample per caption: the one that fits the column best, by where
-    // it starts and then by its length.
+    // it starts and then by its length. A sample drawn over the same span,
+    // such as a filled band and its outline, is the same sample, and stays.
     const misfit = (sample: Sample) => [
       Math.abs(sample.x0 - column.x0),
       Math.abs(sample.x1 - sample.x0 - column.length),
@@ -575,7 +580,15 @@ function searchLegend(
       const [b0, b1] = misfit(had.sample) as [number, number];
       if (a0 < b0 || (a0 === b0 && a1 < b1)) bestOf.set(pair.label, pair);
     }
-    kept = kept.filter((pair) => bestOf.get(pair.label) === pair);
+    const sameSample = (a: Sample, b: Sample) =>
+      Math.abs(a.x0 - b.x0) <= SAME_SPAN &&
+      Math.abs(a.x1 - b.x1) <= SAME_SPAN &&
+      a.y0 <= b.y1 + SAME_SPAN &&
+      b.y0 <= a.y1 + SAME_SPAN;
+    kept = kept.filter((pair) => {
+      const best = bestOf.get(pair.label);
+      return best === pair || (!!best && sameSample(pair.sample, best.sample));
+    });
     // A caption reads the sample nearest it on its row. With another label
     // between them, such as the code beside a swatch, the far label is a
     // note of the plan, unless it lines up with other rows' captions, as a
@@ -606,6 +619,12 @@ function searchLegend(
       if (sample) kept.push({ label, sample });
     }
     kept = kept.filter(({ label }) => !planNote(label, labels, kept));
+    // What is left must still be a legend by the same test as the column.
+    const keptKinds = new Set(
+      kept.map(({ sample }) => `${sample.layer}|${sample.color}`),
+    );
+    const keptRows = new Set(kept.map(({ label }) => label));
+    if (keptKinds.size < 2 || keptRows.size < minRows) return [];
   }
   const seen = new Set<string>();
   const entries: LegendEntry[] = [];

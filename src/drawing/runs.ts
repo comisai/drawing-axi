@@ -623,17 +623,28 @@ const HATCH_ANGLE = 3;
 const HATCH_SPACING = 15;
 /** So many parallel strokes side by side, or more, are a hatch. */
 export const HATCH_FIELD = 8;
+/** Strokes of one hatch lie at least this far apart across, in points. */
+const HATCH_ACROSS = 1;
 /** The cell of the grid the neighbour search uses, in points. */
 const HATCH_CELL = 20;
+/** A run ends at a bend when another run's end lies this close, in points. */
+const BEND_REACH = 2;
+/** A bend turns by at least this many degrees. */
+const BEND_ANGLE = 60;
+/** A field is a bundle of pipes when at least this share of its runs bends. */
+const BUNDLE_SHARE = 0.1;
 
 /**
  * A field of short parallel lines side by side: the hatch of a tank, a pit
  * or a wall, drawn in a pipe's colour. Two runs are neighbours when their
- * directions differ by at most 3 degrees, their middles lie at most 15
- * points (5.3 mm on paper) apart across that direction, and at most half
+ * directions differ by at most 3 degrees, their middles lie at least 1 and
+ * at most 15 points (5.3 mm on paper) apart across that direction, and at most half
  * their summed lengths apart along it. Neighbours join into fields; a field
  * of 8 or more runs is hatch, and its runs are left out. Two pipes side by
- * side in a trench are 2 runs, not 8. A run `keep` names (one a size label
+ * side in a trench are 2 runs, not 8. Pipes run in bundles too, but they
+ * turn corners together: a field where a tenth or more of the runs end at
+ * a bend, another run's end within 2 points at 60 degrees or more, is a
+ * bundle of pipes and stays. A hatch stroke ends free. A run `keep` names (one a size label
  * sits on, or a centre line of two edges) is never left out, though it
  * joins its neighbours into a field. A run `skip` names (a band pipe) takes
  * no part at all.
@@ -713,7 +724,9 @@ export function dropHatch<R extends Run>(
           continue;
         const vx = (mx[j] as number) - cx;
         const vy = (my[j] as number) - cy;
-        if (Math.abs(vx * ay - vy * ax) >= HATCH_SPACING) continue;
+        const across = Math.abs(vx * ay - vy * ax);
+        // Pieces of one line, end to end, are not side by side.
+        if (across >= HATCH_SPACING || across < HATCH_ACROSS) continue;
         if (Math.abs(vx * ax + vy * ay) >= (a.length + b.length) / 2) continue;
         const ri = find(i);
         const rj = find(j);
@@ -728,10 +741,56 @@ export function dropHatch<R extends Run>(
     if (list) list.push(i);
     else members.set(root, [i]);
   }
+  // Run ends on a grid, to find the bends.
+  const ends = new Map<string, number[]>();
+  const endCell = (x: number, y: number) =>
+    `${Math.floor(x / BEND_REACH)},${Math.floor(y / BEND_REACH)}`;
+  for (let i = 0; i < n; i++) {
+    const r = runs[i] as R;
+    if (!(r.length > 0)) continue;
+    for (const key of [endCell(r.x0, r.y0), endCell(r.x1, r.y1)]) {
+      const list = ends.get(key);
+      if (list) list.push(i);
+      else ends.set(key, [i]);
+    }
+  }
+  const sinBend = Math.sin((BEND_ANGLE * Math.PI) / 180);
+  const bends = (i: number): boolean => {
+    const a = runs[i] as R;
+    const ax = (a.x1 - a.x0) / a.length;
+    const ay = (a.y1 - a.y0) / a.length;
+    for (const [ex, ey] of [
+      [a.x0, a.y0],
+      [a.x1, a.y1],
+    ] as const) {
+      const gx = Math.floor(ex / BEND_REACH);
+      const gy = Math.floor(ey / BEND_REACH);
+      for (let dx = -1; dx <= 1; dx++)
+        for (let dy = -1; dy <= 1; dy++)
+          for (const j of ends.get(`${gx + dx},${gy + dy}`) ?? []) {
+            if (j === i) continue;
+            const b = runs[j] as R;
+            const bx = (b.x1 - b.x0) / b.length;
+            const by = (b.y1 - b.y0) / b.length;
+            if (Math.abs(ax * by - ay * bx) < sinBend) continue;
+            if (
+              Math.min(
+                Math.hypot(b.x0 - ex, b.y0 - ey),
+                Math.hypot(b.x1 - ex, b.y1 - ey),
+              ) <= BEND_REACH
+            )
+              return true;
+          }
+    }
+    return false;
+  };
   const out = new Uint8Array(n);
   const fields: R[][] = [];
   for (const list of members.values()) {
     if (list.length < HATCH_FIELD) continue;
+    let bent = 0;
+    for (const i of list) if (bends(i)) bent++;
+    if (bent >= BUNDLE_SHARE * list.length) continue;
     const field: R[] = [];
     for (const i of list) {
       const r = runs[i] as R;

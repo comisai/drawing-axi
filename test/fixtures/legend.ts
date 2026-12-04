@@ -124,14 +124,15 @@ export function crowdedSwatchLegend(): Buffer {
 /**
  * A legend of three sample lines, Cold water, Hot water and Gas, and a
  * fourth row in the same column whose caption, WHEEL STOP, is written 12
- * more times over the plan: a plan note, not a system.
+ * more times over the plan: a plan note, not a system. With `short`, there
+ * is no Gas row, so the legend is left with two rows.
  */
-export function repeatedCaptionLegend(): Buffer {
+export function repeatedCaptionLegend({ short = false } = {}): Buffer {
   const c = new Content();
   const rows: Array<[number, string]> = [
     [0x0040d9, 'Cold water'],
     [0xd91a1a, 'Hot water'],
-    [0xd9b300, 'Gas'],
+    ...(short ? [] : ([[0xd9b300, 'Gas']] as Array<[number, string]>)),
     [0x000000, 'WHEEL STOP'],
   ];
   rows.forEach(([colour, caption], i) => {
@@ -217,4 +218,100 @@ export function turnedPlanSheet(): Buffer {
   });
   c.text('SCALE 1:50', 900, 800, 9);
   return buildPdf([{ width: 1190.55, height, content: c }]);
+}
+
+/** The legend of bands drawn with an outline: each colour and its caption. */
+export const OUTLINED_BANDS = {
+  rows: [
+    ['Sewer', '#00ff00'],
+    ['Drainage', '#00ffff'],
+    ['Rain', '#ff8080'],
+  ],
+};
+
+/**
+ * A line legend whose samples are bands: each a filled bar in the system's
+ * colour, 30 mm long, with a thin black line along its top and bottom
+ * edges, as some offices draw a thick pipe. The caption stands to the right.
+ */
+export function outlinedBandLegend(): Buffer {
+  const c = new Content();
+  OUTLINED_BANDS.rows.forEach(([, hex], i) => {
+    const y = 100 + i * 26;
+    const x0 = 60;
+    const x1 = 60 + 30 * MM;
+    c.pen(Number.parseInt((hex as string).slice(1), 16), 0.1);
+    c.polyline(
+      [
+        [x0, y - 4],
+        [x1, y - 4],
+        [x1, y + 4],
+        [x0, y + 4],
+      ],
+      'f',
+    );
+    c.pen(0x000000, 0.25);
+    c.line(x0 + 2, y - 4, x1 - 2, y - 4);
+    c.line(x0 + 2, y + 4, x1 - 2, y + 4);
+  });
+  c.grey(0, 1);
+  OUTLINED_BANDS.rows.forEach(([caption], i) => {
+    c.text(caption as string, 60 + 30 * MM + 12, 103 + i * 26, 8);
+  });
+  c.text('SCALE 1:100', 500, 560, 9);
+  return buildPdf([{ width: WIDTH * 1.2, height: HEIGHT * 1.5, content: c }]);
+}
+
+/**
+ * A 1:50 plan with no legend: its 40 room labels read across, and a small
+ * key of wall types stands turned beside it, three captions reading down,
+ * each after a fill in one of two pale colours. A key that small, read the
+ * other way from the sheet, is no legend of pipes.
+ */
+export function turnedWallKeySheet(): Buffer {
+  const c = new Content();
+  const height = 841.89;
+  const long = 8 * MM;
+  for (let i = 0; i < 40; i++)
+    c.text('STOREROOM', 320 + (i % 10) * 60, 380 + Math.floor(i / 10) * 100, 8);
+  c.pen(0x0080ff, 0.7);
+  c.line(300, 340, 300 + 5 * M50, 340);
+  [0xaad4ff, 0xaad4ff, 0xffaaaa].forEach((colour, i) => {
+    const x = 1000 + i * 24;
+    c.pen(colour, 0.1);
+    c.polyline(
+      [
+        [x - 4, 100],
+        [x + 4, 100],
+        [x + 4, 100 + long],
+        [x - 4, 100 + long],
+      ],
+      'f',
+    );
+    c.grey(0, 1);
+    c.ops.push({
+      kind: 'raw',
+      text: `BT /F1 8 Tf 0 -1 1 0 ${x - 3} ${height - (100 + long + 8)} Tm (WALL TYPE ${'ABC'[i]}) Tj ET`,
+    });
+  });
+  c.text('SCALE 1:50', 900, 800, 9);
+  return buildPdf([{ width: 1190.55, height, content: c }]);
+}
+
+/**
+ * A sheet whose page box was cut smaller than its drawing: a 600 by 400 pt
+ * page, and a plan that runs on to the right of it, most of its walls and
+ * its pipe off the page, with the scale written there too.
+ */
+export function drawingOffPage(): Buffer {
+  const c = new Content();
+  c.grey(0.5, 0.35);
+  for (let i = 0; i < 12; i++) c.line(100 + i * 110, 60, 100 + i * 110, 340);
+  c.line(100, 60, 1310, 60);
+  c.line(100, 340, 1310, 340);
+  c.pen(0x0080ff, 0.7);
+  c.line(150, 200, 1250, 200);
+  c.grey(0, 1);
+  c.text('SCALE 1:100', 1000, 380, 9);
+  return buildPdf([{ width: 600, height: 400, content: c }]);
 }

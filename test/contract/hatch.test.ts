@@ -6,7 +6,12 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import { HATCHED, hatchedSheet } from '../fixtures/hatch.ts';
+import {
+  BUNDLE,
+  bundleSheet,
+  HATCHED,
+  hatchedSheet,
+} from '../fixtures/hatch.ts';
 import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
 let dir: string;
@@ -15,6 +20,7 @@ const run = (...args: string[]) => runBinary(args, dir);
 before(() => {
   dir = tempDir();
   writeFileSync(join(dir, 'hatched.pdf'), hatchedSheet());
+  writeFileSync(join(dir, 'bundle.pdf'), bundleSheet());
 });
 
 describe('hatch in a pipe colour', () => {
@@ -76,5 +82,19 @@ describe('hatch in a pipe colour', () => {
     const doc = body(r.stdout);
     assert.equal(doc.hatch, undefined);
     assert.doesNotMatch(String(doc.settings), /hatch/);
+  });
+});
+
+describe('a bundle of pipes side by side', () => {
+  it('measures every pipe: they turn a corner together, as hatch does not', async () => {
+    const r = await run('summary', 'bundle.pdf');
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    const cold = rowsOf(doc, 'systems').find((s) => s.system === 'Cold water');
+    assert.equal(cold?.length_m, BUNDLE.cold_m);
+    assert.equal(
+      rowsOf(doc, 'checks').find((c) => c.check === 'hatch'),
+      undefined,
+    );
   });
 });
