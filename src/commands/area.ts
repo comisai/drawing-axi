@@ -250,6 +250,35 @@ function wallStyleName(sheet: Sheet, layer: number, color: number): string {
   return `${layerLabel(sheet, layer)}@${colorHex(color)} ${WALL}`;
 }
 
+/** The filled bands of a wall's thickness, by style, as `area` reads them. */
+export function wallBandRows(
+  sheet: Sheet,
+  ptPerM: number,
+): Array<{ style: string; bands: number; thickness_mm: number }> {
+  const by = new Map<string, BandSample[]>();
+  for (const b of sheet.wallBands) {
+    if (!isWallThickness(b.width, ptPerM)) continue;
+    const style = wallStyleName(sheet, b.layer, b.color);
+    const sample = { width: b.width, length: longEdge(b.pts) };
+    const had = by.get(style);
+    if (had) had.push(sample);
+    else by.set(style, [sample]);
+  }
+  return [...by].map(([style, samples]) => {
+    let weight = 0;
+    let sum = 0;
+    for (const s of samples) {
+      weight += Math.max(s.length, 1);
+      sum += s.width * Math.max(s.length, 1);
+    }
+    return {
+      style,
+      bands: samples.length,
+      thickness_mm: Math.round((sum / weight / ptPerM) * 1000),
+    };
+  });
+}
+
 function edgeStroke(band: WallBand): Stroke {
   return {
     layer: band.layer,

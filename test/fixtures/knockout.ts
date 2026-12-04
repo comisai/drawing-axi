@@ -278,3 +278,99 @@ export function chamberSheet(): Buffer {
   c.text('Scale 1:100', 900, 800, 10);
   return buildPdf([{ width: 1100, height: H, content: c }]);
 }
+
+/**
+ * A 1:100 room of 10 x 8 m drawn only as four grey filled bands, 0.2 m
+ * thick, with the area of its inside, 9.6 x 7.6 m, written under its name.
+ * With `walls` 2, only two of the bands: they close no floor.
+ */
+export function bandRoomSheet(walls: 2 | 4 = 4): Buffer {
+  const c = new Content();
+  const M100 = M200 * 2;
+  const Q = (m: number) => 100 + m * M100;
+  fillGrey(c, 0.5);
+  const bands: Array<[number, number, number, number]> = [
+    [0, 0, 10, 0.2],
+    [0, 7.8, 10, 8],
+    [0, 0.2, 0.2, 7.8],
+    [9.8, 0.2, 10, 7.8],
+  ];
+  for (const [x0, y0, x1, y1] of bands.slice(0, walls))
+    c.polyline(
+      [
+        [Q(x0), Q(y0)],
+        [Q(x1), Q(y0)],
+        [Q(x1), Q(y1)],
+        [Q(x0), Q(y1)],
+      ],
+      'f',
+    );
+  c.text('OFFICE', Q(4), Q(4), 8);
+  c.text('73 m2', Q(4), Q(4) + 12, 8);
+  c.text('Scale 1:100', 700, 800, 10);
+  return buildPdf([{ width: 900, height: H, content: c }]);
+}
+
+/**
+ * The two-band sheet's neighbour: a 10 x 8 m knock-out room at 1:200 with a
+ * small picture, such as a logo, by the title block. With `detail`, the
+ * sheet also states a detail at 1:20.
+ */
+export function logoRingSheet(detail = false): Buffer {
+  const c = new Content();
+  fillGrey(c, 0.6);
+  c.polyline(
+    at([
+      [0, 0],
+      [10, 0],
+      [10, 8],
+      [0, 8],
+    ]),
+    'f',
+  );
+  fillGrey(c, 1);
+  c.polyline(
+    at([
+      [0.2, 0.2],
+      [9.8, 0.2],
+      [9.8, 7.8],
+      [0.2, 7.8],
+    ]),
+    'f',
+  );
+  c.text('STUDIO', P(3), P(4), 8);
+  c.text('Scale 1:200', 900, 800, 10);
+  if (detail) c.text('Detail A  Scale 1:20', 700, 600, 10);
+  c.ops.push({ kind: 'raw', text: 'q 60 0 0 40 1000 40 cm /Im1 Do Q' });
+  return buildPdf([
+    {
+      width: 1100,
+      height: H,
+      content: c,
+      images: [
+        {
+          name: 'Im1',
+          dict: '/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8',
+          data: Uint8Array.of(0, 128, 128, 255),
+        },
+      ],
+    },
+  ]);
+}
+
+/** A sheet with nothing but a white background fill and a title. */
+export function blankSheet(): Buffer {
+  const c = new Content();
+  fillGrey(c, 1);
+  c.polyline(
+    [
+      [0, 0],
+      [900, 0],
+      [900, H],
+      [0, H],
+    ],
+    'f',
+  );
+  c.text('Scale 1:100', 700, 800, 10);
+  return buildPdf([{ width: 900, height: H, content: c }]);
+}

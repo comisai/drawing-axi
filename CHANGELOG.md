@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- `summary` of a sheet drawn only with filled shapes, with no stroked line, no longer says `no lines on this page` while `area` measures its walls. The `summary` line reads such as `1:200; no stroked lines, walls drawn as filled shapes: 2 knock-out walls; area measures gross 338 m², 1 room; checks: 0 pass, 2 open`. This closes the known limit named in 0.3.4.
+  - It counts the walls read from the fills in two new lists: `knockout_walls` (`style`, `walls`, `fills`, `thickness_mm`) and `wall_bands` (`style`, `bands`, `thickness_mm`).
+  - When `area` closes a floor, it adds `area`, a line that also says how many other closed shapes are not in the outline, `rooms` (`room`, `area_m2`, `centre_m2`) and `area_warnings`. No pipe length is measured.
+  - It runs the scale checks, and the `room areas` check when the sheet writes room areas. `--xlsx` adds a `Rooms` sheet and the gross and net areas.
+  - A sheet that states no scale says that no wall can be told without one, and asks for `--scale`. A sheet whose fills read as no wall says so.
+  - A sheet with such walls and a small picture, such as a logo, is no longer called a picture.
+- Output that changes for a reader of `summary` (Comis skills that parse it), only on a sheet with no stroked line that fills a shape darker than a pale tint, and is not mostly picture. No field is renamed or removed, and no command, flag or error code is new.
+  - `summary` has the new text above. `file`, `page`, `sheet`, `checks`, `tiles` and `picture` are as before.
+  - The `lines` check keeps its name. Its detail is new, and its result is `look` instead of `fail` when `area` measures a floor.
+  - New fields: `scale`, `knockout_walls`, `wall_bands`, `rooms`, `rooms_more`, `area`, `area_warnings` and `not_read`. `--save` JSON adds `scale`, `knockout_walls`, `wall_bands`, `rooms`, `area` and `not_read`, with `scale`, `rooms` and `area` shaped as in the `summary` of other sheets, and `area.others` for the closed shapes outside the outline.
+  - A sheet with no stroked line and nothing but pale fills, or none, still reads `no lines on this page`, and a picture page is unchanged.
+
 ## 0.3.4
 
 - `area` reads walls drawn as knock-outs: a grey or black filled shape with a white or pale shape drawn after it over its inside, so the wall is the ring left between the two. The pale shape must lie inside the outer one, and the wall across each of its sides must be about 90 mm to 800 mm thick at the sheet's scale, and at least one room must be 2 m or more both ways and hold 4 m² or more. Chambers, tanks, fittings and symbols are often drawn the same way, so a coloured ring, a ring round a smaller space, and any ring on a sheet with no scale are not walls. The outer shape's edge gives `gross_m2`, and each pale shape is a room under `spaces`, with `centre_m2` to the middle of the ring. One outer shape may hold several rooms with walls between them. A ring drawn as one filled path with an even-odd hole, or with a non-zero hole wound the other way, is read the same way. Shapes are read as drawn, so an L-shaped room measures its outline, not its box. A pale shape drawn before the outer one, or one that only overlaps it, is no wall.

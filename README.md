@@ -131,7 +131,7 @@ checks[3]{check,result,detail}:
   symbol shape,look,"the legend's Floor drain is a circle; the 7 on the plan in its style and size are circle with cross, first at 202,195: look at one of each in the picture before counting it as the legend's"
 ```
 
-This is the made-up sheet in `test/fixtures/summary.ts`. On a crowded sheet the answer shows fewer symbol kinds and rooms rather than cut a field, says how many more `--save` holds, and keeps at least three systems. A sheet whose checks all pass needs no other command for these figures. A picture page says so and measures nothing. The summary is a first look: the commands below measure with other groups, sizes, regions and settings.
+This is the made-up sheet in `test/fixtures/summary.ts`. On a crowded sheet the answer shows fewer symbol kinds and rooms rather than cut a field, says how many more `--save` holds, and keeps at least three systems. A sheet whose checks all pass needs no other command for these figures. A picture page says so and measures nothing. A sheet drawn only with filled shapes, with no stroked line, says that instead. It counts the walls read from them as `knockout_walls` and `wall_bands`, and gives the `area` and named `rooms` that `area` measures with those walls; no pipe length is measured there. Its `lines` check reads `look` when a floor is measured, and `fail` when the sheet states no scale, no filled shape reads as a wall, or the walls close no floor. The summary is a first look: the commands below measure with other groups, sizes, regions and settings.
 
 #### The tables as a workbook
 
@@ -156,7 +156,7 @@ workbook_sheets: "Systems 1, Rooms 3, Symbols 2, Checks 2, Drawing 11"
 | `Checks` | `check`, `result`, `detail`, `next` (the command that settles it) | always |
 | `Drawing` | `item`, `value`: the file, page, scale, sheet size and totals | always |
 
-The first sheet is the systems, or the rooms when nothing is measured. Lengths, areas and counts are number cells. A cell the summary shows as `-` is empty. `Rooms` gets a column for each of the first 12 symbol kinds found in rooms, most numerous first. Further kinds are added up in `other kinds`. Text is never written as a formula, so a label that starts with `=` stays text. `--xlsx` refuses a file that is already there; add `--force` to replace it. A picture page writes only `Checks` and `Drawing`.
+The first sheet is the systems, or the rooms when nothing is measured. Lengths, areas and counts are number cells. A cell the summary shows as `-` is empty. `Rooms` gets a column for each of the first 12 symbol kinds found in rooms, most numerous first. Further kinds are added up in `other kinds`. Text is never written as a formula, so a label that starts with `=` stays text. `--xlsx` refuses a file that is already there; add `--force` to replace it. A picture page writes only `Checks` and `Drawing`. A sheet drawn only with filled shapes also writes `Rooms`, with `room`, `area_m2` and `centre_m2`, when `area` finds named rooms.
 
 ### A takeoff, step by step
 
