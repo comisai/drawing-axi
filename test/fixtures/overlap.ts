@@ -232,6 +232,13 @@ function titleBlock(c: Content, scale: string): void {
 export interface OverlapOptions {
   /** Pipes as lines on the layers SEWER and WATER, not as bands. */
   lines?: boolean;
+  /**
+   * The title block gives the scale as indicated, and the only ratio on the
+   * sheet is the caption of a graphic bar drawn for another view.
+   */
+  asIndicated?: boolean;
+  /** The building sheet is drawn at 1:25, though its title block says 1:50. */
+  misCaptioned?: boolean;
 }
 
 /** The general plan at 1:100: the building, a second one, and the street sewer. */
@@ -254,7 +261,10 @@ export function generalPlan(options: OverlapOptions = {}): Buffer {
     layer('SEWER'),
   );
   drawPipes(c, site, WATER, 0x0066ff, 0.11, layer('WATER'));
-  titleBlock(c, '1:100');
+  if (options.asIndicated) {
+    titleBlock(c, 'As indicated');
+    c.text('VISUAL SCALE 1:50', 2920, 2060, 10);
+  } else titleBlock(c, '1:100');
   return buildPdf([{ width: 3370, height: 2384, content: c }], {
     compress: true,
   });
@@ -264,9 +274,9 @@ export function generalPlan(options: OverlapOptions = {}): Buffer {
 export function buildingSheet(options: OverlapOptions = {}): Buffer {
   const c = new Content();
   const d: Drawn = {
-    metre: AT_100 * 2,
-    origin: [900, 300],
-    turn: OVERLAP.turn,
+    metre: AT_100 * (options.misCaptioned ? 4 : 2),
+    origin: options.misCaptioned ? [1200, 100] : [900, 300],
+    turn: options.misCaptioned ? 0 : OVERLAP.turn,
   };
   drawWalls(c, d, walls(7, 30, 20));
   const layer = (name: string) => (options.lines ? name : null);

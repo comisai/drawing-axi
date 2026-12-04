@@ -183,3 +183,95 @@ export function twoBandPlansSheet(): Buffer {
   swatchKey(c, 0xcc2200, 1100, 40);
   return buildPdf([{ width: 1280, height: 800, content: c }]);
 }
+
+/** What the sheet of a plan and two sections holds. */
+export const SECTIONS = {
+  plan_m: 30,
+  /** Each section draws 3 m of the pipe at 1:25. */
+  section_m: 3,
+  sections: 2,
+};
+
+/**
+ * A 1:50 plan captioned PLAN with a separate " 1 : 50" under it, and two
+ * sections to its right, each titled SECTION A or SECTION B with a
+ * separate " 1 : 25" under the title. The plan's dimension line reaches a
+ * little across the second section's box. Drainage is a swatch-legend
+ * colour drawn as lines: 30 m on the plan, 3 m in each section.
+ */
+export function planAndSectionsSheet(): Buffer {
+  const c = new Content();
+  const m50 = PT_PER_M_100 * 2;
+  const m25 = PT_PER_M_100 * 4;
+  // The plan: walls, a dimension line, and the drain in two legs.
+  c.grey(0.5, 0.5);
+  c.polyline(
+    [
+      [100, 100],
+      [1500, 100],
+      [1500, 1100],
+      [100, 1100],
+    ],
+    's',
+  );
+  c.line(100, 1250, 1620, 1250);
+  // Rooms: partitions 4 m apart each way, with a door gap in each.
+  for (let x = 100 + 4 * m50; x < 1500; x += 4 * m50) {
+    c.line(x, 100, x, 560);
+    c.line(x, 620, x, 1100);
+  }
+  for (let y = 100 + 4 * m50; y < 1100; y += 4 * m50) {
+    c.line(100, y, 760, y);
+    c.line(820, y, 1500, y);
+  }
+  c.pen(0x8000ff, 0.7);
+  c.polyline([
+    [200, 300],
+    [200 + 20 * m50, 300],
+    [200 + 20 * m50, 300 + 10 * m50],
+  ]);
+  c.grey(0, 1);
+  c.text('PLAN', 600, 1150, 12);
+  c.text(' 1 : 50', 600, 1172, 10);
+  // The sections, each 3 m of the drain at 1:25 in a box.
+  for (const [y, name] of [
+    [150, 'A'],
+    [700, 'B'],
+  ] as const) {
+    c.grey(0.5, 0.5);
+    c.polyline(
+      [
+        [1600, y],
+        [2000, y],
+        [2000, y + 300],
+        [1600, y + 300],
+      ],
+      's',
+    );
+    c.pen(0x8000ff, 0.7);
+    c.line(1630, y + 150, 1630 + SECTIONS.section_m * m25, y + 150);
+    c.grey(0, 1);
+    c.text(`SECTION ${name}`, 1700, y + 340, 10);
+    c.text(' 1 : 25', 1715, y + 362, 10);
+  }
+  // A legend of two filled swatches.
+  const long = 8 * (72 / 25.4);
+  for (const [i, hex, caption] of [
+    [0, 0x8000ff, 'DR drainage'],
+    [1, 0x0080ff, 'CW cold water'],
+  ] as const) {
+    c.pen(hex, 0.1);
+    c.polyline(
+      [
+        [100, 1400 + i * 24],
+        [100 + long, 1400 + i * 24],
+        [100 + long, 1408 + i * 24],
+        [100, 1408 + i * 24],
+      ],
+      'f',
+    );
+    c.grey(0, 1);
+    c.text(caption, 135, 1407 + i * 24, 8);
+  }
+  return buildPdf([{ width: 2400, height: 1700, content: c }]);
+}

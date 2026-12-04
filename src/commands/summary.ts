@@ -9,6 +9,7 @@ import type { CommandInput, Values } from '../cli/table.ts';
 import { isPale, type Label, type Sheet } from '../drawing/model.ts';
 import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
+  asIndicated,
   nominalPtPerM,
   type Scale,
   type ViewApart,
@@ -323,6 +324,21 @@ const NO_SCALE_CHECK: Check = {
   next: 'Ask for the scale, then run `drawing-axi summary <file.pdf> --scale 1:N`',
 };
 
+/**
+ * The check for a sheet with no scale. A title block that gives the scale
+ * as indicated leaves it to the views: a detail of the same floor that
+ * states one gives it through `overlap`.
+ */
+const noScaleCheck = (sheet: Sheet): Check =>
+  asIndicated(sheet)
+    ? {
+        ...NO_SCALE_CHECK,
+        detail:
+          'the sheet states no scale, and its title block gives it as indicated, so nothing is measured',
+        next: 'Run `drawing-axi overlap <file.pdf> <detail.pdf>` with a detail of the same floor to read the scale from where the detail fits, then run `drawing-axi summary <file.pdf> --scale 1:N`',
+      }
+    : NO_SCALE_CHECK;
+
 /** The scale checks, with next steps that need no stroked line. */
 function filledScaleChecks(scale: Scale, coverM: number): Check[] {
   return scaleChecks(scale, coverM, null).map((c) => {
@@ -400,7 +416,7 @@ async function filledSummary(
     lines,
     ...(scale
       ? filledScaleChecks(scale, sheet.width / scale.ptPerM)
-      : [NO_SCALE_CHECK]),
+      : [noScaleCheck(sheet)]),
     ...roomAreasCheck(areaDoc),
   ];
   const shown = await picture();
@@ -672,14 +688,16 @@ export async function summary(input: CommandInput): Promise<string> {
   } catch (error) {
     if (!(error instanceof AxiError) || error.code !== 'scale_unknown')
       throw error;
-    checks.push(NO_SCALE_CHECK);
+    checks.push(noScaleCheck(sheet));
   }
   const coverM = scale ? sheet.width / scale.ptPerM : 0;
   // A view captioned at its own ratio is measured at that ratio. A detail
   // repeats part of the plan, so nothing in it counts towards the sheet's
   // totals; a second plan is added to them. When those views account for
   // every other ratio the sheet states, no length needs a warning.
-  const apart = scale && !scale.given ? viewsApart(sheet, scale.ratio) : [];
+  // A scale the caller gives is the plan's: the views at their own ratios
+  // are still told apart, so a detail is not folded back into the plan.
+  const apart = scale ? viewsApart(sheet, scale.ratio) : [];
   const viewBoxes = apart.map((v) => boxFlag(v.box));
   const told =
     apart.length > 0 &&

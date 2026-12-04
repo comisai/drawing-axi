@@ -15,6 +15,7 @@ import {
   turnOf,
 } from '../drawing/register.ts';
 import { segmentsOf } from '../drawing/runs.ts';
+import { type Scale, sheetScale } from '../drawing/scale.ts';
 import type { GroupedRun } from '../drawing/sizes.ts';
 import { AxiError } from '../errors.ts';
 import { bounded, render } from '../output/toon.ts';
@@ -61,6 +62,25 @@ const MAX_DETAILS = 12;
 
 /** A found scale this far from the stated scales is worth a word. */
 const SCALE_SLACK = 0.02;
+
+/** The ratios a general sheet is tried at when it states none. */
+const STANDARD_RATIOS = [20, 25, 50, 100, 200, 250, 500];
+
+/** A fit gives the general sheet's scale when its lines lie this close, in mm on paper. */
+const FIT_RMS_MM = 0.5;
+
+/** Fits of two details that give scales this far apart disagree. */
+const FIT_AGREE = 0.02;
+
+const mmOf = (pt: number) => round(pt * (25.4 / 72), 2);
+
+/** A ratio read from a fit, snapped to a standard one within 2%. */
+function snapRatio(ratio: number): number {
+  const near = STANDARD_RATIOS.find(
+    (n) => Math.abs(ratio / n - 1) <= FIT_AGREE,
+  );
+  return near ?? Math.round(ratio);
+}
 
 type Which = 'bands' | 'layers' | 'groups';
 
@@ -221,6 +241,73 @@ interface Tally {
   onGeneral: boolean;
 }
 
+/**
+ * The general sheet's scale, read from where its details lie on it, when
+ * the sheet states none. Placing a sheet on another needs no scale: each
+ * detail is tried at the standard ratios, the most likely first, and a
+ * placement whose lines lie within 0.5 mm on paper gives the paper ratio r.
+ * The general scale is then the detail's ratio over r, snapped to a
+ * standard ratio within 2%. Details whose fits disagree by more than 2% are
+ * named, and nothing is read.
+ */
+function scaleFromFits(
+  details: ReadonlyArray<{
+    opened: { name: string };
+    scale: Scale;
+  }>,
+  place: (index: number, prior: number) => Registration | null,
+): { ratio: number; text: string } {
+  const found: Array<{
+    name: string;
+    stated: number;
+    r: number;
+    ratio: number;
+  }> = [];
+  let first: number | null = null;
+  for (const [index, d] of details.entries()) {
+    const ratios = [...STANDARD_RATIOS].sort((a, b) => {
+      if (a === first) return -1;
+      if (b === first) return 1;
+      const want = d.scale.ratio * 2;
+      return Math.abs(Math.log(a / want)) - Math.abs(Math.log(b / want));
+    });
+    for (const ratio of ratios) {
+      const reg = place(index, d.scale.ratio / ratio);
+      if (!reg || reg.closeShare < PLACED || mmOf(reg.rms) > FIT_RMS_MM)
+        continue;
+      const r = scaleOfTransform(reg.transform);
+      if (!(r > 0)) continue;
+      const read = snapRatio(d.scale.ratio / r);
+      found.push({
+        name: d.opened.name,
+        stated: d.scale.ratio,
+        r,
+        ratio: read,
+      });
+      first ??= read;
+      break;
+    }
+  }
+  const [best] = found;
+  if (!best)
+    throw new AxiError(
+      'scale_unknown',
+      'The general sheet states no scale, and no detail sheet fits on it closely enough to read one. Read it from the title block and pass --scale 1:N.',
+    );
+  const other = found.find(
+    (f) => Math.abs(f.ratio / best.ratio - 1) > FIT_AGREE,
+  );
+  if (other)
+    throw new AxiError(
+      'scale_unknown',
+      `The general sheet states no scale, and its details' fits disagree: ${best.name} reads 1:${best.ratio} and ${other.name} reads 1:${other.ratio}. Pass --scale 1:N.`,
+    );
+  return {
+    ratio: best.ratio,
+    text: `1:${best.ratio} from the fit of ${best.name} (stated 1:${best.stated}) at ${best.r.toFixed(4)}`,
+  };
+}
+
 export function overlap(input: CommandInput): string {
   const files = input.positionals.slice(1);
   if (files.length > MAX_DETAILS)
@@ -229,7 +316,6 @@ export function overlap(input: CommandInput): string {
       `At most ${MAX_DETAILS} detail sheets in one command.`,
     );
   const general = openSheet(input, { at: 0, pageFlag: 'page' });
-  const gScale = scaleOf(input.values, general.sheet);
   const nearMm = positiveNumber(input.values, 'near', 2, 50);
   const near = paperMm(nearMm);
   const settings: Settings = settingsOf(input);
@@ -244,6 +330,37 @@ export function overlap(input: CommandInput): string {
     const strokes = clipStrokes(opened.sheet.strokes, settings.area);
     return { opened, strokes, scale: detailScale(input, opened.sheet) };
   });
+  const lines = generalLines(segmentsOf(general.sheet.strokes), near);
+  // Each placement tried, by detail and by the scale it started from, so a
+  // fit made to read the general sheet's scale is not made twice.
+  const tries = new Map<string, Registration | null>();
+  const placeOn = (index: number, prior: number): Registration | null => {
+    const key = `${index}|${prior}`;
+    if (!tries.has(key)) {
+      const d = details[index] as (typeof details)[number];
+      tries.set(
+        key,
+        register(segmentsOf(d.strokes), lines, {
+          scale: prior,
+          ...(deadline === undefined ? {} : { deadline }),
+          now,
+        }),
+      );
+    }
+    return tries.get(key) ?? null;
+  };
+  let gScale: Scale;
+  /** How the general sheet's scale was read from a detail's fit, if it was. */
+  let fromFit: string | null = null;
+  try {
+    gScale = scaleOf(input.values, general.sheet);
+  } catch (error) {
+    if (!(error instanceof AxiError) || error.code !== 'scale_unknown')
+      throw error;
+    const read = scaleFromFits(details, placeOn);
+    gScale = sheetScale(general.sheet, { ratio: read.ratio });
+    fromFit = read.text;
+  }
 
   // Which systems: those named, else the band pipes, else every layer.
   const which: Which =
@@ -262,7 +379,6 @@ export function overlap(input: CommandInput): string {
   const gAll = centred(runsOf(general.sheet, gSystems, whole));
   const gByName = byName(gAll, gSystems);
 
-  const lines = generalLines(segmentsOf(general.sheet.strokes), near);
   const tallies = new Map<string, Tally>();
   const tallyOf = (name: string): Tally => {
     let t = tallies.get(name);
@@ -307,11 +423,7 @@ export function overlap(input: CommandInput): string {
           runs.reduce((s, r) => s + r.length, 0) / gScale.ptPerM;
     }
     const prior = gScale.ptPerM / d.scale.ptPerM;
-    const reg = register(segmentsOf(d.strokes), lines, {
-      scale: prior,
-      ...(deadline === undefined ? {} : { deadline }),
-      now,
-    });
+    const reg = placeOn(details.indexOf(d), prior);
     const placed = reg !== null && reg.closeShare >= PLACED;
     const dRuns = runsOf(sheet, groups, settings);
     const dm = (pt: number) => pt / d.scale.ptPerM;
@@ -445,7 +557,8 @@ export function overlap(input: CommandInput): string {
       scale: {
         ratio: gScale.ratio,
         pt_per_m: gScale.ptPerM,
-        basis: gScale.basis,
+        basis: fromFit ? 'fit' : gScale.basis,
+        ...(fromFit ? { text: fromFit } : {}),
       },
     },
     details: savedSheets,
@@ -524,7 +637,9 @@ export function overlap(input: CommandInput): string {
           summary: `${summary}. ${plural(rows.length, 'system')}, the longest net first${dropped ? `; the last ${dropped} left out to fit, use --limit or --save` : ''}`,
           ...(compact(
             {
-              general: `${general.name}, ${scaleLine(gScale)}`,
+              general: fromFit
+                ? `${general.name}, ${fromFit}`
+                : `${general.name}, ${scaleLine(gScale)}`,
               net:
                 placedNames && rows.length
                   ? "count the general sheet whole and add from each detail sheet only only_m: net_m per system. close is the share of a sheet's lines within a quarter of --near of the general sheet's; a sheet is placed at 20% or more. place is the box it covers on the general sheet, in its points. other_m is detail-only pipe that lies on pipe of another system of the general sheet: check its colour"
