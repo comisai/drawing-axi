@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.7
 
 - New command `bill` writes one bill workbook for a set of sheets from their saved summaries, so a worker no longer writes a several-sheet workbook script. `drawing-axi bill [floor=]<summary.json>... [--overlap overlap.json]... [--rows rows.csv] [--assign '#rrggbb=<system>']... [--lang en|he] --xlsx bill.xlsx`.
   - `Bill`: a row per floor, system and size from each summary's `sizes`, in the legend's words, with `labelled_m`, how each size was found, an empty `unit_price` and a `total` formula; each floor's metres and priced total, and the set's, as formulas stored with their values.
@@ -27,6 +27,7 @@
   - On a sheet with no layers whose legend samples are pictures: `legend`, `legend_box`, `systems`, `sizes`, `totals` and the headline change to the systems the pictures show, in the inks of the plan. A colour that was a system only because of a false legend moves to `unassigned`, and greys and black leave the totals.
   - On a sheet with no layers whose legend was taken from room names or tags beside grey, black or plan lines: those rows and their systems are gone. With no other legend, the headline reads `no legend system measured`.
   - The `timed_out` message.
+- Output that changes for a reader of `legend` and `info`. `legend` lists the rows of a picture legend, and no rows for a false legend now passed over. On a sheet whose picture legend names the colour of a band pipe, `info`'s `notes` gains `The legend's filled swatches name N of these colours; the other N are not in the legend, and are pipe all the same.`, or counts more of them where the sentence was already there.
 
 ## 0.3.6
 
