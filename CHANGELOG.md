@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.3.4
 
-- `area` reads walls drawn as knock-outs: a filled, non-pale shape with a white or pale shape drawn after it over its inside, so the wall is the ring left between the two. The pale shape must lie inside the coloured one, and the wall across each of its sides must be about 90 mm to 800 mm thick at the sheet's scale. The coloured shape's edge gives `gross_m2`, and each pale shape is a room under `spaces`, with `centre_m2` to the middle of the ring. One coloured shape may hold several rooms with walls between them. A ring drawn as one filled path with an even-odd hole, or with a non-zero hole wound the other way, is read the same way. Shapes are read as drawn, so an L-shaped room measures its outline, not its box. A pale shape drawn before the coloured one, or one that only overlaps it, is no wall.
+- `area` reads walls drawn as knock-outs: a grey or black filled shape with a white or pale shape drawn after it over its inside, so the wall is the ring left between the two. The pale shape must lie inside the outer one, and the wall across each of its sides must be about 90 mm to 800 mm thick at the sheet's scale, and at least one room must be 2 m or more both ways and hold 4 m² or more. Chambers, tanks, fittings and symbols are often drawn the same way, so a coloured ring, a ring round a smaller space, and any ring on a sheet with no scale are not walls. The outer shape's edge gives `gross_m2`, and each pale shape is a room under `spaces`, with `centre_m2` to the middle of the ring. One outer shape may hold several rooms with walls between them. A ring drawn as one filled path with an even-odd hole, or with a non-zero hole wound the other way, is read the same way. Shapes are read as drawn, so an L-shaped room measures its outline, not its box. A pale shape drawn before the outer one, or one that only overlaps it, is no wall.
   - The style is named `LAYER@#rrggbb knock-out`, such as `(no layer)@#999999 knock-out`. It is listed in `candidates`, taken by `--layer` (as is a bare layer or `LAYER@#rrggbb`), and named in `outline`. `walls` reads `knock-out walls (a filled shape with a pale one drawn over its inside) 200 mm thick; room outlines follow the edges of the knock-out fills`.
   - When the walls are read by both their faces (filled bands or knock-outs, and no stroked line), a room may now be more than half the floor. `spaces` and `room_labels` list a room that fills most of a one-room building; before, it was taken for the floor and left out.
   - `area --out` draws the knock-out fills under the outline.
@@ -15,6 +15,16 @@
   - Rows of `sizes` and `runs` carry `scale_warning` only when `systems` does: when some stated ratio belongs to no view that was told apart.
   - A detail stays out of `systems`, `sizes` and `runs`. It is listed under `views`, as before.
 - Where a plan and a second plan share a size of pipes drawn as bands, `width_m` in the saved `sizes` now adds both. It held the plan's alone.
+- Output that changes for a reader of these commands (Comis skills that parse them). No command, flag or error code is new.
+  - On any sheet with fills, `render` adds a `fills` field, such as `4 drawn under the lines in their own colours`, and its picture and byte count change. `shows` is unchanged.
+  - Only on a sheet with knock-out walls:
+    - `area` measures where it printed `no line style or filled wall band closes a floor outline here`. The summary, `outline`, `walls`, `spaces`, `candidates` and the `help` hints then describe the style `LAYER@#rrggbb knock-out`.
+    - `info`'s `geometry` reads `N strokes, M fills (K read as knock-out walls), ...`, and `notes` gains one entry.
+    - `layers --by fill` and `--by style` add a `walls` line, and their `--save` JSON adds `knockout_walls`.
+    - `symbols` leaves the knock-out fills out of its groups and says so in `walls`.
+  - Where walls are filled bands or knock-outs and no line is stroked, `spaces` and `room_labels` can now list a room that fills most of the floor.
+  - `summary --save` JSON, only on a sheet with a view told apart at another scale: `runs` has more rows when there is a second plan, and those rows add `scale` and `note`; rows of `sizes` and `runs` drop `scale_warning` when `systems` has none; `width_m` in `sizes` can grow. The printed `summary` lengths and the workbook's lengths are as in 0.3.3.
+- Known limit: `summary` of a sheet that holds fills and no stroked line still reads `no lines on this page`, even when its walls are knock-outs. Use `area` for such a sheet.
 
 ## 0.3.3
 

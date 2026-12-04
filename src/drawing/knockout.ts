@@ -1,14 +1,17 @@
 // Walls drawn as knock-outs. Some CAD exports fill a room's outer wall face
-// in a colour, then fill the room itself white (or another pale colour) over
-// it, so the wall is the ring of colour left between the two. A ring drawn
+// grey, then fill the room itself white (or another pale colour) over
+// it, so the wall is the grey ring left between the two. A ring drawn
 // as one filled path with a hole in it is the same wall.
 //
-// A knock-out wall is a filled, non-pale shape and the pale shapes drawn
+// A knock-out wall is a grey or black shape and the pale shapes drawn
 // after it that lie inside it, each side of each pale shape a wall's
 // thickness from the outer shape or from another pale shape in it. The outer
 // shape's edge is the wall's outside face; each pale shape is a room.
+//
+// Chambers, tanks, fittings and symbols are drawn the same way, so a wall
+// must also be grey or black, as walls are drawn, and hold a room.
 
-import { type Fill, isPale } from './model.ts';
+import { type Fill, isGrey, isPale } from './model.ts';
 
 export interface KnockoutWall {
   layer: number;
@@ -29,10 +32,11 @@ export interface KnockoutWall {
 /** A wall is this thick on the ground, in metres: the range `area` takes. */
 export const WALL_M = { min: 0.09, max: 0.8 };
 /**
- * With no scale, a wall is this thick on paper, in points: from a hairline
- * to a thick wall on a large-scale sheet.
+ * A wall holds at least one room this wide on the ground, in metres, both
+ * ways, and with the floor of a square that size. Smaller ones are
+ * chambers, fittings and symbols.
  */
-export const WALL_PT = { min: 0.4, max: 90 };
+export const ROOM_M = 2;
 
 /** The most corners an outline may have to be read as a knock-out. */
 const MAX_CORNERS = 2048;
@@ -114,6 +118,14 @@ function within(ring: readonly number[], x: number, y: number): boolean {
       inside = !inside;
   }
   return inside;
+}
+
+/** Whether a ring is at least `side` points across and holds that square. */
+function roomSized(ring: Ring, side: number): boolean {
+  return (
+    Math.min(ring.x1 - ring.x0, ring.y1 - ring.y0) >= side &&
+    Math.abs(ring.signed) >= side * side
+  );
 }
 
 /** Whether every corner of `inner` lies inside `outer`. */
@@ -234,13 +246,14 @@ function sideWidth(
 /**
  * The knock-out walls among a sheet's fills, in the order the outer shapes
  * were drawn. Walls are between `minWidth` and `maxWidth` thick, in sheet
- * points. Fills are in paint order: a pale shape covers only a shape drawn
- * before it.
+ * points, and each holds a room at least `minRoom` points across. Fills are
+ * in paint order: a pale shape covers only a shape drawn before it.
  */
 export function knockoutWalls(
   fills: readonly Fill[],
   minWidth: number,
   maxWidth: number,
+  minRoom = 0,
 ): KnockoutWall[] {
   if (!(minWidth > 0) || !(maxWidth >= minWidth)) return [];
   // A room is at least a wall's thickness across, inside walls round it.
@@ -266,6 +279,7 @@ export function knockoutWalls(
       }
       continue;
     }
+    if (!isGrey(f.color)) continue;
     const rings: Ring[] = [];
     for (let k = i; k < end; k++) {
       const g = fills[k] as Fill;
@@ -391,7 +405,7 @@ export function knockoutWalls(
       sum += side.width * side.length;
       weight += side.length;
     }
-    if (!kept.length) continue;
+    if (!kept.some((k) => roomSized(k, minRoom))) continue;
     const outer = fills[ring.fill] as Fill;
     walls.push({
       layer: outer.layer,

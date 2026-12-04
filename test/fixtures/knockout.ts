@@ -38,7 +38,7 @@ export const KNOCKOUT = {
  * rectangle with a white one 0.2 m inside each side. With `whiteFirst`, the
  * white one is drawn before the grey, which then covers it: no wall shows.
  */
-export function knockoutSheet(whiteFirst = false): Buffer {
+export function knockoutSheet(whiteFirst = false, scale = true): Buffer {
   const c = new Content();
   const room = (outer: string, inner: string, name: string, x: number) => {
     const grey = `0.6 0.6 0.6 rg\n${outer} re f`;
@@ -64,7 +64,7 @@ export function knockoutSheet(whiteFirst = false): Buffer {
     'Room B',
     698,
   );
-  c.text('Scale 1:200', 1100, 800, 10);
+  if (scale) c.text('Scale 1:200', 1100, 800, 10);
   return buildPdf([{ width: 1300, height: H, content: c }]);
 }
 
@@ -243,5 +243,38 @@ export function tintedSheet(): Buffer {
   );
   c.text('KITCHEN', P(3), P(4), 8);
   c.text('Scale 1:200', 900, 800, 10);
+  return buildPdf([{ width: 1100, height: H, content: c }]);
+}
+
+/**
+ * A 1:100 plan with no knock-out wall, only shapes that look like one: a
+ * chamber drawn as a ring in a service's colour, large enough to hold a
+ * room, a small grey ring, and a grey square symbol with a white centre.
+ */
+export function chamberSheet(): Buffer {
+  const c = new Content();
+  const M100 = M200 * 2;
+  const ring = (colour: string, x: number, side: number, rim: number) => {
+    const square = (x0: number, y0: number, s: number): Pt[] => [
+      [x0, y0],
+      [x0 + s, y0],
+      [x0 + s, y0 + s],
+      [x0, y0 + s],
+    ];
+    const outer = square(x, 100, side * M100);
+    const inner = square(
+      x + rim * M100,
+      100 + rim * M100,
+      (side - 2 * rim) * M100,
+    );
+    c.ops.push({
+      kind: 'raw',
+      text: `${colour}\n${pathOps(outer)} ${pathOps(inner)} f*`,
+    });
+  };
+  ring('0.8 0.4 0 rg', 100, 3.4, 0.2);
+  ring('0.6 g', 300, 1.8, 0.2);
+  ring('0.6 g', 500, 0.8, 0.2);
+  c.text('Scale 1:100', 900, 800, 10);
   return buildPdf([{ width: 1100, height: H, content: c }]);
 }

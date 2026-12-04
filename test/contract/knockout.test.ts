@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import {
+  chamberSheet,
   KNOCKOUT,
   knockoutSheet,
   lShapedSheet,
@@ -58,6 +59,7 @@ before(() => {
   writeFileSync(join(dir, 'non-zero.pdf'), ringSheet('non-zero'));
   writeFileSync(join(dir, 'pair.pdf'), pairSheet());
   writeFileSync(join(dir, 'tinted.pdf'), tintedSheet());
+  writeFileSync(join(dir, 'chambers.pdf'), chamberSheet());
 });
 
 describe('area on knock-out walls', () => {
@@ -261,5 +263,23 @@ describe('the other commands on knock-out walls', () => {
     const doc = await ok('symbols', 'rooms.pdf', '--by', 'style');
     assert.deepEqual(doc.symbols, []);
     assert.match(String(doc.walls), /^2 knock-out walls/);
+  });
+});
+
+describe('shapes that only look like knock-out walls', () => {
+  it('counts chambers and symbols as symbols, not walls', async () => {
+    const info = await ok('info', 'chambers.pdf');
+    assert.doesNotMatch(String(info.geometry), /knock-out/);
+    const symbols = await ok('symbols', 'chambers.pdf', '--by', 'style');
+    assert.equal(symbols.walls, undefined);
+    assert.ok(rowsOf(symbols, 'symbols').length > 0);
+    const layers = await ok('layers', 'chambers.pdf', '--by', 'fill');
+    assert.equal(layers.walls, undefined);
+  });
+
+  it('reads no knock-out wall on a sheet with no scale', async () => {
+    writeFileSync(join(dir, 'unscaled.pdf'), knockoutSheet(false, false));
+    const info = await ok('info', 'unscaled.pdf');
+    assert.doesNotMatch(String(info.geometry), /knock-out/);
   });
 });

@@ -159,6 +159,51 @@ describe('knock-out walls', () => {
     }
   });
 
+  it('takes only a grey or black fill for a wall', () => {
+    const room = rect(WHITE, 3, 3, 97, 57);
+    for (const color of [0x000000, 0x666666, 0x9a9896])
+      assert.equal(walls([rect(color, 0, 0, 100, 60), room]).length, 1);
+    // A chamber or a tank drawn in its service's colour is no wall.
+    for (const color of [0xce6700, 0xdfbfff, 0x1b5589, 0xd5e5d5])
+      assert.equal(walls([rect(color, 0, 0, 100, 60), room]).length, 0);
+  });
+
+  it('needs one room-sized room in the wall, when a room size is given', () => {
+    const sized = (fills: Fill[]) => knockoutWalls(fills, 1, 10, 20);
+    const block = (w: number, h: number) => [
+      rect(GREY, 0, 0, w + 6, h + 6),
+      rect(WHITE, 3, 3, w + 3, h + 3),
+    ];
+    assert.equal(sized(block(20, 20)).length, 1);
+    // A symbol: too narrow, however long.
+    assert.equal(sized(block(19, 80)).length, 0);
+    // A small room stays with a wall that holds a large one.
+    const found = sized([
+      rect(GREY, 0, 0, 100, 60),
+      rect(WHITE, 3, 3, 80, 57),
+      rect(WHITE, 83, 3, 97, 57),
+    ]);
+    assert.equal(found[0]?.rooms.length, 2);
+    // A diamond whose box is room-sized, but whose floor is not.
+    const diamond = (r: number): number[] => [
+      50,
+      50 - r,
+      50 + r,
+      50,
+      50,
+      50 + r,
+      50 - r,
+      50,
+      50,
+      50 - r,
+    ];
+    const shape = (color: number, r: number): Fill => ({
+      ...rect(color, 50 - r, 50 - r, 50 + r, 50 + r),
+      pts: diamond(r),
+    });
+    assert.equal(sized([shape(GREY, 17), shape(WHITE, 12)]).length, 0);
+  });
+
   it('reads no hole in a path whose inner ring winds the same way, by the non-zero rule', () => {
     const outer = rect(GREY, 0, 0, 100, 60);
     const inner = rect(GREY, 3, 3, 97, 57, { joined: true });

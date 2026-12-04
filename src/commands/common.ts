@@ -21,8 +21,8 @@ import {
 import {
   type KnockoutWall,
   knockoutWalls,
+  ROOM_M,
   WALL_M,
-  WALL_PT,
 } from '../drawing/knockout.ts';
 import { type LegendEntry, readLegend } from '../drawing/legend.ts';
 import {
@@ -652,18 +652,21 @@ export function knockoutStyle(
 
 /**
  * The knock-out walls on a sheet whose outer shape has its middle in the
- * area: as thick as a wall on the ground at the sheet's scale, or, with no
- * scale, as thick as a wall is drawn on paper.
+ * area, with walls and rooms of a building's size on the ground. With no
+ * scale there is none: a room cannot be told from a symbol.
  */
 export function knockoutsOf(
   sheet: Sheet,
   ptPerM: number | null,
   area: Area,
 ): KnockoutWall[] {
-  const walls =
-    ptPerM === null
-      ? knockoutWalls(sheet.fills, WALL_PT.min, WALL_PT.max)
-      : knockoutWalls(sheet.fills, WALL_M.min * ptPerM, WALL_M.max * ptPerM);
+  if (ptPerM === null) return [];
+  const walls = knockoutWalls(
+    sheet.fills,
+    WALL_M.min * ptPerM,
+    WALL_M.max * ptPerM,
+    ROOM_M * ptPerM,
+  );
   return walls.filter((w) => {
     const outer = sheet.fills[w.fills[0] as number] as Fill;
     return inArea(area, (outer.x0 + outer.x1) / 2, (outer.y0 + outer.y1) / 2);
