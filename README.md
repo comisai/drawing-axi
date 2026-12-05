@@ -55,7 +55,8 @@ drawing-axi measure <file.pdf> --group name=LAYER[+LAYER]...
                                           run length by group and pipe size
 drawing-axi measure <file.pdf> --bands    every band pipe colour, in the legend or not, by size
 drawing-axi symbols <file.pdf> --layer L  symbols counted by shape (circle with rays, star, octagon...), size and make-up;
-                                          a symbol with a tag or fitting attached counts in its kind, odd sizes are candidates
+                                          a symbol with a tag or fitting attached counts in its kind, odd sizes are candidates;
+                                          near_labels gives the labels written beside each kind, such as a type K=8.0
 drawing-axi symbols <file.pdf> --by style
                                           shape kinds in every line style, and a symbol drawn in several styles
                                           at one centre once; add --region to one box

@@ -81,9 +81,10 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     "Unmarked values are numbers; scale, region and exclude are as in measure. from, to, at_from and at_to are [x, y]: the ends on the detail sheet, then on the general sheet. transform takes a detail point to the general sheet: x' = a x - b y + tx, y' = b x + a y + ty. A sheet not placed has null fit values, at_from, at_to and shared_m, and is left out of totals and systems.",
   ],
   symbols: [
-    `{file: string, symbols: {shape: string, size: string, parts: number, count: number, attached?: number, with_depth?: number, first_at: string, layer: string}[], candidates?: {shape: string, size: string, count: number, of: string, counted: string, first_at: string, layer: string}[], combined?: {shape, size, parts, first_at, layer: string, count: number, places: {x, y: number}[]}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}, depth?: string}[], level_tags?: {levels: string, ${xy}}[]}`,
-    'with_depth: how many of the kind a depth label (H=) names; depth is that label. level_tags: the T.L./I.L. tags, not in places.',
+    `{file: string, symbols: {shape, size: string, parts, count, attached?, with_depth?: number, near_labels?, first_at, layer: string}[], candidates?: {shape, size: string, count: number, of, counted, first_at, layer: string}[], combined?: {shape, size, parts, near_labels?, first_at, layer: string, count: number, places: {x, y: number}[]}[], places: {layer, shape, size: string, parts: number, ${xy}, depth?: string}[], level_tags?: {levels: string, ${xy}}[]}`,
+    'Keys before a type share it. with_depth: how many a depth label (H=) names; depth is that label. level_tags: the T.L./I.L. tags, not in places.',
     "attached: how many of the count carry a tag, leader or fitting. candidates: other sizes of a kind's shape (of); counted says if in it.",
+    'near_labels: labels within 10 mm, as text ×times (on n of count).',
     '--by style: layer is the line style, as --layer takes it.',
   ],
 };
