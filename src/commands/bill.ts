@@ -10,6 +10,9 @@
 // - Summary, with --storeys: each item once for the building, a typical
 //   floor counted as many times as the storeys it stands for, by formulas on
 //   the Bill's cells.
+// Counted labels come from `labels --count --save` (--counts): a row per
+//   text and size on each floor, in each, two sheets of a floor netted by
+//   position through their overlap, the summary's legend box left out.
 // Extra rows (counts, tags, vertical runs) come from a CSV the caller writes,
 // and any other sheet the owner asks for from a CSV of its own (--sheet).
 // The workbook carries a stamp of its cells (stamp.ts), and
@@ -28,6 +31,7 @@ import {
   sealedOk,
   str,
 } from './common.ts';
+import { countText } from './labels.ts';
 import { billCheck, stampedWorkbook } from './stamp.ts';
 
 type Json = Record<string, unknown>;
@@ -187,6 +191,7 @@ const WORDS = {
       notRead: 'not read',
       notMeasured: 'not measured',
       sums: 'sizes add up',
+      counts: 'counted labels',
     },
     unsizedText: (s: string, m: number) => `${s}: ${m} m with no size`,
     unassignedText: (m: number, n: number) =>
@@ -206,6 +211,19 @@ const WORDS = {
       `${m} m drawn on both sheets lies in systems this sheet's summary does not name: not taken off any row`,
     sumText: (s: number, a: number) =>
       `its sizes add up to ${s} m, its assigned total is ${a} m`,
+    countedBasis: 'counted labels',
+    countOnce: (n: number) => `${n} drawn on two sheets, counted once`,
+    countLeftOut: (n: number) =>
+      `${n} in the legend box or a box left out, not counted`,
+    countNone: 'no label reads it: see Gaps',
+    countNoneText: (t: string) =>
+      `${t}: no label on the floor's sheets reads it exactly; its row is 0`,
+    countNoneNext:
+      "Run `drawing-axi labels <file.pdf> --match <text>` for how the sheet writes it, then labels --count again with that spelling as a variant: --count '<text>|<variant>'",
+    countApartText: (n: number) =>
+      `${n} sheets of this floor are counted and no --overlap places them on each other: a label drawn on both is counted on each`,
+    countNoSummaryText:
+      'no summary of this sheet is given, so no legend box is left out of its counts',
   },
   he: {
     bill: 'כתב כמויות',
@@ -315,6 +333,7 @@ const WORDS = {
       notRead: 'לא נקרא',
       notMeasured: 'לא נמדד',
       sums: 'סכום הקטרים',
+      counts: 'ספירת תוויות',
     },
     unsizedText: (s: string, m: number) => `${s}: ${m} מ' ללא קוטר`,
     unassignedText: (m: number, n: number) =>
@@ -333,6 +352,18 @@ const WORDS = {
       `${m} מ' המצוירים בשני הגיליונות שייכים למערכות שסיכום הגיליון אינו מכיר: לא קוזזו מאף שורה`,
     sumText: (s: number, a: number) =>
       `סכום הקטרים ${s} מ', הסיכום המשויך ${a} מ'`,
+    countedBasis: 'ספירת תוויות',
+    countOnce: (n: number) => `${n} מצוירות בשני גיליונות, נספרו פעם אחת`,
+    countLeftOut: (n: number) => `${n} בתיבת המקרא או בתיבה שהושמטה, לא נספרו`,
+    countNone: 'אין תווית בנוסח הזה: ראו פערים',
+    countNoneText: (t: string) =>
+      `${t}: אין בגיליונות הקומה תווית בנוסח הזה בדיוק; השורה היא 0`,
+    countNoneNext:
+      "הריצו `drawing-axi labels <file.pdf> --match <text>` כדי לראות איך הגיליון כותב אותו, ואז labels --count שוב עם הכתיב הזה כחלופה: --count '<text>|<variant>'",
+    countApartText: (n: number) =>
+      `נספרו ${n} גיליונות של הקומה ואין --overlap שממקם אותם זה על זה: תווית המצוירת בשניהם נספרת בכל אחד`,
+    countNoSummaryText:
+      'לא ניתן סיכום של הגיליון, ולכן תיבת המקרא לא הושמטה מהספירה שלו',
   },
 } as const;
 
@@ -558,6 +589,284 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
     });
     return { index: i + 1, doc, general: g, details };
   });
+}
+
+/** A legend caption's saved place and a label's middle this close, in points, are one label. */
+const CAPTION_NEAR = 3;
+/** Labels of one text this close on the general sheet's paper, in points (3 mm), are one place drawn on two sheets. */
+const SAME_LABEL = (3 * 72) / 25.4;
+
+interface CountsIn {
+  index: number;
+  floor: string;
+  file: string;
+  page: number;
+  key: string;
+  doc: Json;
+  /** The summary of the same sheet, when one is given. */
+  summary: SheetIn | null;
+  rows: Array<{
+    text: string;
+    size: string | null;
+    /** Places outside the legend box and the boxes the summary left out. */
+    places: Array<[number, number]>;
+    leftOut: number;
+  }>;
+}
+
+const inBoxes = (boxes: number[][], x: number, y: number): boolean =>
+  boxes.some(
+    (b) =>
+      x >= (b[0] as number) &&
+      x <= (b[2] as number) &&
+      y >= (b[1] as number) &&
+      y <= (b[3] as number),
+  );
+
+/** A saved box as [x0, y0, x1, y1], or null. */
+const boxArray = (v: unknown): number[] | null =>
+  Array.isArray(v) && v.length === 4 && v.every((n) => typeof n === 'number')
+    ? (v as number[])
+    : null;
+
+/**
+ * --counts '<floor>=<counts.json>': a sheet's `labels --count --save`. Its
+ * places in the legend box of the sheet's summary, or in a box the summary
+ * left out, are the legend's samples and the boxes the owner left out: they
+ * are not counted.
+ */
+function readCounts(input: CommandInput, sheets: SheetIn[]): CountsIn[] {
+  const specs = list(input.values, 'counts');
+  if (specs.length > MAX_FILES)
+    throw usage(`Give at most ${MAX_FILES} --counts files.`);
+  const byKey = new Map(sheets.map((s) => [s.key, s] as const));
+  const seen = new Set<string>();
+  return specs.map((arg, i) => {
+    const what = `Counts ${i + 1}`;
+    const { floor, file } = splitArg(input, arg);
+    if (floor === '') throw usage(`${what} has an empty floor name before =.`);
+    const doc = readJson(input, file, what);
+    const name = text(doc.file);
+    if (!name || !Array.isArray(doc.counts))
+      throw new AxiError(
+        'unsupported',
+        `${what} is not a saved label count. Save one with \`drawing-axi labels <file.pdf> --count '<text>' --save <counts.json>\`.`,
+      );
+    checkSeal(
+      doc,
+      what,
+      file,
+      'labels --count',
+      'bill takes saved counts unchanged; run labels --count again to change what it counts.',
+    );
+    const page = pageOf(doc.page);
+    const key = sheetKey(name, page);
+    if (seen.has(key))
+      throw usage(
+        `${what} is the same sheet and page as an earlier --counts file. Count every text of a sheet in one labels call.`,
+      );
+    seen.add(key);
+    const summary = byKey.get(key) ?? null;
+    const here = floor ?? summary?.floor ?? name.replace(/\.pdf$/i, '');
+    if (summary && summary.floor !== here)
+      throw usage(
+        `${what} puts ${name} on floor ${here}, and its summary puts it on floor ${summary.floor}. Give one floor for a sheet.`,
+      );
+    const legendBox = summary ? boxArray(summary.doc.legend_box) : null;
+    const excluded = summary
+      ? (Array.isArray(summary.doc.excluded)
+          ? summary.doc.excluded.map(boxArray)
+          : []
+        ).filter((b): b is number[] => b !== null)
+      : [];
+    // A label the summary read as a legend line's caption is no sample: a
+    // callout on the plan beside the legend can be read so.
+    const captions = summary
+      ? rows(summary.doc, 'legend').flatMap((l) => {
+          const m = /^(-?[\d.]+),(-?[\d.]+)$/.exec(text(l.at));
+          return m
+            ? [
+                {
+                  text: countText(text(l.text)),
+                  x: Number(m[1]),
+                  y: Number(m[2]),
+                },
+              ]
+            : [];
+        })
+      : [];
+    const leftOut = (names: Set<string>, x: number, y: number): boolean =>
+      inBoxes(excluded, x, y) ||
+      (!!legendBox &&
+        inBoxes([legendBox], x, y) &&
+        !captions.some(
+          (c) =>
+            names.has(c.text) && Math.hypot(c.x - x, c.y - y) <= CAPTION_NEAR,
+        ));
+    return {
+      index: i + 1,
+      floor: here,
+      file: name,
+      page,
+      key,
+      doc,
+      summary,
+      rows: rows(doc, 'counts')
+        .filter((c) => text(c.text))
+        .map((c) => {
+          const all = (Array.isArray(c.places) ? c.places : []).filter(
+            (p): p is [number, number] =>
+              Array.isArray(p) &&
+              typeof p[0] === 'number' &&
+              typeof p[1] === 'number',
+          );
+          const names = new Set(
+            (Array.isArray(c.variants) ? c.variants : [c.text])
+              .filter((v): v is string => typeof v === 'string')
+              .map(countText),
+          );
+          const kept = all.filter((p) => !leftOut(names, p[0], p[1]));
+          return {
+            text: text(c.text),
+            size: text(c.size) || null,
+            places: kept,
+            leftOut: all.length - kept.length,
+          };
+        }),
+    };
+  });
+}
+
+interface CountLine {
+  text: string;
+  size: string | null;
+  quantity: number;
+  once: number;
+  leftOut: number;
+  /** Each sheet's own count, in order. */
+  sheets: Map<string, number>;
+}
+
+/**
+ * Each floor's counts by text and size. A detail an overlap nets is laid on
+ * its general sheet by the overlap's fit, and a place of the same text
+ * within 3 mm there of one on the general sheet, or on a detail before it,
+ * is the same label drawn twice: it counts once.
+ */
+function countLines(
+  counts: CountsIn[],
+  overlaps: OverlapIn[],
+): Map<string, CountLine[]> {
+  const out = new Map<string, CountLine[]>();
+  const lineOf = (floor: string, t: string, size: string | null) => {
+    let list = out.get(floor);
+    if (!list) {
+      list = [];
+      out.set(floor, list);
+    }
+    let line = list.find((l) => l.text === t && l.size === size);
+    if (!line) {
+      line = {
+        text: t,
+        size,
+        quantity: 0,
+        once: 0,
+        leftOut: 0,
+        sheets: new Map(),
+      };
+      list.push(line);
+    }
+    return line;
+  };
+  const byKey = new Map(counts.map((c) => [c.key, c] as const));
+  // Where each counted sheet lies: on its own, or laid on a general sheet.
+  const laid = new Map<
+    string,
+    {
+      general: string;
+      transform: { a: number; b: number; tx: number; ty: number } | null;
+    }
+  >();
+  const order: CountsIn[] = [];
+  for (const o of overlaps) {
+    const g = byKey.get(o.general.key);
+    if (!g) continue;
+    if (!laid.has(g.key)) {
+      laid.set(g.key, { general: g.key, transform: null });
+      order.push(g);
+    }
+    for (const d of o.details) {
+      const c = byKey.get(d.sheet.key);
+      const t = (d.doc.fit as Json | null | undefined)?.transform as
+        | Json
+        | null
+        | undefined;
+      if (!c || !d.netted || !t || laid.has(c.key) || c.floor !== g.floor)
+        continue;
+      laid.set(c.key, {
+        general: g.key,
+        transform: { a: num(t.a), b: num(t.b), tx: num(t.tx), ty: num(t.ty) },
+      });
+      order.push(c);
+    }
+  }
+  for (const c of counts)
+    if (!laid.has(c.key)) {
+      laid.set(c.key, { general: c.key, transform: null });
+      order.push(c);
+    }
+  // The places counted so far on each general sheet, by text.
+  const placed = new Map<string, Array<[number, number]>>();
+  for (const c of order) {
+    const at = laid.get(c.key) as {
+      general: string;
+      transform: { a: number; b: number; tx: number; ty: number } | null;
+    };
+    const fresh = new Map<string, Array<[number, number]>>();
+    for (const r of c.rows) {
+      const line = lineOf(c.floor, r.text, r.size);
+      line.leftOut += r.leftOut;
+      const k = `${at.general}\u0000${r.text}`;
+      const before = placed.get(k) ?? [];
+      let n = 0;
+      for (const [x, y] of r.places) {
+        const t = at.transform;
+        const gx = t ? t.a * x - t.b * y + t.tx : x;
+        const gy = t ? t.b * x + t.a * y + t.ty : y;
+        if (
+          t &&
+          before.some(([px, py]) => Math.hypot(px - gx, py - gy) <= SAME_LABEL)
+        ) {
+          line.once++;
+          continue;
+        }
+        n++;
+        const list = fresh.get(k);
+        if (list) list.push([gx, gy]);
+        else fresh.set(k, [[gx, gy]]);
+      }
+      line.quantity += n;
+      line.sheets.set(c.file, (line.sheets.get(c.file) ?? 0) + n);
+    }
+    for (const [k, list] of fresh)
+      placed.set(k, [...(placed.get(k) ?? []), ...list]);
+  }
+  // A text with a count elsewhere on its floor needs no row of 0: what its
+  // empty row left out is said on that one.
+  for (const [floor, list] of out)
+    out.set(
+      floor,
+      list.filter((l) => {
+        const other = list.find(
+          (o) => o !== l && o.text === l.text && o.quantity > 0,
+        );
+        if (l.quantity > 0 || l.size !== null || !other) return true;
+        other.leftOut += l.leftOut;
+        other.once += l.once;
+        return false;
+      }),
+    );
+  return out;
 }
 
 /** A minimal CSV reader: commas, double quotes, and "" inside quotes. */
@@ -930,6 +1239,8 @@ export async function bill(input: CommandInput): Promise<string> {
   const extraSheets = readExtraSheets(input, w, rtl);
   const sheets = readSheets(input);
   const overlaps = readOverlaps(input, sheets);
+  const counts = readCounts(input, sheets);
+  const counted = countLines(counts, overlaps);
   const byLabels = assignByLabels(
     sheets.map((s) => s.doc),
     assign,
@@ -937,6 +1248,7 @@ export async function bill(input: CommandInput): Promise<string> {
 
   const floors: string[] = [];
   for (const s of sheets) if (!floors.includes(s.floor)) floors.push(s.floor);
+  for (const c of counts) if (!floors.includes(c.floor)) floors.push(c.floor);
   for (const e of extra) {
     const f = e.values.floor ?? '';
     if (e.to === 'bill' && f && !floors.includes(f)) floors.push(f);
@@ -944,7 +1256,7 @@ export async function bill(input: CommandInput): Promise<string> {
   for (const floor of storeys.keys())
     if (!floors.includes(floor))
       throw usage(
-        `--storeys names floor ${floor}, which no summary or --rows row has. The floors are: ${floors.join(', ')}.`,
+        `--storeys names floor ${floor}, which no summary${counts.length ? ', --counts file' : ''} or --rows row has. The floors are: ${floors.join(', ')}.`,
       );
   const fromNames = storeysFromNames(floors, storeys);
   for (const [floor, n] of fromNames) storeys.set(floor, n);
@@ -1026,6 +1338,17 @@ export async function bill(input: CommandInput): Promise<string> {
   // Pipe drawn on a general sheet and a detail placed on it counts once.
   const onceUnassigned = new Map<string, number>();
   const unmatched = new Map<string, number>();
+  // What each detail sheet takes off each line, before a line's own cap.
+  const takenBy = new Map<string, Map<Line, number>>();
+  const take = (key: string, line: Line, m: number) => {
+    line.once += m;
+    let byLine = takenBy.get(key);
+    if (!byLine) {
+      byLine = new Map();
+      takenBy.set(key, byLine);
+    }
+    byLine.set(line, (byLine.get(line) ?? 0) + m);
+  };
   for (const o of overlaps) {
     const netted = new Map(
       o.details.filter((d) => d.netted).map((d) => [d.sheet.file, d] as const),
@@ -1052,19 +1375,19 @@ export async function bill(input: CommandInput): Promise<string> {
           text(match.group),
           !size || size === 'unsized' ? w.unsized : size,
         );
-        line.once += Math.min(shared, num(match.length_m));
+        take(s.key, line, Math.min(shared, num(match.length_m)));
         continue;
       }
       const system = text(r.system);
       const named = systemNamed(system, [s, o.general]);
       if (named) {
-        lineOf(s.floor, named, w.allSizes).once += shared;
+        take(s.key, lineOf(s.floor, named, w.allSizes), shared);
         continue;
       }
       const hex = hexOf(system);
       const filed = hex ? assign.get(hex) : undefined;
       if (hex && filed) {
-        lineOf(s.floor, filed, w.unsized, hex).once += shared;
+        take(s.key, lineOf(s.floor, filed, w.unsized, hex), shared);
         continue;
       }
       if (
@@ -1165,6 +1488,33 @@ export async function bill(input: CommandInput): Promise<string> {
           text: w.unsizedText(l.system, r1(l.length)),
         });
     }
+    for (const l of counted.get(floor) ?? []) {
+      n++;
+      const r = billRows.length + 2;
+      const cells: Cell[] = new Array(w.billColumns.length).fill(null);
+      cells[C.item] = `${f + 1}.${String(n).padStart(2, '0')}`;
+      cells[C.floor] = floor;
+      cells[C.description] = l.text;
+      cells[C.size] = l.size;
+      cells[C.unit] = w.each;
+      cells[C.quantity] = l.quantity;
+      cells[C.total] = priceFormula(r);
+      const own = [...l.sheets].filter(([, q]) => q > 0);
+      cells[C.sheet] =
+        own.length > 1
+          ? own.map(([s, q]) => `${s} ${q}`).join('; ')
+          : (own[0]?.[0] ?? ([...l.sheets.keys()].join('; ') || null));
+      cells[C.basis] = w.countedBasis;
+      cells[C.remarks] =
+        [
+          l.quantity === 0 && !l.leftOut && !l.once ? w.countNone : null,
+          l.once ? w.countOnce(l.once) : null,
+          l.leftOut ? w.countLeftOut(l.leftOut) : null,
+        ]
+          .filter(Boolean)
+          .join('; ') || null;
+      billRows.push(cells);
+    }
     for (const e of extra) {
       if (e.to !== 'bill' || (e.values.floor ?? '') !== floor) continue;
       n++;
@@ -1223,6 +1573,14 @@ export async function bill(input: CommandInput): Promise<string> {
       counted_once_m: r1(once),
       unassigned_m: un,
       ...(storeys.size ? { storeys: times } : {}),
+      ...(counts.length
+        ? {
+            counted: (counted.get(floor) ?? []).reduce(
+              (a, l) => a + l.quantity,
+              0,
+            ),
+          }
+        : {}),
     });
   });
   const set: Cell[] = new Array(w.billColumns.length).fill(null);
@@ -1510,6 +1868,45 @@ export async function bill(input: CommandInput): Promise<string> {
           `${o.general.file}: ${text(fit?.text)}`,
         );
     }
+  const countSheets = new Map<string, CountsIn[]>();
+  for (const c of counts)
+    countSheets.set(c.floor, [...(countSheets.get(c.floor) ?? []), c]);
+  for (const c of counts) {
+    if (text(c.doc.text_status))
+      gap(c.floor, c.file, w.gap.notRead, text(c.doc.text_status));
+    if (!c.summary) gap(c.floor, c.file, w.gap.counts, w.countNoSummaryText);
+  }
+  const countsApart: string[] = [];
+  for (const [floor, here] of countSheets) {
+    if (here.length < 2) continue;
+    const placedOn = new Set<string>();
+    for (const o of overlaps) {
+      if (!here.some((c) => c.key === o.general.key)) continue;
+      placedOn.add(o.general.key);
+      for (const d of o.details) if (d.netted) placedOn.add(d.sheet.key);
+    }
+    const generals = here.filter(
+      (c) =>
+        !placedOn.has(c.key) || overlaps.some((o) => o.general.key === c.key),
+    ).length;
+    if (generals > 1) {
+      gap(floor, null, w.gap.counts, w.countApartText(here.length));
+      countsApart.push(floor);
+    }
+  }
+  const countsNone: string[] = [];
+  for (const [floor, list] of counted)
+    for (const l of list)
+      if (l.quantity === 0 && l.size === null && !l.leftOut && !l.once) {
+        gap(
+          floor,
+          (countSheets.get(floor) ?? []).map((c) => c.file).join('; ') || null,
+          w.gap.counts,
+          w.countNoneText(l.text),
+          w.countNoneNext,
+        );
+        countsNone.push(`${floor}: ${l.text}`);
+      }
   for (const e of extra)
     if (e.to === 'gaps')
       gap(
@@ -1607,6 +2004,16 @@ export async function bill(input: CommandInput): Promise<string> {
           : 'each floor has one measured sheet',
     },
   ];
+  const countRows = [...counted.values()].flat();
+  const countedAll = countRows.reduce((a, l) => a + l.quantity, 0);
+  const countedOnce = countRows.reduce((a, l) => a + l.once, 0);
+  const countedOut = countRows.reduce((a, l) => a + l.leftOut, 0);
+  if (counts.length)
+    checks.push({
+      check: 'counted labels',
+      result: countsNone.length || countsApart.length ? 'look' : 'pass',
+      detail: `${plural(countedAll, 'label')} in ${plural(countRows.length, 'row')} from ${plural(counts.length, 'sheet')}${countedOnce ? `, ${countedOnce} drawn on two sheets counted once` : ''}${countedOut ? `, ${countedOut} in a legend box or a box left out not counted` : ''}${countsNone.length ? `; no label reads ${countsNone.join(', ')}: see Gaps` : ''}${countsApart.length ? `; not netted, no overlap places their sheets: ${countsApart.join(', ')}` : ''}`,
+    });
   if (unassignedAll > 0)
     checks.push({
       check: 'unassigned',
@@ -1637,13 +2044,24 @@ export async function bill(input: CommandInput): Promise<string> {
     help.push(
       'Run `drawing-axi summary <file.pdf> --save <sheet>.json` for each sheet to add, then this command again with --force',
     );
-  // Views netted under APART only because they are at one scale, by floor.
+  // Views netted under APART only because they are at one scale, by floor,
+  // with the metres they take off the rows: a run no row holds, or one an
+  // unassigned colour holds, takes none, and a line is capped at its length.
+  // Where two views take off one capped line, each takes its share.
+  const nettedOf = (key: string): number =>
+    [...(takenBy.get(key) ?? [])].reduce(
+      (a, [l, m]) =>
+        a + (l.once > 0 ? (m * onceOf(l, w.allSizes)) / l.once : 0),
+      0,
+    );
   const atScale = overlaps.flatMap((o) =>
     o.details
-      .filter((d) => d.sameScale && d.sharedM > 0)
+      .filter((d) => d.sameScale)
+      .map((d) => ({ d, m: round(nettedOf(d.sheet.key), 1) }))
+      .filter(({ m }) => m > 0)
       .map(
-        (d) =>
-          `${d.sheet.floor}: ${round(d.sharedM, 1)} m, ${nameOf(d.sheet)} on ${nameOf(o.general)} (${Math.round((d.sharedM / d.detailM) * 100)}% of its length)`,
+        ({ d, m }) =>
+          `${d.sheet.floor}: ${m} m, ${nameOf(d.sheet)} on ${nameOf(o.general)} (${Math.round((m / d.detailM) * 100)}% of its length)`,
       ),
   );
   const workbookSheets = tables
@@ -1654,7 +2072,7 @@ export async function bill(input: CommandInput): Promise<string> {
   ).size;
   return listOutput({
     key: 'floors',
-    summary: `bill of ${plural(floors.length, 'floor')} from ${plural(sheets.length, 'sheet')}: ${round(billM, 1)} m in ${plural(systemsN, 'system')}${onceAll ? `, ${round(onceAll, 1)} m drawn on two sheets counted once` : ''}${unassignedAll > 0 ? `; ${round(unassignedAll, 1)} m unassigned, in no total` : ''}${storeys.size ? `; the building with its storeys: ${round(buildingM, 1)} m` : ''}`,
+    summary: `bill of ${plural(floors.length, 'floor')} from ${plural(sheets.length, 'sheet')}: ${round(billM, 1)} m in ${plural(systemsN, 'system')}${onceAll ? `, ${round(onceAll, 1)} m drawn on two sheets counted once` : ''}${unassignedAll > 0 ? `; ${round(unassignedAll, 1)} m unassigned, in no total` : ''}${counts.length ? `; ${plural(countedAll, 'counted label')} in ${plural(countRows.length, 'row')}` : ''}${storeys.size ? `; the building with its storeys: ${round(buildingM, 1)} m` : ''}`,
     head: {
       workbook: xlsxPath,
       workbook_sheets: workbookSheets,
@@ -1684,6 +2102,7 @@ export async function bill(input: CommandInput): Promise<string> {
       'counted_once_m',
       'unassigned_m',
       ...(storeys.size ? ['storeys'] : []),
+      ...(counts.length ? ['counted'] : []),
     ],
     tables: [
       {

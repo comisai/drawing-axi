@@ -305,6 +305,27 @@ before(() => {
   save('l1-unplaced.json', overlapOf(false, 0));
   save('l1-thin.json', thinOverlapOf(1.004));
   save('l1-thin-detail.json', thinOverlapOf(0.5));
+  // The same view, whose overlap also shares 1 m of a system neither
+  // sheet's summary names: that metre is taken off no row.
+  const thin = thinOverlapOf(1.004);
+  save('l1-thin-unmatched.json', {
+    ...thin,
+    details: overlapOf(true, 3).details.map((d) => ({
+      ...d,
+      fit: { ...d.fit, scale: 1.004 },
+    })),
+    runs: [
+      ...thin.runs,
+      {
+        sheet: 'l1-ceiling.pdf',
+        system: 'GHOST@#123456',
+        length_m: 4,
+        shared_m: 1,
+        from: [100, 400],
+        to: [300, 400],
+      },
+    ],
+  });
   save('l1-wide-detail.json', {
     ...overlapOf(true, 22),
     details: overlapOf(true, 22).details.map((d) => ({
@@ -595,6 +616,26 @@ describe('bill', () => {
     );
     assert.equal(rowsOf(wide, 'floors')[0]?.length_m, 84);
     assert.equal(wide.same_scale_views, undefined);
+  });
+
+  it('names in same_scale_views the metres the view takes off the rows, not what it shares', async () => {
+    const doc = await ok(
+      'bill',
+      ...L1,
+      '--overlap',
+      'l1-thin-unmatched.json',
+      '--xlsx',
+      'thin-unmatched.xlsx',
+    );
+    assert.equal(rowsOf(doc, 'floors')[0]?.counted_once_m, 2);
+    assert.equal(
+      doc.same_scale_views,
+      "L1: 2 m, l1-ceiling.pdf on l1-floor.pdf (5% of its length): a view of its floor at the general sheet's scale, such as a ceiling, draws the runs it shares twice, so they count once, however small the share. Each floor's counted_once_m holds them.",
+    );
+    assert.equal(
+      records(book('thin-unmatched.xlsx'), 'Coverage')[1]?.shared_m,
+      3,
+    );
   });
 
   it('names the boxes a summary left out on the Coverage sheet', async () => {

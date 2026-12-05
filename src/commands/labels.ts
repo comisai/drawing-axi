@@ -11,17 +11,24 @@ import {
   type Sheet,
 } from '../drawing/model.ts';
 import { sizeLabels } from '../drawing/sizes.ts';
-import { findTags } from '../drawing/tags.ts';
+import {
+  findTags,
+  frameRound,
+  sizeInFrame,
+  tagFrames,
+} from '../drawing/tags.ts';
 import { usage } from '../errors.ts';
 import { countLine, listOutput, plural, type Row } from '../output/views.ts';
 import {
   areaOf,
   inArea,
   legendOf,
+  list,
   NO_LAYER,
   openSheet,
   positiveInt,
   save,
+  seal,
   str,
   wholeSheet,
 } from './common.ts';
@@ -117,6 +124,7 @@ function pickLabels(
 }
 
 export function labels(input: CommandInput): string {
+  if (list(input.values, 'count').length) return countLabels(input);
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
@@ -265,6 +273,185 @@ export function labels(input: CommandInput): string {
           'Run `drawing-axi labels <file.pdf> --sizes` for the pipe sizes the labels name',
         ]
       : ['Run `drawing-axi labels <file.pdf>` without filters for every label'],
+  });
+}
+
+/** At most this many texts in one --count call, each at most this long. */
+const MAX_COUNT_TEXTS = 50;
+const MAX_COUNT_CHARS = 200;
+/** Labels of one text this close on paper, in points (1 mm), are one place. */
+const SAME_PLACE = 72 / 25.4;
+
+/**
+ * A label's text as --count compares it: NFC, without invisible format
+ * characters such as a soft hyphen or a direction mark, spaces run together,
+ * trimmed. Nothing else changes: case, dots and quotes stay.
+ */
+export const countText = (s: string): string =>
+  s
+    .normalize('NFC')
+    .replace(/\p{Cf}/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** What a --count row counts, in the answer and the saved JSON. */
+const COUNTED =
+  'labels whose whole text is the text or a variant, after trimming and NFC, invisible characters left out; one a place, two within 1 mm being one drawn twice; size is the pipe size written inside the closed outline round the label (a tag frame), when there is one';
+
+/**
+ * --count '<text>[|<variant>...]': the labels that read a text exactly, one a
+ * place, by the size written in their tag frame. The rows go to `bill
+ * --counts`, which prices them per floor.
+ */
+function countLabels(input: CommandInput): string {
+  for (const flag of ['each', 'sizes', 'match'] as const)
+    if (input.values[flag] !== undefined)
+      throw usage(
+        `--count counts exact texts; leave out --${flag}, or run it in a call of its own.`,
+      );
+  const specs = list(input.values, 'count');
+  if (specs.length > MAX_COUNT_TEXTS)
+    throw usage(`Give at most ${MAX_COUNT_TEXTS} --count texts.`);
+  const owner = new Map<string, number>();
+  const wanted = specs.map((spec, i) => {
+    if (spec.length > MAX_COUNT_CHARS)
+      throw usage(`A --count text is at most ${MAX_COUNT_CHARS} characters.`);
+    const variants = [
+      ...new Set(spec.split('|').map(countText).filter(Boolean)),
+    ];
+    if (!variants.length)
+      throw usage(
+        "--count takes a label's text, and any other spellings after |: --count 'FD|F.D.'.",
+      );
+    for (const v of variants) {
+      if (owner.has(v))
+        throw usage(
+          `--count gives one text twice: ${v}. Give each text and variant once.`,
+        );
+      owner.set(v, i);
+    }
+    return { text: variants[0] as string, variants };
+  });
+  const { sheet, name } = openSheet(input);
+  const limit = positiveInt(input.values, 'limit', 20);
+  const full = input.values.full === true;
+  const fontTextStatus = fontStatus(sheet);
+  const { picked, area } = pickLabels(input, sheet.labels, true);
+  const frames = tagFrames(sheet);
+  const sizeLabels = sheet.labels.filter((l) => l.text !== '');
+  // Places of each text: labels of it within 1 mm are one drawn twice.
+  const places = wanted.map(
+    () => [] as Array<{ x: number; y: number; size: string | null }>,
+  );
+  let twice = 0;
+  for (const l of [...picked].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)) {
+    const i = owner.get(countText(l.text));
+    if (i === undefined) continue;
+    const x = (l.x0 + l.x1) / 2;
+    const y = (l.y0 + l.y1) / 2;
+    const frame = frameRound(l, frames);
+    const size = frame ? sizeInFrame(l, frame, sizeLabels) : null;
+    const here = places[i] as Array<{
+      x: number;
+      y: number;
+      size: string | null;
+    }>;
+    const same = here.find((p) => Math.hypot(p.x - x, p.y - y) <= SAME_PLACE);
+    if (same) {
+      twice++;
+      same.size ??= size;
+      continue;
+    }
+    here.push({ x, y, size });
+  }
+  const counts = wanted.flatMap((w, i) => {
+    const bySize = new Map<string, Array<{ x: number; y: number }>>();
+    for (const p of places[i] ?? []) {
+      const k = p.size ?? '';
+      const list = bySize.get(k);
+      if (list) list.push(p);
+      else bySize.set(k, [p]);
+    }
+    if (!bySize.size)
+      return [{ text: w.text, variants: w.variants, size: null, places: [] }];
+    return [...bySize]
+      .sort(
+        (a, b) =>
+          (a[0] === '' ? 1 : 0) - (b[0] === '' ? 1 : 0) ||
+          b[1].length - a[1].length ||
+          a[0].localeCompare(b[0], undefined, { numeric: true }),
+      )
+      .map(([size, at]) => ({
+        text: w.text,
+        variants: w.variants,
+        size: size || null,
+        places: at,
+      }));
+  });
+  const rows: Row[] = counts.map((c) => ({
+    text: c.text,
+    size: c.size ?? '-',
+    count: c.places.length,
+    at: c.places[0]
+      ? `${Math.round(c.places[0].x)},${Math.round(c.places[0].y)}`
+      : '-',
+  }));
+  const saved = save(
+    input.io,
+    str(input.values, 'save'),
+    seal({
+      file: name,
+      page: sheet.page,
+      ...fontTextStatus,
+      counted: COUNTED,
+      settings: {
+        region: area.region,
+        exclude: area.exclude,
+        source: str(input.values, 'source') ?? 'all',
+      },
+      counts: counts.map((c) => ({
+        text: c.text,
+        variants: c.variants,
+        size: c.size,
+        count: c.places.length,
+        places: c.places.map((p) => [
+          Math.round(p.x * 10) / 10,
+          Math.round(p.y * 10) / 10,
+        ]),
+      })),
+    }),
+  );
+  const total = counts.reduce((a, c) => a + c.places.length, 0);
+  const none = wanted.filter((_, i) => !(places[i] ?? []).length);
+  const sized = counts
+    .filter((c) => c.size)
+    .reduce((a, c) => a + c.places.length, 0);
+  const shown = full ? rows : rows.slice(0, limit);
+  return listOutput({
+    key: 'counts',
+    summary: `${plural(total, 'place')} of ${plural(wanted.length, 'text')} counted, in ${plural(rows.length, 'row')}${sized ? `, ${sized} sized by their tag frame` : ''}${twice ? `; ${plural(twice, 'label')} drawn twice at one place counted once` : ''}`,
+    head: {
+      file: name,
+      ...fontTextStatus,
+      counted: COUNTED,
+      not_found: none.length
+        ? `${none.map((w) => w.text).join(', ')}: no label reads it exactly, so its row is 0`
+        : null,
+      saved,
+    },
+    rows: shown,
+    columns: ['text', 'size', 'count', 'at'],
+    full,
+    narrower:
+      "drawing-axi labels <file.pdf> --count '<text>' --region <x0,y0,x1,y1>",
+    help: [
+      ...(none.length
+        ? [
+            "Run `drawing-axi labels <file.pdf> --match <text>` for how the sheet writes a text with 0, then add it as a variant: --count '<text>|<variant>'",
+          ]
+        : []),
+      'Run `drawing-axi bill <summary.json>... --counts <floor>=<counts.json> --xlsx <file.xlsx>` to price each row per floor, the legend samples left out',
+    ],
   });
 }
 

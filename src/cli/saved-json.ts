@@ -29,6 +29,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     `Default: {${labelPage}, labels: {text: string, count: number, at: string}[]}`,
     `--each: {${labelPage}, labels: {text: string, ${xy}, source: 'shx' | 'text' | 'note', stored?: string | null}[]}`,
     `--sizes (takes precedence over --each): {${labelPage}, sizes: {code: string, size: string, slope: string, labels: number}[]}`,
+    `--count: {${labelPage}, page: number, counted: string, settings: {region, exclude, source}, counts: {text: string, variants: string[], size: string | null, count: number, places: [x, y][]}[], sealed: string}; bill --counts takes it unchanged`,
     'The stored key is present with --each --full. It is the stored text where decoding changed it, or unreliable when the font map cannot be trusted. The text_status key is present when font text could not be decoded or comes from a broken character map.',
   ],
   tags: [

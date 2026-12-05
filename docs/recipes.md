@@ -85,6 +85,14 @@ drawing-axi tags plan.pdf --each --match '^O|Ø'
 
 A tag is an identifier with a size beside it. What a series letter means is in the legend or the notes: `drawing-axi labels plan.pdf --match <word>`. `--save` writes every tag with its place, so a tag on both the floor sheet and the ceiling sheet of a level can be matched and counted once.
 
+## How many of this fixture, per floor?
+
+```sh
+drawing-axi labels plan.pdf --count R1 --count 'R2|R-2' --count FD --save counts.json
+```
+
+When the plan marks fixtures, boxes or riser tags by a written text, count the text, not the symbols, and never in a script. `--count` takes the label's whole text as the sheet writes it, with other spellings after `|`; labels drawn twice at one place count once, and a tag's size comes from the frame round it. A text with 0 is in `not_found`: find how the sheet writes it with `labels --match` and add that spelling as a variant. Then price the counts per floor with the summaries: `bill <floor>=<summary.json>... --counts <floor>=<counts.json> --xlsx bill.xlsx`, one `--counts` per sheet. `bill` leaves out the labels in the summary's legend box and `--exclude` boxes, nets two sheets of a floor through their `--overlap`, and counts a typical floor's storeys on its `Summary` sheet.
+
 ## How many of this symbol?
 
 ```sh
