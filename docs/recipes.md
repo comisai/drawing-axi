@@ -115,6 +115,14 @@ Symbols drawn in the same style as the pipe they sit on, such as sprinkler heads
 
 `--by style` lists every line style in one call, and each row's `layer` is the selector `--layer` takes, such as `RISERS@#111111 w0.70 solid`. Use it when the symbols you want are not on the layer you already named: columns, risers and chutes are often different styles. `--region` counts only the symbols in that box. Pass a row's `layer` back to `symbols` or `render` to look at one style; quote it, since it holds spaces.
 
+### Name every kind from one picture
+
+```sh
+drawing-axi symbols plan.pdf --by style --save plan-symbols.json --kinds-out plan-kinds.png --key 40,40,200,160
+```
+
+`--kinds-out` writes one PNG to name the kinds from, instead of a crop of each kind and each key sample in turn. At the top is the box `--key` names, the sheet's symbol key, drawn with its captions; give it when the key is a table apart from the legend, such as a sprinkler head key. Under it are up to 12 tiles, one place of each kind: the first 6 `combined` rows, tagged `C1`, `C2`…, then the larger `symbols` rows, tagged `S1`, `S2`… by their place in the list, skipping lines and kinds under 1.5 mm on paper. Each tile shows three times the kind's size round its place, with every layer, and orange corners round the kind. Its caption gives the tag, the count, the shape, the size and the style. With `--key`, a tile shows a place outside the key, since a key's sample may be drawn unlike the plan's. `kinds_sheet` in the answer names the file and says what it holds. Read it once, name each kind from the key, and crop only a kind it leaves unclear. `--kinds-out` replaces a file already there, as `--save` does. With no kind large enough and no `--key`, nothing is written, and `kinds_sheet` says so.
+
 ## How large is the floor?
 
 ```sh

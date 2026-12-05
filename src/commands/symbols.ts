@@ -67,6 +67,12 @@ import {
   str,
   strokesOf,
 } from './common.ts';
+import {
+  KIND_TILES,
+  type KindTile,
+  SMALLEST_KIND_MM,
+  writeKindsSheet,
+} from './kinds.ts';
 
 /** A kind takes in odd sizes of its shape from this count. */
 const BASE_MIN = 5;
@@ -517,7 +523,24 @@ function styleBuckets(
 }
 
 export function symbols(input: CommandInput): string {
-  const { sheet, name } = openSheet(input);
+  // The kinds sheet is checked before the sheet is read.
+  const kindsFlag = str(input.values, 'kinds-out');
+  const keyFlag = str(input.values, 'key');
+  if (keyFlag !== undefined && kindsFlag === undefined)
+    throw usage(
+      '--key draws the key on the kinds sheet: give --kinds-out <file.png> too.',
+    );
+  if (kindsFlag !== undefined && !/\.png$/i.test(kindsFlag))
+    throw usage('--kinds-out must end in .png.');
+  const key = keyFlag === undefined ? null : parseBox(keyFlag, 'key');
+  if (key && Object.values(key).some((v) => Math.abs(v) > 1e9))
+    throw usage(
+      '--key coordinates must be within a billion points of the page origin.',
+    );
+  const kindsPath =
+    kindsFlag === undefined ? null : resolvePath(input.io, kindsFlag);
+  const opened = openSheet(input);
+  const { sheet, name } = opened;
   const by = str(input.values, 'by')?.toLowerCase();
   if (by !== undefined && by !== 'style')
     throw usage('--by takes style, to list shape kinds in every line style.');
@@ -567,8 +590,12 @@ export function symbols(input: CommandInput): string {
       attached: number;
       x: number;
       y: number;
+      /** The first place outside the key, for the kinds sheet. */
+      plan: { x: number; y: number } | null;
     }
   >();
+  const inKey = (x: number, y: number): boolean =>
+    key !== null && x >= key.x0 && x <= key.x1 && y >= key.y0 && y <= key.y1;
   const places: Row[] = [];
   const found: Array<{ layer: string; g: SymbolGroup }> = [];
   // Knock-out walls (a filled shape with a pale one over its inside) are
@@ -640,13 +667,15 @@ export function symbols(input: CommandInput): string {
       y: Math.round(y),
       ...(depth === undefined ? {} : { depth }),
     });
-    const key = `${layer}|${w}|${h}|${g.parts}|${g.shape}`;
-    const k = kinds.get(key);
+    const kindKey = `${layer}|${w}|${h}|${g.parts}|${g.shape}`;
+    const plan = inKey(x, y) ? null : { x, y };
+    const k = kinds.get(kindKey);
     if (k) {
       k.count++;
       if (depth !== undefined) k.depth++;
+      k.plan ??= plan;
     } else
-      kinds.set(key, {
+      kinds.set(kindKey, {
         layer,
         shape: g.shape,
         w,
@@ -657,6 +686,7 @@ export function symbols(input: CommandInput): string {
         attached: 0,
         x,
         y,
+        plan,
       });
   }
   // A symbol of many parts may gain or lose a stray piece where it touches a
@@ -678,6 +708,7 @@ export function symbols(input: CommandInput): string {
     if (into) {
       into.count += k.count;
       into.depth += k.depth;
+      into.plan ??= k.plan;
     } else merged.push({ ...k });
   }
   // A symbol with a tag, a leader or a fitting set against it is a group of
@@ -770,6 +801,40 @@ export function symbols(input: CommandInput): string {
       first_at: `${Math.round(k.x)},${Math.round(k.y)}`,
       layer: k.layer,
     }));
+  // One place of each larger kind, by its row, for the kinds sheet.
+  const tiles: KindTile[] = [];
+  kept.forEach((k, i) => {
+    if (
+      tiles.length >= KIND_TILES ||
+      k.shape === 'line' ||
+      k.w < SMALLEST_KIND_MM
+    )
+      return;
+    // A key's sample may be drawn unlike the plan's: a tile shows the plan.
+    tiles.push({
+      tag: `S${i + 1}`,
+      x: k.plan?.x ?? k.x,
+      y: k.plan?.y ?? k.y,
+      side: k.w,
+      count: k.count,
+      shape: k.shape,
+      size: sizeText(k.w, k.h),
+      layer: k.layer,
+    });
+  });
+  const kindsLine =
+    kindsPath === null
+      ? null
+      : tiles.length || key
+        ? writeKindsSheet({
+            io: input.io,
+            doc: opened.doc,
+            sheet,
+            out: kindsPath,
+            key,
+            tiles,
+          })
+        : `nothing written: no kind is large enough for a tile, and no --key was given`;
   const order = new Map<Kind, number>(
     kept.map((k, i): [Kind, number] => [k, i]),
   );
@@ -852,6 +917,7 @@ export function symbols(input: CommandInput): string {
       depth_labels: depthLine,
       chambers: chamberLine,
       walls: knockoutLine(knockoutRows(sheet, [...leftWalls], ptPerM)),
+      kinds_sheet: kindsLine,
       saved,
     },
     rows: shown,
