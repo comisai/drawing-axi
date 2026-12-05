@@ -115,6 +115,8 @@ Symbols drawn in the same style as the pipe they sit on, such as sprinkler heads
 
 `--by style` lists every line style in one call, and each row's `layer` is the selector `--layer` takes, such as `RISERS@#111111 w0.70 solid`. Use it when the symbols you want are not on the layer you already named: columns, risers and chutes are often different styles. `--region` counts only the symbols in that box. Pass a row's `layer` back to `symbols` or `render` to look at one style; quote it, since it holds spaces.
 
+A symbol drawn in several styles of one layer, such as a sprinkler head drawn as a ring in one style round a disc in another, or rays in one style round a disc, is a part in each style's row. `combined` lists each such symbol once, by what it is made of: `shape` names its parts, largest first (`circle + filled circle`), `size` is the largest part's, and `layer` names each part's style. A part is drawn in another when its centre lies within 0.6 of the larger part's half-width, in another style of the same layer. Each style gives a symbol one part at most, and a symbol needs two different shapes, so linework drawn twice in two near greys is not one. Parts on two layers stay two things. Count such heads from `combined`, not from their parts' rows: the style rows, and the headline count, still count each part. The answer shows the 8 most frequent, and `--save` writes all, each with its `parts` and `places`.
+
 ## How large is the floor?
 
 ```sh

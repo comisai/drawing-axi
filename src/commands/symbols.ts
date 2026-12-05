@@ -445,6 +445,152 @@ const filledFirst = (a: SymbolGroup, b: SymbolGroup): number =>
   Number(b.shape.startsWith('filled')) - Number(a.shape.startsWith('filled')) ||
   b.long * b.short - a.long * a.short;
 
+/**
+ * A part whose centre lies within this share of a larger part's half-width,
+ * in another style of the same layer, is drawn in it.
+ */
+const COMBINE_INSIDE = 0.6;
+
+/** At most this many combined kinds are shown; --save writes all. */
+const COMBINED_SHOWN = 8;
+
+/** Parts of combined symbols are looked up through a grid of this cell, in points. */
+const COMBINE_CELL = 64;
+
+/** A symbol of one style, with the layer it was picked from. */
+interface Found {
+  /** The style's name, as `--layer` takes it. */
+  layer: string;
+  /** The layer the style is on: parts on two layers are two things. */
+  of: number;
+  g: SymbolGroup;
+}
+
+interface Combined {
+  shape: string;
+  size: string;
+  parts: string;
+  count: number;
+  first_at: string;
+  layer: string;
+  places: Array<{ x: number; y: number }>;
+}
+
+/**
+ * One symbol drawn in several line styles of one layer, such as a disc in a
+ * ring or a disc with rays, is a part in each style's row. A part whose
+ * centre lies inside a larger part of another style of the same layer is
+ * drawn in it: the parts are one symbol, listed once by what it is made of.
+ * Each style gives a symbol one part at most, and a symbol needs two
+ * different shapes: one shape drawn twice in two near styles is linework.
+ */
+function combinedOf(
+  counted: readonly Found[],
+  sizeText: (w: number, h: number) => string,
+): Combined[] {
+  interface Part {
+    at: number;
+    layer: string;
+    of: number;
+    shape: string;
+    w: number;
+    h: number;
+    x: number;
+    y: number;
+    r: number;
+  }
+  const parts: Part[] = counted.map(({ layer, of, g }, at) => ({
+    at,
+    layer,
+    of,
+    shape: g.shape,
+    w: Math.round(g.long * MM_PER_PT * 2) / 2,
+    h: Math.round(g.short * MM_PER_PT * 2) / 2,
+    x: (g.x0 + g.x1) / 2,
+    y: (g.y0 + g.y1) / 2,
+    r: Math.max(g.x1 - g.x0, g.y1 - g.y0) / 2,
+  }));
+  // The largest first, so a part is only ever drawn in a larger one; among
+  // the symbols it lies in, it joins the one found first.
+  const bySize = [...parts].sort((a, b) => b.r - a.r || a.at - b.at);
+  const symbols: Part[][] = [];
+  const grid = new Map<string, number[]>();
+  const cellOf = (v: number) => Math.floor(v / COMBINE_CELL);
+  for (const part of bySize) {
+    const near = grid.get(`${cellOf(part.x)},${cellOf(part.y)}`) ?? [];
+    const into = near
+      .map((i) => symbols[i] as Part[])
+      .find((symbol) => {
+        const outer = symbol[0] as Part;
+        return (
+          outer.of === part.of &&
+          Math.hypot(part.x - outer.x, part.y - outer.y) <=
+            outer.r * COMBINE_INSIDE &&
+          !symbol.some((p) => p.layer === part.layer)
+        );
+      });
+    if (into) {
+      into.push(part);
+      continue;
+    }
+    const index = symbols.length;
+    symbols.push([part]);
+    const reach = part.r * COMBINE_INSIDE;
+    for (let gx = cellOf(part.x - reach); gx <= cellOf(part.x + reach); gx++)
+      for (
+        let gy = cellOf(part.y - reach);
+        gy <= cellOf(part.y + reach);
+        gy++
+      ) {
+        const key = `${gx},${gy}`;
+        const list = grid.get(key);
+        if (list) list.push(index);
+        else grid.set(key, [index]);
+      }
+  }
+  const kinds = new Map<string, Combined>();
+  // In drawing order, so first_at is the first one drawn, as in the style rows.
+  const made = symbols
+    .filter((s) => s.length > 1 && new Set(s.map((p) => p.shape)).size > 1)
+    .sort((a, b) => (a[0] as Part).at - (b[0] as Part).at);
+  for (const symbol of made) {
+    const outer = symbol[0] as Part;
+    const sorted = [...symbol].sort(
+      (a, b) =>
+        b.w - a.w ||
+        b.h - a.h ||
+        a.shape.localeCompare(b.shape) ||
+        a.layer.localeCompare(b.layer),
+    );
+    const key = sorted
+      .map((p) => `${p.shape}|${p.w}|${p.h}|${p.layer}`)
+      .join(' + ');
+    const place = { x: Math.round(outer.x), y: Math.round(outer.y) };
+    const kind = kinds.get(key);
+    if (kind) {
+      kind.count++;
+      kind.places.push(place);
+      continue;
+    }
+    const largest = sorted[0] as Part;
+    kinds.set(key, {
+      shape: sorted.map((p) => p.shape).join(' + '),
+      size: sizeText(largest.w, largest.h),
+      parts: sorted.map((p) => `${p.shape} ${sizeText(p.w, p.h)}`).join(' + '),
+      count: 1,
+      first_at: `${place.x},${place.y}`,
+      layer: sorted.map((p) => p.layer).join(' + '),
+      places: [place],
+    });
+  }
+  return [...kinds.values()].sort(
+    (a, b) =>
+      b.count - a.count ||
+      a.shape.localeCompare(b.shape) ||
+      a.size.localeCompare(b.size),
+  );
+}
+
 /** Every layer, including ink on no layer, for `--by style` with no `--layer`. */
 function allPicks(sheet: Sheet): LayerPick[] {
   const picks: LayerPick[] = sheet.layers.map((layer, index) => ({
@@ -570,7 +716,7 @@ export function symbols(input: CommandInput): string {
     }
   >();
   const places: Row[] = [];
-  const found: Array<{ layer: string; g: SymbolGroup }> = [];
+  const found: Found[] = [];
   // Knock-out walls (a filled shape with a pale one over its inside) are
   // walls, not symbols: their fills are left out, and said so.
   const knockouts = knockoutsOf(sheet, ptPerM, area);
@@ -602,7 +748,8 @@ export function symbols(input: CommandInput): string {
         maxSymbol: paperMm(symbolMm),
         line: paperMm(lineMm),
       });
-      for (const g of groups) found.push({ layer: bucket.name, g });
+      for (const g of groups)
+        found.push({ layer: bucket.name, of: pick.layer, g });
     }
   }
   // Labels in the area: level tags (T.L. over I.L.) give pipe levels, and the
@@ -621,6 +768,8 @@ export function symbols(input: CommandInput): string {
     paperMm(reachMm),
   );
   const total = counted.length;
+  const combinedRows = byStyle ? combinedOf(counted, sizeText) : [];
+  const combinedCount = combinedRows.reduce((n, c) => n + c.count, 0);
   for (const { layer, g } of counted) {
     const depth = depths.get(g)?.text;
     // A turn is the same kind: the sides of the smallest box round the
@@ -800,6 +949,7 @@ export function symbols(input: CommandInput): string {
     file: name,
     symbols: rows,
     ...(candidateRows.length ? { candidates: candidateRows } : {}),
+    ...(combinedRows.length ? { combined: combinedRows } : {}),
     places,
     ...(levelTags.length ? { level_tags: levelPlaces } : {}),
   });
@@ -836,6 +986,9 @@ export function symbols(input: CommandInput): string {
           : `0 symbols counted in as attached (as wide and up to ${attachedTimes} times as long)`
       }${oddNote ? `; ${oddNote}` : ''}. Render one at its first_at before delivering; --attached 1 keeps attached ones apart${!full && candidateRows.length > CANDIDATES_SHOWN ? `. The first ${CANDIDATES_SHOWN} of ${candidateRows.length} are shown; --save writes all` : ''}`
     : null;
+  const combinedLine = combinedRows.length
+    ? `${plural(combinedCount, 'symbol')} ${combinedCount === 1 ? 'is' : 'are'} drawn in two or more styles of one layer at one centre, such as a disc in a ring: combined counts each once, by its parts. The style rows still count each part, and parts on two layers stay two things${!full && combinedRows.length > COMBINED_SHOWN ? `. The first ${COMBINED_SHOWN} of ${combinedRows.length} are shown; --save writes all` : ''}`
+    : null;
   const shown = full ? rows : rows.slice(0, limit);
   return listOutput({
     key: 'symbols',
@@ -848,6 +1001,7 @@ export function symbols(input: CommandInput): string {
       file: name,
       settings: `pieces within ${joinMm} mm on paper make one symbol; pieces over ${maxMm} mm on paper are lines and are left out; a group over ${symbolMm} mm is symbols joined by a line, split by leaving out its straight pieces over ${lineMm} mm`,
       attached: attachedLine,
+      combined_note: combinedLine,
       level_tags: levelLine,
       depth_labels: depthLine,
       chambers: chamberLine,
@@ -856,6 +1010,13 @@ export function symbols(input: CommandInput): string {
     },
     rows: shown,
     tables: [
+      {
+        key: 'combined',
+        rows: (full ? combinedRows : combinedRows.slice(0, COMBINED_SHOWN)).map(
+          ({ places: _, ...row }) => row,
+        ),
+        columns: ['shape', 'size', 'count', 'first_at', 'layer'],
+      },
       {
         key: 'candidates',
         rows: full ? candidateRows : candidateRows.slice(0, CANDIDATES_SHOWN),

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `symbols --by style` lists a symbol drawn in several styles of one layer once, under a new `combined` table. A sprinkler head drawn as a ring in one style round a disc in another, or rays round a disc, was a part in each style's row, so a worker counted heads by cropping pictures to see which parts make one head.
+  - A part whose centre lies within 0.6 of a larger part's half-width, in another style of the same layer, is drawn in it. Each style gives a symbol one part at most, and a symbol needs two different part shapes: one shape drawn twice in two near greys is linework.
+  - Each kind is one row: `shape` names its parts, largest first (`circle + filled circle`), `size` is the largest part's, with `count`, `first_at` and `layer` naming each part's style. The answer shows the 8 most frequent; `--save` writes all, each with its `parts` and `places`.
+  - `combined_note` says how many symbols are combined, that the style rows still count each part, and that parts on two layers stay two things.
+- Output that changes for a reader of `symbols --by style`: the `combined_note` line and the `combined` table when a sheet has such symbols, and `combined` in the saved JSON. No style row, count or headline changes; `symbols --layer` without `--by style` and every other command are unchanged.
+
 ## 0.3.8
 
 - `bill` reads each summary's true page. A picture page and a sheet with no stroked lines save `page` as `"2 of 3"`, which `bill` read as page 1: beside the file's real page 1 the bill was refused as the same sheet and page twice, and alone such a page was shown as page 1. Saved summaries need not be made again.
