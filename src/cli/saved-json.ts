@@ -82,8 +82,8 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   ],
   symbols: [
     `{file: string, symbols: {shape: string, size: string, parts: number, count: number, attached?: number, with_depth?: number, first_at: string, layer: string}[], candidates?: {shape: string, size: string, count: number, of: string, counted: string, first_at: string, layer: string}[], combined?: {shape, size, parts, first_at, layer: string, count: number, places: {x, y: number}[]}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}, depth?: string}[], level_tags?: {levels: string, ${xy}}[]}`,
-    'with_depth, when the sheet has depth labels (H=): how many of the kind one names; depth is that label. level_tags: the T.L./I.L. tags, whose boxes are not in places.',
+    'with_depth: how many of the kind a depth label (H=) names; depth is that label. level_tags: the T.L./I.L. tags, not in places.',
     "attached: how many of the count carry a tag, leader or fitting. candidates: other sizes of a kind's shape (of); counted says if in it.",
-    '--by style: layer is the line style, as --layer takes it, such as MARKS@#111111 w0.70 solid. Omit --layer to list every style.',
+    '--by style: layer is the line style, as --layer takes it.',
   ],
 };

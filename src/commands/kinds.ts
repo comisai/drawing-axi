@@ -55,8 +55,8 @@ const KEY_PICTURES = 200;
 /** The most SVG text one kinds sheet holds; tiles past it are not drawn. */
 const MAX_SVG_CHARS = 64 * 1024 * 1024;
 /** Caption lengths, in characters. */
-const TITLE_CHARS = 32;
-const DETAIL_CHARS = 42;
+const TITLE_CHARS = 34;
+const DETAIL_CHARS = 44;
 
 // The whole picture fits within a PNG's largest side.
 const ROWS = Math.ceil(KIND_TILES / COLUMNS);
@@ -67,6 +67,25 @@ const clip = (text: string, most: number): string => {
   const chars = [...text];
   return chars.length <= most ? text : `${chars.slice(0, most - 1).join('')}…`;
 };
+
+/**
+ * A row's style for a caption: no `(no layer)@`, and a combined row's later
+ * parts without the layer name they share with the first.
+ */
+export function shortStyle(layer: string): string {
+  const parts = layer.split(' + ');
+  const first = parts[0] ?? '';
+  const at = first.search(/@#[0-9a-f]{6}/);
+  const prefix = at < 0 ? null : first.slice(0, at + 1);
+  return parts
+    .map((p, i) =>
+      i > 0 && prefix !== null && p.startsWith(prefix)
+        ? p.slice(prefix.length)
+        : p,
+    )
+    .join(' + ')
+    .replaceAll(`${NO_LAYER}@`, '');
+}
 
 /** A picture drawn by renderSvg, placed at x, y in the kinds sheet. */
 const placed = (svg: string, x: number, y: number): string => {
@@ -202,11 +221,14 @@ export function writeKindsSheet(input: KindsSheetInput): string {
         `<text x="${x + 12}" y="${top + inner / 2}" font-family="sans-serif" font-size="13" fill="#606060">too much to draw here</text>`,
       );
     }
-    const style = t.layer.replaceAll(`${NO_LAYER}@`, '');
+    const style = shortStyle(t.layer);
+    // The caption is clipped to its tile, so a long one never runs into the next.
     parts.push(
-      `<text x="${x + 6}" y="${top + TILE + 6}" font-family="sans-serif" font-size="13" fill="#000000">${escapeXml(clip(`${t.tag} ×${t.count} ${t.shape}`, TITLE_CHARS))}</text>`,
-      `<text x="${x + 6}" y="${top + TILE + 22}" font-family="sans-serif" font-size="11" fill="#444444">${escapeXml(clip(t.size, DETAIL_CHARS))}</text>`,
-      `<text x="${x + 6}" y="${top + TILE + 36}" font-family="sans-serif" font-size="11" fill="#444444">${escapeXml(clip(style, DETAIL_CHARS))}</text>`,
+      `<svg x="${x}" y="${top + TILE - 8}" width="${TILE}" height="${CAPTION + 8}">`,
+      `<text x="6" y="14" font-family="sans-serif" font-size="13" fill="#000000">${escapeXml(clip(`${t.tag} ×${t.count} ${t.shape}`, TITLE_CHARS))}</text>`,
+      `<text x="6" y="30" font-family="sans-serif" font-size="11" fill="#444444">${escapeXml(clip(t.size, DETAIL_CHARS))}</text>`,
+      `<text x="6" y="44" font-family="sans-serif" font-size="11" fill="#444444">${escapeXml(clip(style, DETAIL_CHARS))}</text>`,
+      '</svg>',
     );
   });
   const height = Math.max(

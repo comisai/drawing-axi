@@ -46,6 +46,11 @@ const KEY_HEIGHT = 320;
 /** Below the key: 8 px, then rows of tiles 240 px square with 48 px of caption. */
 const TILES_TOP = KEY_HEIGHT + 8;
 const TILE_ROW = 288;
+/** Four tiles a row: C1 and C2 (the heads), then S1 to S4; S3 is the valve. */
+const ROWS = 2;
+const VALVE_COLUMN = 0;
+const VALVE_ROW = 1;
+const GREEN: [number, number, number] = [0, 170, 0];
 
 before(() => {
   dir = realpathSync(tempDir());
@@ -68,7 +73,7 @@ describe('symbols --kinds-out', () => {
     assert.ok(line.startsWith(join(dir, 'kinds.png')), line);
     assert.match(
       line,
-      /the key with its captions, then one place of each of 4 kinds, each tile an S \(symbols\) row by its place in the list, with its count/,
+      /the key with its captions, then one place of each of 6 kinds, each tile a C \(combined\) or an S \(symbols\) row by its place in the list, with its count/,
     );
     assert.match(line, /crop only a kind it leaves unclear/);
     // The rows are as without the picture.
@@ -77,8 +82,15 @@ describe('symbols --kinds-out', () => {
     assert.equal(plain.kinds_sheet, undefined);
     const png = readFileSync(join(dir, 'kinds.png'));
     assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-    // The key is 960 x 320 px; one row of four tiles goes under it.
-    assert.deepEqual(size(png), [960, TILES_TOP + TILE_ROW]);
+    // The key is 960 x 320 px; two rows of tiles go under it.
+    assert.deepEqual(size(png), [960, TILES_TOP + ROWS * TILE_ROW]);
+    assert.equal(rowsOf(doc, 'combined').length, 2);
+    // C1, a ring round a disc: the disc in the middle of the first tile.
+    near(pixel(png, 120, TILES_TOP + 116), RED, 'C1');
+    // C2, rays round a disc: a ray 5 points right of the middle, at 232 px
+    // across three times its 3.5 mm.
+    const c2 = 232 / ((3 * 3.5 * 72) / 25.4);
+    near(pixel(png, 360 + Math.round(5 * c2), TILES_TOP + 116), GREEN, 'C2');
     // The key's first sample, a red disc at 60,55, is drawn in the key.
     near(
       pixel(png, (60 - 30) * KEY_SCALE, (55 - 30) * KEY_SCALE),
@@ -93,11 +105,14 @@ describe('symbols --kinds-out', () => {
   });
 
   it('shows a place on the plan, not the key sample, when the key is given', async () => {
-    // S3 is the valve: the third tile, 232 px across 28 points round its
+    // S3 is the valve: the fifth tile, 232 px across 28 points round its
     // place. The plan's valves have a pipe 8 points under them; the key's
     // sample has none.
     const pipeY = (top: number) =>
-      Math.round(top + 116 + (KINDS.pipeBelow * 232) / 28);
+      Math.round(
+        top + VALVE_ROW * TILE_ROW + 116 + (KINDS.pipeBelow * 232) / 28,
+      );
+    const pipeX = VALVE_COLUMN * 240 + 80;
     await ok(
       'symbols',
       'kinds.pdf',
@@ -109,7 +124,7 @@ describe('symbols --kinds-out', () => {
       KINDS.key,
     );
     const withKey = readFileSync(join(dir, 'plan.png'));
-    near(pixel(withKey, 560, pipeY(TILES_TOP)), GREY, 'the pipe on the plan');
+    near(pixel(withKey, pipeX, pipeY(TILES_TOP)), GREY, 'the pipe on the plan');
     // Without --key the first place is the key's sample.
     const doc = await ok(
       'symbols',
@@ -121,11 +136,11 @@ describe('symbols --kinds-out', () => {
     );
     assert.match(
       String(doc.kinds_sheet),
-      /: one place of each of 4 kinds.*Name each kind from the sheet's key and this one picture/,
+      /: one place of each of 6 kinds.*Name each kind from the sheet's key and this one picture/,
     );
     const alone = readFileSync(join(dir, 'alone.png'));
-    assert.deepEqual(size(alone), [960, TILE_ROW]);
-    near(pixel(alone, 560, pipeY(0)), WHITE, 'no pipe by the key sample');
+    assert.deepEqual(size(alone), [960, ROWS * TILE_ROW]);
+    near(pixel(alone, pipeX, pipeY(0)), WHITE, 'no pipe by the key sample');
   });
 
   it('writes nothing when there is no kind to draw and no key', async () => {

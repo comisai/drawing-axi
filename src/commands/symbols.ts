@@ -68,6 +68,7 @@ import {
   strokesOf,
 } from './common.ts';
 import {
+  COMBINED_TILES,
   KIND_TILES,
   type KindTile,
   SMALLEST_KIND_MM,
@@ -493,6 +494,8 @@ interface Combined {
 function combinedOf(
   counted: readonly Found[],
   sizeText: (w: number, h: number) => string,
+  /** Each kind's largest part's longer side on paper, in mm, for its tile. */
+  sides: Map<Combined, number>,
 ): Combined[] {
   interface Part {
     at: number;
@@ -579,7 +582,7 @@ function combinedOf(
       continue;
     }
     const largest = sorted[0] as Part;
-    kinds.set(key, {
+    const row: Combined = {
       shape: sorted.map((p) => p.shape).join(' + '),
       size: sizeText(largest.w, largest.h),
       parts: sorted.map((p) => `${p.shape} ${sizeText(p.w, p.h)}`).join(' + '),
@@ -587,7 +590,9 @@ function combinedOf(
       first_at: `${place.x},${place.y}`,
       layer: sorted.map((p) => p.layer).join(' + '),
       places: [place],
-    });
+    };
+    kinds.set(key, row);
+    sides.set(row, largest.w);
   }
   return [...kinds.values()].sort(
     (a, b) =>
@@ -795,7 +800,10 @@ export function symbols(input: CommandInput): string {
     paperMm(reachMm),
   );
   const total = counted.length;
-  const combinedRows = byStyle ? combinedOf(counted, sizeText) : [];
+  const combinedSides = new Map<Combined, number>();
+  const combinedRows = byStyle
+    ? combinedOf(counted, sizeText, combinedSides)
+    : [];
   const combinedCount = combinedRows.reduce((n, c) => n + c.count, 0);
   for (const { layer, g } of counted) {
     const depth = depths.get(g)?.text;
@@ -950,8 +958,24 @@ export function symbols(input: CommandInput): string {
       first_at: `${Math.round(k.x)},${Math.round(k.y)}`,
       layer: k.layer,
     }));
-  // One place of each larger kind, by its row, for the kinds sheet.
+  // One place of each combined kind and each larger kind, by its row, for
+  // the kinds sheet. A key's sample may be drawn unlike the plan's: a tile
+  // shows the plan.
   const tiles: KindTile[] = [];
+  combinedRows.slice(0, COMBINED_TILES).forEach((c, i) => {
+    const place = c.places.find((p) => !inKey(p.x, p.y)) ?? c.places[0];
+    if (!place) return;
+    tiles.push({
+      tag: `C${i + 1}`,
+      x: place.x,
+      y: place.y,
+      side: combinedSides.get(c) ?? SMALLEST_KIND_MM,
+      count: c.count,
+      shape: c.shape,
+      size: c.size,
+      layer: c.layer,
+    });
+  });
   kept.forEach((k, i) => {
     if (
       tiles.length >= KIND_TILES ||
@@ -959,7 +983,6 @@ export function symbols(input: CommandInput): string {
       k.w < SMALLEST_KIND_MM
     )
       return;
-    // A key's sample may be drawn unlike the plan's: a tile shows the plan.
     tiles.push({
       tag: `S${i + 1}`,
       x: k.plan?.x ?? k.x,
