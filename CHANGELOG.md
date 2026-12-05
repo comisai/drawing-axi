@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.10
+## Unreleased
 
 - `labels --count '<text>'`, once a text, counts the labels of exactly that text, one a place, and `bill --counts '<floor>=<counts.json>'` prices them per floor, so a worker no longer counts fixture, box and riser labels in a script, where the count and its pricing varied run to run.
   - A label counts when its whole text is the text after trimming and NFC, without invisible format characters (a soft hyphen, a direction mark), spaces run together; case, dots and quotes count. Other spellings follow after `|`, such as `--count 'FD|F.D.'`, and count in the first one's row. A text or variant given twice is refused (`code: usage`), and so are `--each`, `--sizes` and `--match` beside `--count`.
@@ -14,6 +14,10 @@
   - A sheet counted twice, and a sheet whose summary puts it on another floor, are refused (`code: usage`). `--storeys` may name a floor that only `--counts` has.
   - The answer adds a `counted` column per floor, the `counted labels` check (`look` when a text has 0 or a floor is not netted) and `N counted labels in R rows` to its summary line.
 - Output that changes: `labels` with `--count` (new), its `--help` and saved JSON help; `bill` with `--counts` (new rows, `Gaps` rows, the column, the check and the summary line), and its `--help`. Without `--count` and `--counts`, every command answers, saves and writes what it did before.
+
+- `bill`'s head line `same_scale_views` gives the metres each view at the general sheet's scale takes off the rows, the figure its floor's `counted_once_m` holds. It gave the overlap's `shared_m` for the view, which also holds shared runs that no row takes off (a system the sheets' summaries do not name, or an unassigned colour) and metres past a row's own length, so it could name more than was netted. Its share (`5% of its length`) is of those metres too. No total, row or sheet changes.
+
+## 0.3.10
 
 - `summary --exclude <x0,y0,x1,y1>`, repeatable, leaves a box out of every length, symbol and floor area, as `measure --exclude` does: a run counts where its middle lies outside every box. A key plan, title block or legend drawn on the pipe layers or in their colours no longer adds to a system or to `unassigned`, and the sheet's rows need no rebuilding in a script.
   - The legend is still read wherever it lies, and its samples still name the symbol kinds. A view at another scale whose middle lies in a box is not read; its ratio still accounts for the sheet's stated scales.

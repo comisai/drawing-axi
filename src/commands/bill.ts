@@ -1338,6 +1338,17 @@ export async function bill(input: CommandInput): Promise<string> {
   // Pipe drawn on a general sheet and a detail placed on it counts once.
   const onceUnassigned = new Map<string, number>();
   const unmatched = new Map<string, number>();
+  // What each detail sheet takes off each line, before a line's own cap.
+  const takenBy = new Map<string, Map<Line, number>>();
+  const take = (key: string, line: Line, m: number) => {
+    line.once += m;
+    let byLine = takenBy.get(key);
+    if (!byLine) {
+      byLine = new Map();
+      takenBy.set(key, byLine);
+    }
+    byLine.set(line, (byLine.get(line) ?? 0) + m);
+  };
   for (const o of overlaps) {
     const netted = new Map(
       o.details.filter((d) => d.netted).map((d) => [d.sheet.file, d] as const),
@@ -1364,19 +1375,19 @@ export async function bill(input: CommandInput): Promise<string> {
           text(match.group),
           !size || size === 'unsized' ? w.unsized : size,
         );
-        line.once += Math.min(shared, num(match.length_m));
+        take(s.key, line, Math.min(shared, num(match.length_m)));
         continue;
       }
       const system = text(r.system);
       const named = systemNamed(system, [s, o.general]);
       if (named) {
-        lineOf(s.floor, named, w.allSizes).once += shared;
+        take(s.key, lineOf(s.floor, named, w.allSizes), shared);
         continue;
       }
       const hex = hexOf(system);
       const filed = hex ? assign.get(hex) : undefined;
       if (hex && filed) {
-        lineOf(s.floor, filed, w.unsized, hex).once += shared;
+        take(s.key, lineOf(s.floor, filed, w.unsized, hex), shared);
         continue;
       }
       if (
@@ -2033,13 +2044,24 @@ export async function bill(input: CommandInput): Promise<string> {
     help.push(
       'Run `drawing-axi summary <file.pdf> --save <sheet>.json` for each sheet to add, then this command again with --force',
     );
-  // Views netted under APART only because they are at one scale, by floor.
+  // Views netted under APART only because they are at one scale, by floor,
+  // with the metres they take off the rows: a run no row holds, or one an
+  // unassigned colour holds, takes none, and a line is capped at its length.
+  // Where two views take off one capped line, each takes its share.
+  const nettedOf = (key: string): number =>
+    [...(takenBy.get(key) ?? [])].reduce(
+      (a, [l, m]) =>
+        a + (l.once > 0 ? (m * onceOf(l, w.allSizes)) / l.once : 0),
+      0,
+    );
   const atScale = overlaps.flatMap((o) =>
     o.details
-      .filter((d) => d.sameScale && d.sharedM > 0)
+      .filter((d) => d.sameScale)
+      .map((d) => ({ d, m: round(nettedOf(d.sheet.key), 1) }))
+      .filter(({ m }) => m > 0)
       .map(
-        (d) =>
-          `${d.sheet.floor}: ${round(d.sharedM, 1)} m, ${nameOf(d.sheet)} on ${nameOf(o.general)} (${Math.round((d.sharedM / d.detailM) * 100)}% of its length)`,
+        ({ d, m }) =>
+          `${d.sheet.floor}: ${m} m, ${nameOf(d.sheet)} on ${nameOf(o.general)} (${Math.round((m / d.detailM) * 100)}% of its length)`,
       ),
   );
   const workbookSheets = tables
