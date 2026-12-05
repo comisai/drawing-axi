@@ -39,8 +39,13 @@ export function cut(text: string, limit: number = FIELD_LIMIT): string {
 export interface BoundedView {
   /** Number of rows in the complete answer. */
   total: number;
-  /** Render with the first `shown` rows and every long field cut to `fieldLimit`. */
-  build: (shown: number, fieldLimit: number) => string;
+  /**
+   * Render with the first `shown` rows and every long field cut to
+   * `fieldLimit`; with `extra`, also with that choice of spare content.
+   */
+  build: (shown: number, fieldLimit: number, extra?: number) => string;
+  /** How many choices of spare content there are, the most wanted first. */
+  extras?: number;
   /** The command that reads more, named when the full read is too large. */
   narrower: string;
 }
@@ -48,9 +53,24 @@ export interface BoundedView {
 /**
  * Fit a view into the default bound by first shortening long fields, then
  * dropping trailing rows (the builder reports what it dropped). With --full,
- * allow up to FULL_LIMIT encoded bytes and refuse beyond that.
+ * allow up to FULL_LIMIT encoded bytes and refuse beyond that. Spare content
+ * takes only the room left: the view is fitted without it, and the first
+ * choice that then fits is added. It never drops a row, cuts a field or turns
+ * an answer into a refusal.
  */
 export function bounded(view: BoundedView, full: boolean): string {
+  const withSpare = (
+    text: string,
+    shown: number,
+    fieldLimit: number,
+    fits: (t: string) => boolean,
+  ) => {
+    for (let i = 0; i < (view.extras ?? 0); i++) {
+      const more = view.build(shown, fieldLimit, i);
+      if (fits(more)) return more;
+    }
+    return text;
+  };
   if (full) {
     const text = view.build(view.total, Number.POSITIVE_INFINITY);
     const bytes = Buffer.byteLength(text);
@@ -61,11 +81,17 @@ export function bounded(view: BoundedView, full: boolean): string {
         { bytes, limit: FULL_LIMIT },
       );
     }
-    return text;
+    return withSpare(
+      text,
+      view.total,
+      Number.POSITIVE_INFINITY,
+      (t) => Buffer.byteLength(t) <= FULL_LIMIT,
+    );
   }
+  const fits = (t: string) => t.length <= OUTPUT_LIMIT;
   let fieldLimit = FIELD_LIMIT;
   let text = view.build(view.total, fieldLimit);
-  if (text.length <= OUTPUT_LIMIT) return text;
+  if (fits(text)) return withSpare(text, view.total, fieldLimit, fits);
   while (
     fieldLimit > 16 &&
     view.build(Math.min(1, view.total), fieldLimit).length > OUTPUT_LIMIT
@@ -73,7 +99,7 @@ export function bounded(view: BoundedView, full: boolean): string {
     fieldLimit = Math.floor(fieldLimit / 2);
   }
   text = view.build(view.total, fieldLimit);
-  if (text.length <= OUTPUT_LIMIT) return text;
+  if (fits(text)) return withSpare(text, view.total, fieldLimit, fits);
   let low = 0;
   let high = view.total;
   while (low < high) {
@@ -81,7 +107,7 @@ export function bounded(view: BoundedView, full: boolean): string {
     if (view.build(mid, fieldLimit).length <= OUTPUT_LIMIT) low = mid;
     else high = mid - 1;
   }
-  return view.build(low, fieldLimit);
+  return withSpare(view.build(low, fieldLimit), low, fieldLimit, fits);
 }
 
 /** The error record on stdout: message, code, usage, then extra fields. */

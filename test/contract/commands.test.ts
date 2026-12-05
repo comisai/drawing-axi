@@ -807,6 +807,57 @@ describe('symbols and render', () => {
     assert.equal(plain.combined, undefined);
   });
 
+  it('leaves combined out, saying how to get it, rather than lose a style row or refuse', async () => {
+    const folder = tempDir();
+    const drawing = new Content();
+    // The layer's name sets how much room a row takes.
+    drawing.layer('SPRINKLER-HEADS-FIRST-FLOOR-AB');
+    // 1,100 kinds of head, each a ring and a disc in colours of its own,
+    // drawn twice: 2,200 style rows, and more combined rows than --full holds.
+    const KINDS = 1100;
+    for (let i = 0; i < KINDS; i++) {
+      const x = 20 + (i % 40) * 45;
+      const y = 20 + Math.floor(i / 40) * 30;
+      drawing.pen(0x400000 + i, 0.3);
+      for (const dx of [0, 18]) drawing.polyline(ring(x + dx, y, 5), 's');
+      drawing.pen(0x004000 + i, 0.3);
+      for (const dx of [0, 18]) drawing.polyline(ring(x + dx, y, 2), 'f');
+    }
+    drawing.end();
+    writeFileSync(
+      join(folder, 'many.pdf'),
+      buildPdf([{ width: 1800, height: 880, content: drawing }]),
+    );
+    const brief = await runBinary(
+      ['symbols', 'many.pdf', '--by', 'style', '--limit', '100'],
+      folder,
+    );
+    assert.equal(brief.code, 0, brief.stdout);
+    assert.ok(brief.stdout.length <= 4000);
+    const doc = body(brief.stdout);
+    assert.equal(
+      doc.combined_note,
+      'combined left out to fit; --save writes it',
+    );
+    assert.equal(doc.combined, undefined);
+    // The style rows fill the answer; combined took none of their room.
+    assert.equal(rowsOf(doc, 'symbols').length, 35);
+    const full = await runBinary(
+      ['symbols', 'many.pdf', '--by', 'style', '--full', '--save', 'many.json'],
+      folder,
+    );
+    assert.equal(full.code, 0, full.stdout.slice(0, 300));
+    const all = body(full.stdout);
+    assert.equal(
+      all.combined_note,
+      'combined left out: past the --full limit; --save writes it',
+    );
+    assert.equal(all.combined, undefined);
+    assert.equal(rowsOf(all, 'symbols').length, 2 * KINDS);
+    const saved = JSON.parse(readFileSync(join(folder, 'many.json'), 'utf8'));
+    assert.equal(saved.combined.length, KINDS);
+  });
+
   it('counts heads drawn on their pipe’s outline in one style, a turned one too', async () => {
     const folder = tempDir();
     const drawing = new Content();
