@@ -83,9 +83,14 @@ export interface ListView {
    * Content printed only where there is room to spare, as choices, the most
    * wanted first: see bounded. A choice's `head` values, never cut, and its
    * `tables` rows fill the places that `head` and `tables` keep for them with
-   * a null value and no rows.
+   * a null value and no rows. Its `columns`, by `key` or a table's key, are
+   * printed in place of that list's own: a column the rows already hold.
    */
-  spare?: ReadonlyArray<{ head: Row; tables?: Record<string, Row[]> }>;
+  spare?: ReadonlyArray<{
+    head: Row;
+    tables?: Record<string, Row[]>;
+    columns?: Record<string, readonly string[]>;
+  }>;
 }
 
 /** A list bounded to the default output size: long fields are cut, then rows are dropped and counted. */
@@ -108,14 +113,16 @@ export function listOutput(view: ListView): string {
           if (!isEmpty(added)) doc[k] = added;
           else if (!isEmpty(v)) doc[k] = compact(v, fieldLimit);
         }
+        const columns = spare?.columns?.[view.key] ?? view.columns;
         doc[view.key] = view.rows
           .slice(0, shown)
-          .map((r) => tableRow(r, view.columns, fieldLimit));
+          .map((r) => tableRow(r, columns, fieldLimit));
         for (const table of view.tables ?? []) {
           const rows = spare?.tables?.[table.key] ?? table.rows;
+          const tableColumns = spare?.columns?.[table.key] ?? table.columns;
           if (rows.length)
             doc[table.key] = rows.map((r) =>
-              tableRow(r, table.columns, fieldLimit),
+              tableRow(r, tableColumns, fieldLimit),
             );
         }
         return render(doc, view.help);

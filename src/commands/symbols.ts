@@ -471,34 +471,89 @@ const COMBINED_LEAST = 2;
 const COMBINED_SHOWN = 8;
 
 /**
- * What `combined` may add to the answer, the most wanted first. It takes only
- * the room the style rows leave, so they are as they would be without it: the
- * table, with as many of its first rows as fit (every one under --full), or
- * else a line saying how to get it.
+ * What `combined` and `near_labels` may add to the answer, the most wanted
+ * first. They take only the room the style rows leave, so those are as they
+ * would be without them, and the labels never take a combined row's room:
+ * for each number of combined rows, from as many as may be shown (every one
+ * under --full) down to none, first with the labels beside every kind, then
+ * on combined alone, then with a line saying how to get them, then without.
+ * Combined with no row ends with a line saying how to get it.
  */
-function combinedChoices(
-  rows: readonly Combined[],
-  line: (shown: number) => string,
-  full: boolean,
-): NonNullable<ListView['spare']> {
-  const printed: Row[] = rows.map(({ places: _, ...row }) => row);
-  const most = full ? rows.length : Math.min(rows.length, COMBINED_SHOWN);
-  const counts = full
-    ? [most]
-    : Array.from({ length: most }, (_, i) => most - i);
-  return [
-    ...counts.map((n) => ({
-      head: { combined_note: line(n) },
-      tables: { combined: printed.slice(0, n) },
-    })),
-    {
-      head: {
-        combined_note: full
-          ? 'combined left out: past the --full limit; --save writes it'
-          : 'combined left out to fit; --save writes it',
-      },
+function spareChoices(o: {
+  combined: readonly Combined[];
+  /** The combined table's head line, with `n` of its rows printed. */
+  line: (shown: number) => string;
+  /** The near_labels head line, or null when no kind has a label beside it. */
+  near: string | null;
+  rowsNear: boolean;
+  combinedNear: boolean;
+  /** The columns of the rows and of combined, without near_labels. */
+  columns: { rows: readonly string[]; combined: readonly string[] };
+  full: boolean;
+}): NonNullable<ListView['spare']> {
+  const leftOut = (what: string) =>
+    o.full
+      ? `${what} left out: past the --full limit; --save writes it`
+      : `${what} left out to fit; --save writes it`;
+  const withNear = (columns: readonly string[]) => {
+    const at = columns.indexOf('first_at');
+    return [...columns.slice(0, at), 'near_labels', ...columns.slice(at)];
+  };
+  /** Which lists print near_labels, and the head line it has. */
+  interface Near {
+    rows: boolean;
+    combined: boolean;
+    note: string | null;
+  }
+  /** The ways to print near_labels with `shown` combined rows. */
+  const nearWays = (shown: number): Near[] =>
+    o.near
+      ? [
+          ...(o.rowsNear || (shown && o.combinedNear)
+            ? [
+                {
+                  rows: o.rowsNear,
+                  combined: shown > 0 && o.combinedNear,
+                  note: o.near,
+                },
+              ]
+            : []),
+          ...(o.rowsNear && shown && o.combinedNear
+            ? [{ rows: false, combined: true, note: o.near }]
+            : []),
+          { rows: false, combined: false, note: leftOut('near_labels') },
+          { rows: false, combined: false, note: null },
+        ]
+      : [{ rows: false, combined: false, note: null }];
+  const printed: Row[] = o.combined.map(({ places: _, ...row }) => row);
+  const most = o.full
+    ? o.combined.length
+    : Math.min(o.combined.length, COMBINED_SHOWN);
+  const counts = o.full
+    ? [most, 0]
+    : Array.from({ length: most + 1 }, (_, i) => most - i);
+  const choice = (n: Near, shown: number) => ({
+    head: {
+      ...(o.combined.length
+        ? { combined_note: shown ? o.line(shown) : leftOut('combined') }
+        : {}),
+      ...(n.note ? { near_labels: n.note } : {}),
     },
-  ];
+    ...(shown ? { tables: { combined: printed.slice(0, shown) } } : {}),
+    columns: {
+      symbols: n.rows ? withNear(o.columns.rows) : o.columns.rows,
+      combined: n.combined ? withNear(o.columns.combined) : o.columns.combined,
+    },
+  });
+  if (!o.combined.length)
+    return o.near
+      ? nearWays(0)
+          .slice(0, -1)
+          .map((n) => choice(n, 0))
+      : [];
+  return counts.flatMap((shown) =>
+    nearWays(shown).map((n) => choice(n, shown)),
+  );
 }
 
 /** Parts of combined symbols are looked up through a grid of this cell, in points. */
@@ -520,6 +575,8 @@ interface Combined {
   count: number;
   first_at: string;
   layer: string;
+  /** The labels beside its symbols, when any: see nearLabels. */
+  near_labels?: string;
   places: Array<{ x: number; y: number }>;
 }
 
@@ -536,6 +593,11 @@ function combinedOf(
   sizeText: (w: number, h: number) => string,
   /** Each kind's largest part's longer side on paper, in mm, for its tile. */
   sides: Map<Combined, number>,
+  /**
+   * Each kind's symbols, each as its parts' places in `counted`, the
+   * outermost first: the labels beside a symbol go to it, not its parts.
+   */
+  members: Map<Combined, number[][]>,
 ): Combined[] {
   interface Part {
     at: number;
@@ -615,10 +677,12 @@ function combinedOf(
       .map((p) => `${p.shape}|${p.w}|${p.h}|${p.layer}`)
       .join(' + ');
     const place = { x: Math.round(outer.x), y: Math.round(outer.y) };
+    const at = symbol.map((p) => p.at);
     const kind = kinds.get(key);
     if (kind) {
       kind.count++;
       kind.places.push(place);
+      members.get(kind)?.push(at);
       continue;
     }
     const largest = sorted[0] as Part;
@@ -633,6 +697,7 @@ function combinedOf(
     };
     kinds.set(key, row);
     sides.set(row, largest.w);
+    members.set(row, [at]);
   }
   return [...kinds.values()]
     .filter((k) => k.count >= COMBINED_LEAST)
@@ -642,6 +707,96 @@ function combinedOf(
         a.shape.localeCompare(b.shape) ||
         a.size.localeCompare(b.size),
     );
+}
+
+/**
+ * A label this near a symbol on paper, from the label's box to the symbol's
+ * centre, may name it: a type written beside a head, such as K=8.0.
+ */
+const NEAR_LABEL_MM = 10;
+
+/** A label longer than this is a note, not a type written beside a symbol. */
+const NEAR_LABEL_CHARS = 24;
+
+/** At most this many of a kind's label texts are named, the most frequent first. */
+const NEAR_LABEL_TEXTS = 3;
+
+/** A symbol a label may name, by its centre, and the row it counts in. */
+interface Spot {
+  row: number;
+  x: number;
+  y: number;
+}
+
+/**
+ * The labels beside each row's symbols, as "K=8.0 ×5; K=5.6 ×2 (on 7 of
+ * 9)": each short label goes to the one symbol nearest it within
+ * NEAR_LABEL_MM, so a kind's type written beside it is read with no
+ * picture. `counts` are the rows' counts; a row with no label is "".
+ */
+function nearLabels(
+  labels: readonly Label[],
+  spots: readonly Spot[],
+  counts: readonly number[],
+): string[] {
+  const reach = paperMm(NEAR_LABEL_MM);
+  const cellOf = (v: number) => Math.floor(v / reach);
+  const grid = new Map<string, number[]>();
+  spots.forEach((spot, i) => {
+    const key = `${cellOf(spot.x)},${cellOf(spot.y)}`;
+    const list = grid.get(key);
+    if (list) list.push(i);
+    else grid.set(key, [i]);
+  });
+  const texts = counts.map(() => new Map<string, number>());
+  const named = counts.map(() => new Set<number>());
+  for (const label of labels) {
+    const text = label.text.trim().replace(/\s+/g, ' ');
+    if (!text || text.length > NEAR_LABEL_CHARS) continue;
+    // From the label's box: a label written beside a symbol has its centre
+    // a half-label off.
+    const gap = (s: Spot) =>
+      Math.hypot(
+        Math.max(label.x0 - s.x, 0, s.x - label.x1),
+        Math.max(label.y0 - s.y, 0, s.y - label.y1),
+      );
+    let best = -1;
+    let bestGap = Infinity;
+    for (
+      let gx = cellOf(label.x0 - reach);
+      gx <= cellOf(label.x1 + reach);
+      gx++
+    )
+      for (
+        let gy = cellOf(label.y0 - reach);
+        gy <= cellOf(label.y1 + reach);
+        gy++
+      )
+        for (const i of grid.get(`${gx},${gy}`) ?? []) {
+          const d = gap(spots[i] as Spot);
+          // Symbols as near as a plot rounds are as near: the first listed.
+          if (
+            d < bestGap - ROUNDING_PT ||
+            (d <= bestGap + ROUNDING_PT && i < best)
+          ) {
+            best = i;
+            bestGap = Math.min(d, bestGap);
+          }
+        }
+    if (best < 0 || bestGap > reach) continue;
+    const row = (spots[best] as Spot).row;
+    const tally = texts[row] as Map<string, number>;
+    tally.set(text, (tally.get(text) ?? 0) + 1);
+    named[row]?.add(best);
+  }
+  return texts.map((tally, row) => {
+    if (!tally.size) return '';
+    const top = [...tally.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, NEAR_LABEL_TEXTS);
+    const more = tally.size - top.length;
+    return `${top.map(([text, n]) => `${text} ×${n}`).join('; ')}${more ? `; ${more} more` : ''} (on ${named[row]?.size ?? 0} of ${counts[row]})`;
+  });
 }
 
 /** Every layer, including ink on no layer, for `--by style` with no `--layer`. */
@@ -785,6 +940,8 @@ export function symbols(input: CommandInput): string {
       y: number;
       /** The first place outside the key, for the kinds sheet. */
       plan: { x: number; y: number } | null;
+      /** Its symbols' places in `counted`. */
+      at: number[];
     }
   >();
   const inKey = (x: number, y: number): boolean =>
@@ -843,11 +1000,12 @@ export function symbols(input: CommandInput): string {
   );
   const total = counted.length;
   const combinedSides = new Map<Combined, number>();
+  const combinedMembers = new Map<Combined, number[][]>();
   const combinedRows = byStyle
-    ? combinedOf(counted, sizeText, combinedSides)
+    ? combinedOf(counted, sizeText, combinedSides, combinedMembers)
     : [];
   const combinedCount = combinedRows.reduce((n, c) => n + c.count, 0);
-  for (const { layer, g } of counted) {
+  for (const [at, { layer, g }] of counted.entries()) {
     const depth = depths.get(g)?.text;
     // A turn is the same kind: the sides of the smallest box round the
     // symbol at any turn, the longer named first, and the shape name does
@@ -873,6 +1031,7 @@ export function symbols(input: CommandInput): string {
       k.count++;
       if (depth !== undefined) k.depth++;
       k.plan ??= plan;
+      k.at.push(at);
     } else
       kinds.set(kindKey, {
         layer,
@@ -886,6 +1045,7 @@ export function symbols(input: CommandInput): string {
         x,
         y,
         plan,
+        at: [at],
       });
   }
   // A symbol of many parts may gain or lose a stray piece where it touches a
@@ -908,7 +1068,8 @@ export function symbols(input: CommandInput): string {
       into.count += k.count;
       into.depth += k.depth;
       into.plan ??= k.plan;
-    } else merged.push({ ...k });
+      into.at.push(...k.at);
+    } else merged.push({ ...k, at: [...k.at] });
   }
   // A symbol with a tag, a leader or a fitting set against it is a group of
   // its kind's shape, as wide and somewhat longer: counted in that kind. A
@@ -972,6 +1133,7 @@ export function symbols(input: CommandInput): string {
       base.count += k.count;
       base.depth += k.depth;
       if (counted !== 'same') base.attached += k.count;
+      base.at.push(...k.at);
       absorbed.add(k);
     }
     if (counted === 'same') continue;
@@ -1000,6 +1162,51 @@ export function symbols(input: CommandInput): string {
       first_at: `${Math.round(k.x)},${Math.round(k.y)}`,
       layer: k.layer,
     }));
+  // The labels beside each kind, to name it by. A symbol drawn in several
+  // styles takes the labels beside it, not its parts. A line or a speck,
+  // such as a head's ray, is part of a symbol and takes none. Level tags and
+  // depth labels have their own lines.
+  const centreOf = (at: number) => {
+    const { g } = counted[at] as Found;
+    return { x: (g.x0 + g.x1) / 2, y: (g.y0 + g.y1) / 2 };
+  };
+  const spots: Spot[] = [];
+  const inCombined = new Set<number>();
+  combinedRows.forEach((c, row) => {
+    for (const symbol of combinedMembers.get(c) ?? []) {
+      for (const at of symbol) inCombined.add(at);
+      spots.push({ row, ...centreOf(symbol[0] as number) });
+    }
+  });
+  kept.forEach((k, i) => {
+    if (k.shape === 'line' || k.w < SMALLEST_KIND_MM) return;
+    for (const at of k.at)
+      if (!inCombined.has(at))
+        spots.push({ row: combinedRows.length + i, ...centreOf(at) });
+  });
+  // On a CAD plot the labels are its stroke-font text, as render draws them.
+  const shx = sheet.labels.some((l) => l.source === 'shx');
+  const tagged = new Set<Label>(levelTags.flatMap((t) => t.labels));
+  const near = nearLabels(
+    labelsIn.filter(
+      (l) =>
+        (l.source !== 'text' || !shx) &&
+        !l.unreliable &&
+        !tagged.has(l) &&
+        !isDepthLabel(l.text),
+    ),
+    spots,
+    [...combinedRows.map((c) => c.count), ...kept.map((k) => k.count)],
+  );
+  combinedRows.forEach((c, i) => {
+    if (near[i]) c.near_labels = near[i];
+  });
+  rows.forEach((r, i) => {
+    const text = near[combinedRows.length + i];
+    if (text) r.near_labels = text;
+  });
+  const rowsNear = rows.some((r) => r.near_labels !== undefined);
+  const combinedNear = combinedRows.some((c) => c.near_labels !== undefined);
   // One place of each combined kind and each larger kind, by its row, for
   // the kinds sheet. A key's sample may be drawn unlike the plan's: a tile
   // shows the plan.
@@ -1120,6 +1327,17 @@ export function symbols(input: CommandInput): string {
   const combinedLine = (n: number) =>
     `${plural(combinedCount, 'symbol')} are drawn in two or more styles of one layer at one centre, such as a disc in a ring: combined counts each once, by its parts, for a kind drawn at least ${COMBINED_LEAST} times. The style rows still count each part, and parts on two layers stay two things${n < combinedRows.length ? `. The first ${n} of ${combinedRows.length} are shown; --save writes all` : ''}`;
   const shown = full ? rows : rows.slice(0, limit);
+  // With one layer, every row is on it and the column would say nothing.
+  // `--by style` names each row's style, so the column stays.
+  const rowColumns = [
+    ...(byStyle || picks.length > 1
+      ? ['shape', 'size', 'count']
+      : ['shape', 'size', 'parts', 'count']),
+    ...(attachedCount ? ['attached'] : []),
+    ...(depths.size ? ['with_depth'] : []),
+    ...(byStyle || picks.length > 1 ? ['first_at', 'layer'] : ['first_at']),
+  ];
+  const combinedColumns = ['shape', 'size', 'count', 'first_at', 'layer'];
   return listOutput({
     key: 'symbols',
     summary: rows.length
@@ -1132,6 +1350,7 @@ export function symbols(input: CommandInput): string {
       settings: `pieces within ${joinMm} mm on paper make one symbol; pieces over ${maxMm} mm on paper are lines and are left out; a group over ${symbolMm} mm is symbols joined by a line, split by leaving out its straight pieces over ${lineMm} mm`,
       attached: attachedLine,
       combined_note: null,
+      near_labels: null,
       level_tags: levelLine,
       depth_labels: depthLine,
       chambers: chamberLine,
@@ -1144,7 +1363,7 @@ export function symbols(input: CommandInput): string {
       {
         key: 'combined',
         rows: [],
-        columns: ['shape', 'size', 'count', 'first_at', 'layer'],
+        columns: combinedColumns,
       },
       {
         key: 'candidates',
@@ -1160,20 +1379,20 @@ export function symbols(input: CommandInput): string {
         ],
       },
     ],
-    // With one layer, every row is on it and the column would say nothing.
-    // `--by style` names each row's style, so the column stays.
-    columns: [
-      ...(byStyle || picks.length > 1
-        ? ['shape', 'size', 'count']
-        : ['shape', 'size', 'parts', 'count']),
-      ...(attachedCount ? ['attached'] : []),
-      ...(depths.size ? ['with_depth'] : []),
-      ...(byStyle || picks.length > 1 ? ['first_at', 'layer'] : ['first_at']),
-    ],
+    columns: rowColumns,
     full,
-    spare: combinedRows.length
-      ? combinedChoices(combinedRows, combinedLine, full)
-      : [],
+    spare: spareChoices({
+      combined: combinedRows,
+      line: combinedLine,
+      near:
+        rowsNear || combinedNear
+          ? `the labels within ${NEAR_LABEL_MM} mm on paper of a kind's symbols, as text ×times (on how many of its count): each goes to the symbol nearest it${combinedRows.length ? ', a combined one before its parts' : ''}. A type written beside a symbol, such as K=8.0, names its kind: name a kind by them before rendering it`
+          : null,
+      rowsNear,
+      combinedNear,
+      columns: { rows: rowColumns, combined: combinedColumns },
+      full,
+    }),
     narrower: byStyle
       ? 'drawing-axi symbols <file.pdf> --by style --region <x0,y0,x1,y1>'
       : 'drawing-axi symbols <file.pdf> --layer <layer> --region <x0,y0,x1,y1>',
