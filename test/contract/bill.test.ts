@@ -8,8 +8,14 @@ import assert from 'node:assert/strict';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import { parseCsv } from '../../src/commands/bill.ts';
+import {
+  assignByLabels,
+  parseCsv,
+  storeysFromNames,
+} from '../../src/commands/bill.ts';
+import { seal } from '../../src/commands/common.ts';
 import { blankSheet, knockoutSheet } from '../fixtures/knockout.ts';
+import { buildingSheet, generalPlan } from '../fixtures/overlap.ts';
 import { buildPdf, Content, type PageSpec } from '../fixtures/pdf.ts';
 import { samplePages } from '../fixtures/sample.ts';
 import { readWorkbook, records, type Workbook } from '../fixtures/xlsx.ts';
@@ -31,8 +37,11 @@ const ok = async (...args: string[]) => {
 };
 const book = (file: string): Workbook =>
   readWorkbook(readFileSync(join(dir, file)));
-const save = (file: string, data: unknown) =>
-  writeFileSync(join(dir, file), JSON.stringify(data));
+/** A made-up summary or overlap, sealed as summary --save seals one. */
+const save = (file: string, data: object) =>
+  writeFileSync(join(dir, file), JSON.stringify(seal(data)));
+const saved = (file: string): Record<string, unknown> =>
+  JSON.parse(readFileSync(join(dir, file), 'utf8'));
 
 const scale = (ratio: number) => ({
   ratio,
@@ -970,6 +979,277 @@ describe('bill', () => {
       );
     }
     await ok('bill', 'l2-floor.json', '--xlsx', 'bill.xlsx', '--force');
+  });
+
+  it('takes summaries and overlaps only as the tool saved them, also with --force', async () => {
+    writeFileSync(join(dir, 'site.pdf'), generalPlan());
+    writeFileSync(join(dir, 'building.pdf'), buildingSheet());
+    await ok('summary', 'site.pdf', '--save', 'site.json');
+    await ok('summary', 'building.pdf', '--save', 'building.json');
+    await ok('overlap', 'site.pdf', 'building.pdf', '--save', 'site-o.json');
+    for (const file of ['site.json', 'building.json', 'site-o.json']) {
+      const doc = saved(file);
+      assert.match(String(doc.sealed), /^[0-9a-f]{32}$/, file);
+      assert.equal(Object.keys(doc).at(-1), 'sealed', file);
+    }
+    const args = ['S=site.json', 'S=building.json', '--overlap', 'site-o.json'];
+    const doc = await ok('bill', ...args, '--xlsx', 'sealed.xlsx');
+    assert.ok(Number(rowsOf(doc, 'floors')[0]?.unassigned_m) > 0);
+    assert.equal(
+      rowsOf(doc, 'checks').find((c) => c.check === 'coverage')?.result,
+      'pass',
+    );
+
+    // One total changed, the seal removed, the seal kept on other content.
+    const site = saved('site.json');
+    const totals = site.totals as Record<string, number>;
+    writeFileSync(
+      join(dir, 'site-edited.json'),
+      JSON.stringify({ ...site, totals: { ...totals, assigned: 1 } }),
+    );
+    const { sealed: _s, ...unsealed } = site;
+    writeFileSync(join(dir, 'site-unsealed.json'), JSON.stringify(unsealed));
+    const overlap = saved('site-o.json');
+    const net = overlap.totals as Record<string, number>;
+    writeFileSync(
+      join(dir, 'site-o-edited.json'),
+      JSON.stringify({ ...overlap, totals: { ...net, net_m: 1 } }),
+    );
+    const { sealed: _o, ...bare } = overlap;
+    writeFileSync(join(dir, 'site-o-unsealed.json'), JSON.stringify(bare));
+    const route =
+      /bill takes saved summaries unchanged: file a colour with --assign '#rrggbb=<system>', add counts with --rows, give a typical floor --storeys, add other sheets with --sheet, and run summary again to change what it measures\./;
+    const cases: Array<[string[], RegExp]> = [
+      [
+        ['S=site-edited.json', 'S=building.json'],
+        /Summary 1 \(site-edited\.json\) was changed after `drawing-axi summary --save` wrote it\./,
+      ],
+      [
+        ['S=building.json', 'S=site-unsealed.json'],
+        /Summary 2 \(site-unsealed\.json\) carries no seal, so it was not written by `drawing-axi summary --save` of this version; save it again\./,
+      ],
+      [
+        ['S=site.json', 'S=building.json', '--overlap', 'site-o-edited.json'],
+        /Overlap 1 \(site-o-edited\.json\) was changed after `drawing-axi overlap --save` wrote it\. bill takes saved overlaps unchanged; run overlap again to change what it nets\./,
+      ],
+      [
+        ['S=site.json', 'S=building.json', '--overlap', 'site-o-unsealed.json'],
+        /Overlap 1 \(site-o-unsealed\.json\) carries no seal/,
+      ],
+    ];
+    for (const [flags, pattern] of cases)
+      for (const force of [[], ['--force']]) {
+        const all = ['bill', ...flags, ...force, '--xlsx', 'unsealed.xlsx'];
+        const r = await run(...all);
+        assert.equal(r.code, 1, `${all.join(' ')}: ${r.stdout}`);
+        assert.match(r.stdout, /code: unsupported/, all.join(' '));
+        assert.match(r.stdout, pattern, all.join(' '));
+        if (flags[0] === 'S=site-edited.json') assert.match(r.stdout, route);
+      }
+    assert.throws(() => readFileSync(join(dir, 'unsealed.xlsx')));
+    // A summary saved again with the same content is taken again.
+    writeFileSync(
+      join(dir, 'site-again.json'),
+      `${JSON.stringify(site, null, 2)}\n`,
+    );
+    await ok('bill', 'S=site-again.json', '--xlsx', 'again.xlsx');
+  });
+
+  it('counts a floor named as a range once per storey, unless --storeys names it', async () => {
+    const args = [
+      'bill',
+      '6-9=l1-floor.json',
+      '6-9=l1-ceiling.json',
+      'Level 10–12=l2-floor.json',
+      '--overlap',
+      'l1-overlap.json',
+    ];
+    const doc = await ok(...args, '--xlsx', 'ranges.xlsx');
+    assert.equal(
+      doc.storeys_from_floor_names,
+      "6-9=4, Level 10–12=3; the Summary sheet counts each floor that often. Give --storeys '<floor>=1' where a range names one storey.",
+    );
+    const floors = rowsOf(doc, 'floors');
+    assert.deepEqual(
+      floors.map((f) => [f.floor, f.storeys]),
+      [
+        ['6-9', 4],
+        ['Level 10–12', 3],
+      ],
+    );
+    const l1 = Number(floors[0]?.length_m);
+    const l2 = Number(floors[1]?.length_m);
+    assert.equal(doc.building_total_m, Math.round((4 * l1 + 3 * l2) * 10) / 10);
+    assert.ok(book('ranges.xlsx').names.includes('Summary'));
+
+    // --storeys sets a range floor's count; the others still count by name.
+    const set = await ok(
+      ...args,
+      '--storeys',
+      '6-9=1',
+      '--xlsx',
+      'ranges-set.xlsx',
+    );
+    assert.equal(
+      set.storeys_from_floor_names,
+      "Level 10–12=3; the Summary sheet counts each floor that often. Give --storeys '<floor>=1' where a range names one storey.",
+    );
+    assert.deepEqual(
+      rowsOf(set, 'floors').map((f) => f.storeys),
+      [1, 3],
+    );
+
+    // Floors that do not name a range keep one storey and no Summary sheet.
+    const plainDoc = await ok('bill', ...L1, '--xlsx', 'no-ranges.xlsx');
+    assert.equal(plainDoc.storeys_from_floor_names, undefined);
+    assert.ok(!book('no-ranges.xlsx').names.includes('Summary'));
+  });
+
+  it('reads a storey range from a floor name, and leaves other names alone', () => {
+    const none = new Map<string, number>();
+    const names = [
+      '6-9',
+      '05-12',
+      'Floor 13 - 23',
+      'קומה 11–15',
+      'Level 2—3 typical',
+      'B1-B5',
+      'B1-5',
+      'L6-9',
+      '(7-8)',
+      'L1',
+      '9-6',
+      '4-4',
+      '1-200',
+      'A-101-102',
+      'roof',
+    ];
+    assert.deepEqual(
+      [...storeysFromNames(names, none)],
+      [
+        ['6-9', 4],
+        ['05-12', 8],
+        ['Floor 13 - 23', 11],
+        ['קומה 11–15', 5],
+        ['Level 2—3 typical', 2],
+        ['(7-8)', 2],
+      ],
+    );
+    assert.deepEqual(
+      [...storeysFromNames(['6-9', '05-12'], new Map([['6-9', 1]]))],
+      [['05-12', 8]],
+    );
+  });
+
+  it('files a colour by its pipe labels across the set, as --assign would', async () => {
+    const colour = (hex: string, labels: string, length_m = 10) => ({
+      selector: `(no layer)@${hex}`,
+      length_m,
+      runs: 1,
+      share_pct: 0,
+      labels,
+      legend: false,
+    });
+    const sheet = (file: string, unassigned: object[]) => ({
+      ...L2_FLOOR,
+      file,
+      totals: {
+        ...L2_FLOOR.totals,
+        unassigned: unassigned.length * 10,
+      },
+      unassigned,
+    });
+    save(
+      'lab-a.json',
+      sheet('lab-a.pdf', [
+        colour('#112233', 'W1-Ø40; W1-Ø32'),
+        colour('#445566', 'W1-Ø40; S2-Ø110'),
+        colour('#778899', 'W3-Ø25'),
+        colour('#aabbcc', 'W4-Ø25; W4-Ø32; W4-Ø40 and 2 more'),
+        colour('#ddeeff', 'UP W5-Ø50; DN W5-Ø50'),
+        colour('#123123', 'Kitchen; W6-Ø25; W6 ⌀32'),
+        colour('#321321', 'W7-Ø25; W7-Ø32'),
+        colour('#456456', 'W8-Ø25'),
+      ]),
+    );
+    save(
+      'lab-b.json',
+      sheet('lab-b.pdf', [colour('#456456', 'w8-Ø32'), colour('#778899', '-')]),
+    );
+    const doc = await ok(
+      'bill',
+      'F1=lab-a.json',
+      'F2=lab-b.json',
+      '--assign',
+      '#321321=Cold water',
+      '--xlsx',
+      'labels.xlsx',
+    );
+    assert.equal(
+      doc.assigned_by_labels,
+      "#112233=W1 (W1-Ø40, W1-Ø32); #123123=W6 (W6-Ø25, W6 ⌀32); #456456=W8 (W8-Ø25, w8-Ø32): each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.",
+    );
+    const total = rowsOf(doc, 'checks').find((c) => c.check === 'bill total');
+    assert.equal(total?.result, 'pass');
+    assert.match(
+      String(total?.detail),
+      /plus 50 m filed with --assign or by their labels/,
+    );
+    const bill = records(book('labels.xlsx'), 'Bill');
+    const filed = (floor: string) =>
+      bill
+        .filter((r) => r.floor === floor && /^colour /.test(String(r.remarks)))
+        .map((r) => [r.description, r.quantity, r.remarks]);
+    assert.deepEqual(filed('F1'), [
+      ['Cold water', 10, 'colour #321321, not in the legend'],
+      ['W1', 10, 'colour #112233, not in the legend'],
+      ['W6', 10, 'colour #123123, not in the legend'],
+      ['W8', 10, 'colour #456456, not in the legend'],
+    ]);
+    assert.deepEqual(filed('F2'), [
+      ['W8', 10, 'colour #456456, not in the legend'],
+    ]);
+    // Two codes, one label, a cut list and riser tags stay unassigned.
+    assert.deepEqual(
+      rowsOf(doc, 'floors').map((f) => f.unassigned_m),
+      [40, 10],
+    );
+
+    // --assign files a colour its labels would have filed otherwise.
+    const own = await ok(
+      'bill',
+      'F1=lab-a.json',
+      'F2=lab-b.json',
+      '--assign',
+      '#112233=Hot water',
+      '--xlsx',
+      'labels-own.xlsx',
+    );
+    assert.match(String(own.assigned_by_labels), /^#123123=W6 .*#321321=W7/);
+    assert.doesNotMatch(String(own.assigned_by_labels), /#112233/);
+  });
+
+  it('reads a system from pipe labels only when they agree', () => {
+    const doc = (labels: string) => ({
+      unassigned: [{ selector: 'P@#00aa00', labels }],
+    });
+    const filed = (...lists: string[]) => {
+      const assign = new Map<string, string>();
+      const lines = assignByLabels(lists.map(doc), assign);
+      return [assign.get('#00aa00') ?? null, lines.length];
+    };
+    assert.deepEqual(filed('CW-P2-Ø40; CW-P2-Ø32'), ['CW-P2', 1]);
+    assert.deepEqual(filed('SAN Ø110', 'san-Ø75'), ['SAN', 1]);
+    assert.deepEqual(filed('W1-Ø40; W2-Ø40'), [null, 0]);
+    assert.deepEqual(filed('W1-Ø40'), [null, 0]);
+    assert.deepEqual(filed('W1-Ø40; W1-Ø40'), [null, 0]);
+    assert.deepEqual(filed('W1-Ø40; W1-Ø32 and 1 more'), [null, 0]);
+    assert.deepEqual(filed('W1-Ø40 UP; W1-Ø32 DN'), [null, 0]);
+    assert.deepEqual(filed('Ø40; Ø32'), [null, 0]);
+    assert.deepEqual(filed('-', '-'), [null, 0]);
+    const given = new Map([['#00aa00', 'Cold water']]);
+    assert.deepEqual(assignByLabels([doc('W1-Ø40; W1-Ø32')], given), []);
+    assert.equal(given.get('#00aa00'), 'Cold water');
   });
 
   it('takes the summaries a sheet saves, and matches their totals', async () => {

@@ -36,6 +36,7 @@ import {
   round,
   save,
   scaleOf,
+  seal,
   str,
   swatchesOf,
   wholeSheet,
@@ -583,39 +584,43 @@ export function overlap(input: CommandInput): string {
     .map((r) => r.system);
 
   const settingsText = `runs within ${nearMm} mm of each other on the general sheet's paper (${round((nearMm * gScale.ratio) / 1000, 2)} m) and within 6° count as drawn on both; each detail sheet nets against the general sheet and the detail sheets before it; systems: ${systemsText[which]}; on each sheet pieces up to ${settings.gapMm} mm apart on paper are joined and runs under ${settings.minMm} mm are left out, as measure does; ${wholeSheet(settings.area) ? 'every detail sheet whole' : 'the detail sheets inside --region and outside --exclude'}`;
-  const saved = save(input.io, str(input.values, 'save'), {
-    general: {
-      file: general.name,
-      page: general.sheet.page,
-      scale: {
-        ratio: gScale.ratio,
-        pt_per_m: gScale.ptPerM,
-        basis: fromFit ? 'fit' : gScale.basis,
-        ...(fromFit ? { text: fromFit } : {}),
+  const saved = save(
+    input.io,
+    str(input.values, 'save'),
+    seal({
+      general: {
+        file: general.name,
+        page: general.sheet.page,
+        scale: {
+          ratio: gScale.ratio,
+          pt_per_m: gScale.ptPerM,
+          basis: fromFit ? 'fit' : gScale.basis,
+          ...(fromFit ? { text: fromFit } : {}),
+        },
       },
-    },
-    details: savedSheets,
-    settings: {
-      near_mm: nearMm,
-      gap_mm: settings.gapMm,
-      min_mm: settings.minMm,
-      systems: which,
-      region: settings.area.region,
-      exclude: settings.area.exclude,
-    },
-    totals: {
-      general_m: round(gTotal, 3),
-      detail_m: round(dTotal, 3),
-      shared_m: round(shared, 3),
-      only_m: round(only, 3),
-      net_m: round(gTotal + only, 3),
-    },
-    systems: rows.map(({ _sort, _t, ...r }) => ({
-      ...r,
-      on_general: _t.onGeneral || _t.general > 0,
-    })),
-    runs: runRows,
-  });
+      details: savedSheets,
+      settings: {
+        near_mm: nearMm,
+        gap_mm: settings.gapMm,
+        min_mm: settings.minMm,
+        systems: which,
+        region: settings.area.region,
+        exclude: settings.area.exclude,
+      },
+      totals: {
+        general_m: round(gTotal, 3),
+        detail_m: round(dTotal, 3),
+        shared_m: round(shared, 3),
+        only_m: round(only, 3),
+        net_m: round(gTotal + only, 3),
+      },
+      systems: rows.map(({ _sort, _t, ...r }) => ({
+        ...r,
+        on_general: _t.onGeneral || _t.general > 0,
+      })),
+      runs: runRows,
+    }),
+  );
 
   const placedNames = sheetRows.filter((r) => r.placed === 'yes').length;
   const summary = `${plural(placedNames, 'detail sheet')} of ${files.length} placed on ${general.name}: ${round(shared, 1)} of ${round(dTotal, 1)} m of their runs are drawn on an earlier sheet too (${percent(dTotal ? shared / dTotal : 0)}); net ${round(gTotal + only, 1)} m = general ${round(gTotal, 1)} m + ${round(only, 1)} m on the details only${notPlaced.length ? `. Not placed, and left out of net: ${notPlaced.map((r) => r.sheet).join(', ')}` : ''}`;

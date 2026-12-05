@@ -810,6 +810,33 @@ export function save(
   return path;
 }
 
+/** Hex digits of a saved file's seal. */
+const SEAL_HEX = 32;
+
+/** The seal of a saved record: the start of the SHA-256 of its JSON. */
+const sealOf = (plain: Record<string, unknown>): string =>
+  createHash('sha256')
+    .update(JSON.stringify(plain))
+    .digest('hex')
+    .slice(0, SEAL_HEX);
+
+/**
+ * A summary or overlap to save, with `sealed` last: the hash of the rest, so
+ * bill can tell a file as the tool wrote it from one changed after.
+ */
+export function seal(data: object): Record<string, unknown> {
+  const plain = JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
+  delete plain.sealed;
+  return { ...plain, sealed: sealOf(plain) };
+}
+
+/** True when a saved record still holds the seal of its own content. */
+export function sealedOk(doc: Record<string, unknown>): boolean {
+  if (typeof doc.sealed !== 'string') return false;
+  const { sealed, ...plain } = doc;
+  return sealOf(plain) === sealed;
+}
+
 /** The path a caller would type: the bin's own name when it is on PATH. */
 export function binPath(argv1: string | undefined): string {
   if (!argv1) return 'drawing-axi';

@@ -23,7 +23,14 @@ import {
   type Table,
   workbook,
 } from '../output/xlsx.ts';
-import { list, MAX_FILE_BYTES, resolvePath, round, str } from './common.ts';
+import {
+  list,
+  MAX_FILE_BYTES,
+  resolvePath,
+  round,
+  sealedOk,
+  str,
+} from './common.ts';
 
 type Json = Record<string, unknown>;
 
@@ -408,6 +415,30 @@ function splitArg(
   return { floor: null, file: arg };
 }
 
+/** The route bill supports for changing what a saved summary gives it. */
+const SUMMARY_ROUTE =
+  "bill takes saved summaries unchanged: file a colour with --assign '#rrggbb=<system>', add counts with --rows, give a typical floor --storeys, add other sheets with --sheet, and run summary again to change what it measures.";
+
+/**
+ * A summary or overlap is taken only as the tool saved it: a file without
+ * its seal, or with content the seal does not match, is refused, also with
+ * --force, so no figure in the workbook comes from an edited copy.
+ */
+function checkSeal(
+  doc: Json,
+  what: string,
+  file: string,
+  command: string,
+  route: string,
+): void {
+  if (sealedOk(doc)) return;
+  const why =
+    typeof doc.sealed === 'string'
+      ? `was changed after \`drawing-axi ${command} --save\` wrote it`
+      : `carries no seal, so it was not written by \`drawing-axi ${command} --save\` of this version; save it again`;
+  throw new AxiError('unsupported', `${what} (${file}) ${why}. ${route}`);
+}
+
 function readSheets(input: CommandInput): SheetIn[] {
   if (input.positionals.length > MAX_FILES)
     throw usage(`Give at most ${MAX_FILES} summaries.`);
@@ -423,6 +454,7 @@ function readSheets(input: CommandInput): SheetIn[] {
         'unsupported',
         `${what} is not a saved summary. Save one with \`drawing-axi summary <file.pdf> --save <sheet>.json\`.`,
       );
+    checkSeal(doc, what, file, 'summary', SUMMARY_ROUTE);
     const page = pageOf(doc.page);
     const key = sheetKey(name, page);
     if (seen.has(key))
@@ -456,6 +488,13 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
         'unsupported',
         `${what} is not a saved overlap. Save one with \`drawing-axi overlap <general.pdf> <detail.pdf> --save overlap.json\`.`,
       );
+    checkSeal(
+      doc,
+      what,
+      file,
+      'overlap',
+      'bill takes saved overlaps unchanged; run overlap again to change what it nets.',
+    );
     const find = (d: Json, role: string): SheetIn => {
       const s = byKey.get(sheetKey(text(d.file), pageOf(d.page)));
       if (!s)
@@ -611,6 +650,61 @@ function readAssign(input: CommandInput): Map<string, string> {
   return out;
 }
 
+/** A pipe label: a system code, then a size, such as W1-Ø40 or CW-P2 ⌀32. */
+const PIPE_LABEL = /^([A-Za-z][A-Za-z0-9-]*?)-?\s*[Ø⌀]/u;
+/** A riser tag: a system passing up or down, not the colour's own. */
+const RISER_TAG = /\b(UP|DN)\b/i;
+/** The end of a list of labels a summary cut short. */
+const CUT_LIST = / and \d+ more$/;
+
+/**
+ * A colour the legend leaves out whose pipe labels all name one system, such
+ * as CW-P2-Ø40 and CW-P2-Ø32, filed under that system for the whole set,
+ * unless --assign files it. Labels come from each summary's unassigned rows.
+ * A riser tag (UP, DN) and a label that is not a pipe label, such as a room
+ * name, do not count. A cut list, labels of two systems or a single label
+ * leave the colour unassigned. Each filed colour is added to `assign`, and
+ * its line for the answer returned.
+ */
+export function assignByLabels(
+  docs: readonly Json[],
+  assign: Map<string, string>,
+): string[] {
+  const byHex = new Map<
+    string,
+    { codes: Set<string>; shown: Set<string>; cut: boolean }
+  >();
+  for (const doc of docs)
+    for (const u of rows(doc, 'unassigned')) {
+      const hex = hexOf(text(u.selector));
+      const raw = text(u.labels).trim();
+      if (!hex || assign.has(hex) || !raw || raw === '-') continue;
+      const e = byHex.get(hex) ?? {
+        codes: new Set<string>(),
+        shown: new Set<string>(),
+        cut: false,
+      };
+      byHex.set(hex, e);
+      if (CUT_LIST.test(raw)) e.cut = true;
+      for (const label of raw.replace(CUT_LIST, '').split(';')) {
+        const t = label.trim();
+        if (!t || RISER_TAG.test(t)) continue;
+        const m = PIPE_LABEL.exec(t);
+        if (!m) continue;
+        e.codes.add((m[1] as string).toUpperCase());
+        e.shown.add(t);
+      }
+    }
+  const lines: string[] = [];
+  for (const [hex, e] of byHex) {
+    const [code, other] = [...e.codes];
+    if (e.cut || !code || other !== undefined || e.shown.size < 2) continue;
+    assign.set(hex, code);
+    lines.push(`${hex}=${code} (${[...e.shown].slice(0, 3).join(', ')})`);
+  }
+  return lines;
+}
+
 /**
  * --storeys '<floor>=<n>': a typical floor whose sheets stand for n storeys.
  * Its bill rows stay per storey; the Summary counts it n times.
@@ -627,6 +721,34 @@ function readStoreys(input: CommandInput): Map<string, number> {
       );
     if (out.has(floor)) throw usage(`--storeys names floor ${floor} twice.`);
     out.set(floor, Number(n));
+  }
+  return out;
+}
+
+/** A floor named as a range stands for at most this many storeys. */
+const MAX_RANGE_STOREYS = 99;
+
+/**
+ * Floors named as a range of storeys, such as 6-9, 05-12 or a word and a
+ * range, with a hyphen, en or em dash, and the storeys each stands for:
+ * end - start + 1. A floor --storeys names keeps its count. A number with a
+ * letter, digit or dash right before it, such as B1-B5, L6-9 or A-101-102,
+ * is not a storey range.
+ */
+export function storeysFromNames(
+  floors: readonly string[],
+  given: ReadonlyMap<string, number>,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const floor of floors) {
+    if (given.has(floor)) continue;
+    const m =
+      /^(?:\D*?[^\p{L}\p{N}\-\u2013\u2014])?(\d{1,3})\s*[-\u2013\u2014]\s*(\d{1,3})\D*$/u.exec(
+        floor,
+      );
+    if (!m) continue;
+    const n = Number(m[2]) - Number(m[1]) + 1;
+    if (n >= 2 && n <= MAX_RANGE_STOREYS) out.set(floor, n);
   }
   return out;
 }
@@ -775,6 +897,10 @@ export async function bill(input: CommandInput): Promise<string> {
   const extraSheets = readExtraSheets(input, w, rtl);
   const sheets = readSheets(input);
   const overlaps = readOverlaps(input, sheets);
+  const byLabels = assignByLabels(
+    sheets.map((s) => s.doc),
+    assign,
+  );
 
   const floors: string[] = [];
   for (const s of sheets) if (!floors.includes(s.floor)) floors.push(s.floor);
@@ -787,6 +913,8 @@ export async function bill(input: CommandInput): Promise<string> {
       throw usage(
         `--storeys names floor ${floor}, which no summary or --rows row has. The floors are: ${floors.join(', ')}.`,
       );
+  const fromNames = storeysFromNames(floors, storeys);
+  for (const [floor, n] of fromNames) storeys.set(floor, n);
   const timesOf = (floor: string) => storeys.get(floor) ?? 1;
   const sheetsOf = (floor: string) => sheets.filter((s) => s.floor === floor);
   // A sheet in a message: with its page when the file name alone is not enough.
@@ -1419,7 +1547,7 @@ export async function bill(input: CommandInput): Promise<string> {
     {
       check: 'bill total',
       result: Math.abs(measuredBill - expected) <= slack ? 'pass' : 'fail',
-      detail: `the measured rows add up to ${round(measuredBill, 1)} m; the summaries' assigned totals are ${round(assignedAll, 1)} m${filedAll ? `, plus ${round(filedAll, 1)} m filed with --assign` : ''}${onceAll ? `, less ${round(onceAll, 1)} m counted once` : ''}`,
+      detail: `the measured rows add up to ${round(measuredBill, 1)} m; the summaries' assigned totals are ${round(assignedAll, 1)} m${filedAll ? `, plus ${round(filedAll, 1)} m filed with --assign${byLabels.length ? ' or by their labels' : ''}` : ''}${onceAll ? `, less ${round(onceAll, 1)} m counted once` : ''}`,
     },
     {
       check: 'sizes add up',
@@ -1477,6 +1605,16 @@ export async function bill(input: CommandInput): Promise<string> {
       workbook_sheets: workbookSheets,
       set_total_m: setMetres,
       ...(storeys.size ? { building_total_m: round(buildingM, 1) } : {}),
+      ...(byLabels.length
+        ? {
+            assigned_by_labels: `${byLabels.join('; ')}: each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.`,
+          }
+        : {}),
+      ...(fromNames.size
+        ? {
+            storeys_from_floor_names: `${[...fromNames].map(([f, n]) => `${f}=${n}`).join(', ')}; the Summary sheet counts each floor that often. Give --storeys '<floor>=1' where a range names one storey.`,
+          }
+        : {}),
     },
     rows: floorRows,
     columns: [

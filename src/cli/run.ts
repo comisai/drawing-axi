@@ -357,14 +357,15 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'#rrggbb=<system>'",
-        summary: 'File a colour its labels name under a system',
+        summary:
+          'File a colour under a system; one whose pipe labels all give one code is filed by them',
       },
       storeys: {
         type: 'string',
         multiple: true,
         value: "'<floor>=<n>'",
         summary:
-          'A typical floor whose sheets stand for n storeys: its rows stay per storey, and a Summary sheet counts the building',
+          'A typical floor whose sheets stand for n storeys: its rows stay per storey, and a Summary sheet counts the building. A floor named as a range, such as 6-9, counts each storey unless given',
       },
       sheet: {
         type: 'string',
