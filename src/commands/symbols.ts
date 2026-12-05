@@ -473,10 +473,11 @@ const COMBINED_SHOWN = 8;
 /**
  * What `combined` and `near_labels` may add to the answer, the most wanted
  * first. They take only the room the style rows leave, so those are as they
- * would be without them. First the combined table with the labels beside
- * each kind, with as many of its first rows as fit (every one under --full);
- * then the labels on combined alone; then combined without labels; and last
- * a line for each saying how to get it.
+ * would be without them, and the labels never take a combined row's room:
+ * for each number of combined rows, from as many as may be shown (every one
+ * under --full) down to none, first with the labels beside every kind, then
+ * on combined alone, then with a line saying how to get them, then without.
+ * Combined with no row ends with a line saying how to get it.
  */
 function spareChoices(o: {
   combined: readonly Combined[];
@@ -498,28 +499,39 @@ function spareChoices(o: {
     const at = columns.indexOf('first_at');
     return [...columns.slice(0, at), 'near_labels', ...columns.slice(at)];
   };
-  /** Which lists print near_labels; none prints them when `note` is set. */
+  /** Which lists print near_labels, and the head line it has. */
   interface Near {
     rows: boolean;
     combined: boolean;
     note: string | null;
   }
-  const near: Near[] = o.near
-    ? [
-        { rows: o.rowsNear, combined: o.combinedNear, note: o.near },
-        ...(o.rowsNear && o.combinedNear && o.combined.length
-          ? [{ rows: false, combined: true, note: o.near }]
-          : []),
-        { rows: false, combined: false, note: leftOut('near_labels') },
-      ]
-    : [{ rows: false, combined: false, note: null }];
+  /** The ways to print near_labels with `shown` combined rows. */
+  const nearWays = (shown: number): Near[] =>
+    o.near
+      ? [
+          ...(o.rowsNear || (shown && o.combinedNear)
+            ? [
+                {
+                  rows: o.rowsNear,
+                  combined: shown > 0 && o.combinedNear,
+                  note: o.near,
+                },
+              ]
+            : []),
+          ...(o.rowsNear && shown && o.combinedNear
+            ? [{ rows: false, combined: true, note: o.near }]
+            : []),
+          { rows: false, combined: false, note: leftOut('near_labels') },
+          { rows: false, combined: false, note: null },
+        ]
+      : [{ rows: false, combined: false, note: null }];
   const printed: Row[] = o.combined.map(({ places: _, ...row }) => row);
   const most = o.full
     ? o.combined.length
     : Math.min(o.combined.length, COMBINED_SHOWN);
   const counts = o.full
-    ? [most]
-    : Array.from({ length: most }, (_, i) => most - i);
+    ? [most, 0]
+    : Array.from({ length: most + 1 }, (_, i) => most - i);
   const choice = (n: Near, shown: number) => ({
     head: {
       ...(o.combined.length
@@ -533,12 +545,15 @@ function spareChoices(o: {
       combined: n.combined ? withNear(o.columns.combined) : o.columns.combined,
     },
   });
-  const last = near[near.length - 1] as Near;
-  if (!o.combined.length) return o.near ? near.map((n) => choice(n, 0)) : [];
-  return [
-    ...near.flatMap((n) => counts.map((shown) => choice(n, shown))),
-    choice(last, 0),
-  ];
+  if (!o.combined.length)
+    return o.near
+      ? nearWays(0)
+          .slice(0, -1)
+          .map((n) => choice(n, 0))
+      : [];
+  return counts.flatMap((shown) =>
+    nearWays(shown).map((n) => choice(n, shown)),
+  );
 }
 
 /** Parts of combined symbols are looked up through a grid of this cell, in points. */
