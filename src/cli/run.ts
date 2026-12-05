@@ -395,7 +395,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       layer: {
         ...LAYER,
         summary:
-          'Layer, colour or line style to count. Omit it with --by style to count every style',
+          'Layer, colour or line style to count; omit it with --by style for every style',
       },
       by: {
         type: 'string',
@@ -416,7 +416,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: '<mm>',
         summary:
-          'A larger group on paper is symbols joined by a line, and is split; default 20',
+          'A larger group on paper is split as symbols on a line; default 20',
       },
       'depth-reach': {
         type: 'string',

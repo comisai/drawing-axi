@@ -82,9 +82,10 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'sealed: a hash of the rest; bill refuses a changed file.',
   ],
   symbols: [
-    `{file: string, symbols: {shape: string, size: string, parts: number, count: number, attached?: number, with_depth?: number, first_at: string, layer: string}[], candidates?: {shape: string, size: string, count: number, of: string, counted: string, first_at: string, layer: string}[], combined?: {shape, size, parts, first_at, layer: string, count: number, places: {x, y: number}[]}[], places: {layer: string, shape: string, size: string, parts: number, ${xy}, depth?: string}[], level_tags?: {levels: string, ${xy}}[]}`,
-    'with_depth: how many of the kind a depth label (H=) names; depth is that label. level_tags: the T.L./I.L. tags, not in places.',
+    `{file: string, symbols: {shape, size: string, parts, count, attached?, with_depth?: number, near_labels?, first_at, layer: string}[], candidates?: {shape, size: string, count: number, of, counted, first_at, layer: string}[], combined?: {shape, size, parts, near_labels?, first_at, layer: string, count: number, places: {x, y: number}[]}[], places: {layer, shape, size: string, parts: number, ${xy}, depth?: string}[], level_tags?: {levels: string, ${xy}}[]}`,
+    'Keys before a type share it. with_depth: how many a depth label (H=) names; depth is that label. level_tags: the T.L./I.L. tags, not in places.',
     "attached: how many of the count carry a tag, leader or fitting. candidates: other sizes of a kind's shape (of); counted says if in it.",
+    'near_labels: labels within 10 mm, as text ×times (on n of count).',
     '--by style: layer is the line style, as --layer takes it.',
   ],
 };
