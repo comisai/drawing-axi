@@ -7,6 +7,8 @@ export interface FlagSpec {
   multiple?: true;
   /** Shown without brackets in the usage line; the command checks it. */
   required?: true;
+  /** The command runs on this flag alone: no argument is required. */
+  alone?: true;
   /** Placeholder for a string flag's value, such as <n>. */
   value?: string;
   summary: string;
