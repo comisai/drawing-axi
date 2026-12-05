@@ -458,6 +458,14 @@ const filledFirst = (a: SymbolGroup, b: SymbolGroup): number =>
  */
 const COMBINE_INSIDE = 0.6;
 
+/**
+ * A combined kind is listed when drawn at least this many times. A symbol
+ * drawn once in several styles is no count to make, and its parts are in
+ * the style rows; on a plan, most such one-offs are a part of one style
+ * that happens to lie in a larger thing of another.
+ */
+const COMBINED_LEAST = 2;
+
 /** At most this many combined kinds are shown; --save writes all. */
 const COMBINED_SHOWN = 8;
 
@@ -594,12 +602,14 @@ function combinedOf(
     kinds.set(key, row);
     sides.set(row, largest.w);
   }
-  return [...kinds.values()].sort(
-    (a, b) =>
-      b.count - a.count ||
-      a.shape.localeCompare(b.shape) ||
-      a.size.localeCompare(b.size),
-  );
+  return [...kinds.values()]
+    .filter((k) => k.count >= COMBINED_LEAST)
+    .sort(
+      (a, b) =>
+        b.count - a.count ||
+        a.shape.localeCompare(b.shape) ||
+        a.size.localeCompare(b.size),
+    );
 }
 
 /** Every layer, including ink on no layer, for `--by style` with no `--layer`. */
@@ -1075,7 +1085,7 @@ export function symbols(input: CommandInput): string {
       }${oddNote ? `; ${oddNote}` : ''}. Render one at its first_at before delivering; --attached 1 keeps attached ones apart${!full && candidateRows.length > CANDIDATES_SHOWN ? `. The first ${CANDIDATES_SHOWN} of ${candidateRows.length} are shown; --save writes all` : ''}`
     : null;
   const combinedLine = combinedRows.length
-    ? `${plural(combinedCount, 'symbol')} ${combinedCount === 1 ? 'is' : 'are'} drawn in two or more styles of one layer at one centre, such as a disc in a ring: combined counts each once, by its parts. The style rows still count each part, and parts on two layers stay two things${!full && combinedRows.length > COMBINED_SHOWN ? `. The first ${COMBINED_SHOWN} of ${combinedRows.length} are shown; --save writes all` : ''}`
+    ? `${plural(combinedCount, 'symbol')} are drawn in two or more styles of one layer at one centre, such as a disc in a ring: combined counts each once, by its parts, for a kind drawn at least ${COMBINED_LEAST} times. The style rows still count each part, and parts on two layers stay two things${!full && combinedRows.length > COMBINED_SHOWN ? `. The first ${COMBINED_SHOWN} of ${combinedRows.length} are shown; --save writes all` : ''}`
     : null;
   const shown = full ? rows : rows.slice(0, limit);
   return listOutput({

@@ -736,6 +736,9 @@ describe('symbols and render', () => {
     }
     drawing.pen(0x0000cc, 0.3);
     for (const x of [40, 80]) drawing.polyline(ring(x, 100, 2), 'f');
+    // One square in a third style round a disc: a kind drawn once.
+    drawing.pen(0x00aa00, 0.25).square(160, 160, 10);
+    drawing.pen(0x0000cc, 0.3).polyline(ring(160, 160, 2), 'f');
     // A square drawn twice, in two near greys: linework, not a symbol.
     drawing.pen(0x555555, 0.3).square(240, 40, 10);
     drawing.pen(0x565656, 0.3).square(240, 40, 10);
@@ -761,11 +764,11 @@ describe('symbols and render', () => {
     // The style rows still count each part.
     const rows = rowsOf(doc, 'symbols');
     const disc = rows.find((row) => row.shape === 'filled circle');
-    assert.equal(disc?.count, 7);
+    assert.equal(disc?.count, 8);
     assert.equal(disc?.layer, 'HEADS@#0000cc');
     assert.match(
       String(doc.combined_note),
-      /^5 symbols are drawn in two or more styles of one layer at one centre.*combined counts each once.*The style rows still count each part, and parts on two layers stay two things$/,
+      /^5 symbols are drawn in two or more styles of one layer at one centre.*combined counts each once, by its parts, for a kind drawn at least 2 times\. The style rows still count each part, and parts on two layers stay two things$/,
     );
     const combined = rowsOf(doc, 'combined');
     assert.equal(combined.length, 2);
