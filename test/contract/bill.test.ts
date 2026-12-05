@@ -269,6 +269,32 @@ const overlapOf = (placed: boolean, shared: number) => ({
   ],
 });
 
+/**
+ * overlap l1-floor.pdf l1-ceiling.pdf where the ceiling shares 2 of its 41 m
+ * (5%): the start of its Ø32 cold water. `fitScale` is the fit's scale: 1 for
+ * a ceiling view at the floor's scale, 0.5 for a detail drawn at twice it.
+ */
+const thinOverlapOf = (fitScale: number) => {
+  const o = overlapOf(true, 2);
+  return {
+    ...o,
+    details: o.details.map((d) => ({
+      ...d,
+      fit: { ...d.fit, scale: fitScale },
+    })),
+    runs: [
+      {
+        sheet: 'l1-ceiling.pdf',
+        system: 'CW@#00ffff',
+        length_m: 8,
+        shared_m: 2,
+        from: [100, 200],
+        to: [553.5, 200],
+      },
+    ],
+  };
+};
+
 before(() => {
   dir = realpathSync(fixtureFolder());
   save('l1-floor.json', L1_FLOOR);
@@ -277,6 +303,23 @@ before(() => {
   save('l1-overlap.json', overlapOf(true, 22));
   save('l1-apart.json', overlapOf(true, 2));
   save('l1-unplaced.json', overlapOf(false, 0));
+  save('l1-thin.json', thinOverlapOf(1.004));
+  save('l1-thin-detail.json', thinOverlapOf(0.5));
+  save('l1-wide-detail.json', {
+    ...overlapOf(true, 22),
+    details: overlapOf(true, 22).details.map((d) => ({
+      ...d,
+      fit: { ...d.fit, scale: 0.5 },
+    })),
+  });
+  save('l3-left-out.json', {
+    ...L2_FLOOR,
+    file: 'l3-floor.pdf',
+    excluded: [
+      [0, 1380, 250, 2550],
+      [2000, 1500, 2380, 1684],
+    ],
+  });
   save('scan.json', {
     file: 'scan.pdf',
     page: 1,
@@ -480,6 +523,112 @@ describe('bill', () => {
       'fail',
     );
     assert.equal(records(book('unplaced.xlsx'), 'Coverage')[1]?.placed, 'no');
+  });
+
+  it("nets a view at the general sheet's scale whatever it shares", async () => {
+    // A ceiling over its floor at one scale shares 2 of 41 m: those runs are
+    // drawn twice, so they count once.
+    const doc = await ok(
+      'bill',
+      ...L1,
+      '--overlap',
+      'l1-thin.json',
+      '--xlsx',
+      'thin.xlsx',
+    );
+    assert.deepEqual(rowsOf(doc, 'floors')[0], {
+      floor: 'L1',
+      sheets: 2,
+      length_m: 98,
+      counted_once_m: 2,
+      unassigned_m: 18,
+    });
+    assert.match(
+      String(doc.summary),
+      /, 2 m drawn on two sheets counted once;/,
+    );
+    assert.equal(
+      doc.same_scale_views,
+      "L1: 2 m, l1-ceiling.pdf on l1-floor.pdf (5% of its length): a view of its floor at the general sheet's scale, such as a ceiling, draws the runs it shares twice, so they count once, however small the share. Each floor's counted_once_m holds them.",
+    );
+    const checks = rowsOf(doc, 'checks');
+    for (const name of ['bill total', 'coverage'])
+      assert.equal(checks.find((c) => c.check === name)?.result, 'pass', name);
+    const xlsx = book('thin.xlsx');
+    const cw32 = records(xlsx, 'Bill').find(
+      (r) => r.description === 'Cold water' && r.size === 'Ø32',
+    );
+    assert.equal(cw32?.quantity, 6);
+    assert.equal(cw32?.counted_once_m, 2);
+    const ceiling = records(xlsx, 'Coverage')[1];
+    assert.equal(ceiling?.role, 'detail');
+    assert.equal(ceiling?.shared_m, 2);
+    assert.equal(ceiling?.net_m, 39);
+    assert.equal(ceiling?.check, 'pass');
+
+    // A detail drawn at another scale that shares as little shows other
+    // pipe: it stays apart, and nothing is said of views at one scale.
+    const detail = await ok(
+      'bill',
+      ...L1,
+      '--overlap',
+      'l1-thin-detail.json',
+      '--xlsx',
+      'thin-detail.xlsx',
+    );
+    assert.equal(rowsOf(detail, 'floors')[0]?.length_m, 100);
+    assert.equal(rowsOf(detail, 'floors')[0]?.counted_once_m, 0);
+    assert.equal(detail.same_scale_views, undefined);
+    assert.equal(
+      records(book('thin-detail.xlsx'), 'Coverage')[1]?.role,
+      'detail, kept apart',
+    );
+
+    // One at another scale that shares more than 10% nets as before.
+    const wide = await ok(
+      'bill',
+      ...L1,
+      '--overlap',
+      'l1-wide-detail.json',
+      '--xlsx',
+      'wide-detail.xlsx',
+    );
+    assert.equal(rowsOf(wide, 'floors')[0]?.length_m, 84);
+    assert.equal(wide.same_scale_views, undefined);
+  });
+
+  it('names the boxes a summary left out on the Coverage sheet', async () => {
+    const doc = await ok(
+      'bill',
+      'L2=l2-floor.json',
+      'L3=l3-left-out.json',
+      '--xlsx',
+      'left-out.xlsx',
+    );
+    assert.equal(doc.set_total_m, 36);
+    const coverage = records(book('left-out.xlsx'), 'Coverage');
+    assert.equal(coverage[0]?.left_out, null);
+    assert.equal(coverage[1]?.left_out, '0,1380,250,2550; 2000,1500,2380,1684');
+    // No summary left a box out: no column for it.
+    await ok('bill', 'L2=l2-floor.json', '--xlsx', 'none-left-out.xlsx');
+    assert.ok(
+      !Object.keys(
+        records(book('none-left-out.xlsx'), 'Coverage')[0] ?? {},
+      ).includes('left_out'),
+    );
+  });
+
+  it('names summary --exclude in every answer, to change a sheet without rebuilding its rows', async () => {
+    const exclude =
+      'Run `drawing-axi summary <file.pdf> --exclude <x0,y0,x1,y1> --save <sheet>.json` again to leave a legend, key plan or title area out of a sheet, then this command again with --force; hand in this workbook, not rows rebuilt from it';
+    const one = await ok('bill', 'L2=l2-floor.json', '--xlsx', 'help.xlsx');
+    assert.deepEqual(one.help, [
+      exclude,
+      'Run `drawing-axi summary <file.pdf> --save <sheet>.json` for each sheet to add, then this command again with --force',
+    ]);
+    const open = await ok('bill', ...L1, '--xlsx', 'help-open.xlsx');
+    assert.equal((open.help as string[]).length, 3);
+    assert.equal((open.help as string[])[2], exclude);
   });
 
   it('adds counts and gaps from a CSV, and files a colour with --assign', async () => {

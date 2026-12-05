@@ -39,8 +39,17 @@ const MAX_FILES = 500;
 /** A CSV of extra rows is at most this large, and this many rows. */
 const MAX_CSV_BYTES = 4 * 1024 * 1024;
 const MAX_CSV_ROWS = 20_000;
-/** A detail that shares less than this share of its length shows other pipe. */
+/**
+ * A detail at another scale that shares less than this share of its length
+ * shows other pipe.
+ */
 const APART = 0.1;
+/**
+ * A detail whose fit scale is within this share of 1 is a view at the general
+ * sheet's scale, such as a ceiling over its floor: what it shares is drawn
+ * twice, however little that is.
+ */
+const SAME_SCALE = 0.02;
 /** Run ends this close, in points, are the same run on both saves. */
 const SAME_END = 0.6;
 /** Sizes may add up to their sheet's total within this many metres. */
@@ -106,6 +115,7 @@ const WORDS = {
       'net_m',
       'check',
     ],
+    excludedColumn: 'left_out',
     unassignedColumns: [
       'floor',
       'sheet',
@@ -234,6 +244,7 @@ const WORDS = {
       "נטו (מ')",
       'בדיקה',
     ],
+    excludedColumn: 'אזורים שהושמטו',
     unassignedColumns: [
       'קומה',
       'גיליון',
@@ -355,6 +366,8 @@ interface OverlapIn {
     sharedM: number;
     /** Placed and sharing enough to be the same pipe drawn again. */
     netted: boolean;
+    /** Netted only as a view at the general sheet's scale. */
+    sameScale: boolean;
   }>;
 }
 
@@ -403,6 +416,18 @@ function readJson(input: CommandInput, file: string, what: string): Json {
   }
   throw new AxiError('unsupported', `${what} is not a JSON object.`);
 }
+
+/** The boxes a summary's --exclude left out, as x0,y0,x1,y1; ... */
+const excludedText = (doc: Json): string =>
+  (Array.isArray(doc.excluded) ? doc.excluded : [])
+    .filter(
+      (b): b is number[] =>
+        Array.isArray(b) &&
+        b.length === 4 &&
+        b.every((n) => typeof n === 'number'),
+    )
+    .map((b) => b.join(','))
+    .join('; ');
 
 /** "floor=file.json", or a file whose floor is its sheet's name. */
 function splitArg(
@@ -515,13 +540,22 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
       const placed = d.placed === true;
       const detailM = num(d.detail_m);
       const sharedM = num(d.shared_m);
+      const fitScale = (d.fit as Json | null | undefined)?.scale;
+      // Two views of one floor at one scale, such as a floor and its
+      // ceiling, share few runs, and each is drawn twice: net it, whatever
+      // the share. APART keeps apart only a detail at another scale.
+      const atScale =
+        typeof fitScale === 'number' && Math.abs(fitScale - 1) <= SAME_SCALE;
+      const enough = sharedM >= APART * detailM;
+      const netted = placed && detailM > 0 && (enough || atScale);
       return {
         sheet,
         doc: d,
         placed,
         detailM,
         sharedM,
-        netted: placed && detailM > 0 && sharedM >= APART * detailM,
+        netted,
+        sameScale: netted && !enough,
       };
     });
     return { index: i + 1, doc, general: g, details };
@@ -1278,7 +1312,9 @@ export async function bill(input: CommandInput): Promise<string> {
     ]);
   }
 
-  // Coverage: every sheet, its own length, and how it was netted.
+  // Coverage: every sheet, its own length, and how it was netted. A sheet
+  // summarised with --exclude names the boxes it left out.
+  const leftOut = sheets.some((s) => excludedText(s.doc));
   const coverage: Cell[][] = [];
   const coverageFails: string[] = [];
   const roleOf = new Map<
@@ -1358,6 +1394,7 @@ export async function bill(input: CommandInput): Promise<string> {
         shared,
         net,
         check,
+        ...(leftOut ? [excludedText(s.doc) || null] : []),
       ]);
     }
   }
@@ -1496,7 +1533,12 @@ export async function bill(input: CommandInput): Promise<string> {
           },
         ]
       : []),
-    { name: w.coverage, columns: [...w.coverageColumns], rows: coverage, rtl },
+    {
+      name: w.coverage,
+      columns: [...w.coverageColumns, ...(leftOut ? [w.excludedColumn] : [])],
+      rows: coverage,
+      rtl,
+    },
     ...(unassigned.length
       ? [
           {
@@ -1587,10 +1629,24 @@ export async function bill(input: CommandInput): Promise<string> {
     help.push(
       "Run `drawing-axi layers <file.pdf> --by fill --save fill.json` to name a colour from its labels, then file it with --assign '#rrggbb=<system>'",
     );
-  if (!help.length)
+  // A legend, key plan or title area is left out where it is measured, so
+  // the workbook handed in stays this one.
+  help.push(
+    'Run `drawing-axi summary <file.pdf> --exclude <x0,y0,x1,y1> --save <sheet>.json` again to leave a legend, key plan or title area out of a sheet, then this command again with --force; hand in this workbook, not rows rebuilt from it',
+  );
+  if (help.length < 2)
     help.push(
       'Run `drawing-axi summary <file.pdf> --save <sheet>.json` for each sheet to add, then this command again with --force',
     );
+  // Views netted under APART only because they are at one scale, by floor.
+  const atScale = overlaps.flatMap((o) =>
+    o.details
+      .filter((d) => d.sameScale && d.sharedM > 0)
+      .map(
+        (d) =>
+          `${d.sheet.floor}: ${round(d.sharedM, 1)} m, ${nameOf(d.sheet)} on ${nameOf(o.general)} (${Math.round((d.sharedM / d.detailM) * 100)}% of its length)`,
+      ),
+  );
   const workbookSheets = tables
     .map((t) => `${t.name} ${t.rows.length}`)
     .join(', ');
@@ -1608,6 +1664,11 @@ export async function bill(input: CommandInput): Promise<string> {
       ...(byLabels.length
         ? {
             assigned_by_labels: `${byLabels.join('; ')}: each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.`,
+          }
+        : {}),
+      ...(atScale.length
+        ? {
+            same_scale_views: `${atScale.join('; ')}: a view of its floor at the general sheet's scale, such as a ceiling, draws the runs it shares twice, so they count once, however small the share. Each floor's counted_once_m holds them.`,
           }
         : {}),
       ...(fromNames.size
