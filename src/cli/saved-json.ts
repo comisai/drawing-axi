@@ -66,14 +66,14 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'P is [x, y][]. Keys before a type share it. scale, region, exclude: as in measure. net_m2: gross less voids; outline_m2: with attached spaces; with_m2: a recess closed. spaces: named rooms; centre_m2 to wall centres (one band thickness).',
   ],
   summary: [
-    `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, legend: {text, layer, color, at: string}[],`,
+    `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, excluded?: [x0, y0, x1, y1][], legend: {text, layer, color, at: string}[],`,
     " totals: {assigned, unassigned, unassigned_share_pct} | null, systems: {system: string, length_m, runs: number, in_legend: 'yes', legend: true, selector: string}[], sizes, runs: as in measure; runs add scale?, note?,",
     ' unassigned: {selector: string, length_m, share_pct: number, labels, legend_colour_of?: string, legend: false}[], unassigned_note?,',
     ' views: {view: string, length_m: number, area_m2: number | string, systems, symbols, box, caption: string}[],',
     ' symbols: {shape, size: string, count: number, legend: string, style, first_at: string, legend_shape: string | null, places: {x, y: number}[]}[], legend_samples: {caption, shape, size, style: string}[],',
     ' rooms: as spaces in area, with symbols: string, area: {gross_m2, net_m2: number, walls: string | null, voids, recesses, rooms, rooms_matched, warnings} | null, measured, size_labels: string,',
     " checks: {check: string, result: 'pass' | 'fail' | 'look' | 'unchecked', detail: string, next?: string}[], not_read: string[], sealed: string}",
-    'A picture page saves {file, page, sheet, checks, tiles, picture, sealed}. Fills only adds knockout_walls, wall_bands. systems, sizes, runs: legend colours only, legend box left out; every other colour is unassigned, in no total. symbols omit legend samples and scale bar; legend: the sample of that style and size. rooms, area: when rooms are named. views: other scales; a detail is in no total, a second plan is, its runs with scale and note. box is x0,y0,x1,y1. next settles a check.',
+    'A picture page: {file, page, sheet, checks, tiles, picture, sealed}. Fills only adds knockout_walls, wall_bands. systems, sizes, runs: legend colours only, outside the legend box and --exclude; other colours are unassigned, in no total. symbols omit legend samples, scale bar; legend: the sample alike. rooms, area: if rooms are named. views: other scales; a second plan adds to totals. box: x0,y0,x1,y1. next settles a check.',
     'scale_warning: only when a stated ratio fits no view.',
   ],
   overlap: [

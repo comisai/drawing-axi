@@ -71,13 +71,37 @@ export const PLUMBING = {
 };
 
 /**
+ * The key plan `plumbingSheet({ keyPlan: true })` adds beside the legend:
+ * a small copy of the building in an orange frame, with a run of cold and
+ * of hot water and a floor drain, none of them the plan's.
+ */
+export const KEY_PLAN = {
+  /** The box round it, as --exclude takes it. */
+  box: '880,260,1180,580',
+  cold_m: 4,
+  hot_m: 3,
+  drains: 1,
+  colour: '#e07000',
+  /** The frame: 240 by 200 points, stroked once. */
+  frame_m: round2((2 * (240 + 200)) / M100),
+};
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+/**
  * A 1:100 plumbing plan: cold and hot water as single lines, drainage as two
  * parallel edges, floor drains as a circle with a cross, a legend whose
  * floor drain sample is a plain circle, and a five-metre scale bar drawn as
  * five separate boxes. With `singleSample`, the legend draws drainage as one
- * line, so its paired edges on the plan may be two pipes.
+ * line, so its paired edges on the plan may be two pipes. With `keyPlan`, a
+ * key plan (KEY_PLAN) sits under the legend, drawn in the pipes' colours.
  */
-export function plumbingSheet({ singleSample = false } = {}): Buffer {
+export function plumbingSheet({
+  singleSample = false,
+  keyPlan = false,
+} = {}): Buffer {
   const c = new Content();
   const ox = 60;
   const oy = 110;
@@ -168,6 +192,22 @@ export function plumbingSheet({ singleSample = false } = {}): Buffer {
   c.text('GROUND FLOOR PLUMBING PLAN', 900, 670, 11);
   c.text('Scale 1:100 at A3', 900, 690, 9);
   cellBar(c, 900, 600, 5, M100, 5);
+  if (keyPlan) {
+    // A frame not in the legend, and the plan's pipes again, small.
+    c.pen(0xe07000, 1);
+    box(c, 910, 300, 240, 200);
+    c.pen(0x0040d9, 1.2);
+    c.line(930, 340, 930 + KEY_PLAN.cold_m * M100, 340);
+    c.pen(0xd91a1a, 1.2);
+    c.line(930, 400, 930 + KEY_PLAN.hot_m * M100, 400);
+    c.pen(0x008c33, 0.6);
+    const r = 0.25 * M100;
+    circle(c, 1100, 460, r);
+    c.line(1100 - r * 0.7, 460 - r * 0.7, 1100 + r * 0.7, 460 + r * 0.7);
+    c.line(1100 - r * 0.7, 460 + r * 0.7, 1100 + r * 0.7, 460 - r * 0.7);
+    c.grey(0, 1);
+    c.text('KEY PLAN', 920, 520, 9);
+  }
   return buildPdf([{ ...A3, content: c }]);
 }
 

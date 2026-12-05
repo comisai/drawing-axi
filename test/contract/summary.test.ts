@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
+import { sealedOk } from '../../src/commands/common.ts';
 import { buildPdf, Content } from '../fixtures/pdf.ts';
 import {
   layeredSwatchSheet,
@@ -23,6 +24,7 @@ import {
   crowdedSheet,
   FLAT,
   flatSheet,
+  KEY_PLAN,
   MANY_COLOURS,
   manyColoursSheet,
   oddCentimetresSheet,
@@ -78,6 +80,7 @@ before(() => {
     join(dir, 'plumbing-single.pdf'),
     plumbingSheet({ singleSample: true }),
   );
+  writeFileSync(join(dir, 'key-plan.pdf'), plumbingSheet({ keyPlan: true }));
   writeFileSync(join(dir, 'flat.pdf'), flatSheet());
   writeFileSync(join(dir, 'zones.pdf'), zonesSheet());
   writeFileSync(join(dir, 'pair.pdf'), unlabelledPair());
@@ -761,5 +764,111 @@ describe('summary --xlsx', () => {
     const xlsx = book('picture.xlsx');
     assert.deepEqual(xlsx.names, ['Checks', 'Drawing']);
     assert.equal(records(xlsx, 'Checks')[0]?.result, 'fail');
+  });
+});
+
+describe('summary --exclude', () => {
+  const summed = async (...args: string[]) => {
+    const r = await run(
+      'summary',
+      'key-plan.pdf',
+      ...args,
+      '--save',
+      'key-plan.json',
+      '--force',
+    );
+    assert.equal(r.code, 0, r.stdout);
+    return {
+      doc: body(r.stdout),
+      saved: JSON.parse(readFileSync(join(dir, 'key-plan.json'), 'utf8')),
+    };
+  };
+  const length = (doc: Record<string, unknown>, system: string) =>
+    rowsOf(doc, 'systems').find((x) => x.system === system)?.length_m;
+  const drains = (doc: Record<string, unknown>) =>
+    rowsOf(doc, 'symbols').find((x) => x.shape === 'circle with cross')?.count;
+
+  it("measures a key plan drawn in the pipes' colours, unless it is left out", async () => {
+    const whole = await summed();
+    assert.equal(
+      length(whole.doc, 'Cold water'),
+      PLUMBING.cold_m + KEY_PLAN.cold_m,
+    );
+    assert.equal(
+      length(whole.doc, 'Hot water'),
+      PLUMBING.hot_m + KEY_PLAN.hot_m,
+    );
+    assert.equal(drains(whole.doc), PLUMBING.floor_drains + KEY_PLAN.drains);
+    near(
+      rowsOf(whole.doc, 'unassigned').find(
+        (x) => x.selector === `(no layer)@${KEY_PLAN.colour}`,
+      )?.length_m,
+      KEY_PLAN.frame_m,
+      0.05,
+    );
+    assert.equal(whole.doc.excluded, undefined);
+    assert.equal('excluded' in whole.saved, false);
+
+    const { doc, saved } = await summed('--exclude', KEY_PLAN.box);
+    assert.equal(length(doc, 'Cold water'), PLUMBING.cold_m);
+    assert.equal(length(doc, 'Hot water'), PLUMBING.hot_m);
+    assert.equal(
+      length(doc, 'Drainage (drawn to scale, 200 mm)'),
+      PLUMBING.drain_m,
+    );
+    assert.equal(drains(doc), PLUMBING.floor_drains);
+    assert.equal(doc.unassigned, undefined);
+    assert.match(String(doc.summary), /^1:100; 3 systems 93\.5 m; /);
+    assert.equal(
+      doc.excluded,
+      `1 box left out of every length, symbol and area: ${KEY_PLAN.box}`,
+    );
+    // The saved summary keeps the box, under its seal, for bill to show.
+    assert.deepEqual(saved.excluded, [KEY_PLAN.box.split(',').map(Number)]);
+    assert.ok(sealedOk(saved));
+    assert.match(saved.measured, /whole sheet outside 2 excluded boxes$/);
+    assert.equal(saved.totals.assigned, 93.5);
+  });
+
+  it('still reads a legend that lies in a box left out', async () => {
+    const { doc } = await summed('--exclude', '880,90,1180,580');
+    assert.equal(rowsOf(doc, 'systems').length, 3);
+    assert.equal(length(doc, 'Cold water'), PLUMBING.cold_m);
+    const kind = rowsOf(doc, 'symbols')[0];
+    assert.equal(kind?.count, PLUMBING.floor_drains);
+    assert.equal(kind?.legend, 'Floor drain');
+    assert.match(String(doc.legend_samples), /beside legend captions/);
+  });
+
+  it('writes the boxes to the workbook, and refuses a box that is not one', async () => {
+    const r = await run(
+      'summary',
+      'key-plan.pdf',
+      '--exclude',
+      KEY_PLAN.box,
+      '--exclude',
+      '0,0,10,10',
+      '--xlsx',
+      'key-plan.xlsx',
+      '--force',
+    );
+    assert.equal(r.code, 0, r.stdout);
+    assert.match(
+      String(body(r.stdout).excluded),
+      /^2 boxes left out of every length, symbol and area: 880,260,1180,580; 0,0,10,10$/,
+    );
+    const drawing = records(
+      readWorkbook(readFileSync(join(dir, 'key-plan.xlsx'))),
+      'Drawing',
+    );
+    assert.equal(
+      drawing.find((x) => x.item === 'left out')?.value,
+      `${KEY_PLAN.box}; 0,0,10,10`,
+    );
+    for (const bad of ['1,2,3', '5,5,5,9', 'a,b,c,d']) {
+      const refused = await run('summary', 'key-plan.pdf', '--exclude', bad);
+      assert.equal(refused.code, 2, bad);
+      assert.match(refused.stdout, /--exclude/);
+    }
   });
 });

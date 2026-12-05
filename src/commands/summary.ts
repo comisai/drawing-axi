@@ -21,15 +21,19 @@ import { plural, type Row, recordOutput } from '../output/views.ts';
 import type { Cell, Table } from '../output/xlsx.ts';
 import { area, wallBandRows } from './area.ts';
 import {
-  areaOf,
+  type Box,
   bandsOf,
   captionName,
+  clipStrokes,
+  inBox,
   knockoutRows,
   knockoutsOf,
+  list,
   NO_LAYER,
   NOT_IN_LEGEND,
   openSheet,
   PICTURED,
+  parseBox,
   percent,
   resolvePath,
   round,
@@ -178,6 +182,18 @@ const boxFlag = (b: ViewApart['box']): string =>
     ',',
   );
 
+/** The boxes --exclude leaves out, as given, each as x0,y0,x1,y1. */
+const excludedOf = (values: Values): Box[] =>
+  list(values, 'exclude').map((e) => parseBox(e, 'exclude'));
+
+const boxText = (b: Box): string => [b.x0, b.y0, b.x1, b.y1].join(',');
+
+/** The answer's line for the boxes left out, or null for none. */
+const excludedLine = (boxes: Box[]): string | null =>
+  boxes.length
+    ? `${plural(boxes.length, 'box', 'boxes')} left out of every length, symbol and area: ${boxes.map(boxText).join('; ')}`
+    : null;
+
 /** "detail at 1:20" or "second plan at 1:50". */
 const viewName = (view: ViewApart): string =>
   `${view.detail ? 'detail' : 'second plan'} at 1:${view.ratio}`;
@@ -298,7 +314,11 @@ interface Filled {
  * are told only at a scale. A sheet with a small picture and no wall is left
  * to read as a picture page.
  */
-function filledSheet(values: Values, sheet: Sheet): Filled | null {
+function filledSheet(
+  values: Values,
+  sheet: Sheet,
+  excluded: Box[],
+): Filled | null {
   if (sheet.strokes.length || sheet.pictureShare >= PICTURED) return null;
   if (!sheet.fills.some((f) => !isPale(f.color))) return null;
   let scale: Scale | null = null;
@@ -311,7 +331,7 @@ function filledSheet(values: Values, sheet: Sheet): Filled | null {
   if (!scale) return { scale, knockouts: [], bands: [] };
   const knockouts = knockoutRows(
     sheet,
-    knockoutsOf(sheet, scale.ptPerM, areaOf({})),
+    knockoutsOf(sheet, scale.ptPerM, { region: null, exclude: excluded }),
     scale.ptPerM,
   );
   const bands = wallBandRows(sheet, scale.ptPerM);
@@ -374,6 +394,7 @@ async function filledSummary(
   picture: () => Promise<Json | null>,
 ): Promise<string> {
   const full = input.values.full === true;
+  const excluded = excludedOf(input.values);
   const walls = [
     [knockouts.reduce((n, k) => n + k.walls, 0), 'knock-out wall'] as const,
     [bands.reduce((n, b) => n + b.bands, 0), 'filled wall band'] as const,
@@ -502,6 +523,9 @@ async function filledSummary(
             text: scaleLine(scale),
           }
         : null,
+      ...(excluded.length
+        ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
+        : {}),
       knockout_walls: knockouts,
       wall_bands: bands,
       rooms: spaces,
@@ -540,6 +564,7 @@ async function filledSummary(
       page,
       sheet: sheetSize(sheet),
       scale: scale ? scaleLine(scale) : 'not stated',
+      excluded: excludedLine(excluded),
       knockout_walls: knockouts.length ? knockouts : null,
       wall_bands: bands.length ? bands : null,
       rooms: roomRows.length ? roomRows.slice(0, shownRooms) : null,
@@ -588,6 +613,11 @@ export async function summary(input: CommandInput): Promise<string> {
         'exists',
         `A file is already at the ${flag} path. Choose another name, or add --force to replace it.`,
       );
+  // Boxes left out, such as a key plan or a title block: every length,
+  // symbol and area is read outside them, as measure --exclude reads it. The
+  // legend is still read wherever it lies.
+  const excluded = excludedOf(input.values);
+  const excludeFlags = excluded.map(boxText);
   const { sheet, name } = openSheet(input);
   const file = input.positionals[0] as string;
   const kept = new Map<string, unknown>();
@@ -629,14 +659,14 @@ export async function summary(input: CommandInput): Promise<string> {
     return decode(shown) as Json;
   };
 
-  const filled = filledSheet(input.values, sheet);
+  const filled = filledSheet(input.values, sheet, excluded);
   if (filled)
     return filledSummary(
       input,
       sheet,
       name,
       filled,
-      () => run(area, {}, 'area'),
+      () => run(area, { exclude: excludeFlags }, 'area'),
       gaps,
       () => picture({}),
     );
@@ -703,13 +733,21 @@ export async function summary(input: CommandInput): Promise<string> {
   // every other ratio the sheet states, no length needs a warning.
   // A scale the caller gives is the plan's: the views at their own ratios
   // are still told apart, so a detail is not folded back into the plan.
-  const apart = scale ? viewsApart(sheet, scale.ratio) : [];
-  const viewBoxes = apart.map((v) => boxFlag(v.box));
+  const views = scale ? viewsApart(sheet, scale.ratio) : [];
   const told =
-    apart.length > 0 &&
+    views.length > 0 &&
     !!scale?.stated.every(
-      (n) => n === scale.ratio || apart.some((v) => v.ratio === n),
+      (n) => n === scale.ratio || views.some((v) => v.ratio === n),
     );
+  // A view whose middle lies in a box left out, such as a key plan, is not
+  // read: its ratio is still accounted for.
+  const apart = views.filter(
+    (v) =>
+      !excluded.some((b) =>
+        inBox(b, (v.box.x0 + v.box.x1) / 2, (v.box.y0 + v.box.y1) / 2),
+      ),
+  );
+  const viewBoxes = apart.map((v) => boxFlag(v.box));
   if (scale) checks.push(...scaleChecks(scale, coverM, told ? apart : null));
 
   // The legend, and every colour that carries runs.
@@ -718,9 +756,17 @@ export async function summary(input: CommandInput): Promise<string> {
   const legendBox = boxOf(legendDoc?.box);
   // Layers of referenced files, whose names hold a bar, are the background
   // drawn by others: walls, furniture and their marks.
-  const layerDoc = await run(layers, { split: true, own: true }, 'layers');
-  const hasBands = bandsOf(sheet.strokes).length > 0;
-  const fillDoc = hasBands ? await run(layers, { by: 'fill' }, 'fill') : null;
+  const layerDoc = await run(
+    layers,
+    { split: true, own: true, exclude: excludeFlags },
+    'layers',
+  );
+  const hasBands =
+    bandsOf(clipStrokes(sheet.strokes, { region: null, exclude: excluded }))
+      .length > 0;
+  const fillDoc = hasBands
+    ? await run(layers, { by: 'fill', exclude: excludeFlags }, 'fill')
+    : null;
 
   // The systems: each legend line in its colour, then each other colour.
   const taken = new Set<string>();
@@ -848,7 +894,10 @@ export async function summary(input: CommandInput): Promise<string> {
       list.reduce((t, g) => t + num(g.length_m), 0),
       2,
     );
-  const exclude = legendBox ? [legendBox.join(',')] : [];
+  const exclude = [
+    ...(legendBox ? [legendBox.join(',')] : []),
+    ...excludeFlags,
+  ];
   const measureDoc =
     scale && (groups.length || hasBands)
       ? await run(
@@ -875,7 +924,11 @@ export async function summary(input: CommandInput): Promise<string> {
   const planAreas: Json[] = [];
   if (measureDoc)
     for (const [i, view] of apart.entries()) {
-      const own = { region: boxFlag(view.box), scale: `1:${view.ratio}` };
+      const own = {
+        region: boxFlag(view.box),
+        scale: `1:${view.ratio}`,
+        exclude: excludeFlags,
+      };
       // A view with no closed floor is not a gap in the summary.
       const gapsBefore = gaps.length;
       const areaOwn = await run(area, own, `view ${i + 1} area`);
@@ -886,7 +939,7 @@ export async function summary(input: CommandInput): Promise<string> {
           : null;
       const doc = await run(
         measure,
-        { group: groups, bands: hasBands, exclude, ...own },
+        { group: groups, bands: hasBands, ...own, exclude },
         `view ${i + 1}`,
       );
       const symbolsDoc = await run(
@@ -1205,7 +1258,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // Symbols: kinds on the plan, with the legend sample each one matches.
   const symbolDoc = await run(
     symbols,
-    { by: 'style', exclude: viewBoxes },
+    { by: 'style', exclude: [...viewBoxes, ...excludeFlags] },
     'symbols',
   );
   const labels = sheet.labels.filter((l) => l.source !== 'note');
@@ -1266,9 +1319,34 @@ export async function summary(input: CommandInput): Promise<string> {
     size: string;
     style: string;
   }> = [];
+  // A legend in a box left out still gives its samples: they are read
+  // round the legend, and only a sample beside its caption is taken.
+  const leftOut = (p: Json) =>
+    excluded.some((b) => inBox(b, num(p.x), num(p.y)));
+  const keyPlaces =
+    legendBox && excluded.length
+      ? rows(
+          await run(
+            symbols,
+            {
+              by: 'style',
+              region: [
+                legendBox[0] - LEGEND_MARGIN,
+                legendBox[1] - LEGEND_MARGIN,
+                legendBox[2] + LEGEND_MARGIN,
+                legendBox[3] + LEGEND_MARGIN,
+              ].join(','),
+            },
+            'legend symbols',
+          ),
+          'places',
+        )
+          .filter(leftOut)
+          .map((p): Json => ({ ...p, key_only: true }))
+      : [];
   // A second plan's symbols are sized at its own scale, so a drain there
   // is the same kind as one on the plan.
-  for (const p of [...rows(symbolDoc, 'places'), ...planPlaces]) {
+  for (const p of [...keyPlaces, ...rows(symbolDoc, 'places'), ...planPlaces]) {
     const x = num(p.x);
     const y = num(p.y);
     const shape = text(p.shape);
@@ -1281,6 +1359,7 @@ export async function summary(input: CommandInput): Promise<string> {
       samples.push({ caption: caption.text.trim(), shape, size, style });
       continue;
     }
+    if (p.key_only) continue;
     if (legendBox) {
       const [x0, y0, x1, y1] = legendBox;
       if (x >= x0 && x <= x1 && y >= y0 && y <= y1) continue;
@@ -1449,6 +1528,14 @@ export async function summary(input: CommandInput): Promise<string> {
                 item: 'sheet',
                 value: `${sheetSize(sheet)}${scale ? `, covering ${round(sheet.width / scale.ptPerM, 1)} x ${round(sheet.height / scale.ptPerM, 1)} m` : ''}`,
               },
+              ...(excluded.length
+                ? [
+                    {
+                      item: 'left out',
+                      value: excluded.map(boxText).join('; '),
+                    },
+                  ]
+                : []),
               ...(systems.length
                 ? [{ item: 'systems total m', value: round(total, 2) }]
                 : []),
@@ -1527,6 +1614,7 @@ export async function summary(input: CommandInput): Promise<string> {
     scale: scale ? scaleLine(scale) : 'not stated',
     sheet: `${sheetSize(sheet)}${scale ? `, covering ${round(sheet.width / scale.ptPerM, 1)} x ${round(sheet.height / scale.ptPerM, 1)} m` : ''}`,
     legend_box: legendBox ? legendBox.join(',') : null,
+    excluded: excludedLine(excluded),
     totals,
     systems: systems.length ? systems.slice(0, systemsShown) : null,
     systems_more:
@@ -1584,6 +1672,9 @@ export async function summary(input: CommandInput): Promise<string> {
           }
         : null,
       legend_box: legendBox,
+      ...(excluded.length
+        ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
+        : {}),
       legend: legendRows,
       totals,
       systems: systems.map((r) => ({ ...r, legend: true })),

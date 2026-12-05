@@ -108,18 +108,20 @@ export const COMMANDS: readonly CommandSpec[] = [
       out: {
         type: 'string',
         value: '<file.png|file.svg>',
-        summary:
-          'Also write a picture of the whole sheet, with labels and a grid',
+        summary: 'Also draw the sheet with labels and a grid',
       },
       xlsx: {
         type: 'string',
         value: '<file.xlsx>',
-        summary:
-          'Also write a workbook: systems, sizes, rooms with a count per symbol kind, symbols and checks, every row',
+        summary: 'Also write every table to a workbook',
+      },
+      exclude: {
+        ...AREA_FLAGS.exclude,
+        summary: 'Leave this box out, such as a title block or key plan',
       },
       force: {
         type: 'boolean',
-        summary: 'Replace the --out or --xlsx file if it exists',
+        summary: 'Replace an --out or --xlsx file',
       },
       page: PAGE_FLAG,
       full: FULL_FLAG,
