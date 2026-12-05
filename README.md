@@ -68,6 +68,9 @@ drawing-axi overlap <general.pdf> <detail.pdf>...
 drawing-axi bill [floor=]f.json... --overlap o.json --xlsx bill.xlsx
                                           one bill workbook for a set of sheets, from their saved summaries:
                                           rows per floor, system and size, coverage, unassigned colours, gaps
+drawing-axi bill ... --storeys '6-9=4' --sheet 'Risks=risks.csv'
+                                          a building Summary counting a typical floor for its storeys,
+                                          and any other sheet the owner asks for, from a CSV
 drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area, with their fills and the page's pictures
 drawing-axi render <file.pdf> --region x0,y0,x1,y1 --zoom 2 --out f.png
                                           a sharp crop: 2 pixels a sheet point, to read part of a scanned schematic
@@ -192,8 +195,13 @@ floors[2]{floor,sheets,length_m,counted_once_m,unassigned_m}:
 | `Coverage` | `floor`, `sheet`, `page`, `role`, `placed`, `sheet_m`, `unassigned_m`, `general_m`, `detail_m`, `shared_m`, `net_m`, `check` |
 | `Unassigned` | colours no legend names, by sheet, with their labels and the metres counted once; a last row adds up those not filed, in no total |
 | `Gaps` | `floor`, `sheet`, `item`, `detail`, `next`: scales, settings, the layers of each system, unsized pipe, checks that did not pass, sheets with no lengths (`not measured`, with the page), fits, and gap rows from `--rows` |
+| `Summary` | with `--storeys` only, after `Bill`: `description`, `size`, `unit`, `quantity` (a formula on the `Bill` cells, such as `'Bill'!F12*4+'Bill'!F30`), `floors` (such as `B1; 6-9 ×4`), `unit_price` (empty), `total` (a formula); a last row adds up the building's metres |
 
 A detail `overlap` places, sharing 10% or more of its length with the general sheet, is the same pipe drawn again: its shared metres leave the row of the size it was measured at, matched run by run, or a row of their own, `drawn on both sheets, counted once`, when no saved run holds them. A detail sharing less shows other pipe, such as a ceiling sheet beside a floor-slab sheet, and its rows stay apart. The `coverage` check fails when a floor has several sheets and an overlap does not place each one: the bill is still written, each sheet counted whole, and `Gaps` says which. `--assign '#rrggbb=<system>'` files a colour its labels name under that system. `--rows rows.csv` adds rows the summaries do not hold, such as counts, tags and vertical runs: its first line names the columns, from `floor`, `description`, `size`, `unit`, `quantity`, `labelled_m`, `sheet`, `basis`, `remarks`, `item`, and `to` (`bill`, or `gaps` for a gap row with `detail` and `next`). A row in metres joins its floor's total. `--lang he` writes the headers and notes in Hebrew, right to left. A file of several pages takes one summary a page (`summary --page`), and each is its own sheet. A picture-only page adds nothing to any total: `Gaps` lists it as `not measured`. The answer checks that the rows add up to the summaries' assigned totals, less what is counted once.
+
+A typical floor's sheets often stand for several storeys. `--storeys '<floor>=<n>'`, once a floor, keeps that floor's `Bill` rows per storey and says so on its total row (`per storey; the Summary counts this floor n times`), and adds a `Summary` sheet: each item (description, size and unit) once for the building, its quantity a formula on the `Bill` cells with the typical floor counted n times. The answer adds `building_total_m` and a `storeys` column; `set_total_m` and the `bill total` check stay per storey. A floor that no summary or `--rows` row has, or a count that is not a whole number from 1, is refused.
+
+`--sheet '<title>=<sheet.csv>'`, once a sheet, adds another sheet the owner asks for, such as risks or open questions, after `Gaps`. The CSV's first line is its headers; a cell that is a plain number is written as a number, any other as text, so a cell that starts with `=` stays text. A title is 1 to 31 characters, without `: \ / ? * [ ]`, not the title of another `--sheet`, and not one of the bill's own sheets in its language (`Bill`, `Summary`, `Coverage`, `Unassigned`, `Gaps`; with `--lang he`, their Hebrew titles): the refusal names them.
 
 ### A takeoff, step by step
 

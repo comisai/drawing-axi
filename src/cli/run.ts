@@ -359,6 +359,20 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: "'#rrggbb=<system>'",
         summary: 'File a colour its labels name under a system',
       },
+      storeys: {
+        type: 'string',
+        multiple: true,
+        value: "'<floor>=<n>'",
+        summary:
+          'A typical floor whose sheets stand for n storeys: its rows stay per storey, and a Summary sheet counts the building',
+      },
+      sheet: {
+        type: 'string',
+        multiple: true,
+        value: "'<title>=<sheet.csv>'",
+        summary:
+          'Another sheet the owner asks for, such as risks, from a CSV whose first line is its headers',
+      },
       lang: {
         type: 'string',
         value: '<en|he>',
