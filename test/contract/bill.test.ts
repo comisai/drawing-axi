@@ -8,7 +8,11 @@ import assert from 'node:assert/strict';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import { parseCsv, storeysFromNames } from '../../src/commands/bill.ts';
+import {
+  assignByLabels,
+  parseCsv,
+  storeysFromNames,
+} from '../../src/commands/bill.ts';
 import { seal } from '../../src/commands/common.ts';
 import { blankSheet, knockoutSheet } from '../fixtures/knockout.ts';
 import { buildingSheet, generalPlan } from '../fixtures/overlap.ts';
@@ -1135,6 +1139,117 @@ describe('bill', () => {
       [...storeysFromNames(['6-9', '05-12'], new Map([['6-9', 1]]))],
       [['05-12', 8]],
     );
+  });
+
+  it('files a colour by its pipe labels across the set, as --assign would', async () => {
+    const colour = (hex: string, labels: string, length_m = 10) => ({
+      selector: `(no layer)@${hex}`,
+      length_m,
+      runs: 1,
+      share_pct: 0,
+      labels,
+      legend: false,
+    });
+    const sheet = (file: string, unassigned: object[]) => ({
+      ...L2_FLOOR,
+      file,
+      totals: {
+        ...L2_FLOOR.totals,
+        unassigned: unassigned.length * 10,
+      },
+      unassigned,
+    });
+    save(
+      'lab-a.json',
+      sheet('lab-a.pdf', [
+        colour('#112233', 'W1-Ø40; W1-Ø32'),
+        colour('#445566', 'W1-Ø40; S2-Ø110'),
+        colour('#778899', 'W3-Ø25'),
+        colour('#aabbcc', 'W4-Ø25; W4-Ø32; W4-Ø40 and 2 more'),
+        colour('#ddeeff', 'UP W5-Ø50; DN W5-Ø50'),
+        colour('#123123', 'Kitchen; W6-Ø25; W6 ⌀32'),
+        colour('#321321', 'W7-Ø25; W7-Ø32'),
+        colour('#456456', 'W8-Ø25'),
+      ]),
+    );
+    save(
+      'lab-b.json',
+      sheet('lab-b.pdf', [colour('#456456', 'w8-Ø32'), colour('#778899', '-')]),
+    );
+    const doc = await ok(
+      'bill',
+      'F1=lab-a.json',
+      'F2=lab-b.json',
+      '--assign',
+      '#321321=Cold water',
+      '--xlsx',
+      'labels.xlsx',
+    );
+    assert.equal(
+      doc.assigned_by_labels,
+      "#112233=W1 (W1-Ø40, W1-Ø32); #123123=W6 (W6-Ø25, W6 ⌀32); #456456=W8 (W8-Ø25, w8-Ø32): each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.",
+    );
+    const total = rowsOf(doc, 'checks').find((c) => c.check === 'bill total');
+    assert.equal(total?.result, 'pass');
+    assert.match(
+      String(total?.detail),
+      /plus 50 m filed with --assign or by their labels/,
+    );
+    const bill = records(book('labels.xlsx'), 'Bill');
+    const filed = (floor: string) =>
+      bill
+        .filter((r) => r.floor === floor && /^colour /.test(String(r.remarks)))
+        .map((r) => [r.description, r.quantity, r.remarks]);
+    assert.deepEqual(filed('F1'), [
+      ['Cold water', 10, 'colour #321321, not in the legend'],
+      ['W1', 10, 'colour #112233, not in the legend'],
+      ['W6', 10, 'colour #123123, not in the legend'],
+      ['W8', 10, 'colour #456456, not in the legend'],
+    ]);
+    assert.deepEqual(filed('F2'), [
+      ['W8', 10, 'colour #456456, not in the legend'],
+    ]);
+    // Two codes, one label, a cut list and riser tags stay unassigned.
+    assert.deepEqual(
+      rowsOf(doc, 'floors').map((f) => f.unassigned_m),
+      [40, 10],
+    );
+
+    // --assign files a colour its labels would have filed otherwise.
+    const own = await ok(
+      'bill',
+      'F1=lab-a.json',
+      'F2=lab-b.json',
+      '--assign',
+      '#112233=Hot water',
+      '--xlsx',
+      'labels-own.xlsx',
+    );
+    assert.match(String(own.assigned_by_labels), /^#123123=W6 .*#321321=W7/);
+    assert.doesNotMatch(String(own.assigned_by_labels), /#112233/);
+  });
+
+  it('reads a system from pipe labels only when they agree', () => {
+    const doc = (labels: string) => ({
+      unassigned: [{ selector: 'P@#00aa00', labels }],
+    });
+    const filed = (...lists: string[]) => {
+      const assign = new Map<string, string>();
+      const lines = assignByLabels(lists.map(doc), assign);
+      return [assign.get('#00aa00') ?? null, lines.length];
+    };
+    assert.deepEqual(filed('CW-P2-Ø40; CW-P2-Ø32'), ['CW-P2', 1]);
+    assert.deepEqual(filed('SAN Ø110', 'san-Ø75'), ['SAN', 1]);
+    assert.deepEqual(filed('W1-Ø40; W2-Ø40'), [null, 0]);
+    assert.deepEqual(filed('W1-Ø40'), [null, 0]);
+    assert.deepEqual(filed('W1-Ø40; W1-Ø40'), [null, 0]);
+    assert.deepEqual(filed('W1-Ø40; W1-Ø32 and 1 more'), [null, 0]);
+    assert.deepEqual(filed('W1-Ø40 UP; W1-Ø32 DN'), [null, 0]);
+    assert.deepEqual(filed('Ø40; Ø32'), [null, 0]);
+    assert.deepEqual(filed('-', '-'), [null, 0]);
+    const given = new Map([['#00aa00', 'Cold water']]);
+    assert.deepEqual(assignByLabels([doc('W1-Ø40; W1-Ø32')], given), []);
+    assert.equal(given.get('#00aa00'), 'Cold water');
   });
 
   it('takes the summaries a sheet saves, and matches their totals', async () => {

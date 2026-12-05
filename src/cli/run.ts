@@ -357,7 +357,8 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'#rrggbb=<system>'",
-        summary: 'File a colour its labels name under a system',
+        summary:
+          'File a colour under a system; one whose pipe labels all give one code is filed by them',
       },
       storeys: {
         type: 'string',

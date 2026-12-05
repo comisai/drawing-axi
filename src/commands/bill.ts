@@ -650,6 +650,61 @@ function readAssign(input: CommandInput): Map<string, string> {
   return out;
 }
 
+/** A pipe label: a system code, then a size, such as W1-Ø40 or CW-P2 ⌀32. */
+const PIPE_LABEL = /^([A-Za-z][A-Za-z0-9-]*?)-?\s*[Ø⌀]/u;
+/** A riser tag: a system passing up or down, not the colour's own. */
+const RISER_TAG = /\b(UP|DN)\b/i;
+/** The end of a list of labels a summary cut short. */
+const CUT_LIST = / and \d+ more$/;
+
+/**
+ * A colour the legend leaves out whose pipe labels all name one system, such
+ * as CW-P2-Ø40 and CW-P2-Ø32, filed under that system for the whole set,
+ * unless --assign files it. Labels come from each summary's unassigned rows.
+ * A riser tag (UP, DN) and a label that is not a pipe label, such as a room
+ * name, do not count. A cut list, labels of two systems or a single label
+ * leave the colour unassigned. Each filed colour is added to `assign`, and
+ * its line for the answer returned.
+ */
+export function assignByLabels(
+  docs: readonly Json[],
+  assign: Map<string, string>,
+): string[] {
+  const byHex = new Map<
+    string,
+    { codes: Set<string>; shown: Set<string>; cut: boolean }
+  >();
+  for (const doc of docs)
+    for (const u of rows(doc, 'unassigned')) {
+      const hex = hexOf(text(u.selector));
+      const raw = text(u.labels).trim();
+      if (!hex || assign.has(hex) || !raw || raw === '-') continue;
+      const e = byHex.get(hex) ?? {
+        codes: new Set<string>(),
+        shown: new Set<string>(),
+        cut: false,
+      };
+      byHex.set(hex, e);
+      if (CUT_LIST.test(raw)) e.cut = true;
+      for (const label of raw.replace(CUT_LIST, '').split(';')) {
+        const t = label.trim();
+        if (!t || RISER_TAG.test(t)) continue;
+        const m = PIPE_LABEL.exec(t);
+        if (!m) continue;
+        e.codes.add((m[1] as string).toUpperCase());
+        e.shown.add(t);
+      }
+    }
+  const lines: string[] = [];
+  for (const [hex, e] of byHex) {
+    const [code, other] = [...e.codes];
+    if (e.cut || !code || other !== undefined || e.shown.size < 2) continue;
+    assign.set(hex, code);
+    lines.push(`${hex}=${code} (${[...e.shown].slice(0, 3).join(', ')})`);
+  }
+  return lines;
+}
+
 /**
  * --storeys '<floor>=<n>': a typical floor whose sheets stand for n storeys.
  * Its bill rows stay per storey; the Summary counts it n times.
@@ -842,6 +897,10 @@ export async function bill(input: CommandInput): Promise<string> {
   const extraSheets = readExtraSheets(input, w, rtl);
   const sheets = readSheets(input);
   const overlaps = readOverlaps(input, sheets);
+  const byLabels = assignByLabels(
+    sheets.map((s) => s.doc),
+    assign,
+  );
 
   const floors: string[] = [];
   for (const s of sheets) if (!floors.includes(s.floor)) floors.push(s.floor);
@@ -1488,7 +1547,7 @@ export async function bill(input: CommandInput): Promise<string> {
     {
       check: 'bill total',
       result: Math.abs(measuredBill - expected) <= slack ? 'pass' : 'fail',
-      detail: `the measured rows add up to ${round(measuredBill, 1)} m; the summaries' assigned totals are ${round(assignedAll, 1)} m${filedAll ? `, plus ${round(filedAll, 1)} m filed with --assign` : ''}${onceAll ? `, less ${round(onceAll, 1)} m counted once` : ''}`,
+      detail: `the measured rows add up to ${round(measuredBill, 1)} m; the summaries' assigned totals are ${round(assignedAll, 1)} m${filedAll ? `, plus ${round(filedAll, 1)} m filed with --assign${byLabels.length ? ' or by their labels' : ''}` : ''}${onceAll ? `, less ${round(onceAll, 1)} m counted once` : ''}`,
     },
     {
       check: 'sizes add up',
@@ -1546,6 +1605,11 @@ export async function bill(input: CommandInput): Promise<string> {
       workbook_sheets: workbookSheets,
       set_total_m: setMetres,
       ...(storeys.size ? { building_total_m: round(buildingM, 1) } : {}),
+      ...(byLabels.length
+        ? {
+            assigned_by_labels: `${byLabels.join('; ')}: each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.`,
+          }
+        : {}),
       ...(fromNames.size
         ? {
             storeys_from_floor_names: `${[...fromNames].map(([f, n]) => `${f}=${n}`).join(', ')}; the Summary sheet counts each floor that often. Give --storeys '<floor>=1' where a range names one storey.`,
