@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.9
 
 - `bill --storeys '<floor>=<n>'`, once a floor, for a typical floor whose sheets stand for n storeys, so a worker no longer multiplies in a script.
   - The floor's `Bill` rows stay per storey. Its total row says `per storey; the Summary counts this floor n times`.
