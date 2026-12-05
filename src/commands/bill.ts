@@ -7,7 +7,11 @@
 //   and whether every sheet of a floor with several is netted.
 // - Unassigned: colours no legend names, in no total.
 // - Gaps: scales, settings, unsized pipe, checks that did not pass, fits.
-// Extra rows (counts, tags, vertical runs) come from a CSV the caller writes.
+// - Summary, with --storeys: each item once for the building, a typical
+//   floor counted as many times as the storeys it stands for, by formulas on
+//   the Bill's cells.
+// Extra rows (counts, tags, vertical runs) come from a CSV the caller writes,
+// and any other sheet the owner asks for from a CSV of its own (--sheet).
 
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
@@ -34,6 +38,8 @@ const APART = 0.1;
 const SAME_END = 0.6;
 /** Sizes may add up to their sheet's total within this many metres. */
 const SUM_SLACK = 0.1;
+/** A Summary formula longer than this is written as its value. */
+const MAX_FORMULA = 8_000;
 
 const rows = (doc: unknown, key: string): Json[] =>
   doc && typeof doc === 'object' && Array.isArray((doc as Json)[key])
@@ -63,6 +69,7 @@ const WORDS = {
     coverage: 'Coverage',
     unassigned: 'Unassigned',
     gaps: 'Gaps',
+    summary: 'Summary',
     billColumns: [
       'item',
       'floor',
@@ -105,6 +112,15 @@ const WORDS = {
       'filed_under',
     ],
     gapColumns: ['floor', 'sheet', 'item', 'detail', 'next'],
+    summaryColumns: [
+      'description',
+      'size',
+      'unit',
+      'quantity',
+      'floors',
+      'unit_price',
+      'total',
+    ],
     metre: 'm',
     each: 'each',
     unsized: 'unsized',
@@ -114,6 +130,7 @@ const WORDS = {
     overlapBasis: 'overlap: counted once',
     floorTotal: 'floor total, m',
     setTotal: 'all floors, m',
+    buildingTotal: 'the building, m',
     unassignedTotal: 'all floors: in no total',
     roles: {
       only: 'only sheet',
@@ -141,6 +158,8 @@ const WORDS = {
     filedRemark: (hex: string) => `colour ${hex}, not in the legend`,
     floorRemark: (m: number) =>
       `${m} m unassigned, in no total: see Unassigned`,
+    storeysRemark: (n: number) =>
+      `per storey; the Summary counts this floor ${n} times`,
     gap: {
       scale: 'scale',
       measured: 'measured',
@@ -178,6 +197,7 @@ const WORDS = {
     coverage: 'כיסוי',
     unassigned: 'לא משויך',
     gaps: 'פערים והנחות',
+    summary: 'סיכום לבניין',
     billColumns: [
       'סעיף',
       'קומה',
@@ -220,6 +240,15 @@ const WORDS = {
       'שויך ל',
     ],
     gapColumns: ['קומה', 'גיליון', 'נושא', 'פירוט', 'צעד הבא'],
+    summaryColumns: [
+      'תיאור',
+      'קוטר',
+      'יחידה',
+      'כמות',
+      'קומות',
+      'מחיר יחידה',
+      'סה"כ',
+    ],
     metre: "מ'",
     each: "יח'",
     unsized: 'ללא קוטר',
@@ -229,6 +258,7 @@ const WORDS = {
     overlapBasis: 'חפיפה: נספר פעם אחת',
     floorTotal: 'סה"כ קומה (מ\')',
     setTotal: 'סה"כ כל הקומות (מ\')',
+    buildingTotal: 'סה"כ לבניין (מ\')',
     unassignedTotal: 'כל הקומות: מחוץ לכל סיכום',
     roles: {
       only: 'גיליון יחיד',
@@ -255,6 +285,8 @@ const WORDS = {
     bothSheets: (s: string) => `${s}: מצויר בשני הגיליונות, נספר פעם אחת`,
     filedRemark: (hex: string) => `צבע ${hex}, לא במקרא`,
     floorRemark: (m: number) => `${m} מ' לא משויכים, מחוץ לסיכום: ראו לא משויך`,
+    storeysRemark: (n: number) =>
+      `לקומה אחת; בסיכום לבניין הקומה נספרת ${n} פעמים`,
     gap: {
       scale: 'קנה מידה',
       measured: 'הגדרות מדידה',
@@ -579,6 +611,111 @@ function readAssign(input: CommandInput): Map<string, string> {
   return out;
 }
 
+/**
+ * --storeys '<floor>=<n>': a typical floor whose sheets stand for n storeys.
+ * Its bill rows stay per storey; the Summary counts it n times.
+ */
+function readStoreys(input: CommandInput): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const a of list(input.values, 'storeys')) {
+    const at = a.lastIndexOf('=');
+    const floor = at < 0 ? '' : a.slice(0, at).trim();
+    const n = at < 0 ? '' : a.slice(at + 1).trim();
+    if (!floor || floor.length > 60 || !/^\d{1,4}$/.test(n) || Number(n) < 1)
+      throw usage(
+        "--storeys takes a floor and the whole number of storeys its sheets stand for: --storeys '<floor>=<n>', such as '6-9=4'.",
+      );
+    if (out.has(floor)) throw usage(`--storeys names floor ${floor} twice.`);
+    out.set(floor, Number(n));
+  }
+  return out;
+}
+
+/** At most this many --sheet sheets in one workbook. */
+const MAX_EXTRA_SHEETS = 50;
+
+/**
+ * --sheet '<title>=<sheet.csv>': another sheet the owner asked for, such as
+ * risks or a schedule, written as the CSV holds it. Its first line is the
+ * headers; a cell that is a plain number is written as a number, any other
+ * as text.
+ */
+function readExtraSheets(input: CommandInput, w: Words, rtl: boolean): Table[] {
+  const specs = list(input.values, 'sheet');
+  if (specs.length > MAX_EXTRA_SHEETS)
+    throw usage(`Give at most ${MAX_EXTRA_SHEETS} --sheet sheets.`);
+  const own = [w.bill, w.summary, w.coverage, w.unassigned, w.gaps];
+  // Excel compares sheet titles without case.
+  const taken = new Set(own.map((t) => t.toLowerCase()));
+  return specs.map((spec) => {
+    const at = spec.indexOf('=');
+    const title = at < 0 ? '' : spec.slice(0, at).trim();
+    const file = at < 0 ? '' : spec.slice(at + 1).trim();
+    if (!title || !file)
+      throw usage(
+        "--sheet takes a title and a CSV: --sheet '<title>=<sheet.csv>'.",
+      );
+    const name = `'${title}'`;
+    if (
+      title.length > 31 ||
+      /[:\\/?*[\]\p{Cc}\p{Cf}]/u.test(title) ||
+      /^'|'$/.test(title) ||
+      title.toLowerCase() === 'history'
+    )
+      throw usage(
+        `--sheet ${name}: a sheet title is 1-31 characters, without : \\ / ? * [ ], not starting or ending with ', and not History.`,
+      );
+    if (taken.has(title.toLowerCase()))
+      throw usage(
+        own.some((t) => t.toLowerCase() === title.toLowerCase())
+          ? `--sheet ${name} is a title the bill gives its own sheets: ${own.join(', ')}. Give the sheet another title.`
+          : `--sheet ${name} is given twice. Give each sheet its own title.`,
+      );
+    taken.add(title.toLowerCase());
+    const path = resolvePath(input.io, file);
+    let source: string;
+    try {
+      if (statSync(path).size > MAX_CSV_BYTES)
+        throw new AxiError(
+          'too_large',
+          `The --sheet ${name} file is larger than ${MAX_CSV_BYTES / 1024 / 1024} MB.`,
+        );
+      source = readFileSync(path, 'utf8');
+    } catch (error) {
+      if (error instanceof AxiError) throw error;
+      throw new AxiError(
+        'not_found',
+        `The --sheet ${name} file cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
+      );
+    }
+    const [head, ...body] = parseCsv(source);
+    if (!head)
+      throw usage(
+        `The --sheet ${name} file is empty: its first line names its columns.`,
+      );
+    if (body.length > MAX_CSV_ROWS)
+      throw new AxiError(
+        'too_large',
+        `The --sheet ${name} file holds more than ${MAX_CSV_ROWS} rows.`,
+      );
+    return {
+      name: title,
+      columns: head.map((h) => h.trim()),
+      rows: body.map((cells, r) => {
+        if (cells.slice(head.length).some((c) => c.trim() !== ''))
+          throw usage(
+            `Row ${r + 2} of the --sheet ${name} file has more cells than its first line names columns.`,
+          );
+        return head.map((_, c) => {
+          const v = (cells[c] ?? '').trim();
+          return v === '' ? null : numberOr(v);
+        });
+      }),
+      rtl,
+    };
+  });
+}
+
 /** A unit as the bill writes it: metres and each in the bill's language. */
 function unitOf(unit: string, w: Words): string {
   const u = unit.trim().toLowerCase();
@@ -633,6 +770,9 @@ export async function bill(input: CommandInput): Promise<string> {
     );
   const assign = readAssign(input);
   const extra = readRows(input);
+  const storeys = readStoreys(input);
+  const rtl = lang === 'he';
+  const extraSheets = readExtraSheets(input, w, rtl);
   const sheets = readSheets(input);
   const overlaps = readOverlaps(input, sheets);
 
@@ -642,6 +782,12 @@ export async function bill(input: CommandInput): Promise<string> {
     const f = e.values.floor ?? '';
     if (e.to === 'bill' && f && !floors.includes(f)) floors.push(f);
   }
+  for (const floor of storeys.keys())
+    if (!floors.includes(floor))
+      throw usage(
+        `--storeys names floor ${floor}, which no summary or --rows row has. The floors are: ${floors.join(', ')}.`,
+      );
+  const timesOf = (floor: string) => storeys.get(floor) ?? 1;
   const sheetsOf = (floor: string) => sheets.filter((s) => s.floor === floor);
   // A sheet in a message: with its page when the file name alone is not enough.
   const nameOf = (s: SheetIn): string =>
@@ -902,7 +1048,11 @@ export async function bill(input: CommandInput): Promise<string> {
       last >= first
         ? { formula: `SUM(${t}${first}:${t}${last})`, value: 0 }
         : null;
-    total[C.remarks] = un ? w.floorRemark(un) : null;
+    const times = timesOf(floor);
+    total[C.remarks] =
+      [times > 1 ? w.storeysRemark(times) : null, un ? w.floorRemark(un) : null]
+        .filter(Boolean)
+        .join('; ') || null;
     billRows.push(total);
     floorTotals.push({ row: r, metres: round(metres, 1) });
     floorRows.push({
@@ -911,6 +1061,7 @@ export async function bill(input: CommandInput): Promise<string> {
       length_m: round(metres, 1),
       counted_once_m: r1(once),
       unassigned_m: un,
+      ...(storeys.size ? { storeys: times } : {}),
     });
   });
   const set: Cell[] = new Array(w.billColumns.length).fill(null);
@@ -931,6 +1082,73 @@ export async function bill(input: CommandInput): Promise<string> {
     };
   }
   billRows.push(set);
+
+  // The building: each item once, a typical floor as many times as the
+  // storeys it stands for, by formulas on the bill's own cells.
+  const summaryRows: Cell[][] = [];
+  let buildingM = 0;
+  if (storeys.size) {
+    const ref = `'${w.bill.replace(/'/g, "''")}'!${col(C.quantity)}`;
+    const items = new Map<
+      string,
+      {
+        cells: Cell[];
+        refs: string[];
+        value: number;
+        floors: string[];
+      }
+    >();
+    billRows.forEach((cells, i) => {
+      const q = cells[C.quantity];
+      if (cells[C.item] === null || typeof q !== 'number') return;
+      const named = [C.description, C.size, C.unit].map(
+        (c) => cells[c] ?? null,
+      );
+      const key = named.map((v) => v ?? '').join('\u0000');
+      const it = items.get(key) ?? {
+        cells: named,
+        refs: [],
+        value: 0,
+        floors: [],
+      };
+      items.set(key, it);
+      const floor = String(cells[C.floor]);
+      const times = timesOf(floor);
+      it.refs.push(`${ref}${i + 2}${times > 1 ? `*${times}` : ''}`);
+      it.value += q * times;
+      const storeyed = times > 1 ? `${floor} ×${times}` : floor;
+      if (!it.floors.includes(storeyed)) it.floors.push(storeyed);
+    });
+    for (const it of items.values()) {
+      const r = summaryRows.length + 2;
+      const value = round(it.value, 3);
+      const formula = it.refs.join('+');
+      summaryRows.push([
+        ...it.cells,
+        // Excel holds a formula of at most 8,192 characters.
+        formula.length <= MAX_FORMULA ? { formula, value } : value,
+        it.floors.join('; '),
+        null,
+        { formula: `IF(F${r}="","",D${r}*F${r})`, value: '' },
+      ]);
+      if (it.cells[2] === w.metre) buildingM += value;
+    }
+    const last = summaryRows.length + 1;
+    summaryRows.push([
+      w.buildingTotal,
+      null,
+      w.metre,
+      last >= 2
+        ? {
+            formula: `SUMIF(C2:C${last},"${w.metre}",D2:D${last})`,
+            value: round(buildingM, 1),
+          }
+        : 0,
+      null,
+      null,
+      last >= 2 ? { formula: `SUM(G2:G${last})`, value: 0 } : null,
+    ]);
+  }
 
   // Coverage: every sheet, its own length, and how it was netted.
   const coverage: Cell[][] = [];
@@ -1138,9 +1356,18 @@ export async function bill(input: CommandInput): Promise<string> {
         e.values.next || null,
       );
 
-  const rtl = lang === 'he';
   const tables: Table[] = [
     { name: w.bill, columns: [...w.billColumns], rows: billRows, rtl },
+    ...(storeys.size
+      ? [
+          {
+            name: w.summary,
+            columns: [...w.summaryColumns],
+            rows: summaryRows,
+            rtl,
+          },
+        ]
+      : []),
     { name: w.coverage, columns: [...w.coverageColumns], rows: coverage, rtl },
     ...(unassigned.length
       ? [
@@ -1153,6 +1380,7 @@ export async function bill(input: CommandInput): Promise<string> {
         ]
       : []),
     { name: w.gaps, columns: [...w.gapColumns], rows: gapRows, rtl },
+    ...extraSheets,
   ];
   try {
     writeFileSync(xlsxPath, workbook(tables));
@@ -1243,14 +1471,22 @@ export async function bill(input: CommandInput): Promise<string> {
   ).size;
   return listOutput({
     key: 'floors',
-    summary: `bill of ${plural(floors.length, 'floor')} from ${plural(sheets.length, 'sheet')}: ${round(billM, 1)} m in ${plural(systemsN, 'system')}${onceAll ? `, ${round(onceAll, 1)} m drawn on two sheets counted once` : ''}${unassignedAll > 0 ? `; ${round(unassignedAll, 1)} m unassigned, in no total` : ''}`,
+    summary: `bill of ${plural(floors.length, 'floor')} from ${plural(sheets.length, 'sheet')}: ${round(billM, 1)} m in ${plural(systemsN, 'system')}${onceAll ? `, ${round(onceAll, 1)} m drawn on two sheets counted once` : ''}${unassignedAll > 0 ? `; ${round(unassignedAll, 1)} m unassigned, in no total` : ''}${storeys.size ? `; the building with its storeys: ${round(buildingM, 1)} m` : ''}`,
     head: {
       workbook: xlsxPath,
       workbook_sheets: workbookSheets,
       set_total_m: setMetres,
+      ...(storeys.size ? { building_total_m: round(buildingM, 1) } : {}),
     },
     rows: floorRows,
-    columns: ['floor', 'sheets', 'length_m', 'counted_once_m', 'unassigned_m'],
+    columns: [
+      'floor',
+      'sheets',
+      'length_m',
+      'counted_once_m',
+      'unassigned_m',
+      ...(storeys.size ? ['storeys'] : []),
+    ],
     tables: [
       {
         key: 'checks',
