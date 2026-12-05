@@ -37,6 +37,7 @@ import { groupSymbols, type SymbolGroup } from '../drawing/symbols.ts';
 import { AxiError, usage } from '../errors.ts';
 import {
   countLine,
+  type ListView,
   listOutput,
   plural,
   type Row,
@@ -466,8 +467,39 @@ const COMBINE_INSIDE = 0.6;
  */
 const COMBINED_LEAST = 2;
 
-/** At most this many combined kinds are shown; --save writes all. */
+/** At most this many combined kinds are shown unless --full; --save writes all. */
 const COMBINED_SHOWN = 8;
+
+/**
+ * What `combined` may add to the answer, the most wanted first. It takes only
+ * the room the style rows leave, so they are as they would be without it: the
+ * table, with as many of its first rows as fit (every one under --full), or
+ * else a line saying how to get it.
+ */
+function combinedChoices(
+  rows: readonly Combined[],
+  line: (shown: number) => string,
+  full: boolean,
+): NonNullable<ListView['spare']> {
+  const printed: Row[] = rows.map(({ places: _, ...row }) => row);
+  const most = full ? rows.length : Math.min(rows.length, COMBINED_SHOWN);
+  const counts = full
+    ? [most]
+    : Array.from({ length: most }, (_, i) => most - i);
+  return [
+    ...counts.map((n) => ({
+      head: { combined_note: line(n) },
+      tables: { combined: printed.slice(0, n) },
+    })),
+    {
+      head: {
+        combined_note: full
+          ? 'combined left out: past the --full limit; --save writes it'
+          : 'combined left out to fit; --save writes it',
+      },
+    },
+  ];
+}
 
 /** Parts of combined symbols are looked up through a grid of this cell, in points. */
 const COMBINE_CELL = 64;
@@ -1084,9 +1116,9 @@ export function symbols(input: CommandInput): string {
           : `0 symbols counted in as attached (as wide and up to ${attachedTimes} times as long)`
       }${oddNote ? `; ${oddNote}` : ''}. Render one at its first_at before delivering; --attached 1 keeps attached ones apart${!full && candidateRows.length > CANDIDATES_SHOWN ? `. The first ${CANDIDATES_SHOWN} of ${candidateRows.length} are shown; --save writes all` : ''}`
     : null;
-  const combinedLine = combinedRows.length
-    ? `${plural(combinedCount, 'symbol')} are drawn in two or more styles of one layer at one centre, such as a disc in a ring: combined counts each once, by its parts, for a kind drawn at least ${COMBINED_LEAST} times. The style rows still count each part, and parts on two layers stay two things${!full && combinedRows.length > COMBINED_SHOWN ? `. The first ${COMBINED_SHOWN} of ${combinedRows.length} are shown; --save writes all` : ''}`
-    : null;
+  /** The combined table's head line, with `n` of its rows printed. */
+  const combinedLine = (n: number) =>
+    `${plural(combinedCount, 'symbol')} are drawn in two or more styles of one layer at one centre, such as a disc in a ring: combined counts each once, by its parts, for a kind drawn at least ${COMBINED_LEAST} times. The style rows still count each part, and parts on two layers stay two things${n < combinedRows.length ? `. The first ${n} of ${combinedRows.length} are shown; --save writes all` : ''}`;
   const shown = full ? rows : rows.slice(0, limit);
   return listOutput({
     key: 'symbols',
@@ -1099,7 +1131,7 @@ export function symbols(input: CommandInput): string {
       file: name,
       settings: `pieces within ${joinMm} mm on paper make one symbol; pieces over ${maxMm} mm on paper are lines and are left out; a group over ${symbolMm} mm is symbols joined by a line, split by leaving out its straight pieces over ${lineMm} mm`,
       attached: attachedLine,
-      combined_note: combinedLine,
+      combined_note: null,
       level_tags: levelLine,
       depth_labels: depthLine,
       chambers: chamberLine,
@@ -1111,9 +1143,7 @@ export function symbols(input: CommandInput): string {
     tables: [
       {
         key: 'combined',
-        rows: (full ? combinedRows : combinedRows.slice(0, COMBINED_SHOWN)).map(
-          ({ places: _, ...row }) => row,
-        ),
+        rows: [],
         columns: ['shape', 'size', 'count', 'first_at', 'layer'],
       },
       {
@@ -1141,6 +1171,9 @@ export function symbols(input: CommandInput): string {
       ...(byStyle || picks.length > 1 ? ['first_at', 'layer'] : ['first_at']),
     ],
     full,
+    spare: combinedRows.length
+      ? combinedChoices(combinedRows, combinedLine, full)
+      : [],
     narrower: byStyle
       ? 'drawing-axi symbols <file.pdf> --by style --region <x0,y0,x1,y1>'
       : 'drawing-axi symbols <file.pdf> --layer <layer> --region <x0,y0,x1,y1>',

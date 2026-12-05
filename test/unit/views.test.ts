@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { FULL_LIMIT, OUTPUT_LIMIT } from '../../src/output/toon.ts';
+import { type ListView, listOutput } from '../../src/output/views.ts';
+
+describe('spare content', () => {
+  const view = (rows: number, width: number, full = false): ListView => ({
+    key: 'rows',
+    summary: `${rows} rows`,
+    head: { first: 'a'.repeat(600), note: null, last: 'b' },
+    rows: Array.from({ length: rows }, (_, i) => ({
+      name: `${i} ${'x'.repeat(width)}`,
+    })),
+    columns: ['name'],
+    help: [],
+    full,
+    narrower: 'a narrower command',
+    tables: [{ key: 'more', rows: [], columns: ['name'] }],
+  });
+  const spare: ListView['spare'] = [
+    {
+      head: { note: 'all of more' },
+      tables: { more: [{ name: 'y'.repeat(300) }, { name: 'z'.repeat(300) }] },
+    },
+    { head: { note: 'more left out' } },
+  ];
+  /** The answer less what the spare content adds. */
+  const without = (text: string) =>
+    text
+      .replace(/^note: .*\n/m, '')
+      .replace(/^more\[\d+\].*\n( {2}.*\n)*/m, '');
+
+  it('is added whole where there is room, in the place kept for it', () => {
+    const text = listOutput({ ...view(2, 10), spare });
+    assert.match(text, /\nnote: all of more\nlast: b\nrows\[2\]/);
+    assert.match(text, /\nmore\[2\]\{name\}:\n/);
+    assert.equal(without(text), listOutput(view(2, 10)));
+  });
+
+  it('never drops a row or cuts a field that the answer without it keeps', () => {
+    for (let rows = 1; rows <= 60; rows++) {
+      const base = listOutput(view(rows, 90));
+      const text = listOutput({ ...view(rows, 90), spare });
+      assert.ok(text.length <= Math.max(OUTPUT_LIMIT, base.length));
+      assert.equal(without(text), base, `${rows} rows`);
+    }
+    const crowded = listOutput({ ...view(30, 90), spare });
+    assert.doesNotMatch(crowded, /all of more/);
+  });
+
+  it('never turns a --full answer into a refusal', () => {
+    const rows = 2000;
+    const bytes = Buffer.byteLength(listOutput(view(rows, 100, true)));
+    // A row wider by what is left over takes the answer close to the limit.
+    const width = 100 + Math.floor((FULL_LIMIT - bytes) / rows);
+    const base = listOutput(view(rows, width, true));
+    const big = { name: 'y'.repeat(3000) };
+    const text = listOutput({
+      ...view(rows, width, true),
+      spare: [
+        { head: { note: 'all of more' }, tables: { more: [big] } },
+        { head: { note: 'more left out' } },
+      ],
+    });
+    assert.match(text, /\nnote: more left out\n/);
+    assert.equal(without(text), base);
+    assert.ok(Buffer.byteLength(text) <= FULL_LIMIT);
+  });
+});
