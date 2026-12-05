@@ -647,6 +647,287 @@ describe('bill', () => {
     );
   });
 
+  it('counts a typical floor for its storeys on a Summary of formulas', async () => {
+    writeFileSync(
+      join(dir, 'typical.csv'),
+      'floor,description,size,unit,quantity\n' +
+        'L2,Floor drain,,each,7\n' +
+        'L2,Riser,Ø110,m,6.5\n' +
+        'L1,Floor drain,,each,3\n',
+    );
+    const args = [
+      'bill',
+      ...L1,
+      '--overlap',
+      'l1-overlap.json',
+      '--rows',
+      'typical.csv',
+    ];
+    const plainDoc = await ok(...args, '--xlsx', 'per-storey.xlsx');
+    const doc = await ok(
+      ...args,
+      '--storeys',
+      'L2=4',
+      '--xlsx',
+      'storeys.xlsx',
+    );
+    const floors = rowsOf(doc, 'floors');
+    // The bill's own rows and totals stay per storey.
+    assert.deepEqual(
+      floors.map((f) => f.length_m),
+      rowsOf(plainDoc, 'floors').map((f) => f.length_m),
+    );
+    assert.equal(doc.set_total_m, plainDoc.set_total_m);
+    assert.deepEqual(
+      floors.map((f) => f.storeys),
+      [1, 4],
+    );
+    assert.equal(rowsOf(plainDoc, 'floors')[0]?.storeys, undefined);
+    assert.equal(plainDoc.building_total_m, undefined);
+    const l1 = Number(floors[0]?.length_m);
+    const l2 = Number(floors[1]?.length_m);
+    assert.equal(doc.building_total_m, Math.round((l1 + 4 * l2) * 10) / 10);
+    assert.match(
+      String(doc.summary),
+      new RegExp(`the building with its storeys: ${doc.building_total_m} m`),
+    );
+    assert.equal(
+      rowsOf(doc, 'checks').find((c) => c.check === 'bill total')?.result,
+      'pass',
+    );
+
+    const xlsx = book('storeys.xlsx');
+    assert.deepEqual(xlsx.names, [
+      'Bill',
+      'Summary',
+      'Coverage',
+      'Unassigned',
+      'Gaps',
+    ]);
+    assert.deepEqual(book('per-storey.xlsx').names, [
+      'Bill',
+      'Coverage',
+      'Unassigned',
+      'Gaps',
+    ]);
+    const bill = records(xlsx, 'Bill');
+    const l2Total = bill.find(
+      (r) => r.floor === 'L2' && r.description === 'floor total, m',
+    );
+    assert.equal(
+      l2Total?.remarks,
+      'per storey; the Summary counts this floor 4 times',
+    );
+    assert.doesNotMatch(
+      String(
+        bill.find((r) => r.floor === 'L1' && r.description === 'floor total, m')
+          ?.remarks,
+      ),
+      /per storey/,
+    );
+    const rowOf = (floor: string, description: string, size: string | null) =>
+      bill.findIndex(
+        (r) =>
+          r.floor === floor &&
+          r.description === description &&
+          (r.size ?? null) === size,
+      ) + 2;
+
+    const summary = records(xlsx, 'Summary');
+    const formulas = xlsx.formulas.get('Summary') ?? new Map<string, string>();
+    assert.deepEqual(xlsx.sheets.get('Summary')?.[0], [
+      'description',
+      'size',
+      'unit',
+      'quantity',
+      'floors',
+      'unit_price',
+      'total',
+    ]);
+    // An item on both floors is one row: L1 once, L2 four times.
+    const cw = summary.findIndex(
+      (r) => r.description === 'Cold water' && r.size === 'Ø25',
+    );
+    const cwL1 = bill.find(
+      (r) =>
+        r.floor === 'L1' && r.description === 'Cold water' && r.size === 'Ø25',
+    );
+    assert.equal(summary[cw]?.quantity, Number(cwL1?.quantity) + 4 * 18);
+    assert.equal(summary[cw]?.floors, 'L1; L2 ×4');
+    assert.equal(
+      formulas.get(`D${cw + 2}`),
+      `'Bill'!F${rowOf('L1', 'Cold water', 'Ø25')}+'Bill'!F${rowOf('L2', 'Cold water', 'Ø25')}*4`,
+    );
+    assert.equal(
+      formulas.get(`G${cw + 2}`),
+      `IF(F${cw + 2}="","",D${cw + 2}*F${cw + 2})`,
+    );
+    assert.equal(summary[cw]?.unit_price, null);
+    // Counts and metre rows from --rows join it the same way.
+    const drain = summary.find((r) => r.description === 'Floor drain');
+    assert.equal(drain?.quantity, 3 + 4 * 7);
+    assert.equal(drain?.unit, 'each');
+    assert.equal(drain?.floors, 'L1; L2 ×4');
+    const riser = summary.find((r) => r.description === 'Riser');
+    assert.equal(riser?.quantity, 26);
+    assert.equal(riser?.floors, 'L2 ×4');
+    // No total row of the bill is an item.
+    assert.ok(!summary.some((r) => r.description === 'floor total, m'));
+    assert.ok(!summary.some((r) => r.description === 'all floors, m'));
+    const last = summary.at(-1);
+    assert.equal(last?.description, 'the building, m');
+    assert.equal(last?.quantity, doc.building_total_m);
+    assert.equal(
+      formulas.get(`D${summary.length + 1}`),
+      `SUMIF(C2:C${summary.length},"m",D2:D${summary.length})`,
+    );
+    assert.equal(
+      formulas.get(`G${summary.length + 1}`),
+      `SUM(G2:G${summary.length})`,
+    );
+  });
+
+  it('writes a Hebrew Summary right to left, and other sheets from CSVs', async () => {
+    writeFileSync(
+      join(dir, 'risks.csv'),
+      '﻿risk,where,metres,note\r\n' +
+        'Clash with a beam,"L2, grid 4",12.5,=SUM(A1)\r\n' +
+        'No riser on the plan,L1,,"said ""check"""\r\n',
+    );
+    writeFileSync(join(dir, 'open.csv'), 'question\nWhich fittings?\n');
+    const doc = await ok(
+      'bill',
+      'l2-floor.json',
+      '--lang',
+      'he',
+      '--storeys',
+      'l2-floor=3',
+      '--sheet',
+      'סיכונים=risks.csv',
+      '--sheet',
+      'Open questions = open.csv',
+      '--xlsx',
+      'he-storeys.xlsx',
+    );
+    assert.equal(doc.building_total_m, 54);
+    const xlsx = book('he-storeys.xlsx');
+    assert.deepEqual(xlsx.names, [
+      'כתב כמויות',
+      'סיכום לבניין',
+      'כיסוי',
+      'פערים והנחות',
+      'סיכונים',
+      'Open questions',
+    ]);
+    assert.match(String(doc.workbook_sheets), /סיכונים 2, Open questions 1$/);
+    const summary = xlsx.sheets.get('סיכום לבניין') ?? [];
+    assert.equal(summary[0]?.[3], 'כמות');
+    assert.deepEqual(summary[1], [
+      'Cold water',
+      'Ø25',
+      "מ'",
+      54,
+      'l2-floor ×3',
+      null,
+      '',
+    ]);
+    assert.equal(summary[2]?.[0], 'סה"כ לבניין (מ\')');
+    assert.equal(
+      xlsx.formulas.get('סיכום לבניין')?.get('D2'),
+      `'כתב כמויות'!F2*3`,
+    );
+    assert.equal(
+      records(xlsx, 'כתב כמויות').find((r) => r.סעיף === null)?.הערות,
+      'לקומה אחת; בסיכום לבניין הקומה נספרת 3 פעמים',
+    );
+    for (const n of [2, 5, 6])
+      assert.match(
+        xlsx.parts.get(`xl/worksheets/sheet${n}.xml`) ?? '',
+        /rightToLeft="1"/,
+      );
+    // The CSV as it is: numbers as numbers, text that starts with = as text.
+    assert.deepEqual(xlsx.sheets.get('סיכונים'), [
+      ['risk', 'where', 'metres', 'note'],
+      ['Clash with a beam', 'L2, grid 4', 12.5, '=SUM(A1)'],
+      ['No riser on the plan', 'L1', null, 'said "check"'],
+    ]);
+    assert.equal(xlsx.formulas.get('סיכונים')?.size ?? 0, 0);
+  });
+
+  it('writes a Summary quantity too long for a formula as its value', async () => {
+    const floors = Array.from({ length: 700 }, (_, i) => `F${i + 1}`);
+    writeFileSync(
+      join(dir, 'many.csv'),
+      `floor,description,unit,quantity\n${floors.map((f) => `${f},Floor drain,each,2`).join('\n')}\n`,
+    );
+    const doc = await ok(
+      'bill',
+      'l2-floor.json',
+      '--rows',
+      'many.csv',
+      '--storeys',
+      'F1=3',
+      '--xlsx',
+      'many.xlsx',
+    );
+    assert.equal(doc.building_total_m, 18);
+    const xlsx = book('many.xlsx');
+    const drain = records(xlsx, 'Summary').findIndex(
+      (r) => r.description === 'Floor drain',
+    );
+    assert.equal(records(xlsx, 'Summary')[drain]?.quantity, 2 * 3 + 2 * 699);
+    assert.equal(xlsx.formulas.get('Summary')?.get(`D${drain + 2}`), undefined);
+    assert.equal(xlsx.formulas.get('Summary')?.get('D2'), `'Bill'!F2`);
+  });
+
+  it('refuses a --sheet or --storeys it cannot write, naming why', async () => {
+    writeFileSync(join(dir, 'one.csv'), 'a,b\n1,2\n');
+    writeFileSync(join(dir, 'wide.csv'), 'a,b\n1,2,3\n');
+    writeFileSync(join(dir, 'blank.csv'), '\n\n');
+    const cases: Array<[string[], number, RegExp]> = [
+      [
+        ['--sheet', 'Bill=one.csv'],
+        2,
+        /'Bill' is a title the bill gives its own sheets: Bill, Summary, Coverage, Unassigned, Gaps\./,
+      ],
+      [['--sheet', 'gaps=one.csv'], 2, /title the bill gives its own sheets/],
+      [
+        ['--lang', 'he', '--sheet', 'כתב כמויות=one.csv'],
+        2,
+        /its own sheets: כתב כמויות, סיכום לבניין, כיסוי, לא משויך, פערים והנחות\./,
+      ],
+      [
+        ['--sheet', 'Risks=one.csv', '--sheet', 'risks=one.csv'],
+        2,
+        /'risks' is given twice/,
+      ],
+      [['--sheet', 'A/B=one.csv'], 2, /1-31 characters, without/],
+      [['--sheet', `${'x'.repeat(32)}=one.csv`], 2, /1-31 characters/],
+      [['--sheet', 'History=one.csv'], 2, /not History/],
+      [['--sheet', 'one.csv'], 2, /--sheet takes a title and a CSV/],
+      [['--sheet', 'Risks=missing.csv'], 1, /code: not_found/],
+      [['--sheet', 'Risks=blank.csv'], 2, /is empty/],
+      [['--sheet', 'Risks=wide.csv'], 2, /Row 2 of the --sheet 'Risks' file/],
+      [
+        ['--storeys', 'L9=4'],
+        2,
+        /--storeys names floor L9, which no summary or --rows row has\. The floors are: L1, L2\./,
+      ],
+      [['--storeys', 'L2=2.5'], 2, /whole number of storeys/],
+      [['--storeys', 'L2=0'], 2, /whole number of storeys/],
+      [['--storeys', 'L2'], 2, /whole number of storeys/],
+      [['--storeys', 'L2=2', '--storeys', 'L2=3'], 2, /names floor L2 twice/],
+    ];
+    for (const [flags, code, pattern] of cases) {
+      const args = ['bill', ...L1, ...flags, '--xlsx', 'refused.xlsx'];
+      const r = await run(...args);
+      assert.equal(r.code, code, `${args.join(' ')}: ${r.stdout}`);
+      assert.match(r.stdout, pattern, args.join(' '));
+      assert.doesNotMatch(r.stdout.split('usage:')[0] ?? '', /missing\.csv/);
+    }
+    assert.throws(() => readFileSync(join(dir, 'refused.xlsx')));
+  });
+
   it('refuses what is not a bill, without echoing paths', async () => {
     const cases: Array<[string[], number, RegExp]> = [
       [['bill', 'l2-floor.json'], 2, /code: usage/],

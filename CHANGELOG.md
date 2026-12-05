@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- `bill --storeys '<floor>=<n>'`, once a floor, for a typical floor whose sheets stand for n storeys, so a worker no longer multiplies in a script.
+  - The floor's `Bill` rows stay per storey. Its total row says `per storey; the Summary counts this floor n times`.
+  - A new `Summary` sheet (`סיכום לבניין` with `--lang he`), after `Bill`, lists each item (description, size, unit) once. Its `quantity` is a formula on the `Bill` cells, such as `'Bill'!F12*4+'Bill'!F30`, with a `floors` column (`B1; 6-9 ×4`), an empty `unit_price`, a `total` formula, and a last row of the building's metres. A quantity whose formula would pass Excel's 8,192 characters is written as its value.
+  - The answer adds `building_total_m`, a `storeys` column on each floor and `the building with its storeys: N m` to its summary line. `set_total_m` and the `bill total` check stay per storey.
+  - A floor that no summary or `--rows` row has, a count that is not a whole number from 1, and a floor given twice are refused.
+- `bill --sheet '<title>=<sheet.csv>'`, once a sheet, adds another sheet the owner asks for, such as risks, after `Gaps`, so the whole workbook comes from `bill`. The CSV's first line is its headers; a plain number is written as a number, anything else as text.
+  - A title is 1 to 31 characters, without `: \ / ? * [ ]`, not starting or ending with `'`, and not `History`. A title given twice, or one of the bill's own sheets compared without case, is refused. That refusal names the bill's own sheet titles in the workbook's language, such as `כתב כמויות, סיכום לבניין, כיסוי, לא משויך, פערים והנחות`.
+  - A row with more cells than the headers, an empty CSV, and a file that cannot be read are refused, naming the sheet's title and not its path.
+- Without these flags `bill` writes and answers what it did before.
+
 ## 0.3.8
 
 - `bill` reads each summary's true page. A picture page and a sheet with no stroked lines save `page` as `"2 of 3"`, which `bill` read as page 1: beside the file's real page 1 the bill was refused as the same sheet and page twice, and alone such a page was shown as page 1. Saved summaries need not be made again.
