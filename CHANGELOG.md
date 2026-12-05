@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.10
 
 - `summary --exclude <x0,y0,x1,y1>`, repeatable, leaves a box out of every length, symbol and floor area, as `measure --exclude` does: a run counts where its middle lies outside every box. A key plan, title block or legend drawn on the pipe layers or in their colours no longer adds to a system or to `unassigned`, and the sheet's rows need no rebuilding in a script.
   - The legend is still read wherever it lies, and its samples still name the symbol kinds. A view at another scale whose middle lies in a box is not read; its ratio still accounts for the sheet's stated scales.
