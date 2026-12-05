@@ -198,6 +198,13 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'boolean',
         summary: 'The pipe sizes the labels name, with counts',
       },
+      count: {
+        type: 'string',
+        multiple: true,
+        value: "'<text>[|<variant>]'",
+        summary:
+          'Count labels of exactly this text, one a place, by the size in their tag frame; --save for bill --counts',
+      },
       ...AREA_FLAGS,
       page: PAGE_FLAG,
       limit: LIMIT_FLAG,
@@ -354,6 +361,13 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<rows.csv>',
         summary:
           'Extra rows, such as counts and tags: floor, description, size, unit, quantity, basis, remarks; to = gaps for a gap',
+      },
+      counts: {
+        type: 'string',
+        multiple: true,
+        value: "'<floor>=<counts.json>'",
+        summary:
+          "A sheet's labels --count --save: a row per text and size, each, netted by --overlap, the summary's legend box left out",
       },
       assign: {
         type: 'string',
