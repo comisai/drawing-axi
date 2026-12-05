@@ -7,6 +7,7 @@
 // - Text from a drawing goes through the text-safety layer, then loses what
 //   XML cannot hold.
 // - The zip carries a fixed date, so the same tables give the same bytes.
+// - Custom document properties, text by name, go in docProps/custom.xml.
 
 import { crc32, deflateRawSync } from 'node:zlib';
 import { visibleString } from './text.ts';
@@ -110,8 +111,28 @@ const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 const REL =
   'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
-function parts(tables: Table[]): Array<[string, string]> {
+/** The fmtid every custom document property carries. */
+const CUSTOM_FMTID = '{D5CDD505-2E9C-101B-9397-08002B2CF9AE}';
+
+function customXml(properties: Array<[string, string]>): string {
+  return (
+    `${XML}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">` +
+    properties
+      .map(
+        ([name, value], i) =>
+          `<property fmtid="${CUSTOM_FMTID}" pid="${i + 2}" name="${escapeXml(name)}"><vt:lpwstr>${escapeXml(value)}</vt:lpwstr></property>`,
+      )
+      .join('') +
+    '</Properties>'
+  );
+}
+
+function parts(
+  tables: Table[],
+  properties: Array<[string, string]>,
+): Array<[string, string]> {
   const sheets = tables.map((_, i) => i + 1);
+  const custom = properties.length > 0;
   // Formulas are worked out again when the workbook opens.
   const calc = tables.some((t) => t.rows.some((r) => r.some(isFormula)))
     ? '<calcPr fullCalcOnLoad="1"/>'
@@ -124,6 +145,9 @@ function parts(tables: Table[]): Array<[string, string]> {
         '<Default Extension="xml" ContentType="application/xml"/>' +
         '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
         '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+        (custom
+          ? '<Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/>'
+          : '') +
         sheets
           .map(
             (n) =>
@@ -136,6 +160,9 @@ function parts(tables: Table[]): Array<[string, string]> {
       '_rels/.rels',
       `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
         `<Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/>` +
+        (custom
+          ? `<Relationship Id="rId2" Type="${REL}/custom-properties" Target="docProps/custom.xml"/>`
+          : '') +
         '</Relationships>',
     ],
     [
@@ -176,6 +203,9 @@ function parts(tables: Table[]): Array<[string, string]> {
       (t, i) =>
         [`xl/worksheets/sheet${i + 1}.xml`, sheetXml(t)] as [string, string],
     ),
+    ...(custom
+      ? [['docProps/custom.xml', customXml(properties)] as [string, string]]
+      : []),
   ];
 }
 
@@ -232,7 +262,13 @@ function zip(files: Array<[string, string]>): Buffer {
   return Buffer.concat([...chunks, dir, end]);
 }
 
-/** An .xlsx workbook holding each table as a sheet, in order. */
-export function workbook(tables: Table[]): Buffer {
-  return zip(parts(tables));
+/**
+ * An .xlsx workbook holding each table as a sheet, in order, with any
+ * custom document properties given, as text.
+ */
+export function workbook(
+  tables: Table[],
+  properties: Array<[string, string]> = [],
+): Buffer {
+  return zip(parts(tables, properties));
 }

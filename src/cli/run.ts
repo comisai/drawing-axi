@@ -385,6 +385,13 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'boolean',
         summary: 'Replace the --xlsx file if it exists',
       },
+      check: {
+        type: 'string',
+        alone: true,
+        value: '<file.xlsx>',
+        summary:
+          'On its own: pass if every cell is the one bill or summary --xlsx wrote, else which sheet is missing, added or changed (exit 1)',
+      },
       full: FULL_FLAG,
     },
     summary: 'A bill workbook from saved summaries, per floor',

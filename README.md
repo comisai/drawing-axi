@@ -74,6 +74,8 @@ drawing-axi bill [floor=]f.json... --overlap o.json --xlsx bill.xlsx
 drawing-axi bill ... --storeys '6-9=4' --sheet 'Risks=risks.csv'
                                           a building Summary counting a typical floor for its storeys,
                                           and any other sheet the owner asks for, from a CSV
+drawing-axi bill --check bill.xlsx        pass if a workbook still holds the cells bill or summary --xlsx wrote,
+                                          else which sheet is missing, added or changed
 drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area, with their fills and the page's pictures
 drawing-axi render <file.pdf> --region x0,y0,x1,y1 --zoom 2 --out f.png
                                           a sharp crop: 2 pixels a sheet point, to read part of a scanned schematic
@@ -172,7 +174,7 @@ workbook_sheets: "Rooms 3, Symbols 2, Unassigned 1, Checks 2, Drawing 12"
 | `Checks` | `check`, `result`, `detail`, `next` (the command that settles it) | always |
 | `Drawing` | `item`, `value`: the file, page, scale, sheet size and totals | always |
 
-The first sheet is the systems, or the rooms when the legend names none. Lengths, areas and counts are number cells. A cell the summary shows as `-` is empty. `Rooms` gets a column for each of the first 12 symbol kinds found in rooms, most numerous first. Further kinds are added up in `other kinds`. Text is never written as a formula, so a label that starts with `=` stays text. `--xlsx` refuses a file that is already there; add `--force` to replace it. A picture page writes only `Checks` and `Drawing`. A sheet drawn only with filled shapes also writes `Rooms`, with `room`, `area_m2` and `centre_m2`, when `area` finds named rooms.
+The first sheet is the systems, or the rooms when the legend names none. Lengths, areas and counts are number cells. A cell the summary shows as `-` is empty. `Rooms` gets a column for each of the first 12 symbol kinds found in rooms, most numerous first. Further kinds are added up in `other kinds`. Text is never written as a formula, so a label that starts with `=` stays text. `--xlsx` refuses a file that is already there; add `--force` to replace it. A picture page writes only `Checks` and `Drawing`. A sheet drawn only with filled shapes also writes `Rooms`, with `room`, `area_m2` and `centre_m2`, when `area` finds named rooms. The workbook carries the same stamp of its cells as a `bill` workbook, so `bill --check` tells it from one a script wrote.
 
 #### A bill for a set of sheets
 
@@ -205,6 +207,22 @@ A detail `overlap` places, sharing 10% or more of its length with the general sh
 A typical floor's sheets often stand for several storeys. `--storeys '<floor>=<n>'`, once a floor, keeps that floor's `Bill` rows per storey and says so on its total row (`per storey; the Summary counts this floor n times`), and adds a `Summary` sheet: each item (description, size and unit) once for the building, its quantity a formula on the `Bill` cells with the typical floor counted n times. The answer adds `building_total_m` and a `storeys` column; `set_total_m` and the `bill total` check stay per storey. A floor that no summary or `--rows` row has, or a count that is not a whole number from 1, is refused. A floor named as a range of storeys, such as `6-9`, `05-12` or `Floor 13-23` (with a hyphen, en or em dash), counts end − start + 1 storeys unless `--storeys` names it: the head line `storeys_from_floor_names` lists them, such as `6-9=4, 05-12=8`, and `--storeys '6-9=1'` keeps one that names one storey. A number with a letter, digit or dash right before it, such as `B1-B5`, `L6-9` or `A-101-102`, is not a range.
 
 `--sheet '<title>=<sheet.csv>'`, once a sheet, adds another sheet the owner asks for, such as risks or open questions, after `Gaps`. The CSV's first line is its headers; a cell that is a plain number is written as a number, any other as text, so a cell that starts with `=` stays text. A title is 1 to 31 characters, without `: \ / ? * [ ]`, not the title of another `--sheet`, and not one of the bill's own sheets in its language (`Bill`, `Summary`, `Coverage`, `Unassigned`, `Gaps`; with `--lang he`, their Hebrew titles): the refusal names them.
+
+The workbook carries a stamp of its cells: the custom document property `drawing-axi-bill`, the first 32 hex digits of the SHA-256 of every cell value of every sheet, in order (each sheet's name, then each cell's place, kind and value, a formula cell by its formula), with `drawing-axi-bill-sheet-<n>` for each sheet and `drawing-axi-bill-by` naming the command. `summary --xlsx` stamps its workbook the same way. `drawing-axi bill --check <file.xlsx>`, on its own, reads a workbook back and says whether it still holds those cells, so a hand-in can refuse a workbook a script wrote or rewrote:
+
+```sh
+drawing-axi bill --check bill.xlsx
+```
+
+```text
+check: pass
+written_by: drawing-axi bill
+workbook: /work/bill.xlsx
+sheets: "Bill, Coverage, Unassigned, Gaps"
+detail: every cell of its 4 sheets holds what `drawing-axi bill` wrote; formatting is not checked
+```
+
+Formatting is not in the stamp: a workbook whose widths or fonts were changed, or that another tool such as openpyxl saved again, passes. A changed value or formula, a sheet deleted, added, renamed or moved, or a workbook with no stamp fails with exit 1 and `code: not_bill`. The message and the fields `differs`, `missing`, `added`, `changed` and `reordered` say what differs, and `written_by` names the command whose workbook it was; the message ends with the route to change it, such as `run bill again with --rows, --sheet, --assign, --storeys or a summary saved with --exclude, and keep the workbook it writes unchanged`.
 
 ### A takeoff, step by step
 
@@ -339,6 +357,7 @@ Text runs on one baseline are joined when the gap is at most 0.3 em, and only th
 | `invalid_ops` | The `edit` operations file is not valid; `field` names the wrong entry |
 | `no_target`, `not_editable` | An `edit` operation finds nothing at its place, or names something it cannot change safely; `op` is its number |
 | `verify_failed` | The edited file did not match what was asked when read again; nothing was written |
+| `not_bill` | `bill --check`: the workbook does not hold the cells `bill` or `summary --xlsx` wrote; `differs` says what differs |
 
 ## Safety
 

@@ -18,7 +18,7 @@ import {
 import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
 import { plural, type Row, recordOutput } from '../output/views.ts';
-import { type Cell, type Table, workbook } from '../output/xlsx.ts';
+import type { Cell, Table } from '../output/xlsx.ts';
 import { area, wallBandRows } from './area.ts';
 import {
   type Box,
@@ -47,6 +47,7 @@ import { lengthWarning, scaleLine } from './info.ts';
 import { legend } from './labels.ts';
 import { layers } from './layers.ts';
 import { MAX_GROUPS, measure } from './measure.ts';
+import { stampedWorkbook } from './stamp.ts';
 import { renderCommand, symbols } from './symbols.ts';
 
 type Json = Record<string, unknown>;
@@ -151,7 +152,7 @@ function writeWorkbook(
 ): Row {
   const path = resolvePath(input.io, file);
   try {
-    writeFileSync(path, workbook(tables));
+    writeFileSync(path, stampedWorkbook(tables, 'summary'));
   } catch (error) {
     throw new AxiError(
       'not_found',

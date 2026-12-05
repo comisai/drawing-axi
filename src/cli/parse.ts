@@ -77,7 +77,8 @@ export function parseCommand(spec: CommandSpec, argv: string[]): Parsed {
   }
   const positionals = result.positionals;
   const required = spec.args.filter((a) => a.required);
-  if (positionals.length < required.length) {
+  const alone = [...seen].some((f) => spec.flags[f]?.alone);
+  if (!alone && positionals.length < required.length) {
     throw usage(
       `Missing ${required[positionals.length]?.name ?? 'argument'} for \`${name}\`.`,
     );
