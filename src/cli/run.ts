@@ -399,8 +399,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       by: {
         type: 'string',
         value: '<style>',
-        summary:
-          'style: list shape kinds in every line style, without naming each one',
+        summary: 'style: list shape kinds in every line style',
       },
       join: {
         type: 'string',
@@ -416,7 +415,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: '<mm>',
         summary:
-          'A group larger than this on paper is symbols joined by a line, such as heads on a pipe, and is split; default 20',
+          'A larger group on paper is symbols joined by a line, and is split; default 20',
       },
       'depth-reach': {
         type: 'string',
@@ -429,6 +428,16 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<n>',
         summary:
           'Count a symbol as wide as a kind, up to n times as long, in it; default 2',
+      },
+      'kinds-out': {
+        type: 'string',
+        value: '<file.png>',
+        summary: 'Also draw one of each kind, to name them',
+      },
+      key: {
+        type: 'string',
+        value: '<x0,y0,x1,y1>',
+        summary: 'Symbol key box, drawn atop --kinds-out',
       },
       ...AREA_FLAGS,
       ...SCALE_FLAGS,

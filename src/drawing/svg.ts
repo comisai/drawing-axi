@@ -61,7 +61,7 @@ const xmlSafe = (text: string): string =>
     })
     .join('');
 
-const escapeXml = (text: string): string =>
+export const escapeXml = (text: string): string =>
   xmlSafe(text)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')

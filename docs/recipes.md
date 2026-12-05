@@ -117,6 +117,14 @@ Symbols drawn in the same style as the pipe they sit on, such as sprinkler heads
 
 A symbol drawn in several styles of one layer, such as a sprinkler head drawn as a ring in one style round a disc in another, or rays in one style round a disc, is a part in each style's row. `combined` lists each such symbol once, by what it is made of: `shape` names its parts, largest first (`circle + filled circle`), `size` is the largest part's, and `layer` names each part's style. A part is drawn in another when its centre lies within 0.6 of the larger part's half-width, in another style of the same layer. Each style gives a symbol one part at most, and a symbol needs two different shapes, so linework drawn twice in two near greys is not one. Parts on two layers stay two things, and a kind drawn only once is left to the style rows. Count such heads from `combined`, not from their parts' rows: the style rows, and the headline count, still count each part. The answer shows the 8 most frequent, and `--save` writes all, each with its `parts` and `places`.
 
+### Name every kind from one picture
+
+```sh
+drawing-axi symbols plan.pdf --by style --save plan-symbols.json --kinds-out plan-kinds.png --key 40,40,200,160
+```
+
+`--kinds-out` writes one PNG to name the kinds from, instead of a crop of each kind and each key sample in turn. At the top is the box `--key` names, the sheet's symbol key, drawn with its captions; give it when the key is a table apart from the legend, such as a sprinkler head key. Under it are up to 12 tiles, one place of each kind: the first 6 `combined` rows, tagged `C1`, `C2`…, then the larger `symbols` rows, tagged `S1`, `S2`… by their place in the list, skipping lines and kinds under 1.5 mm on paper. Each tile shows three times the kind's size round its place, with every layer, and orange corners round the kind. Its caption gives the tag, the count, the shape, the size and the style. With `--key`, a tile shows a place outside the key, since a key's sample may be drawn unlike the plan's. `kinds_sheet` in the answer names the file and says what it holds. Read it once, name each kind from the key, and crop only a kind it leaves unclear. `--kinds-out` replaces a file already there, as `--save` does. With no kind large enough and no `--key`, nothing is written, and `kinds_sheet` says so.
+
 ## How large is the floor?
 
 ```sh
