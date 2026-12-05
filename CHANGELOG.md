@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.10
 
 - `labels --count '<text>'`, once a text, counts the labels of exactly that text, one a place, and `bill --counts '<floor>=<counts.json>'` prices them per floor, so a worker no longer counts fixture, box and riser labels in a script, where the count and its pricing varied run to run.
   - A label counts when its whole text is the text after trimming and NFC, without invisible format characters (a soft hyphen, a direction mark), spaces run together; case, dots and quotes count. Other spellings follow after `|`, such as `--count 'FD|F.D.'`, and count in the first one's row. A text or variant given twice is refused (`code: usage`), and so are `--each`, `--sizes` and `--match` beside `--count`.
