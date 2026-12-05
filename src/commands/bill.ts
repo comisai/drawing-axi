@@ -12,17 +12,14 @@
 //   the Bill's cells.
 // Extra rows (counts, tags, vertical runs) come from a CSV the caller writes,
 // and any other sheet the owner asks for from a CSV of its own (--sheet).
+// The workbook carries a stamp of its cells (stamp.ts), and
+// `bill --check <file.xlsx>` says whether a workbook still holds them.
 
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
 import { AxiError, usage } from '../errors.ts';
 import { listOutput, plural, type Row } from '../output/views.ts';
-import {
-  type Cell,
-  type Formula,
-  type Table,
-  workbook,
-} from '../output/xlsx.ts';
+import type { Cell, Formula, Table } from '../output/xlsx.ts';
 import {
   list,
   MAX_FILE_BYTES,
@@ -31,6 +28,7 @@ import {
   sealedOk,
   str,
 } from './common.ts';
+import { billCheck, stampedWorkbook } from './stamp.ts';
 
 type Json = Record<string, unknown>;
 
@@ -875,6 +873,7 @@ const onceOf = (l: Line, allSizes: string): number =>
   l.size === allSizes ? l.once : Math.min(l.once, l.length);
 
 export async function bill(input: CommandInput): Promise<string> {
+  if (input.values.check !== undefined) return billCheck(input);
   const xlsxFlag = str(input.values, 'xlsx');
   if (xlsxFlag === undefined)
     throw usage('Name the workbook to write: --xlsx <file.xlsx>.');
@@ -1511,7 +1510,7 @@ export async function bill(input: CommandInput): Promise<string> {
     ...extraSheets,
   ];
   try {
-    writeFileSync(xlsxPath, workbook(tables));
+    writeFileSync(xlsxPath, stampedWorkbook(tables, 'bill'));
   } catch (error) {
     throw new AxiError(
       'not_found',

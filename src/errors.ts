@@ -19,6 +19,7 @@ export type ErrorCode =
   | 'no_target'
   | 'not_editable'
   | 'verify_failed'
+  | 'not_bill'
   | 'internal_error';
 
 export type ErrorFields = Record<string, string | number>;

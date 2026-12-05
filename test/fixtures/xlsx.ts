@@ -2,6 +2,8 @@
 // tests check the file itself: the zip's central directory, each part's CRC,
 // and the cells of each sheet, numbers as numbers. A formula cell reads as
 // the value stored with it; its formula is kept by sheet and reference.
+// `resave` writes a workbook again the way another tool would, so a test can
+// change it as a script would.
 
 import { crc32, inflateRawSync } from 'node:zlib';
 
@@ -131,4 +133,195 @@ export function records(
       (head ?? []).map((h, i) => [String(h), r[i] ?? null] as const),
     ),
   );
+}
+
+/** A zip of the given parts, stored unpacked, as some writers do. */
+export function storedZip(files: Array<[string, string]>): Buffer {
+  const chunks: Buffer[] = [];
+  const central: Buffer[] = [];
+  let offset = 0;
+  for (const [name, text] of files) {
+    const data = Buffer.from(text, 'utf8');
+    const nameBytes = Buffer.from(name, 'utf8');
+    const crc = crc32(data) >>> 0;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    const entry = Buffer.alloc(46);
+    entry.writeUInt32LE(0x02014b50, 0);
+    entry.writeUInt16LE(20, 4);
+    entry.writeUInt16LE(20, 6);
+    entry.writeUInt16LE(0x0800, 8);
+    entry.writeUInt32LE(crc, 16);
+    entry.writeUInt32LE(data.length, 20);
+    entry.writeUInt32LE(data.length, 24);
+    entry.writeUInt16LE(nameBytes.length, 28);
+    entry.writeUInt32LE(offset, 42);
+    chunks.push(local, nameBytes, data);
+    central.push(entry, nameBytes);
+    offset += local.length + nameBytes.length + data.length;
+  }
+  const dir = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(dir.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...chunks, dir, end]);
+}
+
+export interface Resave {
+  /** Each kept sheet's XML, changed before it is written. */
+  sheet?: (name: string, xml: string) => string;
+  /** Sheets added at the end, each a name and rows of cells. */
+  add?: Array<{ name: string; rows: Array<Array<string | number>> }>;
+  /** Sheets left out, by name. */
+  drop?: string[];
+  /** Sheets in this order, by name, else as they were. */
+  order?: string[];
+  /** Leave out the custom document properties. */
+  noProperties?: boolean;
+  /** Text in a shared string table, as Excel writes it, else inline. */
+  shared?: boolean;
+}
+
+const MAIN = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const OFFICE = 'http://schemas.openxmlformats.org/officeDocument/2006';
+const escapeXml = (s: string): string =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/**
+ * A workbook read and written again as openpyxl or Excel writes one: its
+ * parts renamed and laid out anew, a formula's stored value dropped, absolute
+ * relationship targets, document properties added, stored unpacked. Its cell
+ * values are those it had, unless the options change them.
+ */
+export function resave(buf: Buffer, o: Resave = {}): Buffer {
+  const book = readWorkbook(buf);
+  const kept = (o.order ?? book.names).filter((n) => !o.drop?.includes(n));
+  const strings: string[] = [];
+  const sharedOf = (text: string): number => {
+    const at = strings.indexOf(text);
+    if (at >= 0) return at;
+    strings.push(text);
+    return strings.length - 1;
+  };
+  const sheetsXml: Array<[string, string]> = [];
+  const wbXml = book.parts.get('xl/workbook.xml') ?? '';
+  const relsXml = book.parts.get('xl/_rels/workbook.xml.rels') ?? '';
+  for (const name of kept) {
+    const id = new RegExp(
+      `<sheet name="${escapeXml(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"[^>]*?r:id="([^"]+)"`,
+    ).exec(wbXml)?.[1];
+    const target = new RegExp(`Id="${id}"[^>]*?Target="([^"]+)"`).exec(
+      relsXml,
+    )?.[1];
+    let xml = book.parts.get(`xl/${target}`) ?? '';
+    xml = xml
+      .replace(/<\/f><v>[^<]*<\/v>/g, '</f><v />')
+      .replace(/(<c [^>]*?) t="str"(>\s*<f>)/g, '$1$2');
+    if (o.shared)
+      xml = xml.replace(
+        /<c ([^>]*?)t="inlineStr"><is><t[^>]*>([\s\S]*?)<\/t><\/is><\/c>/g,
+        (_m, attrs: string, text: string) =>
+          `<c ${attrs}t="s"><v>${sharedOf(unescapeXml(text))}</v></c>`,
+      );
+    sheetsXml.push([name, o.sheet ? o.sheet(name, xml) : xml]);
+  }
+  for (const s of o.add ?? []) {
+    const rows = s.rows
+      .map(
+        (r, ri) =>
+          `<row r="${ri + 1}">${r
+            .map((v, ci) => {
+              const ref = `${String.fromCharCode(65 + ci)}${ri + 1}`;
+              return typeof v === 'number'
+                ? `<c r="${ref}" t="n"><v>${v}</v></c>`
+                : `<c r="${ref}" t="inlineStr"><is><t>${escapeXml(v)}</t></is></c>`;
+            })
+            .join('')}</row>`,
+      )
+      .join('');
+    sheetsXml.push([
+      s.name,
+      `<worksheet xmlns="${MAIN}"><sheetData>${rows}</sheetData></worksheet>`,
+    ]);
+  }
+  const custom = o.noProperties
+    ? undefined
+    : book.parts.get('docProps/custom.xml');
+  const n = sheetsXml.length;
+  const files: Array<[string, string]> = [
+    [
+      'docProps/app.xml',
+      `<Properties xmlns="${OFFICE}/extended-properties"><Application>Another tool</Application></Properties>`,
+    ],
+    [
+      'docProps/core.xml',
+      '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>someone</dc:creator></cp:coreProperties>',
+    ],
+    ...(custom ? [['docProps/custom.xml', custom] as [string, string]] : []),
+    ...sheetsXml.map(
+      ([, xml], i) =>
+        [`xl/worksheets/sheet${i + 1}.xml`, xml] as [string, string],
+    ),
+    ...(o.shared
+      ? [
+          [
+            'xl/sharedStrings.xml',
+            `<sst xmlns="${MAIN}" uniqueCount="${strings.length}">${strings
+              .map(
+                (t) => `<si><t xml:space="preserve">${escapeXml(t)}</t></si>`,
+              )
+              .join('')}</sst>`,
+          ] as [string, string],
+        ]
+      : []),
+    ['xl/styles.xml', book.parts.get('xl/styles.xml') ?? ''],
+    [
+      '_rels/.rels',
+      `<Relationships xmlns="${RELS}"><Relationship Type="${OFFICE}/relationships/officeDocument" Target="xl/workbook.xml" Id="rId1" /><Relationship Type="${OFFICE}/relationships/extended-properties" Target="docProps/app.xml" Id="rId3" />${custom ? `<Relationship Type="${OFFICE}/relationships/custom-properties" Target="docProps/custom.xml" Id="rId4" />` : ''}</Relationships>`,
+    ],
+    [
+      'xl/workbook.xml',
+      `<workbook xmlns:r="${OFFICE}/relationships" xmlns="${MAIN}"><workbookPr /><sheets>${sheetsXml
+        .map(
+          ([name], i) =>
+            `<sheet name="${escapeXml(name).replace(/"/g, '&quot;')}" sheetId="${i + 1}" state="visible" r:id="rId${i + 1}" />`,
+        )
+        .join(
+          '',
+        )}</sheets><calcPr calcId="124519" fullCalcOnLoad="1" /></workbook>`,
+    ],
+    [
+      'xl/_rels/workbook.xml.rels',
+      `<Relationships xmlns="${RELS}">${sheetsXml
+        .map(
+          (_, i) =>
+            `<Relationship Type="${OFFICE}/relationships/worksheet" Target="/xl/worksheets/sheet${i + 1}.xml" Id="rId${i + 1}" />`,
+        )
+        .join(
+          '',
+        )}<Relationship Type="${OFFICE}/relationships/styles" Target="styles.xml" Id="rId${n + 1}" />${o.shared ? `<Relationship Type="${OFFICE}/relationships/sharedStrings" Target="sharedStrings.xml" Id="rId${n + 2}" />` : ''}</Relationships>`,
+    ],
+    [
+      '[Content_Types].xml',
+      `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml" /><Default Extension="xml" ContentType="application/xml" /><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" />${sheetsXml
+        .map(
+          (_, i) =>
+            `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml" />`,
+        )
+        .join(
+          '',
+        )}${custom ? '<Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml" />' : ''}</Types>`,
+    ],
+  ];
+  return storedZip(files);
 }
