@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `bill --storeys '<floor>=<n>'`, once a floor, for a typical floor whose sheets stand for n storeys, so a worker no longer multiplies in a script.
+  - The floor's `Bill` rows stay per storey. Its total row says `per storey; the Summary counts this floor n times`.
+  - A new `Summary` sheet (`סיכום לבניין` with `--lang he`), after `Bill`, lists each item (description, size, unit) once. Its `quantity` is a formula on the `Bill` cells, such as `'Bill'!F12*4+'Bill'!F30`, with a `floors` column (`B1; 6-9 ×4`), an empty `unit_price`, a `total` formula, and a last row of the building's metres. A quantity whose formula would pass Excel's 8,192 characters is written as its value.
+  - The answer adds `building_total_m`, a `storeys` column on each floor and `the building with its storeys: N m` to its summary line. `set_total_m` and the `bill total` check stay per storey.
+  - A floor that no summary or `--rows` row has, a count that is not a whole number from 1, and a floor given twice are refused.
+- `bill --sheet '<title>=<sheet.csv>'`, once a sheet, adds another sheet the owner asks for, such as risks, after `Gaps`, so the whole workbook comes from `bill`. The CSV's first line is its headers; a plain number is written as a number, anything else as text.
+  - A title is 1 to 31 characters, without `: \ / ? * [ ]`, not starting or ending with `'`, and not `History`. A title given twice, or one of the bill's own sheets compared without case, is refused. That refusal names the bill's own sheet titles in the workbook's language, such as `כתב כמויות, סיכום לבניין, כיסוי, לא משויך, פערים והנחות`.
+  - A row with more cells than the headers, an empty CSV, and a file that cannot be read are refused, naming the sheet's title and not its path.
+- Without these flags `bill` writes and answers what it did before.
 - `symbols --by style` lists a symbol drawn in several styles of one layer once, under a new `combined` table. A sprinkler head drawn as a ring in one style round a disc in another, or rays round a disc, was a part in each style's row, so a worker counted heads by cropping pictures to see which parts make one head.
   - A part whose centre lies within 0.6 of a larger part's half-width, in another style of the same layer, is drawn in it. Each style gives a symbol one part at most, and a symbol needs two different part shapes: one shape drawn twice in two near greys is linework.
   - Each kind is one row: `shape` names its parts, largest first (`circle + filled circle`), `size` is the largest part's, with `count`, `first_at` and `layer` naming each part's style. The answer shows the 8 most frequent; `--save` writes all, each with its `parts` and `places`.
