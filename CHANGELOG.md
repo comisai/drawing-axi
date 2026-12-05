@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `symbols --by style` lists a symbol drawn in several styles of one layer once, under a new `combined` table. A sprinkler head drawn as a ring in one style round a disc in another, or rays round a disc, was a part in each style's row, so a worker counted heads by cropping pictures to see which parts make one head.
+  - A part whose centre lies within 0.6 of a larger part's half-width, in another style of the same layer, is drawn in it. Each style gives a symbol one part at most, and a symbol needs two different part shapes: one shape drawn twice in two near greys is linework.
+  - Each kind is one row: `shape` names its parts, largest first (`circle + filled circle`), `size` is the largest part's, with `count`, `first_at` and `layer` naming each part's style. The answer shows the 8 most frequent; `--save` writes all, each with its `parts` and `places`.
+  - `combined_note` says how many symbols are combined, that the style rows still count each part, and that parts on two layers stay two things.
+- Output that changes for a reader of `symbols --by style`: the `combined_note` line and the `combined` table when a sheet has such symbols, and `combined` in the saved JSON. No style row, count or headline changes; `symbols --layer` without `--by style` and every other command are unchanged.
 - `symbols --kinds-out <file.png>` writes one picture to name every kind from, instead of a crop of each kind and each key sample in turn. `--key <x0,y0,x1,y1>` draws the sheet's symbol key at the top, with its captions. Under it are up to 12 tiles, each one place of a kind: the first 6 `combined` rows (`C1`…), then the larger `symbols` rows (`S1`…, by their place in the list). Each tile shows three times the kind's size round its place, with orange corners round the kind, and is captioned with its tag, count, shape, size and style. With `--key`, a tile shows a place outside the key. The head line `kinds_sheet` names the file and says to name each kind from it and crop only a kind it leaves unclear. `--kinds-out` replaces a file already there, as `--save` does, and writes nothing when no kind is large enough and no `--key` is given.
 - Without `--kinds-out`, `symbols` answers as before. No count changes. Its `--help` is shorter for `--by` and `--max-symbol`, to stay within 2,600 characters.
 
