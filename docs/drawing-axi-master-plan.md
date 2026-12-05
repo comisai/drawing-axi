@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | `drawing-axi` 0.3.9 is on npm with signed provenance. Version 0.3.10 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
+| Status | `drawing-axi` 0.3.10 is on npm with signed provenance. Version 0.3.11 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Implementation plan | `drawing-axi-implementation-plan.md` (tasks T1 to T30, test plan) |
@@ -67,7 +67,8 @@ Updated 2026-11-20.
 | Release 0.3.7 | **Released** | Adds `bill`, which writes one bill workbook for a set of sheets from their saved summaries; reads picture legends; keeps wall greys and plan columns from being a legend on sheets with no layers; and words `timed_out` for the shell call's deadline |
 | Release 0.3.8 | **Released** | Keys each summary in `bill` by its true page, so a picture page no longer collides with page 1, and lists picture-only pages as not measured |
 | Release 0.3.9 | **Released** | Adds `bill --sheet` and `--storeys` with a building Summary sheet, lists a symbol drawn in several styles once under `symbols --by style`, and writes one picture of every symbol kind with `symbols --kinds-out` and `--key` |
-| Release 0.3.10 | **Prepared** | Gives each `symbols` kind the labels beside it (`near_labels`); makes `bill` take only sealed, unchanged summaries and overlaps, count each storey of a floor named as a range, and file an unlisted colour by its pipe labels; stamps the workbooks of `bill` and `summary --xlsx` and adds `bill --check`; adds `summary --exclude` and counts a same-scale floor and ceiling overlap once |
+| Release 0.3.10 | **Released** | Gives each `symbols` kind the labels beside it (`near_labels`); makes `bill` take only sealed, unchanged summaries and overlaps, count each storey of a floor named as a range, and file an unlisted colour by its pipe labels; stamps the workbooks of `bill` and `summary --xlsx` and adds `bill --check`; adds `summary --exclude` and counts a same-scale floor and ceiling overlap once |
+| Release 0.3.11 | **Prepared** | Adds `labels --count`, which counts the labels of exactly one text, and `bill --counts`, which prices them per floor; and makes `bill`'s `same_scale_views` head line give the metres netted |
 
 ## 3. Workstreams
 
