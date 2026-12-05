@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `summary --save` and `overlap --save` end the saved JSON with `sealed`: the first 32 hex digits of the SHA-256 of the rest. A picture page's summary is sealed too.
+- `bill` takes a summary or overlap only as `--save` wrote it. A file without `sealed`, or whose content no longer matches it, is refused (`code: unsupported`), also with `--force`, so no figure in the workbook comes from a copy a script rewrote. The message names the file and the supported route: `bill takes saved summaries unchanged: file a colour with --assign '#rrggbb=<system>', add counts with --rows, give a typical floor --storeys, add other sheets with --sheet, and run summary again to change what it measures.` For an overlap: `run overlap again to change what it nets.`
+  - Summaries and overlaps saved by 0.3.9 or earlier carry no seal: save them again.
+- `bill` counts a floor named as a range of storeys once per storey. A name such as `6-9`, `05-12`, `Floor 13 - 23` or `קומה 11–15` (a hyphen, en or em dash) stands for end − start + 1 storeys, from 2 to 99, unless `--storeys` names the floor. The new head line `storeys_from_floor_names` lists them, such as `6-9=4, 05-12=8; the Summary sheet counts each floor that often. Give --storeys '<floor>=1' where a range names one storey.`, and the `Summary` sheet, `building_total_m` and the `storeys` column follow, as with `--storeys`.
+  - A number with a letter, digit or dash right before it is not a range: `B1-B5`, `B1-5`, `L6-9` and a sheet number such as `A-101-102` keep one storey.
+- Output that changes: the saved JSON of `summary` and `overlap` (one `sealed` field at the end), their `saved_json` help, `bill` on an unsealed or changed file (refused), and `bill` with a floor named as a range (counted per storey, with the head line and the `Summary` sheet). No length, count or printed answer of `summary` and `overlap` changes, and `bill` on sealed files whose floors name no range writes and answers what it did before.
+
 ## 0.3.9
 
 - `bill --storeys '<floor>=<n>'`, once a floor, for a typical floor whose sheets stand for n storeys, so a worker no longer multiplies in a script.

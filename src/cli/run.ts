@@ -364,7 +364,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         multiple: true,
         value: "'<floor>=<n>'",
         summary:
-          'A typical floor whose sheets stand for n storeys: its rows stay per storey, and a Summary sheet counts the building',
+          'A typical floor whose sheets stand for n storeys: its rows stay per storey, and a Summary sheet counts the building. A floor named as a range, such as 6-9, counts each storey unless given',
       },
       sheet: {
         type: 'string',

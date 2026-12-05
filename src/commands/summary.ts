@@ -35,6 +35,7 @@ import {
   round,
   save,
   scaleOf,
+  seal,
   sheetSize,
   str,
 } from './common.ts';
@@ -484,39 +485,43 @@ async function filledSummary(
         : resolvePath(input.io, str(input.values, 'out') as string),
     ...written,
   };
-  const saved = save(input.io, str(input.values, 'save'), {
-    summary: head,
-    file: name,
-    page,
-    sheet: sheetSize(sheet),
-    scale: scale
-      ? {
-          ratio: scale.ratio,
-          pt_per_m: round(scale.ptPerM, 3),
-          basis: scale.basis,
-          text: scaleLine(scale),
-        }
-      : null,
-    knockout_walls: knockouts,
-    wall_bands: bands,
-    rooms: spaces,
-    area: areaDoc
-      ? {
-          gross_m2: areaDoc.gross_m2,
-          net_m2: areaDoc.net_m2,
-          walls: areaDoc.walls ?? null,
-          voids: areaDoc.voids,
-          recesses: areaDoc.recesses,
-          others: areaDoc.others,
-          rooms: areaDoc.rooms,
-          rooms_matched: areaDoc.rooms_matched,
-          warnings: areaDoc.warnings,
-        }
-      : null,
-    checks,
-    not_read: gaps,
-    ...tail,
-  });
+  const saved = save(
+    input.io,
+    str(input.values, 'save'),
+    seal({
+      summary: head,
+      file: name,
+      page,
+      sheet: sheetSize(sheet),
+      scale: scale
+        ? {
+            ratio: scale.ratio,
+            pt_per_m: round(scale.ptPerM, 3),
+            basis: scale.basis,
+            text: scaleLine(scale),
+          }
+        : null,
+      knockout_walls: knockouts,
+      wall_bands: bands,
+      rooms: spaces,
+      area: areaDoc
+        ? {
+            gross_m2: areaDoc.gross_m2,
+            net_m2: areaDoc.net_m2,
+            walls: areaDoc.walls ?? null,
+            voids: areaDoc.voids,
+            recesses: areaDoc.recesses,
+            others: areaDoc.others,
+            rooms: areaDoc.rooms,
+            rooms_matched: areaDoc.rooms_matched,
+            warnings: areaDoc.warnings,
+          }
+        : null,
+      checks,
+      not_read: gaps,
+      ...tail,
+    }),
+  );
   const help = [
     ...new Set([
       ...checks.flatMap((c) => (c.next ? [c.next] : [])),
@@ -675,7 +680,7 @@ export async function summary(input: CommandInput): Promise<string> {
           ),
         ]),
       );
-    const saved = save(input.io, str(input.values, 'save'), record);
+    const saved = save(input.io, str(input.values, 'save'), seal(record));
     if (saved) record.saved = saved;
     return recordOutput(record, full, 'drawing-axi render <file.pdf>', [
       ...new Set(checks.flatMap((c) => (c.next ? [c.next] : []))),
@@ -1563,55 +1568,60 @@ export async function summary(input: CommandInput): Promise<string> {
       : null,
     ...(written ?? {}),
   });
-  const saved = save(input.io, str(input.values, 'save'), {
-    file: name,
-    page: sheet.page,
-    scale: scale
-      ? {
-          ratio: scale.ratio,
-          pt_per_m: round(scale.ptPerM, 3),
-          basis: scale.basis,
-          text: scaleLine(scale),
-        }
-      : null,
-    legend_box: legendBox,
-    legend: legendRows,
-    totals,
-    systems: systems.map((r) => ({ ...r, legend: true })),
-    sizes: sizeRows,
-    ...(unassignedNote ? { unassigned_note: unassignedNote } : {}),
-    unassigned,
-    views: viewRows,
-    runs: assigned([...rows(measureDoc, 'runs'), ...planRuns]).map(qualified),
-    symbols: kindList.map((k) => {
-      const row = symbolRows.find(
-        (r) => r.shape === k.shape && r.size === k.size && r.style === k.style,
-      );
-      return {
-        ...row,
-        legend_shape: legendShape.get(k) ?? null,
-        places: k.places,
-      };
+  const saved = save(
+    input.io,
+    str(input.values, 'save'),
+    seal({
+      file: name,
+      page: sheet.page,
+      scale: scale
+        ? {
+            ratio: scale.ratio,
+            pt_per_m: round(scale.ptPerM, 3),
+            basis: scale.basis,
+            text: scaleLine(scale),
+          }
+        : null,
+      legend_box: legendBox,
+      legend: legendRows,
+      totals,
+      systems: systems.map((r) => ({ ...r, legend: true })),
+      sizes: sizeRows,
+      ...(unassignedNote ? { unassigned_note: unassignedNote } : {}),
+      unassigned,
+      views: viewRows,
+      runs: assigned([...rows(measureDoc, 'runs'), ...planRuns]).map(qualified),
+      symbols: kindList.map((k) => {
+        const row = symbolRows.find(
+          (r) =>
+            r.shape === k.shape && r.size === k.size && r.style === k.style,
+        );
+        return {
+          ...row,
+          legend_shape: legendShape.get(k) ?? null,
+          places: k.places,
+        };
+      }),
+      legend_samples: samples,
+      rooms: spaces.map((s, i) => ({ ...s, symbols: roomRows[i]?.symbols })),
+      area: areaDoc
+        ? {
+            gross_m2: areaDoc.gross_m2,
+            net_m2: areaDoc.net_m2,
+            walls: areaDoc.walls ?? null,
+            voids: areaDoc.voids,
+            recesses: areaDoc.recesses,
+            rooms: areaDoc.rooms,
+            rooms_matched: areaDoc.rooms_matched,
+            warnings: areaDoc.warnings,
+          }
+        : null,
+      measured: text(measureDoc?.settings_text) || null,
+      size_labels: text(measureDoc?.size_labels) || null,
+      checks,
+      not_read: gaps,
     }),
-    legend_samples: samples,
-    rooms: spaces.map((s, i) => ({ ...s, symbols: roomRows[i]?.symbols })),
-    area: areaDoc
-      ? {
-          gross_m2: areaDoc.gross_m2,
-          net_m2: areaDoc.net_m2,
-          walls: areaDoc.walls ?? null,
-          voids: areaDoc.voids,
-          recesses: areaDoc.recesses,
-          rooms: areaDoc.rooms,
-          rooms_matched: areaDoc.rooms_matched,
-          warnings: areaDoc.warnings,
-        }
-      : null,
-    measured: text(measureDoc?.settings_text) || null,
-    size_labels: text(measureDoc?.size_labels) || null,
-    checks,
-    not_read: gaps,
-  });
+  );
   const help = [
     ...new Set(checks.flatMap((c) => (c.next ? [c.next] : []))),
   ].slice(0, 4);
