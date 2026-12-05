@@ -57,7 +57,8 @@ drawing-axi measure <file.pdf> --bands    every band pipe colour, in the legend 
 drawing-axi symbols <file.pdf> --layer L  symbols counted by shape (circle with rays, star, octagon...), size and make-up;
                                           a symbol with a tag or fitting attached counts in its kind, odd sizes are candidates
 drawing-axi symbols <file.pdf> --by style
-                                          shape kinds in every line style; add --region to one box
+                                          shape kinds in every line style, and a symbol drawn in several styles
+                                          at one centre once; add --region to one box
 drawing-axi area <file.pdf>               gross floor area from the walls' outline, voids taken off for a net area,
                                           and each named room, inside its walls and to the wall centre lines
 drawing-axi area <file.pdf> --layer L --out f.png

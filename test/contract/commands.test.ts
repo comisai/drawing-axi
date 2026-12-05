@@ -719,6 +719,94 @@ describe('symbols and render', () => {
     assert.equal(saved.symbols[0].parts, 1);
   });
 
+  it('lists a head drawn in several styles of one layer once, under combined', async () => {
+    const folder = tempDir();
+    const drawing = new Content();
+    drawing.layer('HEADS');
+    // Three heads: a ring in one style round a disc in another.
+    drawing.pen(0xcc0000, 0.3);
+    for (const x of [40, 80, 120]) drawing.polyline(ring(x, 40, 5), 's');
+    drawing.pen(0x0000cc, 0.3);
+    for (const x of [40, 80, 120, 160]) drawing.polyline(ring(x, 40, 2), 'f');
+    // Two more: four rays in a third style round a disc of the second.
+    drawing.pen(0x00aa00, 0.25);
+    for (const x of [40, 80]) {
+      drawing.line(x - 6, 100, x + 6, 100);
+      drawing.line(x, 94, x, 106);
+    }
+    drawing.pen(0x0000cc, 0.3);
+    for (const x of [40, 80]) drawing.polyline(ring(x, 100, 2), 'f');
+    // One square in a third style round a disc: a kind drawn once.
+    drawing.pen(0x00aa00, 0.25).square(160, 160, 10);
+    drawing.pen(0x0000cc, 0.3).polyline(ring(160, 160, 2), 'f');
+    // A square drawn twice, in two near greys: linework, not a symbol.
+    drawing.pen(0x555555, 0.3).square(240, 40, 10);
+    drawing.pen(0x565656, 0.3).square(240, 40, 10);
+    drawing.end();
+    // A ring on another layer round a disc on this one: two things.
+    drawing.layer('OTHER').pen(0xcc0000, 0.3);
+    drawing.polyline(ring(200, 100, 5), 's');
+    drawing.end();
+    drawing.layer('HEADS').pen(0x0000cc, 0.3);
+    drawing.polyline(ring(200, 100, 2), 'f');
+    drawing.end();
+    writeFileSync(
+      join(folder, 'heads.pdf'),
+      buildPdf([{ width: 320, height: 200, content: drawing }]),
+    );
+    const ran = await runBinary(
+      ['symbols', 'heads.pdf', '--by', 'style', '--save', 'heads.json'],
+      folder,
+    );
+    assert.equal(ran.code, 0, ran.stdout);
+    assert.equal(ran.stderr, '');
+    const doc = body(ran.stdout);
+    // The style rows still count each part.
+    const rows = rowsOf(doc, 'symbols');
+    const disc = rows.find((row) => row.shape === 'filled circle');
+    assert.equal(disc?.count, 8);
+    assert.equal(disc?.layer, 'HEADS@#0000cc');
+    assert.match(
+      String(doc.combined_note),
+      /^5 symbols are drawn in two or more styles of one layer at one centre.*combined counts each once, by its parts, for a kind drawn at least 2 times\. The style rows still count each part, and parts on two layers stay two things$/,
+    );
+    const combined = rowsOf(doc, 'combined');
+    assert.equal(combined.length, 2);
+    assert.deepEqual(combined[0], {
+      shape: 'circle + filled circle',
+      size: '3.5 x 3.5 mm on paper',
+      count: 3,
+      first_at: '40,40',
+      layer: 'HEADS@#cc0000 w0.30 solid + HEADS@#0000cc',
+    });
+    assert.deepEqual(combined[1], {
+      shape: 'cross + filled circle',
+      size: '3 x 3 mm on paper',
+      count: 2,
+      first_at: '40,100',
+      layer: 'HEADS@#00aa00 w0.25 solid + HEADS@#0000cc',
+    });
+    // --save keeps every place of each combined kind, and what it is made of.
+    const saved = JSON.parse(readFileSync(join(folder, 'heads.json'), 'utf8'));
+    assert.deepEqual(saved.combined[0].places, [
+      { x: 40, y: 40 },
+      { x: 80, y: 40 },
+      { x: 120, y: 40 },
+    ]);
+    assert.equal(
+      saved.combined[0].parts,
+      'circle 3.5 x 3.5 mm on paper + filled circle 1.5 x 1.5 mm on paper',
+    );
+    // One layer named with --layer and no --by style lists no combined row.
+    const plain = await ok(
+      'symbols',
+      join(folder, 'heads.pdf'),
+      '--layer',
+      'HEADS',
+    );
+    assert.equal(plain.combined, undefined);
+  });
+
   it('counts heads drawn on their pipe’s outline in one style, a turned one too', async () => {
     const folder = tempDir();
     const drawing = new Content();

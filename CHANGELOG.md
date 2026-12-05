@@ -11,6 +11,11 @@
   - A title is 1 to 31 characters, without `: \ / ? * [ ]`, not starting or ending with `'`, and not `History`. A title given twice, or one of the bill's own sheets compared without case, is refused. That refusal names the bill's own sheet titles in the workbook's language, such as `כתב כמויות, סיכום לבניין, כיסוי, לא משויך, פערים והנחות`.
   - A row with more cells than the headers, an empty CSV, and a file that cannot be read are refused, naming the sheet's title and not its path.
 - Without these flags `bill` writes and answers what it did before.
+- `symbols --by style` lists a symbol drawn in several styles of one layer once, under a new `combined` table. A sprinkler head drawn as a ring in one style round a disc in another, or rays round a disc, was a part in each style's row, so a worker counted heads by cropping pictures to see which parts make one head.
+  - A part whose centre lies within 0.6 of a larger part's half-width, in another style of the same layer, is drawn in it. Each style gives a symbol one part at most, and a symbol needs two different part shapes: one shape drawn twice in two near greys is linework. A kind drawn only once is not listed: on a plan, most such one-offs are a part of one style that happens to lie in a larger thing of another.
+  - Each kind is one row: `shape` names its parts, largest first (`circle + filled circle`), `size` is the largest part's, with `count`, `first_at` and `layer` naming each part's style. The answer shows the 8 most frequent; `--save` writes all, each with its `parts` and `places`.
+  - `combined_note` says how many symbols are combined, that the style rows still count each part, and that parts on two layers stay two things.
+- Output that changes for a reader of `symbols --by style`: the `combined_note` line and the `combined` table when a sheet has such symbols, and `combined` in the saved JSON. No style row, count or headline changes; `symbols --layer` without `--by style` and every other command are unchanged.
 
 ## 0.3.8
 
