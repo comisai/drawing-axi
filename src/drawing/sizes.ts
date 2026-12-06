@@ -331,7 +331,7 @@ interface Vote {
   score: number;
   /** The best-fitting label of this size, as written. */
   label: string;
-  /** That label is a size written alone; see `SizeLabel.plain`. */
+  /** Every label of this size is a size written alone; see `SizeLabel.plain`. */
   plain: boolean;
 }
 
@@ -422,10 +422,10 @@ export function sizeRuns(
     const entry = tally.get(label.size);
     if (entry) {
       entry.count++;
+      entry.plain &&= label.plain === true;
       if (bestScore < entry.score) {
         entry.score = bestScore;
         entry.label = label.text;
-        entry.plain = label.plain === true;
       }
     } else
       tally.set(label.size, {
@@ -438,7 +438,12 @@ export function sizeRuns(
   out.forEach((run, index) => {
     let chosen: string | null = null;
     let top: Vote = { count: 0, score: Infinity, label: '', plain: false };
-    for (const [size, entry] of votes[index] as Map<string, Vote>) {
+    const tally = votes[index] as Map<string, Vote>;
+    // A size written alone never outvotes a run label on the same run: the
+    // run label names its system or slope, the size alone may be a branch's.
+    const labelled = [...tally.values()].some((v) => !v.plain);
+    for (const [size, entry] of tally) {
+      if (labelled && entry.plain) continue;
       if (
         entry.count > top.count ||
         (entry.count === top.count && entry.score < top.score)

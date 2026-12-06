@@ -10,6 +10,7 @@ import type { Label } from '../../src/drawing/model.ts';
 import {
   type GroupedRun,
   onOneRun,
+  type SizeLabel,
   STATUS_WORDS,
   sizeLabels,
   sizeOf,
@@ -154,6 +155,22 @@ describe('a size written alone on one run', () => {
         ['1 1/4"', 'plain'],
         [null, 'none'],
       ],
+    );
+  });
+
+  it('never outvotes a run label on the same run', () => {
+    const runs = [run(0, 0, 200, 0)];
+    const coded = sizeLabels([label('CW-Ø110', 120, -12, 150, -2)]);
+    const alone = (x: number) => ({
+      ...(sizeLabels([label('Ø50', x, -12, x + 14, -2)])[0] as SizeLabel),
+      plain: true,
+    });
+    const sized = sizeRuns(runs, [...coded, alone(20), alone(60)], {
+      reach: 4,
+    });
+    assert.deepEqual(
+      sized.map((r) => [r.size, r.basis]),
+      [['Ø110', 'label']],
     );
   });
 
