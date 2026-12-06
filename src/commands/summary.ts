@@ -45,7 +45,7 @@ import {
   str,
 } from './common.ts';
 import { lengthWarning, scaleLine } from './info.ts';
-import { legend } from './labels.ts';
+import { countText, legend } from './labels.ts';
 import { layers } from './layers.ts';
 import { MAX_GROUPS, measure } from './measure.ts';
 import { stampedWorkbook } from './stamp.ts';
@@ -193,6 +193,42 @@ function boxOf(value: unknown): [number, number, number, number] | null {
   return parts.length === 4 && parts.every(Number.isFinite)
     ? (parts as [number, number, number, number])
     : null;
+}
+
+/** Labels of one name this close on paper, in points (1 mm), are one place. */
+const SAME_NAME_PLACE = 72 / 25.4;
+
+/**
+ * Every place the sheet writes the name of a room `area` closed: walls that
+ * do not meet round one copy of a room leave it named all the same. Labels
+ * in a box left out, the legend or a detail view are not places; one name
+ * written twice within 1 mm is one. `bill --rooms` counts these.
+ */
+function roomLabels(
+  sheet: Sheet,
+  spaces: Json[],
+  leftOut: Box[],
+): Array<{ room: string; places: Array<[number, number]> }> {
+  const names = new Set(
+    spaces.map((s) => countText(text(s.room))).filter(Boolean),
+  );
+  const out = new Map<string, Array<[number, number]>>();
+  for (const l of sheet.labels) {
+    const room = countText(l.text);
+    if (!names.has(room)) continue;
+    const x = (l.x0 + l.x1) / 2;
+    const y = (l.y0 + l.y1) / 2;
+    if (leftOut.some((b) => inBox(b, x, y))) continue;
+    const here = out.get(room) ?? [];
+    out.set(room, here);
+    if (here.some(([px, py]) => Math.hypot(px - x, py - y) <= SAME_NAME_PLACE))
+      continue;
+    here.push([x, y]);
+  }
+  return [...out].map(([room, places]) => ({
+    room,
+    places: places.map(([x, y]) => [round(x, 1), round(y, 1)]),
+  }));
 }
 
 /** Whether a point lies inside a ring of [x, y] corners. */
@@ -636,6 +672,7 @@ async function filledSummary(
       knockout_walls: knockouts,
       wall_bands: bands,
       rooms: spaces,
+      room_names: roomLabels(sheet, spaces, excluded),
       area: areaDoc
         ? {
             gross_m2: areaDoc.gross_m2,
@@ -1926,6 +1963,20 @@ export async function summary(input: CommandInput): Promise<string> {
       }),
       legend_samples: samples,
       rooms: spaces.map((s, i) => ({ ...s, symbols: roomRows[i]?.symbols })),
+      room_names: roomLabels(sheet, spaces, [
+        ...excluded,
+        ...(legendBox
+          ? [
+              {
+                x0: legendBox[0],
+                y0: legendBox[1],
+                x1: legendBox[2],
+                y1: legendBox[3],
+              },
+            ]
+          : []),
+        ...apart.filter((v) => v.detail).map((v) => v.box),
+      ]),
       area: areaDoc
         ? {
             gross_m2: areaDoc.gross_m2,
