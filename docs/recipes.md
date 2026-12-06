@@ -34,11 +34,14 @@ The legend gives the drawing's own words. `layers` shows what the legend leaves 
 
 On a sheet that keeps no layers, only a colour names a system: a grey or black line beside a caption is no legend sample there, and a column of rows among the plan's walls and pipes, such as room names or pipe tags beside short plan lines, is passed over unless at least half its captions name what a system carries. A legend whose samples are small pictures of a pipe is read as swatches, each in the sheet's ink nearest the picture's colour.
 
+When `legend` says `legend not confirmed`, its rows may be notes, tags, furniture or plan lines, and `summary` measures no system from them: they are under `legend_candidates`, their colours under `unassigned`. Look at the box with `render --region`. If it is the legend, run `summary --legend <x0,y0,x1,y1>` with the box round it; if it is not, find the legend as below. Never file the candidates' colours as systems on their own.
+
 If `legend` finds nothing, find the legend's place and draw a box round it:
 
 ```sh
 drawing-axi labels plan.pdf --match 'legend|מקרא' --each
 drawing-axi legend plan.pdf --region 1040,70,1400,200
+drawing-axi summary plan.pdf --legend 1040,70,1400,200
 ```
 
 ## How much pipe, by size?

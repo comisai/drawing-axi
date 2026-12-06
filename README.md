@@ -129,6 +129,8 @@ Takeoffs use the layers visible in the default PDF view. For an archived revisio
 
 `--exclude <x0,y0,x1,y1>`, repeatable, leaves a box out of every length, symbol and floor area `summary` reads, as `measure --exclude` does: a run counts where its middle lies outside every box. Use it for a key plan, title block or legend drawn on the pipe layers or in their colours, with the box read off `--out` or `render --grid`. The legend is still read wherever it lies, with its samples. A view at another scale whose middle lies in a box is not read. The answer's `excluded` line names the boxes, the saved summary keeps them as `excluded` under its seal, and the workbook's `Drawing` sheet lists them as `left out`. Run `summary --exclude` again rather than editing the saved JSON, which `bill` would refuse.
 
+A legend `legend` does not confirm makes no system. The headline reads `legend not confirmed (N candidate lines): no system measured`, the rows are listed under `legend_candidates` with their box, every colour is under `unassigned`, no box is left out for them, and the `legend` check fails with the score and the doubts. `--legend <x0,y0,x1,y1>` reads the legend in that box, every row as drawn, as `legend --region` does, and makes the systems from it: give it the box round the legend after a look with `render`, when the legend found is not confirmed or none is found. The saved summary adds `legend_given`, and for a legend not confirmed `legend_confirmed: false`, `legend_candidates` and `legend_candidates_box`.
+
 ```sh
 drawing-axi summary plumbing.pdf --out plumbing.png --save plumbing.json
 ```
@@ -275,6 +277,8 @@ legend[4]{text,layer,color,at}:
 ```
 
 The captions read sewer pipe, rainwater drain pipe, fire water pipe (F) and cold water pipe. The file stores them as `mbr, chuc` and the like: the keys a drafter typed in a Hebrew stroke font.
+
+Over the whole sheet, `legend` also says whether what it found is a legend. A note's leader, a ceiling grid, airflow tags beside duct lines or the architect's furniture names can sit in a column as a legend's rows do. It scores the rows from 0 to 1: a row whose caption names a system scores 1 when its style is drawn on the plan outside the box, and 0.75 when it is not; a row in words it does not know scores 0.5 when its style is its own and drawn on the plan, and 0 otherwise. Under 0.5 the legend is not confirmed: the summary line says `legend not confirmed` with the score and the doubts, the answer adds `confirmed: no`, and `--save` writes `confirmed`, `confidence` and `doubts`. Look at its box with `render`; when it is the legend, pass that box to `summary --legend`. A legend read with `--region` is the caller's and is not scored. Before the score, rows that cannot be a legend's are passed over: a sample on a layer of a referenced file (a name with `|`), a sample line with other ink of its layer within 1 mm on paper of either end, a numbered note (`1.`, `B)`, `א.`), a caption of more than 12 words, and a line of a paragraph of notes (three or more lines one under the next, at most one with a sample beside it, more than three words a line).
 
 ```sh
 drawing-axi measure plan.pdf --group sewer=SEWER --group rain=RAIN --group fire=FIRE \

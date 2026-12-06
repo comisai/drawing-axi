@@ -119,6 +119,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         ...AREA_FLAGS.exclude,
         summary: 'Leave this box out, such as a title block or key plan',
       },
+      legend: {
+        type: 'string',
+        value: '<x0,y0,x1,y1>',
+        summary: "The legend's box",
+      },
       force: {
         type: 'boolean',
         summary: 'Replace an --out or --xlsx file',

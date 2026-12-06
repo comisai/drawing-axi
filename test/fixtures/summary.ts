@@ -723,7 +723,7 @@ export function manyColoursSheet({ legend = true, shared = 0 } = {}): Buffer {
   const entries = [
     ...(legend ? MANY_COLOURS.legend : []),
     ...Array.from({ length: shared }, (_, i) => ({
-      name: `Branch ${i + 1}`,
+      name: `Branch drain ${i + 1}`,
       colour: otherColour(MANY_COLOURS.others - 1 - Math.floor(i / 2)),
     })),
   ];

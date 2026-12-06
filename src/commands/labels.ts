@@ -2,7 +2,7 @@
 // paired with their sizes.
 
 import type { CommandInput } from '../cli/table.ts';
-import type { LegendEntry } from '../drawing/legend.ts';
+import { LEGEND_CONFIDENCE, type LegendEntry } from '../drawing/legend.ts';
 import { findLevelTags, isDepthLabel, pairsOf } from '../drawing/levels.ts';
 import {
   colorHex,
@@ -22,6 +22,7 @@ import { countLine, listOutput, plural, type Row } from '../output/views.ts';
 import {
   areaOf,
   inArea,
+  legendConfidenceOf,
   legendOf,
   list,
   NO_LAYER,
@@ -612,31 +613,60 @@ export function legend(input: CommandInput): string {
         Math.ceil(Math.max(...entries.map((e) => e.y1)) + 10),
       ].join(',')
     : null;
+  // A legend found over the whole sheet is scored; one read in a box the
+  // caller drew is the caller's. A doubtful legend is listed, not trusted.
+  const confidence =
+    entries.length && wholeSheet(area)
+      ? legendConfidenceOf(sheet, entries)
+      : null;
+  const doubtful = confidence !== null && !confidence.confirmed;
+  const verdict = confidence
+    ? {
+        confirmed: confidence.confirmed,
+        confidence: confidence.score,
+        ...(doubtful ? { doubts: confidence.doubts } : {}),
+      }
+    : {};
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
     ...fontTextStatus,
     box,
+    ...verdict,
     legend: rows,
   });
   const shown = full ? rows : rows.slice(0, limit);
   return listOutput({
     key: 'legend',
-    summary: rows.length
-      ? `${countLine(shown.length, rows.length, 'legend line')} paired with the layer its sample is drawn on`
-      : '0 legend lines found: no caption has a sample line beside it',
-    head: { file: name, ...fontTextStatus, box, saved },
+    summary: doubtful
+      ? `legend not confirmed: ${countLine(shown.length, rows.length, 'line')} beside short lines, confidence ${confidence.score} under ${LEGEND_CONFIDENCE}${confidence.doubts.length ? ` (${confidence.doubts.join('; ')})` : ''}. They may be notes, tags or plan lines, not a key to the systems`
+      : rows.length
+        ? `${countLine(shown.length, rows.length, 'legend line')} paired with the layer its sample is drawn on`
+        : '0 legend lines found: no caption has a sample line beside it',
+    head: {
+      file: name,
+      ...fontTextStatus,
+      box,
+      ...(doubtful ? { confirmed: 'no' } : {}),
+      saved,
+    },
     rows: shown,
     columns: ['text', 'layer', 'color', 'at'],
     full,
     narrower: 'drawing-axi legend <file.pdf> --region <x0,y0,x1,y1>',
-    help: rows.length
+    help: doubtful
       ? [
-          measureHint(sheet, entries),
-          'Run `drawing-axi layers <file.pdf>` for layers the legend does not name',
-        ]
-      : [
-          'Run `drawing-axi labels <file.pdf> --match <legend word> --each` to find the legend, then `drawing-axi legend <file.pdf> --region <x0,y0,x1,y1>` round it',
+          'Run `drawing-axi render <file.pdf> --region <box> --out legend.png` to see whether the box holds the legend',
+          'Run `drawing-axi summary <file.pdf> --legend <x0,y0,x1,y1>` with the box round the real legend, once a picture shows it',
           'Run `drawing-axi layers <file.pdf>` to tell systems apart by layer name and colour',
-        ],
+        ]
+      : rows.length
+        ? [
+            measureHint(sheet, entries),
+            'Run `drawing-axi layers <file.pdf>` for layers the legend does not name',
+          ]
+        : [
+            'Run `drawing-axi labels <file.pdf> --match <legend word> --each` to find the legend, then `drawing-axi legend <file.pdf> --region <x0,y0,x1,y1>` round it',
+            'Run `drawing-axi layers <file.pdf>` to tell systems apart by layer name and colour',
+          ],
   });
 }
