@@ -1952,7 +1952,7 @@ export async function summary(input: CommandInput): Promise<string> {
     // The headline and the unassigned line are read whole or not trusted.
     return recordOutput(record, whole, narrower, help, [
       ...(unassigned.length ? ['summary', 'unassigned_note'] : []),
-      ...(excludedM && allOut(excludedM) ? ['excluded_pipe'] : []),
+      ...(excludedM ? ['excluded_pipe'] : []),
     ]);
   };
   if (full) return output(symbolRows.length, systems.length, roomRows.length);
