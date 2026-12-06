@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `edit` writes new ink and text in a colour the drawing already uses with the drawing's own colour operands, as read, such as `0 0.58 0.24 RG`, so a copied run, arrow or label reads back exactly the source's colour. It went through 8 bits, and a sewer drawn `0 0.58 0.24` came back `0 0.58 0.239`, which a check comparing colours exactly counts as another colour. A grey or CMYK colour is copied as grey or CMYK. A colour the drawing does not use, such as a new cloud's, is written through its 8-bit value as before.
+- `set_text` with an empty `value` removes the label: its strings are emptied in place, and the re-read checks that none of it is left. A worker no longer installs a PDF library to take a revision note off a sheet.
+- `delete_markup` (`color` and `region`, both required) removes a reviewer's markup drawn in one colour: the stroked ink of that colour inside the region, such as a revision cloud, split at the region's edge as `delete_run` splits a run; each label in a real font whose letters are all that colour and whose centre lies inside; and the comments of that colour there. It says how many pieces of ink, labels and comments it took, and is refused (`no_target`) when the region holds nothing of the colour.
+- `highlight_text` (`at`, optional `text` and `color`, pale yellow by default) puts a highlight comment over a label, with its own look blended under the letters so every viewer shows it alike. A label a `set_text` in the same edit rewrites is highlighted at its new length, and `text` may name the old text or the new. On a sheet whose font gives no letter widths, the highlight allows a wide letter for each, so it covers the text.
+- Output that changes: `edit` with a copied colour (its operands), with `set_text` and an empty value, `delete_markup` or `highlight_text` (new), and its `--help` list of operations. `--check` groups a `delete_markup` region like a `delete_run` one. Every other command answers as before.
+
 ## 0.3.11
 
 - `labels --count '<text>'`, once a text, counts the labels of exactly that text, one a place, and `bill --counts '<floor>=<counts.json>'` prices them per floor, so a worker no longer counts fixture, box and riser labels in a script, where the count and its pricing varied run to run.

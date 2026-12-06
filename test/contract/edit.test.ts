@@ -1922,3 +1922,244 @@ describe('edit: arrows', () => {
     assert.equal(existsSync(join(dir, off.out)), false);
   });
 });
+
+/** Every colour operator a page's content writes, with its operands as written. */
+function colourOps(file: string): Set<string> {
+  const doc = PdfDocument.open(readFileSync(join(dir, file)));
+  const text = Buffer.from(doc.pageContent(doc.pages()[0] as Page)).toString(
+    'latin1',
+  );
+  return new Set(
+    [
+      ...text.matchAll(
+        /(?:^|[\s\]])((?:-?[\d.]+\s+){0,3}-?[\d.]+)\s+(RG|rg|G|g|K|k)(?=\s|$)/g,
+      ),
+    ].map((m) => `${(m[1] as string).trim().split(/\s+/).join(' ')} ${m[2]}`),
+  );
+}
+
+describe('edit: colours as the drawing writes them', () => {
+  /** A sewer, its flow arrow and its label in a colour off the 8-bit steps, and a CMYK line. */
+  function offStepSheet(): Buffer {
+    return buildPdf([
+      {
+        width: 500,
+        height: 500,
+        content: new Content()
+          .colorOps('0 0.58 0.24 RG 0 0.58 0.24 rg', 2.5)
+          .line(40, 200, 320, 200)
+          .polyline(
+            [
+              [30, 100],
+              [18, 96],
+              [18, 104],
+            ],
+            'b',
+          )
+          .text('S1', 40, 190)
+          .colorOps('0.1 0 0.7 0.05 K', 0.6)
+          .line(40, 300, 320, 300),
+      },
+    ]);
+  }
+
+  it('writes a copied run, arrow and label with the source operands, not through 8 bits', async () => {
+    writeFileSync(join(dir, 'off-step.pdf'), offStepSheet());
+    const label = await labelAt('off-step.pdf', 'S1');
+    const { sheet, out } = await done(
+      [
+        {
+          op: 'add_polyline',
+          points: [
+            [40, 400],
+            [320, 400],
+          ],
+          like: [100, 200],
+        },
+        {
+          op: 'add_polyline',
+          points: [
+            [40, 450],
+            [320, 450],
+          ],
+          like: [100, 300],
+        },
+        { op: 'add_arrow', at: [90, 50], like: [24, 100] },
+        { op: 'add_text', at: [200, 60], value: 'S2', like: label },
+      ],
+      'off-step.pdf',
+    );
+    // 0.24 through 8 bits is 61/255, written 0.239.
+    const before = colourOps('off-step.pdf');
+    const after = colourOps(out);
+    assert.ok(before.has('0 0.58 0.24 RG'), [...before].join('; '));
+    for (const op of after)
+      assert.ok(before.has(op), `new colour operator ${op}`);
+    const green = sheet.strokes.filter(
+      (s) => s.color === 0x00943d && (s.pts[1] as number) === 400,
+    );
+    assert.equal(green.length, 1);
+    assert.ok(
+      sheet.strokes.some(
+        (s) => s.color !== 0x00943d && (s.pts[1] as number) === 450,
+      ),
+    );
+    assert.ok(sheet.labels.some((l) => l.text === 'S2'));
+  });
+
+  it('writes a colour the drawing does not use through its 8-bit value', async () => {
+    writeFileSync(join(dir, 'off-step-2.pdf'), offStepSheet());
+    const { out } = await done(
+      [{ op: 'add_cloud', region: [100, 380, 200, 480], color: '#ff0000' }],
+      'off-step-2.pdf',
+    );
+    assert.ok(colourOps(out).has('1 0 0 RG'));
+  });
+});
+
+describe('edit: removing a label and markup', () => {
+  /** A sewer with its size, a red revision cloud with a note and a comment, red ink outside it, and a blue cloud. */
+  function revisedSheet(): Buffer {
+    const c = new Content()
+      .pen(0x008000, 1.4)
+      .line(40, 200, 460, 200)
+      .pen(0, 0.25)
+      .text('DN110', 100, 190)
+      .pen(0xe61a1a, 0.7);
+    // The cloud: bumps around 80..220 x 150..240.
+    for (let x = 80; x < 220; x += 20)
+      c.bezier(x, 150, x + 5, 140, x + 15, 140, x + 20, 150).bezier(
+        x,
+        240,
+        x + 5,
+        250,
+        x + 15,
+        250,
+        x + 20,
+        240,
+      );
+    c.line(80, 150, 80, 240)
+      .line(220, 150, 220, 240)
+      .text('Revise', 150, 170)
+      // Red ink and a red note outside the cloud stay.
+      .line(300, 400, 460, 400)
+      .text('KEEP', 300, 390)
+      .pen(0x0059e6, 0.7)
+      .square(380, 120, 40);
+    return buildPdf([
+      {
+        width: 500,
+        height: 500,
+        content: c,
+        comments: [
+          {
+            text: 'enlarge',
+            x0: 160,
+            y0: 210,
+            x1: 210,
+            y1: 230,
+            author: 'Reviewer',
+            color: 0xe61a1a,
+          },
+          {
+            text: 'other',
+            x0: 360,
+            y0: 440,
+            x1: 420,
+            y1: 460,
+            author: 'Reviewer',
+            color: 0xe61a1a,
+          },
+        ],
+      },
+    ]);
+  }
+
+  it('removes a label with an empty value and a cloud, its note and comment by colour', async () => {
+    writeFileSync(join(dir, 'revised.pdf'), revisedSheet());
+    const size = await labelAt('revised.pdf', 'DN110');
+    const { sheet, doc } = await done(
+      [
+        { op: 'set_text', at: size, text: 'DN110', value: '' },
+        { op: 'delete_markup', color: '#e61a1a', region: [70, 130, 230, 260] },
+      ],
+      'revised.pdf',
+    );
+    assert.deepEqual(sheet.labels.map((l) => l.text).sort(), ['KEEP', 'other']);
+    const red = sheet.strokes.filter((s) => s.color === 0xe61a1a);
+    assert.equal(red.length, 1, 'only the red line outside the cloud is left');
+    assert.ok(red.every((s) => (s.pts[1] as number) === 400));
+    assert.equal(sheet.strokes.filter((s) => s.color === 0x0059e6).length, 1);
+    assert.equal(sheet.strokes.filter((s) => s.color === 0x008000).length, 1);
+    const changes = rowsOf(doc, 'changes');
+    assert.match(String(changes[0]?.did), /"DN110" removed/);
+    assert.match(
+      String(changes[1]?.did),
+      /#e61a1a markup in the region: \d+ pieces of ink, 1 label, 1 comment/,
+    );
+  });
+
+  it('highlights a label at the length a rewrite gives it, under the letters', async () => {
+    writeFileSync(join(dir, 'revised-3.pdf'), revisedSheet());
+    const size = await labelAt('revised-3.pdf', 'DN110');
+    const { sheet, doc, out } = await done(
+      [
+        { op: 'highlight_text', at: size, text: 'DN1600' },
+        { op: 'set_text', at: size, text: 'DN110', value: 'DN1600' },
+      ],
+      'revised-3.pdf',
+    );
+    const label = sheet.labels.find((l) => l.text === 'DN1600');
+    assert.ok(label);
+    const pdf = PdfDocument.open(readFileSync(join(dir, out)));
+    const page = pdf.pages()[0] as Page;
+    const marks = pdf
+      .array(page.dict.get('Annots'))
+      .map((e) => pdf.dict(e))
+      .filter(
+        (a) =>
+          String((a?.get('Subtype') as { name?: string })?.name) ===
+          'Highlight',
+      );
+    assert.equal(marks.length, 1);
+    const [x0, y0, x1, y1] = pdf.numbers(marks[0]?.get('Rect'));
+    // The sheet is 500 pt high and not turned: y runs up in the file.
+    assert.ok((x0 as number) <= label.x0 && (x1 as number) >= label.x1);
+    assert.ok(
+      500 - (y1 as number) <= label.y0 && 500 - (y0 as number) >= label.y1,
+    );
+    assert.ok(pdf.numbers(marks[0]?.get('QuadPoints')).length === 8);
+    assert.ok(marks[0]?.get('AP'), 'the highlight carries its own look');
+    assert.match(
+      String(rowsOf(doc, 'changes')[0]?.did),
+      /highlighted "DN1600" at \d+,\d+ in #fff066/,
+    );
+    const none = await edit(
+      [{ op: 'highlight_text', at: [10, 10] }],
+      'revised-3.pdf',
+    );
+    assert.equal(none.doc.code, 'no_target');
+  });
+
+  it('refuses markup with no colour or region, and a colour with nothing in the region', async () => {
+    writeFileSync(join(dir, 'revised-2.pdf'), revisedSheet());
+    const missing = await edit(
+      [{ op: 'delete_markup', color: '#e61a1a' }],
+      'revised-2.pdf',
+    );
+    assert.equal(missing.ran.code, 1);
+    assert.equal(missing.doc.code, 'invalid_ops');
+    assert.equal(missing.doc.field, 'ops[0]');
+    const none = await edit(
+      [{ op: 'delete_markup', color: '#0059e6', region: [70, 130, 230, 260] }],
+      'revised-2.pdf',
+    );
+    assert.equal(none.ran.code, 1);
+    assert.equal(none.doc.code, 'no_target');
+    assert.match(
+      String(none.doc.message),
+      /nothing in #0059e6 lies in the region/,
+    );
+    assert.equal(existsSync(join(dir, none.out)), false);
+  });
+});
