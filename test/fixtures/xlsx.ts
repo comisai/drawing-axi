@@ -187,6 +187,8 @@ export interface Resave {
   order?: string[];
   /** Leave out the custom document properties. */
   noProperties?: boolean;
+  /** The custom document properties' XML, changed before it is written. */
+  properties?: (xml: string) => string;
   /** Text in a shared string table, as Excel writes it, else inline. */
   shared?: boolean;
 }
@@ -254,9 +256,10 @@ export function resave(buf: Buffer, o: Resave = {}): Buffer {
       `<worksheet xmlns="${MAIN}"><sheetData>${rows}</sheetData></worksheet>`,
     ]);
   }
-  const custom = o.noProperties
+  const read = o.noProperties
     ? undefined
     : book.parts.get('docProps/custom.xml');
+  const custom = read && o.properties ? o.properties(read) : read;
   const n = sheetsXml.length;
   const files: Array<[string, string]> = [
     [

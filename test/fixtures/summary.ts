@@ -106,6 +106,14 @@ export function plumbingSheet({
   keyPlan = false,
   lone = '',
   dimension = '',
+  extra,
+}: {
+  singleSample?: boolean;
+  keyPlan?: boolean;
+  lone?: string;
+  dimension?: string;
+  /** More to draw on the sheet, such as a level list or tags. */
+  extra?: (c: Content) => void;
 } = {}): Buffer {
   const c = new Content();
   const ox = 60;
@@ -221,6 +229,7 @@ export function plumbingSheet({
     c.grey(0, 1);
     c.text('KEY PLAN', 920, 520, 9);
   }
+  extra?.(c);
   return buildPdf([{ ...A3, content: c }]);
 }
 

@@ -15,9 +15,21 @@ import {
   type ViewApart,
   viewsApart,
 } from '../drawing/scale.ts';
+import {
+  type StoreyGroup,
+  storeyRanges,
+  storeysOf,
+  storeyWords,
+} from '../drawing/storeys.ts';
+import { findTags, tagFrames, tagSeriesOf } from '../drawing/tags.ts';
 import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
-import { plural, type Row, recordOutput } from '../output/views.ts';
+import {
+  allowanceOf,
+  plural,
+  type Row,
+  recordOutput,
+} from '../output/views.ts';
 import type { Cell, Table } from '../output/xlsx.ts';
 import { area, wallBandRows } from './area.ts';
 import { labelFilings, rowKey } from './bill.ts';
@@ -739,6 +751,46 @@ async function filledSummary(
   return output(shownRooms, false);
 }
 
+/**
+ * The storeys line: the storeys the sheet names, as ranges, where and how
+ * they were read; or, when --storey-box named a box, that none is there. A
+ * sheet that names none says nothing.
+ */
+/** How a line names a tag series with no letters of its own. */
+const SERIES_NAMES: Record<string, string> = {
+  '#': 'numbers',
+  '#-#': 'numbers with a sub-number',
+  letter: 'single letters',
+};
+/** The lines summary prints whole on top of its bound. */
+const READ_OVER = ['storeys', 'tags_not_in_legend', 'tags_unchecked'];
+/** The most tag series a line names; --save holds them all. */
+const SERIES_SHOWN = 6;
+
+function storeysText(groups: StoreyGroup[], boxGiven: boolean): string | null {
+  if (!groups.length)
+    return boxGiven
+      ? 'no storeys in the --storey-box box: no column of at least 3 storey labels (a number, with an optional prefix such as B or L and a suffix letter) and no storey label with an elevation beside it stands there. Give a box round the storey labels'
+      : null;
+  const all = groups.flatMap((g) => g.storeys);
+  const elevations = all
+    .map((l) => l.elevation)
+    .filter((e): e is number => e !== null);
+  const how = (g: StoreyGroup) =>
+    g.how === 'box given'
+      ? 'in the --storey-box box'
+      : g.how === 'elevations'
+        ? 'each with an elevation beside it'
+        : 'a level list, by its storey words';
+  const where =
+    groups
+      .slice(0, 3)
+      .map((g) => `${g.box.join(',')} (${how(g)})`)
+      .join('; ') +
+    (groups.length > 3 ? `; ${groups.length - 3} more places, in --save` : '');
+  return `${storeyRanges(all).join(', ')}: ${plural(all.length, 'storey')} at ${where}; ${elevations.length ? `${plural(elevations.length, 'elevation')}, ${Math.min(...elevations)} to ${Math.max(...elevations)} m` : 'no elevation written beside them'}`;
+}
+
 export async function summary(input: CommandInput): Promise<string> {
   const full = input.values.full === true;
   const outFlag = str(input.values, 'out');
@@ -762,6 +814,10 @@ export async function summary(input: CommandInput): Promise<string> {
   // legend is still read wherever it lies.
   const excluded = excludedOf(input.values);
   const excludeFlags = excluded.map(boxText);
+  // A box to read storeys in, such as a level list the defaults miss.
+  const storeyFlag = str(input.values, 'storey-box');
+  const storeyBox =
+    storeyFlag === undefined ? null : parseBox(storeyFlag, 'storey-box');
   const { sheet, name } = openSheet(input);
   const file = input.positionals[0] as string;
   const kept = new Map<string, unknown>();
@@ -1754,6 +1810,54 @@ export async function summary(input: CommandInput): Promise<string> {
   });
   checks.push(...roomAreasCheck(areaDoc));
 
+  // The storeys the sheet names, read wherever they stand: a level list
+  // often stands in the title column a box leaves out.
+  const storeyGroups = storeysOf(
+    labels,
+    storeyWords(list(input.values, 'storey-word')),
+    storeyBox ? [storeyBox.x0, storeyBox.y0, storeyBox.x1, storeyBox.y1] : null,
+  );
+  const storeyRows = storeyGroups.flatMap((g) => g.storeys);
+  const storeysLine = storeysText(storeyGroups, storeyBox !== null);
+  // The tag series on the plan, outside the legend and the boxes left
+  // out, each with whether a legend label writes it.
+  const inLegend = (l: Label, margin: number) => {
+    if (!legendBox) return false;
+    const x = (l.x0 + l.x1) / 2;
+    const y = (l.y0 + l.y1) / 2;
+    return (
+      x >= legendBox[0] - margin &&
+      x <= legendBox[2] + margin &&
+      y >= legendBox[1] - margin &&
+      y <= legendBox[3] + margin
+    );
+  };
+  const series = tagSeriesOf(
+    findTags(
+      labels.filter(
+        (l) =>
+          !inLegend(l, 0) &&
+          !excluded.some((b) => inBox(b, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)),
+      ),
+      // As `tags` reads them: a letter alone or a number with a sub-number
+      // is a tag where it shares a frame with its size.
+      tagFrames(sheet),
+    ),
+    legendBox ? labels.filter((l) => inLegend(l, LEGEND_MARGIN)) : null,
+  );
+  const seriesLine = (list: typeof series) =>
+    list
+      .slice(0, SERIES_SHOWN)
+      .map(
+        (t) =>
+          `${SERIES_NAMES[t.series] ?? t.series}: ${plural(t.count, 'tag')} (${t.ids.slice(0, 4).join(', ')}${t.ids.length > 4 ? '…' : ''}) ${t.sizes.slice(0, 4).join(', ')}`,
+      )
+      .join('; ') +
+    (list.length > SERIES_SHOWN
+      ? `; ${list.length - SERIES_SHOWN} more series, --save holds them all`
+      : '');
+  const unwritten = series.filter((t) => t.legend === false);
+
   const shown = await picture({ labels: true, grid: true });
   const passed = checks.filter((c) => c.result === 'pass').length;
   const open = checks.filter((c) => c.result !== 'pass').length;
@@ -1912,6 +2016,14 @@ export async function summary(input: CommandInput): Promise<string> {
       roomRows.length > roomsShown
         ? `${roomRows.length - roomsShown} more rooms, use --save or --full`
         : null,
+    storeys: storeysLine,
+    tags_not_in_legend: unwritten.length
+      ? `${seriesLine(unwritten)}: no legend label writes ${unwritten.length === 1 ? 'this series' : 'these series'}; bill asks the owner what each marks`
+      : null,
+    tags_unchecked:
+      !legendBox && series.length
+        ? `${seriesLine(series)}: no legend was read, so no series is checked against one`
+        : null,
     area: areaDoc
       ? `gross ${num(areaDoc.gross_m2)} m², net ${num(areaDoc.net_m2)} m²${floorNote}${areaDoc.walls ? `; walls ${text(areaDoc.walls)}` : ''}`
       : null,
@@ -1965,6 +2077,18 @@ export async function summary(input: CommandInput): Promise<string> {
         };
       }),
       legend_samples: samples,
+      storeys: storeyRows.map((l) => ({
+        storey: l.label,
+        id: l.id,
+        elevation: l.elevation,
+        at: `${l.x},${l.y}`,
+      })),
+      storey_groups: storeyGroups.map((g) => ({
+        box: g.box,
+        how: g.how,
+        storeys: g.storeys.length,
+      })),
+      tag_series: series,
       rooms: spaces.map((s, i) => ({ ...s, symbols: roomRows[i]?.symbols })),
       room_names: roomLabels(sheet, spaces, [
         ...excluded,
@@ -2015,11 +2139,21 @@ export async function summary(input: CommandInput): Promise<string> {
   ) => {
     const record = recordOf(symbolsShown, systemsShown, roomsShown, sizesShown);
     if (saved) record.saved = saved;
-    // The headline and the unassigned line are read whole or not trusted.
-    return recordOutput(record, whole, narrower, help, [
-      ...(unassigned.length ? ['summary', 'unassigned_note'] : []),
-      ...(excludedM ? ['excluded_pipe'] : []),
-    ]);
+    // The headline, the unassigned and the excluded pipe lines are read
+    // whole or not trusted; so are the storeys and tag series bill asks the
+    // owner about, printed on top of the bound so that no row shown before
+    // gives way to them.
+    return recordOutput(
+      record,
+      whole,
+      narrower,
+      help,
+      [
+        ...(unassigned.length ? ['summary', 'unassigned_note'] : []),
+        ...(excludedM ? ['excluded_pipe'] : []),
+      ],
+      READ_OVER,
+    );
   };
   if (full) return output(symbolRows.length, systems.length, roomRows.length);
   // Give up rows of the longer of symbol kinds and rooms, then size rows
@@ -2031,9 +2165,14 @@ export async function summary(input: CommandInput): Promise<string> {
   let roomsShown = Math.min(roomRows.length, ROOM_ROWS);
   let systemsShown = systems.length;
   let sizesShown = sizes.length;
+  const over = allowanceOf(
+    Object.fromEntries(
+      READ_OVER.map((k) => [k, recordOf(0, 0, 0)[k]] as [string, unknown]),
+    ) as Row,
+  );
   const fits = () =>
     output(symbolsShown, systemsShown, roomsShown, true, sizesShown).length <=
-    OUTPUT_LIMIT;
+    OUTPUT_LIMIT + over;
   while (!fits()) {
     if (symbolsShown > 0 && symbolsShown >= roomsShown) symbolsShown--;
     else if (roomsShown > 0) roomsShown--;

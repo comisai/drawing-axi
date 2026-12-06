@@ -6,6 +6,11 @@
 // - `drawing-axi-bill-sheet-<n>`: the nth sheet's own 16 hex digits and its
 //   name, so a check can say which sheet is missing, added or changed.
 // - `drawing-axi-bill-by`: the command that wrote it, bill or summary.
+// - `drawing-axi-answer`: bill's answer, as JSON (see answer.ts). When it is
+//   there, the stamp covers it too: the hash is of the cells, then it.
+//   Excel keeps a property's value to 255 characters, so a longer answer is
+//   written as `parts <n>` with `drawing-axi-answer-1` to `-<n>`, each at
+//   most 255 UTF-16 code units, joined in order to read it.
 // Formatting is not in the stamp: widths, fonts and fills may change.
 
 import { createHash } from 'node:crypto';
@@ -22,6 +27,43 @@ import {
 import { MAX_FILE_BYTES, resolvePath, str } from './common.ts';
 
 export const STAMP = 'drawing-axi-bill';
+export const ANSWER = 'drawing-axi-answer';
+/** Excel keeps at most this many characters of a property's value. */
+const PROPERTY_MOST = 255;
+
+/** A value as properties of at most PROPERTY_MOST code units each. */
+function answerProperties(answer: string): Array<[string, string]> {
+  if (answer.length <= PROPERTY_MOST) return [[ANSWER, answer]];
+  const parts: string[] = [''];
+  for (const ch of answer) {
+    if ((parts[parts.length - 1] as string).length + ch.length > PROPERTY_MOST)
+      parts.push('');
+    parts[parts.length - 1] += ch;
+  }
+  return [
+    [ANSWER, `parts ${parts.length}`],
+    ...parts.map((p, i) => [`${ANSWER}-${i + 1}`, p] as [string, string]),
+  ];
+}
+
+/**
+ * bill's answer as a workbook holds it, its parts joined; undefined when it
+ * has none, or a part is missing.
+ */
+export function readAnswer(
+  properties: ReadonlyMap<string, string>,
+): string | undefined {
+  const head = properties.get(ANSWER);
+  const m = head === undefined ? null : /^parts (\d{1,4})$/.exec(head);
+  if (!m) return head;
+  let out = '';
+  for (let i = 1; i <= Number(m[1]); i++) {
+    const part = properties.get(`${ANSWER}-${i}`);
+    if (part === undefined) return undefined;
+    out += part;
+  }
+  return out;
+}
 const SHEET_STAMP = `${STAMP}-sheet-`;
 const BY = `${STAMP}-by`;
 const STAMP_HEX = 32;
@@ -37,9 +79,16 @@ const values = (s: SheetValues) => [
 const sha = (data: unknown): string =>
   createHash('sha256').update(JSON.stringify(data), 'utf8').digest('hex');
 
-/** The stamp of a workbook's sheets, in order. */
-export const stampOf = (sheets: SheetValues[]): string =>
-  sha(sheets.map(values)).slice(0, STAMP_HEX);
+/**
+ * The stamp of a workbook's sheets, in order, and of its answer when it
+ * has one. A workbook without one is stamped as before answers were kept.
+ */
+export const stampOf = (sheets: SheetValues[], answer?: string): string =>
+  sha(
+    answer === undefined
+      ? sheets.map(values)
+      : [sheets.map(values), [ANSWER, answer]],
+  ).slice(0, STAMP_HEX);
 const sheetStampOf = (s: SheetValues): string =>
   sha(values(s)).slice(0, SHEET_HEX);
 
@@ -48,10 +97,14 @@ const sheetStampOf = (s: SheetValues): string =>
  * taken from the cells as the workbook itself holds them, read back, so a
  * check reads them the same way.
  */
-export function stampedWorkbook(tables: Table[], by: Writer): Buffer {
+export function stampedWorkbook(
+  tables: Table[],
+  by: Writer,
+  answer?: string,
+): Buffer {
   const { sheets } = readWorkbookValues(workbook(tables));
   return workbook(tables, [
-    [STAMP, stampOf(sheets)],
+    [STAMP, stampOf(sheets, answer)],
     ...sheets.map(
       (s, i) =>
         [`${SHEET_STAMP}${i + 1}`, `${sheetStampOf(s)} ${s.name}`] as [
@@ -60,6 +113,7 @@ export function stampedWorkbook(tables: Table[], by: Writer): Buffer {
         ],
     ),
     [BY, by],
+    ...(answer === undefined ? [] : answerProperties(answer)),
   ]);
 }
 
@@ -129,17 +183,21 @@ export function billCheck(input: CommandInput): string {
   const by: Writer = book.properties.get(BY) === 'summary' ? 'summary' : 'bill';
   const writer = `drawing-axi ${by}`;
   const sheets = book.sheets;
-  if (stampOf(sheets) === stored)
+  const answer = readAnswer(book.properties);
+  if (stampOf(sheets, answer) === stored)
     return recordOutput(
       {
         check: 'pass',
         written_by: writer,
         workbook: path,
         sheets: names(sheets.map((s) => s.name)),
-        detail: `every cell of its ${sheets.length === 1 ? 'sheet' : `${sheets.length} sheets`} holds what \`${writer}\` wrote; formatting is not checked`,
+        detail: `every cell of its ${sheets.length === 1 ? 'sheet' : `${sheets.length} sheets`}${answer === undefined ? '' : ` and its ${ANSWER} property`} hold${answer === undefined ? 's' : ''} what \`${writer}\` wrote; formatting is not checked`,
+        ...answerFields(answer),
       },
       input.values.full === true,
       'drawing-axi bill --check',
+      [],
+      ['must_ask'],
     );
   // Which sheets differ, from each sheet's own stamp.
   const was: Array<{ name: string; stamp: string }> = [];
@@ -180,6 +238,15 @@ export function billCheck(input: CommandInput): string {
       parts.push(
         `its sheets are in another order; ${by} wrote ${names(order)}`,
       );
+    } else if (was.length && by === 'bill') {
+      // Every sheet is bill's, in its order: what differs is its answer,
+      // added, changed or removed.
+      fields.answer = 'changed';
+      parts.push(
+        answer === undefined
+          ? `its ${ANSWER} property was removed`
+          : `its ${ANSWER} property is not the one ${by} wrote`,
+      );
     } else {
       parts.push(`its cells do not give its ${STAMP} property`);
     }
@@ -189,4 +256,22 @@ export function billCheck(input: CommandInput): string {
     `The --check workbook is not the one \`${writer}\` wrote: ${parts.join('; ')}. ${ROUTES[by]}`,
     { differs: parts.join('; '), ...fields },
   );
+}
+
+/** What a passing check gives of bill's answer: its building total and the codes it asks about. */
+function answerFields(answer: string | undefined): Record<string, unknown> {
+  if (answer === undefined) return {};
+  try {
+    const doc = JSON.parse(answer) as Record<string, unknown>;
+    const ask = Array.isArray(doc.must_ask)
+      ? doc.must_ask.filter((c): c is string => typeof c === 'string')
+      : [];
+    return {
+      building_total_m:
+        typeof doc.building_total_m === 'number' ? doc.building_total_m : null,
+      must_ask: ask.length ? ask.join('; ') : 'none',
+    };
+  } catch {
+    return {};
+  }
 }
