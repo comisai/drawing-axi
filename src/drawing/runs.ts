@@ -51,7 +51,11 @@ const LETTER_WORK = 20_000_000;
  */
 export function segmentsOf(
   strokes: Iterable<Stroke>,
-  options: { bandOutlines?: boolean } = {},
+  options: {
+    bandOutlines?: boolean;
+    /** Receives the centre line of each outline read, as x0, y0, x1, y1. */
+    centres?: number[];
+  } = {},
 ): Float64Array {
   const out: number[] = [];
   const widths: number[] = [];
@@ -76,7 +80,7 @@ export function segmentsOf(
     }
   }
   return options.bandOutlines
-    ? outlineCentres(out, widths)
+    ? outlineCentres(out, widths, options.centres)
     : Float64Array.from(out);
 }
 
@@ -109,7 +113,11 @@ const OUTLINE_SQUARE = 0.035;
  * one segment along its middle; its diagonals go with it. Any other piece
  * stays as it was.
  */
-function outlineCentres(segs: number[], widths: number[]): Float64Array {
+function outlineCentres(
+  segs: number[],
+  widths: number[],
+  read: number[] = [],
+): Float64Array {
   const n = segs.length / 4;
   const key = (x: number, y: number) =>
     `${Math.round(x / OUTLINE_CORNER)},${Math.round(y / OUTLINE_CORNER)}`;
@@ -209,6 +217,7 @@ function outlineCentres(segs: number[], widths: number[]): Float64Array {
       break;
     }
   }
+  read.push(...centres);
   if (!centres.length) return Float64Array.from(segs);
   const out: number[] = [];
   for (let i = 0; i < n; i++)
@@ -223,8 +232,9 @@ export const PERIOD_GAP_MOST = 3;
 const PERIOD_AGREE = 0.15;
 /** A pattern is learned from at least this many breaks... */
 const PERIOD_BREAKS = 8;
-/** ...on at least this many lines... */
+/** ...on at least this many lines, each repeating it at least this often... */
 const PERIOD_LINES = 2;
+const PERIOD_REPEAT = 3;
 /** ...and the pattern's break is at least this share of all breaks seen. */
 const PERIOD_SHARE = 0.6;
 /** The gap learned is the pattern's break with this much to spare. */
@@ -237,9 +247,11 @@ const PERIOD_SLACK = 1.15;
  * small to keep or drawn in another style) all along each line, and offices
  * set it as they like, some wider than the default gap. Pieces are joined on one line at up
  * to `PERIOD_GAP_MOST` times `gap`, and the breaks between them read. When
- * most breaks, on at least two lines, agree within 15%, that break with 15%
- * to spare is the gap. A gap is only ever widened: the default also bridges
- * the breaks at fittings and letters, which no pattern shows.
+ * most breaks agree within 15%, and at least two lines repeat that break
+ * three times or more, it is the gap, with 15% to spare. A fitting drawn in
+ * each of a row of risers breaks each one once: one break a line is no
+ * pattern. A gap is only ever widened: the default also bridges the breaks
+ * at fittings and letters, which no pattern shows.
  */
 export function dashPeriodGap(segs: Float64Array, gap: number): number | null {
   const probe = buildRuns(segs, { gap: gap * PERIOD_GAP_MOST });
@@ -279,8 +291,10 @@ export function dashPeriodGap(segs: Float64Array, gap: number): number | null {
   if (bestCount < PERIOD_BREAKS || bestCount < breaks.length * PERIOD_SHARE)
     return null;
   const agrees = (b: number) => Math.abs(b - best) <= best * PERIOD_AGREE;
-  if (lines.filter((own) => own.some(agrees)).length < PERIOD_LINES)
-    return null;
+  const repeating = lines.filter(
+    (own) => own.filter(agrees).length >= PERIOD_REPEAT,
+  );
+  if (repeating.length < PERIOD_LINES) return null;
   // The widest break of the pattern, so every break of it is joined.
   const widest = Math.max(...breaks.filter(agrees));
   const learned = widest * PERIOD_SLACK;

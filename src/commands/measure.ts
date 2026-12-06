@@ -291,9 +291,14 @@ interface ColourNote {
 interface RunNotes {
   shadows: number;
   shadowPt: number;
-  /** Pairs of pipe edges collapsed to one centre line, and per group. */
+  /**
+   * Pairs of pipe edges collapsed to one centre line, and per group, with
+   * the runs of wide lines plotted as outlines: two edges of one pipe too.
+   */
   joined: number;
   pairs: number[];
+  /** Runs read along the middle of outlines, of all groups. */
+  outlined: number;
   /** Band pipe stubs kept below the shortest run, and their length. */
   stubs: number;
   stubPt: number;
@@ -323,6 +328,7 @@ const emptyNotes = (): RunNotes => ({
   shadowPt: 0,
   joined: 0,
   pairs: [],
+  outlined: 0,
   stubs: 0,
   stubPt: 0,
   learned: [],
@@ -483,7 +489,8 @@ export function runsOf(
         : [[null, strokes]];
       const tracked = new Map<number, number>();
       for (const [color, subset] of subsets) {
-        const segs = segmentsOf(subset, { bandOutlines: true });
+        const centres: number[] = [];
+        const segs = segmentsOf(subset, { bandOutlines: true, centres });
         // A style whose own dash pattern breaks wider than the gap joins at
         // that break, unless --gap or --group-gap sets one.
         // The pattern is the style's, so it is read on the whole sheet: a
@@ -573,8 +580,17 @@ export function runsOf(
             built.shadows.kept.reduce((s, r) => s + r.length, 0);
         }
         if (notes) {
+          // A wide line plotted as outlines is drawn as two edges too: its
+          // runs count as edge pairs, as the legend sample's do.
+          const outlined = centres.length
+            ? buildRuns(Float64Array.from(centres), {
+                gap: paperMm(ownGapMm),
+              }).filter((r) => r.length >= min).length
+            : 0;
           notes.joined += built.edges.joined;
-          notes.pairs[index] = (notes.pairs[index] ?? 0) + built.edges.joined;
+          notes.outlined += outlined;
+          notes.pairs[index] =
+            (notes.pairs[index] ?? 0) + built.edges.joined + outlined;
         }
         if (notes && !settings.groupGaps.has(group.name))
           widerPt += unhatched(
@@ -714,7 +730,7 @@ const settingsLine = (
           'field',
         )} of parallel short lines, ${round(m(notes.hatch.reduce((t, h) => t + h.pt, 0)), 1)} m, left out as hatch`
       : ''
-  }${notes?.joined ? `; edge pairs: ${notes.joined} joined` : ''}${extra}; ${areaText(s.area)}`;
+  }${notes?.joined ? `; edge pairs: ${notes.joined} joined` : ''}${notes?.outlined ? `; ${plural(notes.outlined, 'run')} of wide lines plotted as outlines, read along their middle` : ''}${extra}; ${areaText(s.area)}`;
 
 /** The labels whose middle lies in the area. */
 const labelsIn = (sheet: Sheet, area: Area): Label[] =>

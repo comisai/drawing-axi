@@ -160,11 +160,15 @@ const lengths = (runs: Run[]) =>
 
 describe('a wide line plotted as its outline is one line', () => {
   it('reads a triangulated outline as its centre line, diagonal dropped', () => {
+    const centres: number[] = [];
     const segs = segmentsOf(triangulated(0, 0, 100, 0, 5), {
       bandOutlines: true,
+      centres,
     });
     assert.equal(segs.length, 4);
     assert.deepEqual(Array.from(segs).map(Math.round), [0, 0, 100, 0]);
+    // The centre line read is handed back, so a caller can count it.
+    assert.deepEqual(centres.map(Math.round), [0, 0, 100, 0]);
   });
 
   it('reads a plain four-sided outline the same, and two dashes sharing an end', () => {
@@ -221,6 +225,17 @@ describe('a style learns its join gap from its own dash pattern', () => {
       dashPeriodGap(segmentsOf(dashed(0, 900, 30, 11 * MM)), gap),
       null,
     );
+  });
+
+  it('learns nothing from one fitting drawn in each of a row of risers', () => {
+    // Ten risers, each broken once by the same fitting 10 mm long: every
+    // break agrees, but no line repeats it, so it is no dash pattern.
+    const risers: Stroke[] = [];
+    for (let k = 0; k < 10; k++) {
+      const x = k * 60;
+      risers.push(stroke([x, 0, x, 100]), stroke([x, 100 + 10 * MM, x, 300]));
+    }
+    assert.equal(dashPeriodGap(segmentsOf(risers), gap), null);
   });
 
   it('learns nothing from breaks that do not repeat', () => {
