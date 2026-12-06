@@ -1354,10 +1354,17 @@ const filedRow = (assign: ReadonlyMap<string, string>, u: Json) => {
     : filedFor(assign, text(u.selector));
 };
 
-/** A pipe label: a system code, then a size, such as W1-Ø40 or CW-P2 ⌀32. */
-const PIPE_LABEL = /^([A-Za-z][A-Za-z0-9-]*?)-?\s*[Ø⌀]/u;
-/** A riser tag: a system passing up or down, not the colour's own. */
-const RISER_TAG = /\b(UP|DN)\b/i;
+/**
+ * A pipe label: a system code, then a size, such as W1-Ø40, CW-P2 ⌀32 or
+ * CW-DN 50.
+ */
+const PIPE_LABEL = /^([A-Za-z][A-Za-z0-9-]*?)-?\s*(?:[Ø⌀]|[∅ø]\s*\d|DN\s*\d)/u;
+/**
+ * A riser tag: a system passing up or down, not the colour's own. DN with
+ * a nominal size after it, as DN 50, is a size, not "down"; DN 2" is still
+ * down.
+ */
+const RISER_TAG = /\bUP\b|\bDN\b(?!\s*\d{2,4}(?![\d"'./]))/i;
 /** The end of a list of labels a summary cut short. */
 const CUT_LIST = / and \d+ more$/;
 
