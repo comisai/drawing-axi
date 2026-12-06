@@ -39,7 +39,7 @@ import {
 const UNITS_FLAG = {
   type: 'string',
   value: '<m|ft>',
-  summary: 'Feet, LF, SF; --save stays in metres',
+  summary: 'Feet, LF, SF; saves stay in metres',
 } as const;
 
 const FILE = [{ name: '<file.pdf>', required: true }];
@@ -123,7 +123,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       exclude: {
         ...AREA_FLAGS.exclude,
-        summary: 'Leave this box out, such as a title block or key plan',
+        summary: 'Leave this box out, such as a title block',
       },
       'storey-box': {
         type: 'string',
