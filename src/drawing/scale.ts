@@ -744,9 +744,15 @@ function findScaleBar(
       // Two or three cells alternate by chance in a plan too; such a bar
       // needs a 0 at one end and a distance with a unit at the other.
       if (cells < 4 && !labelledAtBothEnds(sheet.labels, a, b, cells)) continue;
-      // Any bar needs a number at each end. The ruled rows of a table or a
-      // title block alternate too, and carry none.
-      if (!numberedEnds(sheet.labels, a, b, cells)) continue;
+      // Any bar needs a number at each end, or the ratio it is drawn at
+      // written at an end, as offices that caption a bar with its scale do.
+      // The ruled rows of a table or a title block, a slab's reinforcement
+      // and a dashed grid alternate too, and carry neither.
+      if (
+        !numberedEnds(sheet.labels, a, b, cells) &&
+        !ratioAtEnd(sheet.labels, a, b, cells, ratio)
+      )
+        continue;
       // A scale bar stands alone. A hatch, such as paving drawn in the plan,
       // is a field: the same ink goes on beyond the band on both sides. Of
       // equal bars, the one with the least ink beside it is taken.
@@ -918,6 +924,25 @@ function numberedEnds(
     if (start && end) return true;
   }
   return false;
+}
+
+/** The ratio the bar is drawn at, such as `1 : 50`, written at one of its ends. */
+function ratioAtEnd(
+  labels: readonly Label[],
+  edge: Edge,
+  opposite: Edge,
+  cells: number,
+  ratio: number,
+): boolean {
+  return labels.some((label) => {
+    if (label.source === 'note' || label.unreliable) return false;
+    const stated = captionRatio(label.text);
+    return (
+      stated !== null &&
+      Math.abs(stated / ratio - 1) < 0.005 &&
+      endDistance(label, edge, opposite, cells) !== null
+    );
+  });
 }
 
 /** A 0 at one end of the bar and a distance with a unit at the other. */

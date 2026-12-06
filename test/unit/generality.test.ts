@@ -281,16 +281,22 @@ describe('a slope is not a scale', () => {
   });
 });
 
-describe('a scale bar needs numbers at its ends', () => {
-  /** A bar of five cells, alternate cells ticked, with captions at its ends. */
+describe('a scale bar needs numbers or its ratio at its ends', () => {
+  /**
+   * A bar of five cells, alternate cells ticked, with captions at its ends.
+   * The scale caption sits far off, or right after the bar's end.
+   */
   const bar = (
     caption: string,
     ptPerUnit: number,
     units: number,
     ends: [string, string] | null,
+    captionAtEnd = false,
   ) => {
     const length = ptPerUnit * units;
-    const c = new Content().text(caption, 40, 20);
+    const c = captionAtEnd
+      ? new Content().text(caption, 44 + length, 82, 6)
+      : new Content().text(caption, 40, 20);
     c.line(40, 80, 40 + length, 80).line(40, 86, 40 + length, 86);
     const cell = length / 5;
     for (let i = 0; i < 5; i += 2)
@@ -321,6 +327,13 @@ describe('a scale bar needs numbers at its ends', () => {
     assert.equal(scale.ratio, 96);
     assert.equal(scale.basis, 'bar');
     assert.equal(scale.bar?.shown, '16 ft');
+  });
+
+  it('reads a bar captioned only by its ratio at its end', () => {
+    // Some offices number no cell: the scale is written where the bar ends.
+    const scale = bar('1 : 100', nominalPtPerM(100), 5, null, true);
+    assert.equal(scale.basis, 'bar');
+    assert.equal(scale.bar?.shown, '5 m');
   });
 
   it('takes no unlabelled ruling for a bar', () => {
