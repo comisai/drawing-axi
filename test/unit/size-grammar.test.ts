@@ -202,6 +202,20 @@ describe('a size written alone on one run', () => {
     );
   });
 
+  it('sizes its own run and no neighbour', () => {
+    assert.ok(lone);
+    // The labelled run and one that continues it, end to end.
+    const runs = [run(0, 0, 200, 0), run(200, 0, 400, 0)];
+    const sized = sizeRuns(runs, [{ ...lone, plain: true }], { reach: 4 });
+    assert.deepEqual(
+      sized.map((r) => [r.size, r.basis]),
+      [
+        ['1 1/4"', 'plain'],
+        [null, 'none'],
+      ],
+    );
+  });
+
   it('never outvotes a run label on the same run', () => {
     const runs = [run(0, 0, 200, 0)];
     const coded = sizeLabels([label('CW-Ø110', 120, -12, 150, -2)]);

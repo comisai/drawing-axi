@@ -523,8 +523,12 @@ export function sizeRuns(
     for (const item of boxed) {
       if (item.run.size) continue;
       const sizes = new Set<string>();
+      // A size written alone sizes the run it lies on and no further: it is
+      // weaker than a run label, and one stray size would otherwise spread
+      // along every pipe that touches it.
       for (const other of item.near)
-        if (other.run.size) sizes.add(other.run.size);
+        if (other.run.size && other.run.basis !== 'plain')
+          sizes.add(other.run.size);
       const [size] = sizes;
       // A band whose width rules the size out keeps none: a main the
       // branches tee into is not their size.
