@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.12
 
 - Sizes written the way other offices write them are read, and two silent misreadings are gone:
   - A hyphenated inch size, `1-1/4"`, was read as `1/4"`, and a feet-and-inches dimension, `24'-0"`, as a `0"` pipe. `1-1/4"`, `1¼"` and `1 1/4"` are now one size, `1 1/4"`; a feet-and-inches dimension (`24'-0"`, `3' 6 1/2"`) and `0"` are never a size. A number right after a letter stays the code's: `W1-3/4"` is `3/4"`.
