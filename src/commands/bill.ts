@@ -158,6 +158,8 @@ const WORDS = {
       detail: 'detail',
       apart: 'detail, kept apart',
       unplaced: 'detail, not placed',
+      otherFloor: 'detail, on another floor',
+      secondGeneral: 'general, not netted',
       alone: 'not netted',
       picture: 'picture page',
       none: 'not measured',
@@ -204,6 +206,10 @@ const WORDS = {
       `shares ${pct}% of its length with the general sheet, under 10%: it shows other pipe, so its rows are kept apart, not netted`,
     unplacedText:
       'overlap could not place it: its pipe is counted whole and its overlap is unknown',
+    otherFloorText: (s: string, f: string, g: string, gf: string) =>
+      `${s} (${f}) is netted on ${g} (${gf}). Net every sheet of ${f} in one overlap with ${f}'s general sheet.`,
+    secondGeneralText: (s: string, f: string, g: string) =>
+      `${s} (${f}) is the general sheet of another overlap than ${g}, ${f}'s general sheet: pipe drawn on both may be counted twice. Net every sheet of ${f} in one overlap with ${f}'s general sheet.`,
     pictureText: 'a picture page: nothing measured',
     noTotalsText: 'no lengths in this summary: nothing measured',
     pictureGap: (p: number) => `page ${p} is a picture: nothing measured`,
@@ -322,6 +328,8 @@ const WORDS = {
       detail: 'פרט',
       apart: 'פרט, נשמר בנפרד',
       unplaced: 'פרט, לא מוקם',
+      otherFloor: 'פרט, בקומה אחרת',
+      secondGeneral: 'כללי, לא קוזז',
       alone: 'לא קוזז',
       picture: 'גיליון תמונה',
       none: 'לא נמדד',
@@ -367,6 +375,10 @@ const WORDS = {
       `חולק ${pct}% מאורכו עם הגיליון הכללי, פחות מ-10%: הוא מציג צנרת אחרת, ולכן שורותיו נשמרות בנפרד ולא קוזזו`,
     unplacedText:
       'החפיפה לא מיקמה אותו: הצנרת שלו נספרת במלואה והחפיפה אינה ידועה',
+    otherFloorText: (s: string, f: string, g: string, gf: string) =>
+      `${s} (${f}) קוזז על ${g} (${gf}). יש לקזז כל גיליון של ${f} בחפיפה אחת עם הגיליון הכללי של ${f}.`,
+    secondGeneralText: (s: string, f: string, g: string) =>
+      `${s} (${f}) הוא הגיליון הכללי של חפיפה אחרת מזו של ${g}, הגיליון הכללי של ${f}: צנרת המצוירת בשניהם עלולה להיספר פעמיים. יש לקזז כל גיליון של ${f} בחפיפה אחת עם הגיליון הכללי של ${f}.`,
     pictureText: 'גיליון תמונה: לא נמדד דבר',
     noTotalsText: 'אין אורכים בסיכום הזה: לא נמדד דבר',
     pictureGap: (p: number) => `עמוד ${p} הוא תמונה: לא נמדד דבר`,
@@ -2208,13 +2220,28 @@ export async function bill(input: CommandInput): Promise<string> {
   const leftOut = sheets.some((s) => excludedText(s.doc));
   const coverage: Cell[][] = [];
   const coverageFails: string[] = [];
+  // A sheet's role: a detail where an overlap nets it, which readOverlaps
+  // allows once, else the general sheet of its first overlap.
   const roleOf = new Map<
     string,
     { o: OverlapIn; d?: OverlapIn['details'][number] }
   >();
-  for (const o of overlaps) {
-    roleOf.set(o.general.key, { o });
+  for (const o of overlaps)
     for (const d of o.details) roleOf.set(d.sheet.key, { o, d });
+  for (const o of overlaps)
+    if (!roleOf.has(o.general.key)) roleOf.set(o.general.key, { o });
+  // Each floor's general sheet: the first general sheet of the floor that
+  // no overlap of the floor nets as a detail. Every other sheet of the
+  // floor is netted, or kept apart, in an overlap of the floor; a sheet
+  // netted only on another floor's general sheet, or the general sheet of
+  // a second overlap, is never laid on it, and pipe drawn on both counts
+  // twice.
+  const floorGeneral = new Map<string, SheetIn>();
+  for (const o of overlaps) {
+    const g = o.general;
+    const role = roleOf.get(g.key);
+    if (!g.measured || role?.d || floorGeneral.has(g.floor)) continue;
+    floorGeneral.set(g.floor, g);
   }
   const gapRows: Cell[][] = [];
   const gap = (
@@ -2240,15 +2267,29 @@ export async function bill(input: CommandInput): Promise<string> {
         roleText = s.picture ? w.roles.picture : w.roles.none;
         check = s.picture ? w.pictureText : w.noTotalsText;
       } else if (role && !role.d) {
-        roleText = w.roles.general;
         const totals = role.o.doc.totals as Json | undefined;
         general = round(num(totals?.general_m), 1);
         net = general;
+        const first = floorGeneral.get(floor);
+        if (first && first !== s) {
+          roleText = w.roles.secondGeneral;
+          check = w.secondGeneralText(nameOf(s), floor, nameOf(first));
+          coverageFails.push(check);
+        } else roleText = w.roles.general;
       } else if (role?.d) {
         const d = role.d;
         placed = d.placed ? w.yes : w.no;
         detail = round(d.detailM, 1);
-        if (!d.placed) {
+        const g = role.o.general;
+        if (g.floor !== floor) {
+          roleText = w.roles.otherFloor;
+          if (d.placed) {
+            shared = d.netted ? round(d.sharedM, 1) : null;
+            net = d.netted ? round(d.detailM - d.sharedM, 1) : detail;
+          }
+          check = w.otherFloorText(nameOf(s), floor, nameOf(g), g.floor);
+          coverageFails.push(check);
+        } else if (!d.placed) {
           roleText = w.roles.unplaced;
           check = w.unplacedText;
           coverageFails.push(`${nameOf(s)}: ${w.unplacedText}`);
