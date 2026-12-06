@@ -80,31 +80,15 @@ import {
 import { lengthWarning, scaleLine } from './info.ts';
 
 /**
- * How a command reads its size labels. --status replaces the words that may
- * come before a size to say what is done to the pipe (EX, NEW), not which
- * system it is; `none` leaves no such word. A word that is also the code of
- * one of `codes`, such as a group named EX, is that system's code instead.
+ * How measure reads its size labels: the status words that may come before
+ * a size to say what is done to the pipe (EX, NEW), not which system it is.
+ * A word that is also the code of one of `codes`, such as a group named EX,
+ * is that system's code instead: that is how an office whose EX is a system
+ * says so.
  */
-export function grammarOf(
-  input: CommandInput,
-  codes: ReadonlyArray<string | null> = [],
-): SizeGrammar {
-  const flag = str(input.values, 'status');
-  let words: string[];
-  if (flag === undefined) words = [...STATUS_WORDS];
-  else if (/^none$/i.test(flag.trim())) words = [];
-  else {
-    words = flag
-      .split(',')
-      .map((w) => w.trim().toUpperCase())
-      .filter(Boolean);
-    if (!words.length || words.some((w) => !/^[A-Z]{1,8}$/.test(w)))
-      throw usage(
-        `--status takes words of letters separated by commas, such as --status ${STATUS_WORDS.join(',')}, or none.`,
-      );
-  }
+export function grammarOf(codes: ReadonlyArray<string | null>): SizeGrammar {
   const named = new Set(codes);
-  return { status: words.filter((w) => !named.has(w)) };
+  return { status: STATUS_WORDS.filter((w) => !named.has(w)) };
 }
 
 export interface Group {
@@ -807,10 +791,7 @@ export function measure(input: CommandInput): string {
   // A size written alone that lies on exactly one run sizes it: the label
   // can be no other run's. Beside two runs or more it is left out.
   const plainOne = !plain && input.values['plain-one'] === true;
-  const grammar = grammarOf(
-    input,
-    groups.map((g) => codeOf(g.name)),
-  );
+  const grammar = grammarOf(groups.map((g) => codeOf(g.name)));
   const scale = scaleOf(input.values, sheet);
   const warning = lengthWarning(scale);
   const limit = positiveInt(input.values, 'limit', 40);

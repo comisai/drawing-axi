@@ -75,7 +75,8 @@ const ALONE =
  * Words a label may start with to say what is done to the pipe, not which
  * system it is: existing, new, relocated. In "EX-1" CW" the system is CW.
  * The default list is the abbreviations common on US and Australian sheets;
- * `--status` replaces it where an office writes others.
+ * In measure and summary, a group named by one of these words makes it a
+ * system's code, for an office that writes it so.
  */
 export const STATUS_WORDS: readonly string[] = [
   'EX',

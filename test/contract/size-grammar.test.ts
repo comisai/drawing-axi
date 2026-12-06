@@ -88,16 +88,6 @@ describe('a feet-and-inches dimension', () => {
       ['1 1/4"'],
     );
   });
-
-  it('labels --status takes a list or none, and refuses other text', async () => {
-    assert.equal(
-      (await run('labels', 'inch.pdf', '--sizes', '--status', 'none')).code,
-      0,
-    );
-    const bad = await run('labels', 'inch.pdf', '--sizes', '--status', '4"');
-    assert.equal(bad.code, 2);
-    assert.match(bad.stdout, /--status takes words of letters/);
-  });
 });
 
 describe('bill files a colour by DN labels', () => {

@@ -79,12 +79,6 @@ const SOURCE: FlagSpec = {
   value: '<kind>',
   summary: 'shx (stroke-font text), text (font text), note (comments) or all',
 };
-const STATUS: FlagSpec = {
-  type: 'string',
-  value: '<words>',
-  summary:
-    'Words before a size that are not a system, default EX,EXIST,E,NEW,RELOC,R; none for no such words',
-};
 const EACH: FlagSpec = {
   type: 'boolean',
   summary: 'One row per item with its place, instead of counts',
@@ -210,7 +204,6 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'boolean',
         summary: 'The pipe sizes the labels name, with counts',
       },
-      status: STATUS,
       count: {
         type: 'string',
         multiple: true,

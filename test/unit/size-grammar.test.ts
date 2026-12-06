@@ -6,6 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { grammarOf } from '../../src/commands/measure.ts';
 import type { Label } from '../../src/drawing/model.ts';
 import {
   type GroupedRun,
@@ -145,8 +146,10 @@ describe('a size written before its system code', () => {
     assert.equal(one('NEW 2" HW')?.code, 'HW');
     // With no code after the size, the first word is the code, as before.
     assert.equal(one('EX-4"')?.code, 'EX');
-    // An office whose EX is a system: --status none.
+    // An office whose EX is a system names a group EX in measure.
     assert.equal(one('EX-1" CW', [])?.code, 'EX');
+    assert.deepEqual(grammarOf(['EX', 'CW']).status?.includes('EX'), false);
+    assert.equal(one('EX-1" CW', grammarOf(['EX']).status)?.code, 'EX');
     // A code first, then the size, is read as before.
     assert.equal(one('F-Ø3"')?.code, 'F');
     assert.equal(one('Ø160-1%')?.code, null);
