@@ -98,6 +98,25 @@ export type Op =
       arc: number;
     }
   | {
+      /**
+       * A highlight comment over the label at `at`, sized to the text an
+       * operation of the same edit writes there.
+       */
+      op: 'highlight_text';
+      at: Pt;
+      text?: string;
+      color: number;
+    }
+  | {
+      /**
+       * Everything of one colour inside a region: stroked ink such as a
+       * revision cloud, real-font text such as its note, and comments.
+       */
+      op: 'delete_markup';
+      color: number;
+      region: Region;
+    }
+  | {
       op: 'remove_annotations';
       subtypes?: string[];
       color?: number;
@@ -114,6 +133,8 @@ export const OP_NAMES = [
   'add_polyline',
   'add_arrow',
   'add_cloud',
+  'delete_markup',
+  'highlight_text',
   'remove_annotations',
 ] as const;
 
@@ -208,8 +229,8 @@ function color(v: unknown, field: string): number {
   return c;
 }
 
-function text(v: unknown, field: string): string {
-  if (typeof v !== 'string' || !v.length)
+function text(v: unknown, field: string, empty = false): string {
+  if (typeof v !== 'string' || (!v.length && !empty))
     throw invalid(field, 'must be a string of at least one character.');
   if ([...v].length > LIMITS.text)
     throw invalid(field, `is longer than ${LIMITS.text} characters.`);
@@ -277,7 +298,8 @@ function checkOp(item: unknown, field: string): Op {
         ...(item.text === undefined
           ? {}
           : { text: text(item.text, `${field}.text`).trim() }),
-        value: text(item.value, `${field}.value`),
+        // An empty value removes the label.
+        value: text(item.value, `${field}.value`, true),
       };
     }
     case 'add_text': {
@@ -556,6 +578,33 @@ function checkOp(item: unknown, field: string): Op {
           item.arc_pt === undefined
             ? 10
             : positive(item.arc_pt, `${field}.arc_pt`, 1000),
+      };
+    }
+    case 'delete_markup': {
+      only(item, ['op', 'color', 'region'], field);
+      if (item.color === undefined || item.region === undefined)
+        throw invalid(
+          field,
+          'needs color (the markup colour, as `layers` prints it) and region [x0, y0, x1, y1] or points around it.',
+        );
+      return {
+        op: kind,
+        color: color(item.color, `${field}.color`),
+        region: region(item.region, `${field}.region`),
+      };
+    }
+    case 'highlight_text': {
+      only(item, ['op', 'at', 'text', 'color'], field);
+      return {
+        op: kind,
+        at: point(item.at, `${field}.at`),
+        ...(item.text === undefined
+          ? {}
+          : { text: text(item.text, `${field}.text`).trim() }),
+        color:
+          item.color === undefined
+            ? 0xfff066
+            : color(item.color, `${field}.color`),
       };
     }
     case 'remove_annotations': {

@@ -160,6 +160,7 @@ function scopesOf(ops: readonly Op[]): Scope[] {
       (op.op === 'restyle_run' ||
         op.op === 'delete_run' ||
         op.op === 'reroute' ||
+        op.op === 'delete_markup' ||
         op.op === 'remove_annotations') &&
       op.region
     )
