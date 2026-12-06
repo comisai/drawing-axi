@@ -103,7 +103,7 @@ export interface LegendSheet {
 }
 
 /**
- * `--legend-from <legend.pdf[:page]>`: the page is the number after the last
+ * `--legend-from <pdf[:page]>`: the page is the number after the last
  * colon, unless the whole text names a file.
  */
 export function legendFromFlag(
