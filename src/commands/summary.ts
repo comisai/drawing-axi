@@ -831,6 +831,9 @@ export async function summary(input: CommandInput): Promise<string> {
   const shared: Values = {};
   for (const key of ['page', 'scale', 'pt-per-m'])
     if (input.values[key] !== undefined) shared[key] = input.values[key];
+  // A size written alone sizes a run when it lies on that run and on no
+  // other (basis plain). measure leaves it out unless --plain is given.
+  const sizing: Values = { 'plain-one': true };
   // Each reading command runs on the page already read, and its --save
   // record is kept in memory. A command that cannot answer leaves a gap.
   const gaps: string[] = [];
@@ -1177,6 +1180,7 @@ export async function summary(input: CommandInput): Promise<string> {
             group: groups,
             bands: hasBands,
             exclude: [...exclude, ...viewBoxes],
+            ...sizing,
           },
           'measure',
         )
@@ -1242,7 +1246,7 @@ export async function summary(input: CommandInput): Promise<string> {
           : null;
       const doc = await run(
         measure,
-        { group: groups, bands: hasBands, ...own, exclude },
+        { group: groups, bands: hasBands, ...own, exclude, ...sizing },
         `view ${i + 1}`,
       );
       const symbolsDoc = await run(
@@ -1993,6 +1997,7 @@ export async function summary(input: CommandInput): Promise<string> {
     symbolsShown: number,
     systemsShown: number,
     roomsShown: number,
+    sizesShown = sizes.length,
   ): Row => ({
     summary: [
       scale ? `1:${scale.ratio}` : 'no scale',
@@ -2036,7 +2041,16 @@ export async function summary(input: CommandInput): Promise<string> {
       systems.length > systemsShown
         ? `${systems.length - systemsShown} more, use --save or --full`
         : null,
-    sizes: sizes.length && systemsShown >= systems.length ? sizes : null,
+    sizes:
+      sizesShown > 0 && systemsShown >= systems.length
+        ? sizes.slice(0, sizesShown)
+        : null,
+    sizes_more:
+      sizes.length > sizesShown && systemsShown >= systems.length
+        ? sizesShown > 0
+          ? `${sizes.length - sizesShown} more, use --save or --full`
+          : `${plural(sizes.length, 'size row')}, use --save or --full`
+        : null,
     unassigned: unassigned.length
       ? unassigned.slice(0, full ? unassigned.length : UNASSIGNED_ROWS)
       : null,
@@ -2185,8 +2199,9 @@ export async function summary(input: CommandInput): Promise<string> {
     systemsShown: number,
     roomsShown: number,
     whole = full,
+    sizesShown = sizes.length,
   ) => {
-    const record = recordOf(symbolsShown, systemsShown, roomsShown);
+    const record = recordOf(symbolsShown, systemsShown, roomsShown, sizesShown);
     if (saved) record.saved = saved;
     // The headline, the unassigned and the excluded pipe lines are read
     // whole or not trusted; so are the storeys and tag series bill asks the
@@ -2205,26 +2220,38 @@ export async function summary(input: CommandInput): Promise<string> {
     );
   };
   if (full) return output(symbolRows.length, systems.length, roomRows.length);
-  // Give up rows of the longer of symbol kinds and rooms, then systems past
-  // the first three, until the whole record fits and no field is cut.
+  // Give up rows of the longer of symbol kinds and rooms, then size rows
+  // past the first three, then systems past the first three, then the size
+  // rows left, until the whole record fits and no field is cut. A sheet
+  // whose sizes are read has more size rows; they go before any system
+  // does, and before a check's detail is cut.
   let symbolsShown = Math.min(symbolRows.length, SYMBOL_ROWS);
   let roomsShown = Math.min(roomRows.length, ROOM_ROWS);
   let systemsShown = systems.length;
+  let sizesShown = sizes.length;
   const over = allowanceOf(
     Object.fromEntries(
       READ_OVER.map((k) => [k, recordOf(0, 0, 0)[k]] as [string, unknown]),
     ) as Row,
   );
   const fits = () =>
-    output(symbolsShown, systemsShown, roomsShown, true).length <=
+    output(symbolsShown, systemsShown, roomsShown, true, sizesShown).length <=
     OUTPUT_LIMIT + over;
   while (!fits()) {
     if (symbolsShown > 0 && symbolsShown >= roomsShown) symbolsShown--;
     else if (roomsShown > 0) roomsShown--;
+    else if (sizesShown > 3) sizesShown--;
     else if (systemsShown > 3) systemsShown--;
+    else if (sizesShown > 0) sizesShown = 0;
     else break;
   }
-  const shownText = output(symbolsShown, systemsShown, roomsShown);
+  const shownText = output(
+    symbolsShown,
+    systemsShown,
+    roomsShown,
+    full,
+    sizesShown,
+  );
   return shownText;
 }
 

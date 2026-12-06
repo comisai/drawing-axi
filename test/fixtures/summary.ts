@@ -97,14 +97,21 @@ function round2(n: number): number {
  * five separate boxes. With `singleSample`, the legend draws drainage as one
  * line, so its paired edges on the plan may be two pipes. With `keyPlan`, a
  * key plan (KEY_PLAN) sits under the legend, drawn in the pipes' colours.
+ * With `lone`, that size is written alone just above the cold run's last
+ * metres, and on no other pipe; with `dimension`, that text is written just
+ * above the hot run's last metres, as a dimension would be.
  */
 export function plumbingSheet({
   singleSample = false,
   keyPlan = false,
+  lone = '',
+  dimension = '',
   extra,
 }: {
   singleSample?: boolean;
   keyPlan?: boolean;
+  lone?: string;
+  dimension?: string;
   /** More to draw on the sheet, such as a level list or tags. */
   extra?: (c: Content) => void;
 } = {}): Buffer {
@@ -166,6 +173,14 @@ export function plumbingSheet({
   c.text('HW 20', ...pt(3.3, 6), 7);
   c.pen(0x008c33, 1);
   c.text('D 110', ...pt(6.5, 8.6), 7);
+  if (lone) {
+    c.pen(0x0040d9, 1);
+    c.text(lone, ...pt(18, 8.95), 7);
+  }
+  if (dimension) {
+    c.pen(0xd91a1a, 1);
+    c.text(dimension, ...pt(12.5, 10.45), 7);
+  }
   c.grey(0, 1);
   c.text('STORE', ...pt(3, 14), 9);
   c.text('WORKSHOP', ...pt(14, 5), 9);
