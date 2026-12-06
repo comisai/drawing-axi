@@ -425,19 +425,41 @@ describe('labels and tags', () => {
     const framed = await ok('tags', 'plan.pdf');
     assert.equal(
       framed.summary,
-      '0 tags with a size: the sheet marks no identifier with a size beside it',
+      '0 tags with a size: the sheet marks no identifier with a size beside it, and no label names a riser with a size and a direction',
     );
     assert.match(
       String(framed.left_out),
       /^5 id and size pairs stacked one line apart left out: .* Run with --loose to count them as tags$/,
     );
     const doc = await ok('tags', 'plan.pdf', '--loose');
-    assert.equal(doc.summary, '5 tags with a size, in 2 series and sizes');
+    assert.equal(
+      doc.summary,
+      '5 tags with a size, in 2 rows by series, size and frame',
+    );
     assert.equal(doc.left_out, undefined);
+    // No outline is drawn round these tags: their frame is none, and no
+    // legend line is named for them.
     assert.deepEqual(rowsOf(doc, 'tags'), [
-      { series: 'G', size: 'Ø75', count: EXPECT.tags.G, tags: 'G1 G2' },
-      { series: 'O', size: 'Ø110', count: EXPECT.tags.O, tags: 'O1 O2 O3' },
+      {
+        series: 'G',
+        size: 'Ø75',
+        frame: 'none',
+        count: EXPECT.tags.G,
+        legend: null,
+      },
+      {
+        series: 'O',
+        size: 'Ø110',
+        frame: 'none',
+        count: EXPECT.tags.O,
+        legend: null,
+      },
     ]);
+    const full = await ok('tags', 'plan.pdf', '--loose', '--full');
+    assert.deepEqual(
+      rowsOf(full, 'tags').map((r) => r.tags),
+      ['G1 G2', 'O1 O2 O3'],
+    );
     const each = await ok(
       'tags',
       'plan.pdf',
@@ -449,6 +471,7 @@ describe('labels and tags', () => {
     assert.deepEqual(rowsOf(each, 'tags')[0], {
       tag: 'O1',
       size: 'Ø110',
+      frame: 'none',
       x: 700,
       y: 300,
     });
@@ -1844,8 +1867,8 @@ describe('what real sheets showed', () => {
   it('pairs a tag with a size written in font text, and saves every place', async () => {
     const doc = await ok('tags', 'odd.pdf', '--loose', '--save', 't.json');
     assert.deepEqual(rowsOf(doc, 'tags'), [
-      { series: 'R', size: '4"', count: 1, tags: 'R1' },
-      { series: 'R', size: 'Ø110', count: 1, tags: 'R2' },
+      { series: 'R', size: '4"', frame: 'none', count: 1, legend: null },
+      { series: 'R', size: 'Ø110', frame: 'none', count: 1, legend: null },
     ]);
     const saved = JSON.parse(readFileSync(join(dir, 't.json'), 'utf8'));
     assert.deepEqual(
@@ -1853,8 +1876,15 @@ describe('what real sheets showed', () => {
         a.tag.localeCompare(b.tag),
       ),
       [
-        { tag: 'R1', series: 'R', size: '4"', x: 600, y: 200 },
-        { tag: 'R2', series: 'R', size: 'Ø110', x: 700, y: 200 },
+        { tag: 'R1', series: 'R', size: '4"', frame: 'none', x: 600, y: 200 },
+        {
+          tag: 'R2',
+          series: 'R',
+          size: 'Ø110',
+          frame: 'none',
+          x: 700,
+          y: 200,
+        },
       ],
     );
   });
@@ -2055,7 +2085,7 @@ describe('sizes written alone', () => {
       ['grey', 'Ø63'],
       ['t', 'unsized'],
     ]);
-    const tags = await ok('tags', 'odd.pdf', '--loose');
+    const tags = await ok('tags', 'odd.pdf', '--loose', '--full');
     assert.ok(rowsOf(tags, 'tags').some((r) => r.tags === 'R2'));
     // A size written alone sizes a group named by a code; a fixture's label
     // with its sizes in it sizes nothing.
