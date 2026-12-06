@@ -109,15 +109,34 @@ describe('a doubtful legend', () => {
 });
 
 describe('a legend on the layers of a referenced file', () => {
-  it('is no legend: the plan pipe stays unassigned', async () => {
-    const legend = await run('legend', 'furniture.pdf');
-    assert.match(String(body(legend.stdout).summary), /^0 legend lines/);
+  it('is no legend: its lines are candidates, and every colour is unassigned', async () => {
+    const legend = await run('legend', 'furniture.pdf', '--save', 'fl.json');
+    assert.match(
+      String(body(legend.stdout).summary),
+      /^legend not confirmed: 3 lines .*confidence 0 under 0\.5 \(no line passes the tests of a legend row: 3 on layers of referenced files\)/,
+    );
+    const fl = JSON.parse(readFileSync(join(dir, 'fl.json'), 'utf8'));
+    assert.equal(fl.confirmed, false);
+    assert.equal(fl.confidence, 0);
     const r = await run('summary', 'furniture.pdf', '--save', 'furn.json');
     const saved = JSON.parse(readFileSync(join(dir, 'furn.json'), 'utf8'));
     assert.deepEqual(saved.systems, []);
-    assert.equal(saved.legend_confirmed, undefined);
-    assert.equal(saved.totals.unassigned, 10);
-    assert.match(String(body(r.stdout).summary), /no legend system measured/);
+    assert.equal(saved.legend_confirmed, false);
+    assert.deepEqual(
+      saved.legend_candidates.map((c: { text: string }) => c.text),
+      ['SOFA', 'TABLE', 'BENCH'],
+    );
+    assert.equal(saved.totals.assigned, 0);
+    assert.ok(
+      saved.unassigned.some(
+        (u: { selector: string; length_m: number }) =>
+          u.selector === 'P-CW@#0040d9' && u.length_m === 10,
+      ),
+    );
+    assert.match(
+      String(body(r.stdout).summary),
+      /legend not confirmed \(3 candidate lines\): no system measured/,
+    );
   });
 });
 

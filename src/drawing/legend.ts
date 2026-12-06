@@ -411,12 +411,17 @@ function freeStandingTest(
   };
 }
 
-/** Whether a caption is written as a note: numbered, or a long sentence. */
+/** Whether a caption reads as a note: numbered, or over `maxWords` words. */
+export function readsAsNote(text: string, maxWords: number): boolean {
+  const trimmed = text.trim();
+  return NUMBERED_NOTE.test(trimmed) || captionWords(trimmed) > maxWords;
+}
+
+/** Whether a caption is written as a note, when the options test for it. */
 function noteCaption(label: Label, options: LegendOptions): boolean {
-  if (options.maxWords === undefined) return false;
-  const text = label.text.trim();
-  if (NUMBERED_NOTE.test(text)) return true;
-  return captionWords(text) > (options.maxWords ?? Infinity);
+  return (
+    options.maxWords !== undefined && readsAsNote(label.text, options.maxWords)
+  );
 }
 
 /**

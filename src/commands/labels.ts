@@ -2,7 +2,11 @@
 // paired with their sizes.
 
 import type { CommandInput } from '../cli/table.ts';
-import { LEGEND_CONFIDENCE, type LegendEntry } from '../drawing/legend.ts';
+import {
+  LEGEND_CONFIDENCE,
+  type LegendEntry,
+  readsAsNote,
+} from '../drawing/legend.ts';
 import { findLevelTags, isDepthLabel, pairsOf } from '../drawing/levels.ts';
 import {
   colorHex,
@@ -24,6 +28,7 @@ import {
   inArea,
   legendConfidenceOf,
   legendOf,
+  legendTests,
   list,
   NO_LAYER,
   openSheet,
@@ -597,7 +602,16 @@ export function legend(input: CommandInput): string {
   const full = input.values.full === true;
   const fontTextStatus = fontStatus(sheet);
   const { picked, area } = pickLabels(input, sheet.labels);
-  const entries = legendOf(sheet, picked, area);
+  const tested = legendOf(sheet, picked, area);
+  // Over the whole sheet, when no row passes the tests of a legend's, the
+  // rows they passed over are listed as a legend not confirmed, with the
+  // tests they fail: they are no key, and whoever reads the answer sees
+  // what is set aside rather than nothing.
+  const passedOver =
+    !tested.length && wholeSheet(area)
+      ? legendOf(sheet, picked, area, false)
+      : [];
+  const entries = tested.length ? tested : passedOver;
   const rows: Row[] = entries.map((e) => ({
     text: e.text,
     layer: sheet.layers[e.layer]?.name ?? NO_LAYER,
@@ -615,8 +629,13 @@ export function legend(input: CommandInput): string {
     : null;
   // A legend found over the whole sheet is scored; one read in a box the
   // caller drew is the caller's. A doubtful legend is listed, not trusted.
-  const confidence =
-    entries.length && wholeSheet(area)
+  const confidence = passedOver.length
+    ? {
+        score: 0,
+        confirmed: false,
+        doubts: [failedTests(sheet, passedOver)],
+      }
+    : entries.length && wholeSheet(area)
       ? legendConfidenceOf(sheet, entries)
       : null;
   const doubtful = confidence !== null && !confidence.confirmed;
@@ -669,4 +688,28 @@ export function legend(input: CommandInput): string {
             'Run `drawing-axi layers <file.pdf>` to tell systems apart by layer name and colour',
           ],
   });
+}
+
+/**
+ * Which tests of a legend row the rows passed over fail, as a doubt: a
+ * sample on a layer of a referenced file, a caption that reads as a note,
+ * and otherwise a sample joined to other ink of its layer or a caption that
+ * is a line of a paragraph.
+ */
+function failedTests(sheet: Sheet, entries: readonly LegendEntry[]): string {
+  const tests = legendTests(sheet);
+  let background = 0;
+  let notes = 0;
+  for (const e of entries)
+    if (tests.background?.(e.layer)) background++;
+    else if (readsAsNote(e.text, tests.maxWords ?? Infinity)) notes++;
+  const joined = entries.length - background - notes;
+  const parts = [
+    background ? `${background} on layers of referenced files` : null,
+    notes ? `${plural(notes, 'caption')} written as a note` : null,
+    joined
+      ? `${joined} with a sample joined to other ink of its layer, or a caption in a paragraph`
+      : null,
+  ].filter((p) => p !== null);
+  return `no line passes the tests of a legend row: ${parts.join(', ')}`;
 }

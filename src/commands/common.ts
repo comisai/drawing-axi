@@ -882,12 +882,14 @@ export function legendTests(
 /**
  * The legend in the area: each caption paired with the sample line or the
  * filled swatch on its row. Over the whole sheet, only the column of samples
- * that shows the most systems counts.
+ * that shows the most systems counts, and its rows pass `legendTests`;
+ * `tested` false reads it without them, to say what they passed over.
  */
 export function legendOf(
   sheet: Sheet,
   labels: readonly Label[],
   area: Area,
+  tested = true,
 ): LegendEntry[] {
   return readLegend(
     clipStrokes(sheet.strokes, area),
@@ -900,7 +902,7 @@ export function legendOf(
       // Inside a box the caller drew round the legend, every row counts.
       aligned: wholeSheet(area),
       maxSwatch: paperMm(15),
-      ...legendTests(sheet),
+      ...(tested ? legendTests(sheet) : {}),
     },
     [...sheet.fills, ...pictureSwatches(sheet)].filter((f) =>
       inArea(area, (f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2),
