@@ -17,6 +17,8 @@ export interface Comment {
   author?: string;
   /** Store the text as a string of bytes, one per character, not UTF-16. */
   bytes?: boolean;
+  /** The comment's colour, 0xRRGGBB, written as its /C entry. */
+  color?: number;
 }
 
 export interface PageSpec {
@@ -103,6 +105,15 @@ export class Content {
       .map((v) => (v / 255).toFixed(3))
       .join(' ');
     this.ops.push({ kind: 'raw', text: `${c} RG ${c} rg ${width} w` });
+    return this;
+  }
+
+  /**
+   * Colour operators written as given, such as `0 0.58 0.24 RG`, for a
+   * drawing whose colours are not whole 8-bit steps.
+   */
+  colorOps(text: string, width = 1): this {
+    this.ops.push({ kind: 'raw', text: `${text} ${width} w` });
     return this;
   }
 
@@ -342,7 +353,7 @@ export function buildPdf(pages: PageSpec[], options: PdfOptions = {}): Buffer {
       annots.push(n);
       objects.set(
         n,
-        `<< /Type /Annot /Subtype /Square /Rect [${num(Math.min(ax, bx))} ${num(Math.min(ay, by))} ${num(Math.max(ax, bx))} ${num(Math.max(ay, by))}] /T ${literal(c.author ?? 'AutoCAD SHX Text')} /F 4 /Contents ${c.bytes ? byteHex(c.text) : utf16Hex(c.text)} /Border [0 0 0] >>`,
+        `<< /Type /Annot /Subtype /Square /Rect [${num(Math.min(ax, bx))} ${num(Math.min(ay, by))} ${num(Math.max(ax, bx))} ${num(Math.max(ay, by))}] /T ${literal(c.author ?? 'AutoCAD SHX Text')}${c.color === undefined ? '' : ` /C [${[16, 8, 0].map((s) => num((((c.color as number) >> s) & 255) / 255)).join(' ')}]`} /F 4 /Contents ${c.bytes ? byteHex(c.text) : utf16Hex(c.text)} /Border [0 0 0] >>`,
       );
     }
     const properties = layerNames
