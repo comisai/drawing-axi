@@ -25,6 +25,8 @@ import {
   FLAT,
   flatSheet,
   KEY_PLAN,
+  LAYERED,
+  layeredSheet,
   MANY_COLOURS,
   manyColoursSheet,
   oddCentimetresSheet,
@@ -98,6 +100,15 @@ before(() => {
   writeFileSync(join(dir, 'layered-swatch.pdf'), layeredSwatchSheet());
   writeFileSync(join(dir, 'legend-layer.pdf'), legendLayerSheet());
   writeFileSync(join(dir, 'odd-cm.pdf'), oddCentimetresSheet());
+  writeFileSync(join(dir, 'layered.pdf'), layeredSheet());
+  writeFileSync(
+    join(dir, 'layered-walls.pdf'),
+    layeredSheet({ wallsAtPipeWidth: true }),
+  );
+  writeFileSync(
+    join(dir, 'labelled.pdf'),
+    layeredSheet({ labelledColour: true }),
+  );
 });
 
 describe('scale bars drawn as one box per cell', () => {
@@ -819,12 +830,20 @@ describe('summary --exclude', () => {
     assert.equal(drains(doc), PLUMBING.floor_drains);
     assert.equal(doc.unassigned, undefined);
     assert.match(String(doc.summary), /^1:100; 3 systems 93\.5 m; /);
+    // The box held the key plan's cold and hot runs: 7 of 100.5 m.
+    const out = KEY_PLAN.cold_m + KEY_PLAN.hot_m;
     assert.equal(
       doc.excluded,
       `1 box left out of every length, symbol and area: ${KEY_PLAN.box}`,
     );
-    // The saved summary keeps the box, under its seal, for bill to show.
+    assert.equal(
+      doc.excluded_pipe,
+      `${out} m of the sheet's ${93.5 + out} m of measured pipe (7%)`,
+    );
+    // The saved summary keeps the box and its metres, under its seal, for
+    // bill to show.
     assert.deepEqual(saved.excluded, [KEY_PLAN.box.split(',').map(Number)]);
+    assert.equal(saved.excluded_m, out);
     assert.ok(sealedOk(saved));
     assert.match(saved.measured, /whole sheet outside 2 excluded boxes$/);
     assert.equal(saved.totals.assigned, 93.5);
@@ -870,5 +889,109 @@ describe('summary --exclude', () => {
       assert.equal(refused.code, 2, bad);
       assert.match(refused.stdout, /--exclude/);
     }
+  });
+
+  it('says when the boxes leave out the whole drawing, by colour or by layer', async () => {
+    for (const [file, boxes] of [
+      ['key-plan.pdf', ['0,0,1191,842']],
+      // Two boxes that leave only the title block and the legend.
+      ['layered.pdf', ['0,0,880,842', '880,300,1191,590']],
+    ] as const) {
+      const r = await run(
+        'summary',
+        file,
+        ...boxes.flatMap((b) => ['--exclude', b]),
+        '--save',
+        'none-left.json',
+        '--force',
+      );
+      assert.equal(r.code, 0, r.stdout);
+      assert.match(
+        String(body(r.stdout).excluded_pipe),
+        /^([\d.]+) m of the sheet's \1 m of measured pipe \(100%\)\. The boxes leave out the whole drawing: bill takes counts for its floor, but no metres from --rows\. Exclude only a legend, key plan or title area to bill its pipe$/,
+      );
+      const saved = JSON.parse(
+        readFileSync(join(dir, 'none-left.json'), 'utf8'),
+      );
+      assert.ok(saved.excluded_m > 0);
+      assert.equal(saved.totals?.assigned ?? 0, 0);
+    }
+  });
+});
+
+describe('summary unassigned layers and label filing', () => {
+  const summed = async (file: string, ...args: string[]) => {
+    const r = await run('summary', file, ...args, '--full');
+    assert.equal(r.code, 0, r.stdout);
+    return body(r.stdout);
+  };
+
+  it("lists a black layer drawn in a legend system's width, not the walls", async () => {
+    const doc = await summed('layered.pdf');
+    assert.deepEqual(
+      rowsOf(doc, 'systems').map((x) => [x.system, x.length_m, x.selector]),
+      [
+        ['Water', LAYERED.water_m, 'W1@#000000'],
+        ['Drainage', LAYERED.drain_m, 'D1@#000000'],
+        ['Gas supply', LAYERED.gas_m, 'G1@#000000'],
+      ],
+    );
+    const rows = rowsOf(doc, 'unassigned');
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.selector, `${LAYERED.rainLayer}@#000000`);
+    assert.equal(rows[0]?.layer, LAYERED.rainLayer);
+    assert.equal(rows[0]?.length_m, LAYERED.rain_m);
+    assert.match(
+      String(doc.summary),
+      /; 1 layer not in the legend, 9 m unassigned /,
+    );
+    assert.match(
+      String(doc.unassigned_note),
+      /in 1 layer the legend does not name, listed under unassigned\. None of it is in a system/,
+    );
+  });
+
+  it("lists none where walls share the pipes' width, unless --list-layer names one", async () => {
+    const plain = await summed('layered-walls.pdf');
+    assert.equal(plain.unassigned, undefined);
+    assert.equal(plain.unassigned_note, undefined);
+    const listed = await summed(
+      'layered-walls.pdf',
+      '--list-layer',
+      LAYERED.rainLayer,
+      '--list-layer',
+      'NO-SUCH-LAYER',
+    );
+    assert.deepEqual(
+      rowsOf(listed, 'unassigned').map((x) => [x.layer, x.length_m]),
+      [[LAYERED.rainLayer, LAYERED.rain_m]],
+    );
+    const check = rowsOf(listed, 'checks').find(
+      (c) => c.check === 'listed layers',
+    );
+    assert.equal(check?.result, 'look');
+    assert.match(
+      String(check?.detail),
+      /^--list-layer 2 names a layer with no/,
+    );
+  });
+
+  it('lists no layer on a sheet whose systems are told apart by colour', async () => {
+    const doc = await summed('key-plan.pdf');
+    for (const row of rowsOf(doc, 'unassigned'))
+      assert.equal('layer' in row, false);
+  });
+
+  it('names in its note the colour bill files by its labels, and only the rest as in no system', async () => {
+    const doc = await summed('labelled.pdf');
+    const colour = rowsOf(doc, 'unassigned').find(
+      (x) => x.selector === 'P@#cc00cc',
+    );
+    assert.equal(colour?.layer, '-');
+    assert.equal(colour?.length_m, LAYERED.labelled_m);
+    assert.match(
+      String(doc.unassigned_note),
+      /\. bill files #cc00cc as W2 by 2 of 2 labels, unless --assign files it otherwise\. None of the other 9 m is in a system, size or total: /,
+    );
   });
 });
