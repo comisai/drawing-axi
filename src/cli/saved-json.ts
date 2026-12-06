@@ -47,10 +47,10 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   measure: [
     `{file: string, page: number, scale: {${scale}, text: string}, size_labels: string, pictures?, gaps?, colours?, band_widths?, bands_left_out?, bands_note?, settings_text: string,`,
     ` settings: {gap_mm, min_mm, reach_mm: number, plain_size_labels, bands: boolean, region: ${box} | null, exclude: ${box}[]},`,
-    ' groups: {group: string, length_m, runs, sized_m, unsized_m: number, layers: string[]}[],',
+    ' groups: {group: string, length_m, runs, sized_m, unsized_m, along_m: number, layers: string[]}[],',
     ' unplaced: {label, size: string, code: string | null, x, y: number}[],',
     ' sizes: {group, size: string, length_m: number, labelled_m, width_m?, od_mm?: number | null, runs: number}[],',
-    ' labels: {group, size, label: string, labelled_m, runs: number}[], labels_apart: {group, size, label: string, labels: number}[],',
+    ' labels: {group, size, label: string, labelled_m, runs: number}[], labels_apart: {group, size, label: string, labels: number}[], run_labels: {group, label: string, labels: number}[],',
     " runs: {group: string, layer?: string, size: string | null, basis: 'label' | 'width' | 'neighbour' | 'none', label: string | null, od_mm?, length_m: number, from: [number, number], to: [number, number]}[]}",
     'Keys before one type share it.',
     lengthWarning,
@@ -71,7 +71,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   summary: [
     `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, excluded?: [x0, y0, x1, y1][], excluded_m?: number, legend, legend_candidates?: {text, layer, color, at: string}[],`,
     " totals: {assigned, unassigned, unassigned_share_pct} | null, systems: {system, selector: string, length_m, runs: number, in_legend: 'yes', legend: true}[], sizes, runs: as in measure, runs with scale?, note?,",
-    ' unassigned: {selector: string, length_m, share_pct: number, labels, legend_colour_of?, layer?: string, legend: false}[], unassigned_note?,',
+    ' unassigned: {selector: string, length_m, share_pct: number, labels, legend_colour_of?, layer?: string, legend: false, labelled_m: number, run_labels: {label: string, labels: number}[]}[], unassigned_note?,',
     ' views: {view, systems, symbols, box, caption: string, length_m: number, area_m2: number | string}[],',
     ' symbols: {shape, size, legend, style, first_at: string, count: number, legend_shape: string | null, places: {x, y: number}[]}[], legend_samples: {caption, shape, size, style: string}[],',
     ' storeys: {storey, id, at: string, elevation: number | null}[], storey_groups: {box: [x0, y0, x1, y1], how: string, storeys: number}[], tag_series: {series, code, ids, sizes, count, legend: boolean | null}[],',

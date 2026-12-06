@@ -1449,7 +1449,7 @@ describe('bill', () => {
     });
     const filed = (...lists: string[]) => {
       const assign = new Map<string, string>();
-      const lines = assignByLabels(lists.map(doc), assign);
+      const { lines } = assignByLabels(lists.map(doc), assign);
       return [assign.get('#00aa00') ?? null, lines.length];
     };
     assert.deepEqual(filed('CW-P2-Ø40; CW-P2-Ø32'), ['CW-P2', 1]);
@@ -1462,7 +1462,7 @@ describe('bill', () => {
     assert.deepEqual(filed('Ø40; Ø32'), [null, 0]);
     assert.deepEqual(filed('-', '-'), [null, 0]);
     const given = new Map([['#00aa00', 'Cold water']]);
-    assert.deepEqual(assignByLabels([doc('W1-Ø40; W1-Ø32')], given), []);
+    assert.deepEqual(assignByLabels([doc('W1-Ø40; W1-Ø32')], given).lines, []);
     assert.equal(given.get('#00aa00'), 'Cold water');
   });
 
@@ -1638,9 +1638,12 @@ describe('bill', () => {
         {
           key: '#00aa00',
           code: 'W1',
+          by: 'code',
           of: 2,
           total: 4,
           shown: ['W1-Ø40', 'W1-Ø32'],
+          length: 0,
+          labelledPct: null,
         },
       ],
     );

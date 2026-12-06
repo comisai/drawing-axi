@@ -126,6 +126,11 @@ export interface SizedRun extends GroupedRun {
   basis: 'label' | 'width' | 'neighbour' | 'none';
   /** The label that sized it, as written. Null unless the basis is a label. */
   label: string | null;
+  /**
+   * Every size label that found this run its best fit, as written, whether
+   * or not its size won the run: the labels lying along the pipe.
+   */
+  placed?: string[];
 }
 
 export interface SizeOptions {
@@ -268,6 +273,9 @@ export function sizeRuns(
       continue;
     }
     if (placed) placed.count++;
+    const run = out[best] as SizedRun;
+    if (run.placed) run.placed.push(label.text);
+    else run.placed = [label.text];
     const tally = votes[best] as Map<string, Vote>;
     const entry = tally.get(label.size);
     if (entry) {

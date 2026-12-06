@@ -412,7 +412,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         multiple: true,
         value: "'<#rrggbb|selector>=<system>'",
         summary:
-          'File an unassigned colour, or a layer as measure --group names it, under a system; one whose pipe labels all give one code is filed by them',
+          'File an unassigned colour, or a layer as measure --group names it, under a system; one whose labels all give one code, or name one legend row, is filed by them',
       },
       storeys: {
         type: 'string',
@@ -449,6 +449,18 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<pct>',
         summary:
           'The answer asks about a colour over this % of a floor’s bill, default 5',
+      },
+      'labelled-share': {
+        type: 'string',
+        value: '<pct>',
+        summary:
+          'A colour is filed by its labels only when they lie along this % of its length, default 10; 0 for any',
+      },
+      'label-words': {
+        type: 'string',
+        value: '<on|off>',
+        summary:
+          'File a colour by labels that name one legend row in its own words, default on',
       },
       force: {
         type: 'boolean',
