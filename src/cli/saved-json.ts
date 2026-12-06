@@ -23,8 +23,8 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     lengthWarning,
   ],
   legend: [
-    `{${labelPage}, box: string | null, unread?: string, confirmed?: boolean, confidence?: number, doubts?: string[], legend: {text: string, layer: string, color: string, at: string}[]}`,
-    'confirmed, confidence: over the whole sheet only; doubts when not confirmed.',
+    `{${labelPage}, box: string | null, unread?: string, named_by_line?: string, confirmed?: boolean, confidence?: number, doubts?: string[], legend: {text: string, layer: string, color: string, at: string}[]}`,
+    'confirmed, confidence: over the whole sheet only; doubts when not confirmed. unread: rows whose caption is unreliable, unnamed; named_by_line: such rows named by the whole line under or over each caption.',
   ],
   labels: [
     `Default: {${labelPage}, labels: {text: string, count: number, at: string}[]}`,

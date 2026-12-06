@@ -27,6 +27,11 @@ export interface LegendEntry {
   caption?: [number, number, number, number];
   /** The box round the sample alone. */
   sample?: [number, number, number, number];
+  /**
+   * The caption level with the sample is marked unreliable, and the row is
+   * named by this whole line under or over it (see `standIns`): its box.
+   */
+  line?: [number, number, number, number];
 }
 
 export interface LegendOptions {
@@ -55,6 +60,11 @@ export interface LegendOptions {
   freeEnd?: number;
   /** Over the whole sheet only: a caption of more words than this is a note. */
   maxWords?: number;
+  /**
+   * Name a row only from the caption level with its sample: a caption marked
+   * unreliable leaves its row unnamed, never named by the line under it.
+   */
+  levelCaptions?: boolean;
 }
 
 /** Samples whose ends lie this close, in points, and which touch, are one. */
@@ -558,6 +568,10 @@ function unturn(entries: LegendEntry[]): LegendEntry[] {
       const [a, b, c, d] = entry.sample;
       entry.sample = [b, a, d, c];
     }
+    if (entry.line) {
+      const [a, b, c, d] = entry.line;
+      entry.line = [b, a, d, c];
+    }
   }
   entries.sort((a, b) => a.y - b.y || a.x - b.x);
   return entries;
@@ -636,9 +650,167 @@ export function readLegend(
 /** The other direction's legend wins with this many kinds, and twice as many. */
 const FULLER_KINDS = 4;
 
+/**
+ * The line that names a row in place of its caption lies at most this many
+ * text heights from it, centre to centre: the next line of the same row.
+ */
+const STAND_IN_PITCH = 2;
+
+/** The lines that name the rows lie at one offset from their captions, to this share. */
+const SAME_OFFSET = 0.25;
+
+/**
+ * Captions marked unreliable, each with the whole line that names its row
+ * instead. A legend in two languages writes each row twice, one line under
+ * the other; when the line level with the sample is marked unreliable (a
+ * stroke font's writer lost letters of it, or its font's character map is
+ * broken), the other line may still name the row whole. The line is taken
+ * only when the pattern is plain:
+ * - it reads whole, is no caption of its own (no sample level with it), has
+ *   three letters or more and is no note;
+ * - it lies under (or over) the caption within two text heights, centre to
+ *   centre, over at least half the narrower of the two, with no other row's
+ *   caption between them;
+ * - every unreliable caption of the column of samples has its own line on the same
+ *   side, at one offset (within a quarter);
+ * - more rows of the column show a line at that offset on that side than on
+ *   the other, two at least, counting rows whose caption reads whole: in
+ *   rows spaced evenly, a line under one row is also over the next, and only
+ *   the first or last row tells the sides apart. A tie leaves the rows
+ *   unnamed.
+ * The nearest line alone does not decide: in a legend whose rows lie close,
+ * a row's second line can sit nearer the next row's caption than its own.
+ * `levelCaptions` turns this off, leaving such rows unnamed, as `unread`.
+ */
+function standIns(
+  labels: readonly Label[],
+  rows: ReadonlyMap<number, Sample[]>,
+  cell: number,
+  options: LegendOptions,
+): Map<Label, Label> {
+  const found = new Map<Label, Label>();
+  if (!labels.some((l) => l.unreliable)) return found;
+  // The sample level with a label, as a caption pairs with it, nearest first.
+  const levelSample = (label: Label): Sample | null => {
+    const cy = (label.y0 + label.y1) / 2;
+    const half = (label.y1 - label.y0) / 2;
+    const k = Math.floor(cy / cell);
+    let best: Sample | null = null;
+    let bestGap = Infinity;
+    for (const dk of [-1, 0, 1])
+      for (const sample of rows.get(k + dk) ?? []) {
+        if (cy < sample.y0 - half * 0.9 || cy > sample.y1 + half * 0.9)
+          continue;
+        const gap =
+          sample.x1 <= label.x0
+            ? label.x0 - sample.x1
+            : sample.x0 >= label.x1
+              ? sample.x0 - label.x1
+              : -1;
+        if (gap < 0 || gap > options.reach || gap >= bestGap) continue;
+        best = sample;
+        bestGap = gap;
+      }
+    return best;
+  };
+  const captions: Array<{ label: Label; sample: Sample }> = [];
+  const lines: Label[] = [];
+  for (const label of labels) {
+    if (label.vertical) continue;
+    const sample = levelSample(label);
+    if (sample) captions.push({ label, sample });
+    else if (
+      !label.unreliable &&
+      [...label.text].filter((c) => /\p{L}/u.test(c)).length >= 3 &&
+      !noteCaption(label, options)
+    )
+      lines.push(label);
+  }
+  const doubts = captions.filter(({ label }) => label.unreliable);
+  if (!doubts.length || !lines.length) return found;
+  const mid = (l: Label) => (l.y0 + l.y1) / 2;
+  const over = (a: Label, b: Label) =>
+    Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) >=
+    0.5 * Math.min(a.x1 - a.x0, b.x1 - b.x0);
+  // The nearest whole line on one side of a caption, unless another row's
+  // caption lies between them.
+  const lineFor = (label: Label, side: number): Label | null => {
+    const h = label.y1 - label.y0;
+    let best: Label | null = null;
+    let bestDy = Infinity;
+    for (const line of lines) {
+      const dy = (mid(line) - mid(label)) * side;
+      if (dy <= 0 || dy >= bestDy) continue;
+      if (dy > STAND_IN_PITCH * Math.max(h, line.y1 - line.y0)) continue;
+      if (!over(label, line)) continue;
+      best = line;
+      bestDy = dy;
+    }
+    if (!best) return null;
+    const between = captions.some(({ label: other }) => {
+      if (other === label || !over(other, label)) return false;
+      const dy = (mid(other) - mid(label)) * side;
+      return dy > 0 && dy < bestDy;
+    });
+    return between ? null : best;
+  };
+  const sameColumn = (a: Sample, b: Sample) =>
+    Math.abs(a.x0 - b.x0) <= 6 &&
+    Math.abs(a.x1 - a.x0 - (b.x1 - b.x0)) <= Math.max(4, (b.x1 - b.x0) * 0.1);
+  const groups: Array<typeof doubts> = [];
+  for (const doubt of doubts) {
+    const group = groups.find((g) =>
+      sameColumn((g[0] as (typeof doubts)[number]).sample, doubt.sample),
+    );
+    if (group) group.push(doubt);
+    else groups.push([doubt]);
+  }
+  const taken = new Set<Label>();
+  for (const group of groups) {
+    const first = (group[0] as (typeof doubts)[number]).sample;
+    const column = captions.filter(({ sample }) => sameColumn(first, sample));
+    // On one side: the line of each caption that lost letters, and how many
+    // rows of the column, these and those that read whole, show a line at
+    // the same offset.
+    const side = (way: number) => {
+      const picks = new Map<Label, Label>();
+      const offsets: number[] = [];
+      for (const { label } of group) {
+        const line = lineFor(label, way);
+        if (!line || taken.has(line) || [...picks.values()].includes(line))
+          return { picks: null, showing: 0 };
+        picks.set(label, line);
+        offsets.push(mid(line) - mid(label));
+      }
+      const middle = [...offsets].sort((a, b) => a - b)[
+        Math.floor(offsets.length / 2)
+      ] as number;
+      const tolerance = Math.max(2, Math.abs(middle) * SAME_OFFSET);
+      if (offsets.some((o) => Math.abs(o - middle) > tolerance))
+        return { picks: null, showing: 0 };
+      let showing = 0;
+      for (const { label } of column) {
+        const line = lineFor(label, way);
+        if (line && Math.abs(mid(line) - mid(label) - middle) <= tolerance)
+          showing++;
+      }
+      return { picks, showing };
+    };
+    const under = side(1);
+    const above = side(-1);
+    const best = under.showing > above.showing ? under : above;
+    if (under.showing === above.showing || best.showing < 2) continue;
+    for (const [label, line] of best.picks ?? []) {
+      found.set(label, line);
+      taken.add(line);
+    }
+  }
+  return found;
+}
+
 function searchLegend(
   strokes: readonly Stroke[],
-  labels: readonly Label[],
+  given: readonly Label[],
   options: LegendOptions,
   fills: readonly Fill[],
 ): LegendEntry[] {
@@ -653,7 +825,7 @@ function searchLegend(
   // Stroke-font text is drawn as strokes too. A layer and colour whose strokes
   // mostly sit inside label boxes is lettering, and holds no samples.
   const boxes = new Map<number, Label[]>();
-  for (const label of labels) {
+  for (const label of given) {
     // Lettering is small. A box that covers many cells is not a text line.
     if (label.x1 - label.x0 > cell * 24 || label.y1 - label.y0 > cell * 24)
       continue;
@@ -746,6 +918,27 @@ function searchLegend(
       swatch: true,
       picture: fill.picture === true,
     });
+  }
+  // A caption marked unreliable is named by the whole line the legend writes
+  // under or over every such row, as a legend in two languages does. The
+  // line stands in as the caption, at the caption's place, and is no caption
+  // of its own.
+  const standIn = options.levelCaptions
+    ? new Map<Label, Label>()
+    : standIns(given, rows, cell, options);
+  const used = new Set(standIn.values());
+  const lineOf = new Map<Label, Label>();
+  const labels: Label[] = [];
+  for (const label of given) {
+    if (used.has(label)) continue;
+    const line = standIn.get(label);
+    if (!line) {
+      labels.push(label);
+      continue;
+    }
+    const caption: Label = { ...label, text: line.text, unreliable: false };
+    lineOf.set(caption, line);
+    labels.push(caption);
   }
   let pairs: Array<{ label: Label; sample: Sample }> = [];
   for (const label of labels) {
@@ -1073,19 +1266,26 @@ function searchLegend(
     const key = `${label.x0},${label.y0}|${sample.layer}|${sample.color}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    // A row named by the line under its caption takes that line in its box.
+    const line = lineOf.get(label);
+    const x0 = Math.min(label.x0, line?.x0 ?? label.x0);
+    const y0 = Math.min(label.y0, line?.y0 ?? label.y0);
+    const x1 = Math.max(label.x1, line?.x1 ?? label.x1);
+    const y1 = Math.max(label.y1, line?.y1 ?? label.y1);
     entries.push({
       text: label.text.trim(),
       layer: sample.layer,
       color: sample.color,
       x: (label.x0 + label.x1) / 2,
       y: (label.y0 + label.y1) / 2,
-      x0: Math.min(label.x0, sample.x0),
-      y0: Math.min(label.y0, sample.y0),
-      x1: Math.max(label.x1, sample.x1),
-      y1: Math.max(label.y1, sample.y1),
+      x0: Math.min(x0, sample.x0),
+      y0: Math.min(y0, sample.y0),
+      x1: Math.max(x1, sample.x1),
+      y1: Math.max(y1, sample.y1),
       swatch: sample.swatch,
       caption: [label.x0, label.y0, label.x1, label.y1],
       sample: [sample.x0, sample.y0, sample.x1, sample.y1],
+      ...(line ? { line: [line.x0, line.y0, line.x1, line.y1] } : {}),
     });
   }
   entries.sort((a, b) => a.y - b.y || a.x - b.x);

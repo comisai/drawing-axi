@@ -314,6 +314,47 @@ describe('DOS Hebrew that lost letters', () => {
     );
   });
 
+  it('trusts a label stored with no space on a sheet that shows the loss', () => {
+    // The writer leaves a space for each letter it loses, at the ends too:
+    // a word stored with none lost none, and one that lost its first or
+    // last letter keeps the space where it stood.
+    const labels = shxLabels([
+      ...CAPTIONS.map((c) => dos(c, LOST)),
+      dos('יחידה', LOST),
+      dos('קוטר', LOST),
+      dos('צינור', LOST),
+      dos('קידוח', LOST),
+    ]);
+    const words = labels.slice(CAPTIONS.length);
+    assert.deepEqual(
+      words.map((l) => [l.text, l.unreliable === true]),
+      [
+        ['יחידה', false],
+        ['קוט', true],
+        ['צי ו', true],
+        ['קידוח', false],
+      ],
+    );
+    // The captions the sheet rule caught are still marked.
+    assert.equal(
+      labels.slice(0, CAPTIONS.length).every((l) => l.unreliable === true),
+      true,
+    );
+  });
+
+  it('trusts a word whose letters a writer coded as %%nnn, with no space', () => {
+    // A writer that codes one label's letters and loses them elsewhere.
+    const coded = [...dos('מנהל')]
+      .map((c) => {
+        const index = CP1252.indexOf(c.charCodeAt(0));
+        return index >= 0 ? `%%${0x80 + index}` : c;
+      })
+      .join('');
+    const labels = shxLabels([coded, ...CAPTIONS.map((c) => dos(c, LOST))]);
+    assert.equal(labels[0]?.text, 'מנהל');
+    assert.equal(labels[0]?.unreliable, undefined);
+  });
+
   it('marks a label with a letter standing alone on a sheet too short to judge', () => {
     const labels = shxLabels([dos('צינור מים קרים', LOST), dos('קו חוזק')]);
     assert.equal(labels[0]?.unreliable, true);
