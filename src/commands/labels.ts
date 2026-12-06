@@ -73,19 +73,25 @@ function matcher(
   return (text) => re.test(text);
 }
 
-/**
- * A --match pattern folded as `foldText` folds a label: NFKC, final letter
- * forms read as their letter, quote marks left out. Null when folding
- * leaves no valid expression.
- */
-function foldedMatcher(pattern: string): ((text: string) => boolean) | null {
-  const folded = pattern
+/** A --match pattern folded as `foldText` folds a label's text. */
+const foldPattern = (pattern: string): string =>
+  pattern
     .normalize('NFKC')
     .replace(FINALS, (c) => FINAL_FORMS[c] ?? c)
     .replace(
       /\\?[\u0027\u0022\u0060\u05F3\u05F4\u2018\u2019\u201C\u201D]/gu,
       '',
     );
+
+/**
+ * A --match pattern tested on labels' folded text, or null. Only a plain
+ * pattern, or one folding changes, is folded: a wildcard such as . in an
+ * expression could match across the space after a word's final letter once
+ * it reads as the plain letter, and find what the pattern never meant.
+ */
+function foldedMatcher(pattern: string): ((text: string) => boolean) | null {
+  const folded = foldPattern(pattern);
+  if (literalOf(pattern) === null && folded === pattern) return null;
   try {
     const re = new RegExp(folded, 'iu');
     return (text) => re.test(foldText(text));

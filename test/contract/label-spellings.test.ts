@@ -175,6 +175,16 @@ describe('labels --match, spelling folded', () => {
     assert.match(String(wider.summary), /^3 different labels from 3 labels/);
   });
 
+  it('never folds an expression it did not write in a foldable form', async () => {
+    // \u05de.\u05e8 means the abbreviation; read with the final mem as a
+    // plain one, it would match across the space after it.
+    const doc = await ok('labels', 'sheet.pdf', '--match', '\u05de.\u05e8');
+    assert.deepEqual(
+      rowsOf(doc, 'labels').map((r) => r.text),
+      [SPELLINGS.abbreviation],
+    );
+  });
+
   it('lists a label one letter off as near', async () => {
     const doc = await ok('labels', 'sheet.pdf', '--match', 'hose station 3');
     assert.deepEqual(

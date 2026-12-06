@@ -27,6 +27,9 @@ export const SPELLINGS = {
   latin: ['Hose Station 3', "Hose Station3''", "Hose Station '3' L1-1"],
   /** One letter off: listed as near, never counted. */
   misspelt: 'Hose Staton 3',
+  /** An abbreviation with dots, and two words whose first ends in a final mem. */
+  abbreviation: '\u05de.\u05e8.',
+  finalMem: '\u05d2\u05dd \u05e8\u05d1',
   /** Risers of two sizes: a size is never folded away. */
   risers: ['Riser 32', 'Riser 32', 'Riser 50'],
 };
@@ -59,6 +62,8 @@ export function spellingSheet(): Buffer {
     ...S.latin.map((t, i) => at(t, 150 + 150 * i, 160)),
     at(S.misspelt, 150, 240),
     ...S.risers.map((t, i) => at(t, 150 + 150 * i, 320)),
+    at(S.abbreviation, 300, 240),
+    at(S.finalMem, 450, 240),
   ];
   return buildPdf([{ width: 600, height: 400, content: c, comments }]);
 }
