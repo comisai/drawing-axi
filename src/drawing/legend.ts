@@ -190,6 +190,28 @@ const SYSTEM_WORD =
 const SYSTEM_CODE =
   /^[A-Z]{1,4}(?:[-.][A-Z0-9]{1,3})?$|(?:^|[^\p{L}])[A-Z]{1,4}[-.][A-Z0-9]{1,3}(?:$|[^\p{L}])/u;
 
+/**
+ * A caption that is a tag, not a key: it writes what flows through the duct
+ * or pipe beside it, a number with a unit of flow (`1300 CFM`, `450 L/S`,
+ * `2000 m3/h`, `40 GPM`), or the duct's size, two whole numbers of two to
+ * four digits joined by an x (`35X30`, `600x300`, `12"x10"`). A legend
+ * names each system once for the whole sheet; a flow or a duct size belongs
+ * to one piece of the plan, so it is written on the plan beside that piece.
+ * A caption that names a system by word is never a tag, and a pipe's single
+ * size (`Ø110`, `2"`) is no tag either, as a legend may key its pipes by
+ * size. `summary --legend <box>` reads a legend the caller points at
+ * untested and unscored: the override.
+ */
+const FLOW_TAG = /\d\s*(?:cfm|cmh|gpm|l\/s|m[3\u00b3]\/hr?)(?![\p{L}\d])/iu;
+const DUCT_SIZE_TAG =
+  /(?:^|[^\p{L}\d.])\d{2,4}\s*["\u201d]?\s*[x\u00d7]\s*\d{2,4}(?![\d.])/iu;
+
+/** Whether a caption is a tag: a flow or a duct size (`FLOW_TAG`). */
+export function tagCaption(text: string): boolean {
+  if (SYSTEM_WORD.test(text)) return false;
+  return FLOW_TAG.test(text) || DUCT_SIZE_TAG.test(text);
+}
+
 /** A caption written this many times or more elsewhere is a plan note. */
 const PLAN_REPEATS = 10;
 
@@ -1300,6 +1322,12 @@ export interface RowEvidence {
   onPlan: boolean;
   /** No row with another caption has its style. */
   own: boolean;
+  /**
+   * One of its captions is a tag (`tagCaption`): a flow or a duct size. A
+   * tag row names a system only by a word, never by a code, as a tag's code
+   * is the piece of equipment it marks, and it earns nothing for its style.
+   */
+  tag: boolean;
 }
 
 export interface LegendConfidence {
@@ -1317,10 +1345,12 @@ export interface LegendConfidence {
  * 0.75 when it names a system this sheet does not draw, as a project's
  * legend lists every system and a sheet draws some; 0.5 when it names none
  * but its style is on the plan and is its own (no other caption has it,
- * and it has no other style); and 0 otherwise. Half means the rows are, on
- * the whole, a key: a legend in any language passes when each row has its
- * own style on the plan, while tags, notes and furniture names beside
- * lines of one style do not.
+ * and it has no other style), and is no tag (`tagCaption`); and 0
+ * otherwise. Half means the rows are, on the whole, a key: a legend in any
+ * language passes when each row has its own style on the plan, while tags,
+ * notes and furniture names beside lines of one style do not. A tag row's
+ * code names no system: an airflow tag beside its box's code (`VMAL-100`)
+ * and a duct size are no key, however their styles fall.
  */
 export const LEGEND_CONFIDENCE = 0.5;
 
@@ -1409,10 +1439,18 @@ export function legendConfidence(
     if ((spansOfCaption.get(at)?.length ?? 0) > 1)
       ambiguous.add(groups[i] as number);
   });
+  const tagGroup = new Set<number>();
+  entries.forEach((e, i) => {
+    if (tagCaption(e.text)) tagGroup.add(groups[i] as number);
+  });
   const namedGroup = new Set<number>();
   entries.forEach((e, i) => {
-    if (SYSTEM_WORD.test(e.text) || SYSTEM_CODE.test(e.text.trim()))
-      namedGroup.add(groups[i] as number);
+    const g = groups[i] as number;
+    if (
+      SYSTEM_WORD.test(e.text) ||
+      (!tagGroup.has(g) && SYSTEM_CODE.test(e.text.trim()))
+    )
+      namedGroup.add(g);
   });
   const evidence = new Map<number, RowEvidence>();
   entries.forEach((e, i) => {
@@ -1426,11 +1464,18 @@ export function legendConfidence(
       named: namedGroup.has(g),
       onPlan: ink >= minInk,
       own: (styleGroups.get(key)?.size ?? 0) <= 1 && !ambiguous.has(g),
+      tag: tagGroup.has(g),
     });
   });
   const rows: RowEvidence[] = [...evidence.values()];
   const points = rows.map((r): number =>
-    r.named ? (r.onPlan ? 1 : NAMED_OFF_PLAN) : r.onPlan && r.own ? 0.5 : 0,
+    r.named
+      ? r.onPlan
+        ? 1
+        : NAMED_OFF_PLAN
+      : r.onPlan && r.own && !r.tag
+        ? 0.5
+        : 0,
   );
   const score =
     Math.round((points.reduce((t, v) => t + v, 0) / rows.length) * 100) / 100;
@@ -1444,6 +1489,11 @@ export function legendConfidence(
   if (off) doubts.push(`${off} of ${n} styles are not drawn on the plan`);
   if (shared * 2 > n)
     doubts.push(`${shared} of ${n} rows share a style with another`);
+  const tags = rows.filter((r) => r.tag && !r.named).length;
+  if (tags)
+    doubts.push(
+      `${tags} of ${n} rows ${tags === 1 ? 'is a tag' : 'are tags'}, a flow or a duct size, not a system`,
+    );
   return { score, confirmed: score >= LEGEND_CONFIDENCE, rows, doubts };
 }
 
