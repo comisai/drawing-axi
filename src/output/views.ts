@@ -165,6 +165,8 @@ export function allowanceOf(fields: Row): number {
  * A single record: empty values dropped, long text cut unless --full. The
  * `uncut` fields are never cut; the `over` fields are never cut either, and
  * are printed on top of the bound, the rest fitting as it would without them.
+ * `extra` adds that many characters to the bound, for lines the caller prints
+ * on top of it the same way.
  */
 export function recordOutput(
   doc: Row,
@@ -173,11 +175,13 @@ export function recordOutput(
   help: readonly string[] = [],
   uncut: readonly string[] = [],
   over: readonly string[] = [],
+  extra = 0,
 ): string {
   uncut = [...uncut, ...over];
   return bounded(
     {
-      allowance: allowanceOf(Object.fromEntries(over.map((k) => [k, doc[k]]))),
+      allowance:
+        allowanceOf(Object.fromEntries(over.map((k) => [k, doc[k]]))) + extra,
       total: 1,
       narrower,
       build: (_shown, fieldLimit) => {

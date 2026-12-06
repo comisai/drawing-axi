@@ -129,6 +129,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         ...AREA_FLAGS.exclude,
         summary: 'Leave this box out, such as a title block',
       },
+      'main-view': {
+        type: 'string',
+        value: '<x0,y0,x1,y1>',
+        summary: "The plan's field",
+      },
       'storey-box': {
         type: 'string',
         value: '<x0,y0,x1,y1>',
