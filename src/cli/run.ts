@@ -119,6 +119,17 @@ export const COMMANDS: readonly CommandSpec[] = [
         ...AREA_FLAGS.exclude,
         summary: 'Leave this box out, such as a title block or key plan',
       },
+      'storey-box': {
+        type: 'string',
+        value: '<x0,y0,x1,y1>',
+        summary: 'Read storeys only in this box, no storey word needed',
+      },
+      'storey-word': {
+        type: 'string',
+        multiple: true,
+        value: '<word>',
+        summary: 'Another word that marks a storey label',
+      },
       'list-layer': {
         type: 'string',
         multiple: true,
@@ -426,7 +437,13 @@ export const COMMANDS: readonly CommandSpec[] = [
       lang: {
         type: 'string',
         value: '<en|he>',
-        summary: 'The language of the headers and notes, default en',
+        summary: 'The language of the headers, notes and answer, default en',
+      },
+      'ask-over': {
+        type: 'string',
+        value: '<pct>',
+        summary:
+          'The answer asks about a colour over this % of a floor’s bill, default 5',
       },
       force: {
         type: 'boolean',
