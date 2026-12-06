@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.12
 
 - `bill` nets each floor's sheets on that floor's general sheet. The `coverage` check fails, naming the sheet, for a detail an overlap nets on a general sheet billed under another floor: `<sheet> (B1) is netted on <general> (B2). Net every sheet of B1 in one overlap with B1's general sheet.` Its `Coverage` role is `detail, on another floor` (`פרט, בקומה אחרת`). It fails as well for the general sheet of a second overlap of one floor, which is never laid on the floor's general sheet (role `general, not netted`, `כללי, לא קוזז`): `<sheet> (B1) is the general sheet of another overlap than <general>, B1's general sheet: pipe drawn on both may be counted twice. …`. A floor's general sheet is the first general sheet of its overlaps that no overlap of the floor nets as a detail. A sheet that is a detail of its floor's overlap takes the `detail` role on `Coverage` even when it is the general sheet of a further overlap. The bill is still written and its figures do not change.
 - Output that changes: `bill`'s `coverage` check, its `help` line, the `Coverage` sheet's `role` and `check` and the `Gaps` coverage rows, for a sheet netted on another floor's general sheet, a floor with two general sheets, or a sheet that is both a detail and a general sheet. Every other answer is as before.
