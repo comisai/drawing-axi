@@ -190,7 +190,7 @@ If `text_status` says font text is unreadable, some or all font labels on that p
 
 If `text_status` says the character map is unreliable, the letters that did decode may be the wrong letters. `labels --each --full` marks each of them with `stored` `unreliable`. `tags` and `legend` leave those labels out of a series name. Ask for a PDF re-exported with selectable text before counting a series or a legend row from that page.
 
-If `text_status` says stroke-font text lost letters, the PDF writer left a space for letters its code page lacks, and the labels marked `unreliable` are partial words. No legend row, symbol name, tag series or `--count` is taken from them. `legend`'s `unread` line gives the layer and place of each legend row whose caption is marked: read the caption on `drawing-axi render <file.pdf> --region <x0,y0,x1,y1>`, then `drawing-axi measure <file.pdf> --group <name>=<layer>` with the name you read.
+If `text_status` says stroke-font text lost letters, the PDF writer left a space for letters its code page lacks, and the labels marked `unreliable` are partial words. No legend row, symbol name, tag series or `--count` is taken from them. `legend`'s `unread` line gives the layer and place of each legend row whose caption is marked: read the caption on `drawing-axi render <file.pdf> --region <x0,y0,x1,y1>`, then `drawing-axi measure <file.pdf> --group <name>=<layer>` with the name you read. In a legend that writes each row in two languages, `named_by_line` says which rows were named by the whole line under or over their marked caption; check one on `render`, or run `legend --level-captions` to leave them unnamed.
 
 ## The scale looks wrong
 
