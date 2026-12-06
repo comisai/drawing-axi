@@ -6,8 +6,10 @@ import type { Label } from '../../src/drawing/model.ts';
 import {
   findRisers,
   frameShape,
+  frameShared,
   OTHER_OUTLINE,
   seriesOf,
+  tagFrames,
 } from '../../src/drawing/tags.ts';
 
 /** A regular outline of n corners, the first at the given angle, closed. */
@@ -57,6 +59,25 @@ describe('frameShape', () => {
     }
     assert.equal(frameShape(ellipse), OTHER_OUTLINE);
     assert.equal(frameShape([0, 0, 10, 0, 0, 0]), OTHER_OUTLINE);
+  });
+});
+
+describe('frameShared', () => {
+  it('gives the frame an identifier and its size share, and none when the size is outside it', () => {
+    const ring: number[] = [];
+    for (let i = 0; i <= 32; i++) {
+      const a = (i / 32) * 2 * Math.PI;
+      ring.push(50 + 11 * Math.cos(a), 50 + 11 * Math.sin(a));
+    }
+    const frames = tagFrames({
+      strokes: [{ layer: 0, color: 0, width: 0.35, dash: '', pts: ring }],
+      layers: [{ name: 'TAGS' }],
+    } as unknown as Parameters<typeof tagFrames>[0]);
+    const id = { ...label('R1', 50, 45), x0: 47, x1: 53 };
+    const inside = { ...label('\u00d8110', 50, 56), x0: 44, x1: 56 };
+    const outside = { ...label('\u00d8110', 50, 75), x0: 44, x1: 56 };
+    assert.equal(frameShared(id, inside, frames)?.shape, 'circle');
+    assert.equal(frameShared(id, outside, frames), null);
   });
 });
 

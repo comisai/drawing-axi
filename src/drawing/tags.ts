@@ -35,11 +35,26 @@ const ID =
  */
 const FRAMED_ID = /^(?:[A-Za-z]|\d{1,3}-\d{1,2})$/;
 
-const middleIn = (l: Label, f: Frame): boolean => {
+/** Whether a label's middle lies in a frame's box. */
+export const middleIn = (l: Label, f: Frame): boolean => {
   const x = (l.x0 + l.x1) / 2;
   const y = (l.y0 + l.y1) / 2;
   return x >= f.x0 && x <= f.x1 && y >= f.y0 && y <= f.y1;
 };
+
+/**
+ * The tag frame an identifier and its size share: the smallest frame round
+ * the identifier (see frameRound), when the size's middle lies in it too.
+ * Null when they share none.
+ */
+export function frameShared(
+  id: Label,
+  size: Label,
+  frames: ReadonlyMap<string, readonly Frame[]>,
+): Frame | null {
+  const f = frameRound(id, frames);
+  return f && middleIn(size, f) ? f : null;
+}
 
 /** The series an identifier belongs to. */
 export function seriesOf(id: string): string {
@@ -96,10 +111,8 @@ export function findTags(
       for (let dy = -1; dy <= 1; dy++) {
         for (const id of grid.get(`${gx + dx},${gy + dy}`) ?? []) {
           if (used.has(id)) continue;
-          if (framedOnly.has(id)) {
-            const f = frames ? frameRound(id, frames) : null;
-            if (!f || !middleIn(label, f)) continue;
-          }
+          if (framedOnly.has(id) && !(frames && frameShared(id, label, frames)))
+            continue;
           const ix = (id.x0 + id.x1) / 2;
           const iy = (id.y0 + id.y1) / 2;
           // Stacked: one above the other, about a text line apart.
@@ -118,7 +131,6 @@ export function findTags(
     if (!best) continue;
     used.add(best);
     const id = best.text.trim();
-    const round = frames ? frameRound(best, frames) : null;
     tags.push({
       id,
       series: seriesOf(id),
@@ -126,7 +138,7 @@ export function findTags(
       x: (best.x0 + best.x1) / 2,
       y: (best.y0 + best.y1) / 2,
       sizeLabel: label,
-      frame: round && middleIn(label, round) ? round : null,
+      frame: frames ? frameShared(best, label, frames) : null,
     });
   }
   return tags;
