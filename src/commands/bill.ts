@@ -38,6 +38,7 @@ import {
   sealedOk,
   str,
 } from './common.ts';
+import { legendRowsOf, rowsNamed, rowsSharing } from './filing.ts';
 import { countText } from './labels.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 
@@ -125,6 +126,9 @@ const WORDS = {
       'check',
     ],
     excludedColumns: ['left_out', 'left_out_m', 'left_out_pct'],
+    labelColumns: ['by_labels_m', 'by_labels'],
+    byLabel: (key: string, m: number, system: string, words: boolean) =>
+      `${key} ${m} m as ${system} (${words ? 'labels name its legend row' : 'labels give its code'})`,
     unassignedColumns: [
       'floor',
       'sheet',
@@ -295,6 +299,9 @@ const WORDS = {
       'בדיקה',
     ],
     excludedColumns: ['אזורים שהושמטו', "הושמט (מ')", 'הושמט (%)'],
+    labelColumns: ["שויך לפי תוויות (מ')", 'שויך לפי תוויות'],
+    byLabel: (key: string, m: number, system: string, words: boolean) =>
+      `${key} ${m} מ' כ-${system} (${words ? 'התוויות נוקבות בשורת המקרא שלו' : 'התוויות נותנות את הקוד שלו'})`,
     unassignedColumns: [
       'קומה',
       'גיליון',
@@ -1300,6 +1307,31 @@ function readAssign(input: CommandInput): Map<string, string> {
   return out;
 }
 
+/**
+ * --labelled-share <pct> and --label-words <on|off>: the rules bill files a
+ * colour by its own labels with.
+ */
+function filingRulesOf(input: CommandInput): FilingRules {
+  const share = str(input.values, 'labelled-share');
+  const words = str(input.values, 'label-words');
+  if (
+    share !== undefined &&
+    (!/^\d+(\.\d+)?$/.test(share.trim()) || Number(share) > 100)
+  )
+    throw usage(
+      `--labelled-share takes a percentage from 0 to 100: a colour is filed by its labels only when labels lie along at least that share of its length, default ${LABELLED_SHARE}; 0 files it whatever the share.`,
+    );
+  if (words !== undefined && !/^(on|off)$/.test(words.trim()))
+    throw usage(
+      '--label-words takes on or off: whether a colour is filed by labels that name a legend row in its own words, default on.',
+    );
+  return {
+    labelledShare:
+      share === undefined ? FILING_DEFAULTS.labelledShare : Number(share),
+    words: words === undefined ? FILING_DEFAULTS.words : words.trim() === 'on',
+  };
+}
+
 /** The layer of a selector such as LAYER@#rrggbb, or null. */
 const layerOf = (selector: string): string | null =>
   /^(.{1,80}?)@#[0-9a-f]{6}\b/i.exec(selector.trim())?.[1] ?? null;
@@ -1374,86 +1406,284 @@ const RISER_TAG = /\bUP\b|\bDN\b(?!\s*\d{2,4}(?![\d"'./]))/i;
 /** The end of a list of labels a summary cut short. */
 const CUT_LIST = / and \d+ more$/;
 
-/** A colour or layer its own pipe labels file under one system. */
+/** A colour or layer its own labels file under one system. */
 export interface LabelFiling {
   /** The colour (#rrggbb) or layer the row is filed by. */
   key: string;
+  /** The system it is filed under: its labels' code, or a legend row. */
   code: string;
-  /** Labels naming the code, of the labels listed beside the row. */
+  /** code: its labels give one system code; words: one legend row's words. */
+  by: 'code' | 'words';
+  /** Labels naming the system, of the labels along the row. */
   of: number;
   total: number;
   shown: string[];
+  /** Its length, from every sheet, and the share of it labels sized. */
+  length: number;
+  labelledPct: number | null;
 }
 
 /**
- * A colour the legend leaves out whose pipe labels all name one system, such
- * as W1-Ø40 and W1-Ø32, filed under that system for the whole set, unless
- * --assign files it. Labels come from each summary's unassigned rows. A
- * riser tag (UP, DN) and a label that is not a pipe label, such as a room
- * name, do not count. A cut list, labels of two systems or a single label
- * leave the colour unassigned. A row the summary lists as a layer is filed
- * by its layer. `summary` names these filings in its unassigned note, and
- * `bill` makes them.
+ * A colour or layer with labels along it that its labels do not file: they
+ * name no legend row (none), two rows or codes (two), one row with a
+ * single label (one), or one with too few of its metres labelled (few); or
+ * a summary saved before run_labels cut its list short (cut).
  */
-export function labelFilings(
+export interface LabelQuestion {
+  key: string;
+  reason: 'none' | 'two' | 'one' | 'few' | 'cut';
+  /**
+   * The rows or codes named (two, one, few), the rows sharing a word with
+   * the labels (none), or none (cut).
+   */
+  rows: string[];
+  /** Its labels from every sheet, the most written first. */
+  labels: string[];
+  length: number;
+  labelledPct: number | null;
+}
+
+/**
+ * A colour filed by its labels has at least this share of its length with a
+ * size label along it (labelled_m over length_m, over every sheet given),
+ * else it is asked about. A default set from two offices' sheets: a colour
+ * filed rightly by its labels carries them along much of its length, while
+ * a background or wall colour that crosses a few labelled pipes holds a
+ * handful of them over a kilometre or more. On both, every colour filed
+ * rightly had over twice this share, and each background colour its labels
+ * would have filed had under half of it. `bill --labelled-share` sets it; 0
+ * turns it off.
+ */
+export const LABELLED_SHARE = 10;
+
+export interface FilingRules {
+  /** --labelled-share, percent. */
+  labelledShare: number;
+  /** --label-words: file by a legend row's words. */
+  words: boolean;
+}
+
+export const FILING_DEFAULTS: FilingRules = {
+  labelledShare: LABELLED_SHARE,
+  words: true,
+};
+
+/** Each label along a row, with how many places write it. */
+function alongRow(u: Json): { labels: Map<string, number>; cut: boolean } {
+  const labels = new Map<string, number>();
+  if (Array.isArray(u.run_labels)) {
+    for (const l of u.run_labels as Json[]) {
+      const t = text(l?.label).trim();
+      if (t) labels.set(t, (labels.get(t) ?? 0) + Math.max(1, num(l.labels)));
+    }
+    return { labels, cut: false };
+  }
+  // A summary saved before run_labels: its first labels, maybe cut short.
+  const raw = text(u.labels).trim();
+  for (const label of raw.replace(CUT_LIST, '').split(';')) {
+    const t = label.trim();
+    if (t && t !== '-') labels.set(t, (labels.get(t) ?? 0) + 1);
+  }
+  return { labels, cut: CUT_LIST.test(raw) };
+}
+
+/**
+ * Colours the legend leaves out, filed by their own labels for the whole
+ * set unless --assign files them. A riser tag (UP, DN) does not count.
+ * - By the labels shown: when the labels a summary shows beside the row,
+ *   pooled over every summary given, are not cut short and two or more of
+ *   them are pipe labels (a code and a size, such as W1-Ø40) all giving one
+ *   code, the colour is filed under that code, as before.
+ * - Else by every label along its runs (run_labels), pooled over every
+ *   summary given, so a companion sheet's labels count: by code, when the
+ *   pipe labels all give one code, at least two of them; or by words, when
+ *   two or more labels name one legend row by its distinguishing words
+ *   (filing.ts) and none names another. Either way, a size label lies along
+ *   at least --labelled-share of its length.
+ * A row the summary lists as a layer is filed by its layer. What its labels
+ * leave unfiled is returned as a question with the evidence. `summary`
+ * names these filings in its unassigned note, and `bill` makes them.
+ */
+export function labelEvidence(
   docs: readonly Json[],
   assign: ReadonlyMap<string, string>,
-): LabelFiling[] {
+  rules: FilingRules = FILING_DEFAULTS,
+): { filings: LabelFiling[]; questions: LabelQuestion[] } {
   const byKey = new Map<
     string,
-    { codes: Set<string>; shown: Set<string>; all: Set<string>; cut: boolean }
+    {
+      labels: Map<string, number>;
+      /** Every label, riser tags too. */
+      all: Set<string>;
+      cut: boolean;
+      /** The labels shown: their codes, pipe labels, all, and a cut list. */
+      shown: { codes: Set<string>; coded: Set<string>; all: Set<string> };
+      shownCut: boolean;
+      length: number;
+      labelled: number;
+      known: boolean;
+    }
   >();
   for (const doc of docs)
     for (const u of rows(doc, 'unassigned')) {
       const key = rowKey(u);
-      const raw = text(u.labels).trim();
-      if (!key || filedRow(assign, u) || !raw || raw === '-') continue;
+      if (!key || filedRow(assign, u)) continue;
       const e = byKey.get(key) ?? {
-        codes: new Set<string>(),
-        shown: new Set<string>(),
+        labels: new Map<string, number>(),
         all: new Set<string>(),
         cut: false,
+        shown: { codes: new Set(), coded: new Set(), all: new Set() },
+        shownCut: false,
+        length: 0,
+        labelled: 0,
+        known: true,
       };
       byKey.set(key, e);
-      if (CUT_LIST.test(raw)) e.cut = true;
+      e.length += num(u.length_m);
+      if (typeof u.labelled_m === 'number') e.labelled += u.labelled_m;
+      else e.known = false;
+      const raw = text(u.labels).trim();
+      if (CUT_LIST.test(raw)) e.shownCut = true;
       for (const label of raw.replace(CUT_LIST, '').split(';')) {
         const t = label.trim();
-        if (!t) continue;
-        e.all.add(t);
+        if (!t || t === '-') continue;
+        e.shown.all.add(t);
         if (RISER_TAG.test(t)) continue;
         const m = PIPE_LABEL.exec(t);
         if (!m) continue;
-        e.codes.add((m[1] as string).toUpperCase());
-        e.shown.add(t);
+        e.shown.codes.add((m[1] as string).toUpperCase());
+        e.shown.coded.add(t);
+      }
+      const along = alongRow(u);
+      if (along.cut) e.cut = true;
+      for (const [t, n] of along.labels) {
+        e.all.add(t);
+        if (!RISER_TAG.test(t)) e.labels.set(t, (e.labels.get(t) ?? 0) + n);
       }
     }
-  const out: LabelFiling[] = [];
+  const legend = rules.words ? legendRowsOf(docs) : [];
+  const filings: LabelFiling[] = [];
+  const questions: LabelQuestion[] = [];
   for (const [key, e] of byKey) {
-    const [code, other] = [...e.codes];
-    if (e.cut || !code || other !== undefined || e.shown.size < 2) continue;
-    out.push({
-      key,
-      code,
-      of: e.shown.size,
-      total: e.all.size,
-      shown: [...e.shown],
-    });
+    // The labels shown all give one code.
+    const [shownCode, otherCode] = [...e.shown.codes];
+    if (
+      !e.shownCut &&
+      shownCode &&
+      otherCode === undefined &&
+      e.shown.coded.size >= 2
+    ) {
+      filings.push({
+        key,
+        code: shownCode,
+        by: 'code',
+        of: e.shown.coded.size,
+        total: e.shown.all.size,
+        shown: [...e.shown.coded],
+        length: e.length,
+        labelledPct:
+          e.known && e.length > 0
+            ? round((e.labelled / e.length) * 100, 1)
+            : null,
+      });
+      continue;
+    }
+    if (!e.labels.size) continue;
+    const labels = [...e.labels].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+    const labelledPct =
+      e.known && e.length > 0 ? round((e.labelled / e.length) * 100, 1) : null;
+    const few =
+      labelledPct !== null &&
+      rules.labelledShare > 0 &&
+      labelledPct < rules.labelledShare;
+    const ask = (reason: LabelQuestion['reason'], named: string[]) =>
+      questions.push({
+        key,
+        reason,
+        rows: named,
+        labels,
+        length: e.length,
+        labelledPct,
+      });
+    const file = (code: string, by: LabelFiling['by'], shown: string[]) => {
+      if (few) ask('few', [code]);
+      else
+        filings.push({
+          key,
+          code,
+          by,
+          of: shown.length,
+          total: e.all.size,
+          shown,
+          length: e.length,
+          labelledPct,
+        });
+    };
+    // By code.
+    const codes = new Set<string>();
+    const coded: string[] = [];
+    for (const t of labels) {
+      const m = PIPE_LABEL.exec(t);
+      if (!m) continue;
+      codes.add((m[1] as string).toUpperCase());
+      coded.push(t);
+    }
+    if (codes.size > 1) {
+      ask('two', [...codes]);
+      continue;
+    }
+    if (e.cut) {
+      // A summary saved before run_labels lists a few labels: the others
+      // may name another system.
+      ask('cut', []);
+      continue;
+    }
+    if (codes.size === 1 && coded.length >= 2) {
+      file([...codes][0] as string, 'code', coded);
+      continue;
+    }
+    if (!legend.length) continue;
+    // By a legend row's words.
+    const named = new Map<string, { n: number; shown: string[] }>();
+    for (const t of labels) {
+      for (const system of rowsNamed(t, legend)) {
+        const r = named.get(system) ?? { n: 0, shown: [] };
+        named.set(system, r);
+        r.n += e.labels.get(t) ?? 1;
+        r.shown.push(t);
+      }
+    }
+    const [one, two] = [...named];
+    if (two) ask('two', [...named.keys()]);
+    else if (one && one[1].n >= 2) file(one[0], 'words', one[1].shown);
+    else if (one) ask('one', [one[0]]);
+    else ask('none', rowsSharing(labels, legend));
   }
-  return out;
+  return { filings, questions };
 }
 
+/** The filings of labelEvidence. */
+export const labelFilings = (
+  docs: readonly Json[],
+  assign: ReadonlyMap<string, string>,
+  rules: FilingRules = FILING_DEFAULTS,
+): LabelFiling[] => labelEvidence(docs, assign, rules).filings;
+
 /**
- * labelFilings for the whole set: each filed colour or layer is added to
+ * labelEvidence for the whole set: each filed colour or layer is added to
  * `assign`, and its line for the answer returned.
  */
 export function assignByLabels(
   docs: readonly Json[],
   assign: Map<string, string>,
-): string[] {
-  return labelFilings(docs, assign).map((f) => {
+  rules: FilingRules = FILING_DEFAULTS,
+): { lines: string[]; filings: LabelFiling[]; questions: LabelQuestion[] } {
+  const found = labelEvidence(docs, assign, rules);
+  const lines = found.filings.map((f) => {
     assign.set(f.key, f.code);
     return `${f.key}=${f.code} (${f.shown.slice(0, 3).join(', ')})`;
   });
+  return { lines, ...found };
 }
 
 /**
@@ -1745,10 +1975,13 @@ export async function bill(input: CommandInput): Promise<string> {
   checkStoreys(storeys);
   const roomsIn = readRooms(input, sheets);
   const roomLines = countLines(roomsIn.rooms, overlaps);
-  const byLabels = assignByLabels(
+  const rules = filingRulesOf(input);
+  const labelled = assignByLabels(
     sheets.map((s) => s.doc),
     assign,
+    rules,
   );
+  const byLabels = labelled.lines;
 
   const floors: string[] = [];
   for (const s of sheets) if (!floors.includes(s.floor)) floors.push(s.floor);
@@ -2232,6 +2465,27 @@ export async function bill(input: CommandInput): Promise<string> {
   // Coverage: every sheet, its own length, and how it was netted. A sheet
   // summarised with --exclude names the boxes it left out.
   const leftOut = sheets.some((s) => excludedText(s.doc));
+  // Metres a colour's own labels filed, apart from the legend's, per colour.
+  const byLabelOf = new Map(labelled.filings.map((f) => [f.key, f] as const));
+  const byLabelsShown = byLabelOf.size > 0;
+  const labelCells = (s: SheetIn): Cell[] => {
+    const per = new Map<string, number>();
+    for (const u of rows(s.doc, 'unassigned')) {
+      const filed = filedRow(assign, u);
+      if (filed && byLabelOf.has(filed.key))
+        per.set(filed.key, (per.get(filed.key) ?? 0) + num(u.length_m));
+    }
+    if (!per.size) return [null, null];
+    return [
+      r1([...per.values()].reduce((t, m) => t + m, 0)),
+      [...per]
+        .map(([key, m]) => {
+          const f = byLabelOf.get(key) as LabelFiling;
+          return w.byLabel(key, r1(m), f.code, f.by === 'words');
+        })
+        .join('; '),
+    ];
+  };
   const coverage: Cell[][] = [];
   const coverageFails: string[] = [];
   // A sheet's role: a detail where an overlap nets it, which readOverlaps
@@ -2340,6 +2594,7 @@ export async function bill(input: CommandInput): Promise<string> {
         shared,
         net,
         check,
+        ...(byLabelsShown ? labelCells(s) : []),
         ...(leftOut ? [excludedText(s.doc) || null, ...excludedShare(s)] : []),
       ]);
     }
@@ -2551,7 +2806,11 @@ export async function bill(input: CommandInput): Promise<string> {
       : []),
     {
       name: w.coverage,
-      columns: [...w.coverageColumns, ...(leftOut ? w.excludedColumns : [])],
+      columns: [
+        ...w.coverageColumns,
+        ...(byLabelsShown ? w.labelColumns : []),
+        ...(leftOut ? w.excludedColumns : []),
+      ],
       rows: coverage,
       rtl,
     },
@@ -2582,6 +2841,8 @@ export async function bill(input: CommandInput): Promise<string> {
     keyOf: rowKey,
     askOver,
     added: extraSheets.map((t) => t.name),
+    questions: labelled.questions,
+    labelledShare: rules.labelledShare,
   });
   try {
     // In feet, the tables the bill builds are restated; an owner's own

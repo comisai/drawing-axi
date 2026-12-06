@@ -8,6 +8,9 @@
 // - each colour or layer in no system and no total that holds over
 //   --ask-over percent (default 5) of a floor's bill metres, with its
 //   metres per floor and the labels beside it: a question for the owner;
+// - each colour with labels along it that bill did not file by them, with
+//   its labels from every sheet, the legend rows they name or share a word
+//   with, and why it was not filed; a question over --ask-over, else a note;
 // - each tag series a summary found that no legend label of the set
 //   writes: a question;
 // - the floors a level list names that no floor of the bill covers: a
@@ -34,6 +37,8 @@ export const ASK_OVER = 5;
 const MAX_LINES = 20;
 /** Labels named beside a colour. */
 const LABELS_NAMED = 3;
+/** Labels named of a colour whose labels bill did not file it by. */
+const LABELS_EVIDENCE = 6;
 /** Identifiers named of a tag series. */
 const IDS_NAMED = 5;
 
@@ -97,6 +102,26 @@ const WORDS = {
       `${code} is in no system and no total: ${where}; ${labels.length ? `labels beside it: ${labels.join(', ')}` : 'no label beside it'}. Ask the owner which system it is, or whether it is not pipe.`,
     rest: (n: number, where: string, pct: number) =>
       `${n} more ${n === 1 ? 'colour holds' : 'colours hold'} ${where}, each under ${pct}% of its floor's bill: on the Unassigned sheet, in no total.`,
+    evidence: (
+      code: string,
+      where: string,
+      labels: string,
+      why: string,
+      ask: boolean,
+    ) =>
+      `${code} is in no system and no total: ${where}; labels along it on the sheets: ${labels}. ${why}${ask ? ' Ask the owner which system it is, or whether it is not pipe.' : ''}`,
+    why: {
+      none: (rows: string[]) =>
+        `They name no legend row word for word${rows.length ? `; legend rows sharing a word with them: ${rows.join('; ')}` : ', and share no word with one'}.`,
+      two: (rows: string[]) => `They name more than one: ${rows.join('; ')}.`,
+      one: (rows: string[]) =>
+        `Only one label names a legend row: ${rows.join('; ')}.`,
+      few: (rows: string[], pct: number | null, min: number) =>
+        `They name ${rows.join('; ')}, but labels lie along only ${pct}% of its length, under the ${min}% bill files a colour by.`,
+      cut: () =>
+        'A summary saved by an older drawing-axi lists only its first labels: save the summaries again to read them all.',
+    },
+    moreLabels: (n: number) => `and ${n} more`,
     more: (n: number, what: string) =>
       `${n} more ${what}: see the workbook's Unassigned sheet and the summaries.`,
     tags: (series: string, n: number, ids: string, floors: string) =>
@@ -128,6 +153,27 @@ const WORDS = {
       `${m} מ' ${worded(f) ? `ב-${f}` : `בקומה ${f}`}`,
     colour: (code: string, where: string, labels: string[]) =>
       `${code} אינו משויך לאף מערכת ואינו בשום סיכום: ${where}; ${labels.length ? `תוויות לידו: ${labels.join(', ')}` : 'אין תווית לידו'}. לשאול את הבעלים לאיזו מערכת הוא שייך, או אם אינו צנרת.`,
+    evidence: (
+      code: string,
+      where: string,
+      labels: string,
+      why: string,
+      ask: boolean,
+    ) =>
+      `${code} אינו משויך לאף מערכת ואינו בשום סיכום: ${where}; תוויות לאורכו בגיליונות: ${labels}. ${why}${ask ? ' לשאול את הבעלים לאיזו מערכת הוא שייך, או אם אינו צנרת.' : ''}`,
+    why: {
+      none: (rows: string[]) =>
+        `הן אינן נוקבות מילה במילה בשם של אף שורת מקרא${rows.length ? `; שורות מקרא שחולקות איתן מילה: ${rows.join('; ')}` : ', ואינן חולקות מילה עם אף אחת'}.`,
+      two: (rows: string[]) =>
+        `הן נוקבות ביותר משורת מקרא אחת: ${rows.join('; ')}.`,
+      one: (rows: string[]) =>
+        `רק תווית אחת נוקבת בשורת מקרא: ${rows.join('; ')}.`,
+      few: (rows: string[], pct: number | null, min: number) =>
+        `הן נוקבות ב-${rows.join('; ')}, אך תוויות נמצאות לאורך ${pct}% בלבד מאורכו, פחות מ-${min}% שלפיהם כתב הכמויות משייך צבע.`,
+      cut: () =>
+        'סיכום שנשמר בגרסה ישנה של drawing-axi מונה רק את תוויותיו הראשונות: לשמור את הסיכומים מחדש כדי לקרוא את כולן.',
+    },
+    moreLabels: (n: number) => `ועוד ${n}`,
     rest: (n: number, where: string, pct: number) =>
       `${n === 1 ? 'צבע נוסף' : `עוד ${n} צבעים`}: ${where}, כל אחד פחות מ-${pct}% מכתב הכמויות של קומתו: בגיליון לא משויך, מחוץ לכל סיכום.`,
     more: (n: number, what: string) =>
@@ -165,6 +211,19 @@ export interface AnswerInput {
   filed: (row: Json) => boolean;
   /** The key a row is filed by: its layer for a layer row, else its colour. */
   keyOf: (row: Json) => string;
+  /**
+   * The rows with labels along them that bill did not file by them, by the
+   * key a row is filed by, with the evidence.
+   */
+  questions?: ReadonlyArray<{
+    key: string;
+    reason: 'none' | 'two' | 'one' | 'few' | 'cut';
+    rows: string[];
+    labels: string[];
+    labelledPct: number | null;
+  }>;
+  /** --labelled-share, percent. */
+  labelledShare?: number;
   askOver: number;
   /** The titles of the sheets --sheet added. */
   added: readonly string[];
@@ -201,11 +260,14 @@ export function answerOf(a: AnswerInput): Answer {
   // Colours and layers in no system, per floor.
   const byCode = new Map<
     string,
-    { floors: Map<string, number>; labels: string[] }
+    { floors: Map<string, number>; labels: string[]; key: string }
   >();
-  const fresh = (): { floors: Map<string, number>; labels: string[] } => ({
+  const fresh = (
+    key: string,
+  ): { floors: Map<string, number>; labels: string[]; key: string } => ({
     floors: new Map(),
     labels: [],
+    key,
   });
   for (const s of a.sheets)
     for (const u of rows(s.doc, 'unassigned')) {
@@ -214,7 +276,7 @@ export function answerOf(a: AnswerInput): Answer {
       // A layer row is asked about by its layer, the key --assign takes.
       const layer = text(u.layer);
       const code = layer && layer !== '-' ? a.keyOf(u) : codeOf(selector);
-      const e = byCode.get(code) ?? fresh();
+      const e = byCode.get(code) ?? fresh(a.keyOf(u));
       byCode.set(code, e);
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
       for (const l of text(u.labels)
@@ -228,12 +290,14 @@ export function answerOf(a: AnswerInput): Answer {
     const bill = metresOf.get(floor) ?? 0;
     return bill > 0 ? (m / bill) * 100 : m > 0 ? Number.POSITIVE_INFINITY : 0;
   };
+  const questionOf = new Map((a.questions ?? []).map((q) => [q.key, q]));
   const coloursAll = [...byCode]
     .map(([code, e]) => ({
       code,
       floors: [...e.floors].filter(([, m]) => m > 0),
       labels: e.labels.slice(0, LABELS_NAMED),
       total: [...e.floors.values()].reduce((t, m) => t + m, 0),
+      question: questionOf.get(e.key) ?? null,
     }))
     .filter((c) => c.floors.length)
     .sort((x, y) => y.total - x.total);
@@ -243,17 +307,43 @@ export function answerOf(a: AnswerInput): Answer {
   const rest = coloursAll.filter((c) => !asked.includes(c));
   const where = (floors: Array<[string, number]>) =>
     floors.map(([f, m]) => w.metres(f, r1(m))).join(', ');
+  // A colour whose labels bill did not file it by: its labels from every
+  // sheet, and why.
+  const evidence = (c: (typeof coloursAll)[number], ask: boolean) => {
+    const q = c.question as NonNullable<typeof c.question>;
+    const more = q.labels.length - LABELS_EVIDENCE;
+    const labels = `${q.labels.slice(0, LABELS_EVIDENCE).join(', ')}${more > 0 ? `, ${w.moreLabels(more)}` : ''}`;
+    const why =
+      q.reason === 'few'
+        ? w.why.few(q.rows, q.labelledPct, a.labelledShare ?? 0)
+        : w.why[q.reason](q.rows);
+    return w.evidence(c.code, where(c.floors), labels, why, ask);
+  };
   for (const c of asked.slice(0, MAX_LINES)) {
-    line('ask', c.code, w.colour(c.code, where(c.floors), c.labels));
+    line(
+      'ask',
+      c.code,
+      c.question
+        ? evidence(c, true)
+        : w.colour(c.code, where(c.floors), c.labels),
+    );
     mustAsk.push(c.code);
   }
   if (asked.length > MAX_LINES)
     line('note', null, w.more(asked.length - MAX_LINES, w.colours));
-  if (rest.length) {
+  // Under the share asked about, a colour with labels along it is still
+  // named, with its evidence: a note, not a question.
+  const noted = rest.filter((c) => c.question);
+  for (const c of noted.slice(0, MAX_LINES))
+    line('note', c.code, evidence(c, false));
+  if (noted.length > MAX_LINES)
+    line('note', null, w.more(noted.length - MAX_LINES, w.colours));
+  const summed = rest.filter((c) => !c.question);
+  if (summed.length) {
     const sum = new Map<string, number>();
-    for (const c of rest)
+    for (const c of summed)
       for (const [f, m] of c.floors) sum.set(f, (sum.get(f) ?? 0) + m);
-    line('note', null, w.rest(rest.length, where([...sum]), a.askOver));
+    line('note', null, w.rest(summed.length, where([...sum]), a.askOver));
   }
 
   // Tag series no legend of the set writes.
@@ -366,6 +456,24 @@ export function answerOf(a: AnswerInput): Answer {
     if (blind.length) line('note', null, w.noLevel(blind.join(', ')));
   } else line('note', null, w.noList);
 
+  const floorsJson = (floors: Array<[string, number]>) =>
+    floors.map(([floor, m]) => ({
+      floor,
+      m: r1(m),
+      share_pct: Number.isFinite(shareOf(floor, m))
+        ? r1(shareOf(floor, m))
+        : null,
+    }));
+  // Why bill did not file a colour by its labels, with them all.
+  const labelsJson = (c: (typeof coloursAll)[number]) =>
+    c.question
+      ? {
+          labels_along: c.question.labels,
+          labels_not_filed: c.question.reason,
+          legend_rows: c.question.rows,
+          labelled_pct: c.question.labelledPct,
+        }
+      : {};
   const json = JSON.stringify({
     schema: ANSWER_SCHEMA,
     lang: a.lang,
@@ -380,19 +488,23 @@ export function answerOf(a: AnswerInput): Answer {
     ask_over_pct: a.askOver,
     unassigned: asked.map((c) => ({
       code: c.code,
-      floors: c.floors.map(([floor, m]) => ({
-        floor,
-        m: r1(m),
-        share_pct: Number.isFinite(shareOf(floor, m))
-          ? r1(shareOf(floor, m))
-          : null,
-      })),
+      floors: floorsJson(c.floors),
       labels: c.labels,
+      ...labelsJson(c),
     })),
-    unassigned_rest: rest.length
+    ...(noted.length
       ? {
-          codes: rest.map((c) => c.code),
-          m: r1(rest.reduce((t, c) => t + c.total, 0)),
+          unassigned_labelled: noted.map((c) => ({
+            code: c.code,
+            floors: floorsJson(c.floors),
+            ...labelsJson(c),
+          })),
+        }
+      : {}),
+    unassigned_rest: summed.length
+      ? {
+          codes: summed.map((c) => c.code),
+          m: r1(summed.reduce((t, c) => t + c.total, 0)),
         }
       : null,
     tag_series: tagsAsked.map(([series, e]) => ({

@@ -1170,6 +1170,46 @@ export function measure(input: CommandInput): string {
       label: e.label,
       labels: e.labels,
     }));
+  // Every size label lying along a group's runs, as written, with how many
+  // places write it, and the length of the group's runs a label lies along:
+  // each label sizing placed on a run, at the end of its leader too, and any
+  // other size label, worded ones too ("cold water Ø32"), on the run it fits
+  // best within the reach, as sizing places labels. A riser tag's size is
+  // the riser's. This is evidence of what the colour is: `summary` lists it
+  // beside a colour the legend leaves out, and `bill` files a colour by it.
+  // It sizes nothing.
+  const at = (l: { text: string; x0: number; y0: number }) =>
+    `${l.text}|${l.x0}|${l.y0}`;
+  const sizing = new Set(labels.map(at));
+  const unplaced = new Set(placed.missed.map(at));
+  const tagged = new Set(findTags(inside).map((t) => t.sizeLabel));
+  const evidence = sizeRuns(
+    found,
+    sizeLabels(inside.filter((l) => !tagged.has(l))).filter(
+      (l) => !sizing.has(at(l)) || unplaced.has(at(l)),
+    ),
+    { reach: paperMm(reachMm), codes, odMm },
+  );
+  const along = new Map<string, { group: number; label: string; n: number }>();
+  const alongPt = new Map<number, number>();
+  for (const [i, run] of evidence.entries()) {
+    const all = [...(sized[i]?.placed ?? []), ...(run.placed ?? [])];
+    if (!all.length) continue;
+    alongPt.set(run.group, (alongPt.get(run.group) ?? 0) + run.length);
+    for (const label of all) {
+      const key = `${run.group}|${label}`;
+      const e = along.get(key);
+      if (e) e.n++;
+      else along.set(key, { group: run.group, label, n: 1 });
+    }
+  }
+  const alongRows: Row[] = [...along.values()]
+    .sort((a, b) => a.group - b.group || b.n - a.n)
+    .map((e) => ({
+      group: (groups[e.group] as Group).name,
+      label: e.label,
+      labels: e.n,
+    }));
   const total = sized.reduce((s, r) => s + r.length, 0);
   // The saved copy keeps a thousandth of a metre; the screen rounds to a tenth.
   const screen = (rows: Row[]): Row[] =>
@@ -1213,6 +1253,7 @@ export function measure(input: CommandInput): string {
       ...row,
       layers: (groups[index] as Group).picks.map((p) => p.name),
       edge_pairs: notes.pairs[index] ?? 0,
+      along_m: round(m(alongPt.get(index) ?? 0), 3),
     })),
     // Every size label that found no run, with its place, to look at.
     unplaced: placed.missed.map((l) => ({
@@ -1225,6 +1266,7 @@ export function measure(input: CommandInput): string {
     sizes: sizeRows,
     labels: labelRows,
     labels_apart: apartRows,
+    run_labels: alongRows,
     runs: sized.map((r: SizedRun & { layer?: string }) => ({
       group: (groups[r.group] as Group).name,
       layer: r.layer,

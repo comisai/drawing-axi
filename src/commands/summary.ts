@@ -1247,6 +1247,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const viewRows: Row[] = [];
   const planGroups: Json[] = [];
   const planSizes: Json[] = [];
+  const planLabels: Json[] = [];
   const planRuns: Json[] = [];
   const planPlaces: Json[] = [];
   const planAreas: Json[] = [];
@@ -1280,6 +1281,7 @@ export async function summary(input: CommandInput): Promise<string> {
       if (!view.detail) {
         planGroups.push(...measured);
         planSizes.push(...rows(doc, 'sizes'));
+        planLabels.push(...rows(doc, 'run_labels'));
         // A run from a second plan says which scale measured it.
         for (const run of rows(doc, 'runs'))
           planRuns.push({
@@ -1362,8 +1364,27 @@ export async function summary(input: CommandInput): Promise<string> {
   const measuredM = lengthOf(assigned(allGroups)) + lengthOf(apartGroups);
   const shareOf = (m: number): number =>
     measuredM ? Math.round((m / measuredM) * 100) : 0;
-  // What is written on a colour: the sizes `measure` paired with its runs,
-  // and the labels `layers --by fill` found along its bands.
+  // What is written on a colour, anywhere on the sheet: every size label
+  // `measure` placed along its runs, on the plan and on a second plan at its
+  // own scale (the reach that gives labelled_m), most written first, and the
+  // labels `layers --by fill` found along its bands. Each with how many
+  // places write it.
+  const alongOf = (group: string, selector: string): Json[] => {
+    const n = new Map<string, number>();
+    for (const l of [...rows(measureDoc, 'run_labels'), ...planLabels])
+      if (text(l.group) === group && text(l.label))
+        n.set(text(l.label), (n.get(text(l.label)) ?? 0) + num(l.labels));
+    for (const b of rows(fillDoc, 'not_in_legend'))
+      if (`${text(b.layer) || NO_LAYER}@${text(b.color)}` === selector)
+        for (const l of rows(b, 'labels'))
+          if (text(l.text) && !n.has(text(l.text))) n.set(text(l.text), 1);
+    return [...n]
+      .sort((a, b) => b[1] - a[1])
+      .map(([label, labels]) => ({ label, labels }));
+  };
+  // The labels shown beside a colour: the sizes `measure` paired with its
+  // runs, and the labels `layers --by fill` found along its bands, the first
+  // three. `bill` files a colour by its code when these all give one.
   const labelsOf = (group: string, selector: string): string => {
     const found = [
       ...new Set([
@@ -1382,6 +1403,17 @@ export async function summary(input: CommandInput): Promise<string> {
       ? `${found.slice(0, LABELS_SHOWN).join('; ')}${more > 0 ? ` and ${more} more` : ''}`
       : '-';
   };
+  // The length of a colour's runs a size label lies along, on the plan and
+  // a second plan: the share of it its labels speak for.
+  const labelledOf = (group: string): number =>
+    round(
+      [...rows(measureDoc, 'groups'), ...planGroups]
+        .filter((z) => text(z.group) === group)
+        .reduce((t, z) => t + num(z.along_m), 0),
+      2,
+    );
+  // Kept for the saved copy: bill files a colour by them.
+  const evidence = new Map<Row, Json>();
   // The system a band colour's own labels name, as `layers --by fill` gives
   // it in `named`: evidence for whoever files the colour, not an assignment.
   const labelsNameOf = (selector: string): string =>
@@ -1415,7 +1447,8 @@ export async function summary(input: CommandInput): Promise<string> {
   const unassigned: Row[] = apartGroups
     .map((g) => {
       const selector = selectorOf(text(g.group));
-      return {
+      const along = alongOf(text(g.group), selector);
+      const row: Row = {
         selector,
         length_m: round(num(g.length_m), 2),
         runs: num(g.runs),
@@ -1433,8 +1466,17 @@ export async function summary(input: CommandInput): Promise<string> {
         legend: false,
         ...warning,
       };
+      evidence.set(row, {
+        labelled_m: labelledOf(text(g.group)),
+        run_labels: along,
+      });
+      return row;
     })
-    .sort((a, b) => b.length_m - a.length_m);
+    .sort((a, b) => num(b.length_m) - num(a.length_m));
+  const savedUnassigned = unassigned.map((u) => ({
+    ...u,
+    ...evidence.get(u),
+  }));
   // Each total is the sum of the rows listed under it, to the centimetre.
   const totals = measureDoc
     ? {
@@ -1456,7 +1498,10 @@ export async function summary(input: CommandInput): Promise<string> {
     const colours = `${unlistedText(unassigned)} the legend does not name`;
     // What bill files by the colour's own pipe labels, by bill's own rule;
     // the rest is in no system.
-    const filings = labelFilings([{ unassigned } as Json], new Map());
+    const filings = labelFilings(
+      [{ unassigned: savedUnassigned, systems } as Json],
+      new Map(),
+    );
     const filed = new Set(filings.map((f) => f.key));
     const restM = round(
       unassigned
@@ -1467,7 +1512,7 @@ export async function summary(input: CommandInput): Promise<string> {
     const filedText = filings
       .map(
         (f) =>
-          `bill files ${f.key} as ${f.code} by ${f.of} of ${plural(f.total, 'label')}`,
+          `bill files ${f.key} as ${f.code} by ${f.of} of ${plural(f.total, 'label')}${f.by === 'words' ? ' naming its legend row' : ''}`,
       )
       .join('; ');
     const none =
@@ -2153,7 +2198,7 @@ export async function summary(input: CommandInput): Promise<string> {
       systems: systems.map((r) => ({ ...r, legend: true })),
       sizes: sizeRows,
       ...(unassignedNote ? { unassigned_note: unassignedNote } : {}),
-      unassigned,
+      unassigned: savedUnassigned,
       views: viewRows,
       runs: assigned([...rows(measureDoc, 'runs'), ...planRuns]).map(qualified),
       symbols: kindList.map((k) => {
