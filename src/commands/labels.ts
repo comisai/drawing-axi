@@ -12,9 +12,14 @@ import {
 } from '../drawing/model.ts';
 import { sizeLabels } from '../drawing/sizes.ts';
 import {
+  findRisers,
   findTags,
   frameRound,
+  frameSamples,
+  RISER_WORDS,
+  samplesOf,
   sizeInFrame,
+  type Tag,
   tagFrames,
 } from '../drawing/tags.ts';
 import { usage } from '../errors.ts';
@@ -71,6 +76,19 @@ function matcher(
     );
   }
   return (text) => re.test(text);
+}
+
+/** The sources a plain listing reads: see pickLabels. */
+function autoSources(labels: readonly Label[]): LabelSource[] {
+  const counts = { shx: 0, text: 0, note: 0 };
+  for (const l of labels) counts[l.source]++;
+  return counts.shx + counts.note >= 20 ? ['shx', 'note'] : [...SOURCES];
+}
+
+/** The labels `legend` reads with no flags. */
+function autoLabels(labels: readonly Label[]): Label[] {
+  const sources = new Set(autoSources(labels));
+  return labels.filter((l) => sources.has(l.source) && l.text !== '');
 }
 
 /** A --match pattern folded as `foldText` folds a label's text. */
@@ -407,6 +425,45 @@ export function labels(input: CommandInput): string {
   });
 }
 
+/** A legend caption's place and a label's middle this close, in points, are one label. */
+const CAPTION_NEAR = 3;
+
+/**
+ * The legend `legend` and `summary` find on the whole sheet: the box round
+ * its captions and samples, 10 points out, and its captions. Null when the
+ * sheet has no legend lines.
+ */
+function sheetLegend(sheet: Sheet): {
+  box: [number, number, number, number];
+  captions: Array<{ text: string; x: number; y: number }>;
+} | null {
+  const entries = legendOf(sheet, autoLabels(sheet.labels), {
+    region: null,
+    exclude: [],
+  });
+  if (!entries.length) return null;
+  return {
+    box: legendBox(entries),
+    captions: entries.map((e) => ({
+      text: countText(e.text),
+      x: Math.round(e.x),
+      y: Math.round(e.y),
+    })),
+  };
+}
+
+/** The box round legend lines and their samples, 10 points out. */
+function legendBox(
+  entries: readonly LegendEntry[],
+): [number, number, number, number] {
+  return [
+    Math.floor(Math.min(...entries.map((e) => e.x0)) - 10),
+    Math.floor(Math.min(...entries.map((e) => e.y0)) - 10),
+    Math.ceil(Math.max(...entries.map((e) => e.x1)) + 10),
+    Math.ceil(Math.max(...entries.map((e) => e.y1)) + 10),
+  ];
+}
+
 /** At most this many spellings and near texts are shown; --save keeps them all. */
 const NOTE_ROWS = 20;
 /** At most this many texts in one --count call, each at most this long. */
@@ -577,50 +634,84 @@ function countLabels(input: CommandInput): string {
   const { picked, area } = pickLabels(input, sheet.labels, true);
   const frames = tagFrames(sheet);
   const sizeLabels = sheet.labels.filter((l) => l.text !== '');
-  // Places of each text: labels of it within 1 mm are one drawn twice.
-  const places = wanted.map(
-    () => [] as Array<{ x: number; y: number; size: string | null }>,
-  );
-  // Each spelling counted for a text, and the labels one edit from one.
-  const spellings = wanted.map(() => new Map<string, number>());
-  const near = new Map<
-    string,
-    { i: number; text: string; places: Array<[number, number]> }
-  >();
-  let twice = 0;
-  for (const l of [...picked].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)) {
+  // The legend box `legend` and `summary` find: a label in it is the
+  // legend's sample, unless the legend reads it as a caption.
+  const keepLegend = input.values['keep-legend'] === true;
+  const found = keepLegend ? null : sheetLegend(sheet);
+  const inLegend = (l: Label): boolean => {
+    if (!found) return false;
     const x = (l.x0 + l.x1) / 2;
     const y = (l.y0 + l.y1) / 2;
-    const i = spell.owns(l.text);
-    if (i === undefined) {
-      const j = spell.near(l.text);
-      if (j === undefined) continue;
-      const t = countText(l.text);
-      const k = `${j}\u0000${t}`;
-      const had = near.get(k);
-      const at: [number, number] = [round(x, 1), round(y, 1)];
-      if (had) had.places.push(at);
-      else near.set(k, { i: j, text: t, places: [at] });
-      continue;
-    }
-    const frame = frameRound(l, frames);
-    const size = frame ? sizeInFrame(l, frame, sizeLabels) : null;
-    const here = places[i] as Array<{
-      x: number;
-      y: number;
-      size: string | null;
-    }>;
-    const same = here.find((p) => Math.hypot(p.x - x, p.y - y) <= SAME_PLACE);
-    if (same) {
-      twice++;
-      same.size ??= size;
-      continue;
-    }
-    here.push({ x, y, size });
-    const spelt = spellings[i] as Map<string, number>;
+    const [x0, y0, x1, y1] = found.box;
+    if (x < x0 || x > x1 || y < y0 || y > y1) return false;
     const t = countText(l.text);
-    spelt.set(t, (spelt.get(t) ?? 0) + 1);
-  }
+    return !found.captions.some(
+      (c) => c.text === t && Math.hypot(c.x - x, c.y - y) <= CAPTION_NEAR,
+    );
+  };
+  // Places of each text: labels of it within 1 mm are one drawn twice.
+  const placesOf = (from: readonly Label[]) => {
+    const places = wanted.map(
+      () => [] as Array<{ x: number; y: number; size: string | null }>,
+    );
+    // Each spelling counted for a text, and the labels one edit from one.
+    const spellings = wanted.map(() => new Map<string, number>());
+    const near = new Map<
+      string,
+      { i: number; text: string; places: Array<[number, number]> }
+    >();
+    const legendOut = wanted.map(() => 0);
+    let twice = 0;
+    for (const l of [...from].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)) {
+      const x = (l.x0 + l.x1) / 2;
+      const y = (l.y0 + l.y1) / 2;
+      const i = spell.owns(l.text);
+      if (inLegend(l)) {
+        if (i !== undefined) legendOut[i] = (legendOut[i] ?? 0) + 1;
+        continue;
+      }
+      if (i === undefined) {
+        const j = spell.near(l.text);
+        if (j === undefined) continue;
+        const t = countText(l.text);
+        const k = `${j}\u0000${t}`;
+        const had = near.get(k);
+        const at: [number, number] = [round(x, 1), round(y, 1)];
+        if (had) had.places.push(at);
+        else near.set(k, { i: j, text: t, places: [at] });
+        continue;
+      }
+      const frame = frameRound(l, frames);
+      const size = frame ? sizeInFrame(l, frame, sizeLabels) : null;
+      const here = places[i] as Array<{
+        x: number;
+        y: number;
+        size: string | null;
+      }>;
+      const same = here.find((p) => Math.hypot(p.x - x, p.y - y) <= SAME_PLACE);
+      if (same) {
+        twice++;
+        same.size ??= size;
+        continue;
+      }
+      here.push({ x, y, size });
+      const spelt = spellings[i] as Map<string, number>;
+      const t = countText(l.text);
+      spelt.set(t, (spelt.get(t) ?? 0) + 1);
+    }
+    return { places, spellings, near, legendOut, twice };
+  };
+  const { places, spellings, near, legendOut, twice } = placesOf(picked);
+  // With --region, the same texts on the rest of the sheet.
+  const outside = area.region
+    ? placesOf(
+        pickLabels(
+          { ...input, values: { ...input.values, region: undefined } },
+          sheet.labels,
+          true,
+        ).picked,
+      ).places.map((p, i) => p.length - (places[i]?.length ?? 0))
+    : null;
   // A text whose labels are spelt otherwise than asked lists every spelling.
   const variantRows: Row[] = wanted.flatMap((w, i) => {
     const spelt = [...(spellings[i] ?? new Map<string, number>())];
@@ -652,7 +743,16 @@ function countLabels(input: CommandInput): string {
     );
     const variants = [...w.variants, ...read];
     if (!bySize.size)
-      return [{ text: w.text, variants, size: null, places: [] }];
+      return [
+        {
+          text: w.text,
+          variants,
+          size: null,
+          places: [],
+          index: i,
+          first: true,
+        },
+      ];
     return [...bySize]
       .sort(
         (a, b) =>
@@ -660,11 +760,13 @@ function countLabels(input: CommandInput): string {
           b[1].length - a[1].length ||
           a[0].localeCompare(b[0], undefined, { numeric: true }),
       )
-      .map(([size, at]) => ({
+      .map(([size, at], j) => ({
         text: w.text,
         variants,
         size: size || null,
         places: at,
+        index: i,
+        first: j === 0,
       }));
   });
   const rows: Row[] = counts.map((c) => ({
@@ -689,7 +791,9 @@ function countLabels(input: CommandInput): string {
         exclude: area.exclude,
         source: str(input.values, 'source') ?? 'all',
         spelling: fold ? 'folded' : 'exact',
+        keep_legend: keepLegend,
       },
+      legend_box: found ? found.box : null,
       counts: counts.map((c) => ({
         text: c.text,
         variants: c.variants,
@@ -699,6 +803,11 @@ function countLabels(input: CommandInput): string {
           Math.round(p.x * 10) / 10,
           Math.round(p.y * 10) / 10,
         ]),
+        // The legend's samples left out, on the text's first row.
+        left_out: c.first ? (legendOut[c.index] ?? 0) : 0,
+        ...(outside && c.first
+          ? { outside_region: outside[c.index] ?? 0 }
+          : {}),
       })),
       ...(variantRows.length ? { spellings: variantRows } : {}),
       ...(nearRows.length ? { near: nearRows } : {}),
@@ -718,6 +827,12 @@ function countLabels(input: CommandInput): string {
   const nearCount = nearRows.reduce((a, r) => a + Number(r.count), 0);
   const shown = full ? rows : rows.slice(0, limit);
   const cap = (list: Row[]) => (full ? list : list.slice(0, NOTE_ROWS));
+  const legendN = legendOut.reduce((a, n) => a + n, 0);
+  const more = outside
+    ? wanted
+        .map((w, i) => ({ text: w.text, n: outside[i] ?? 0 }))
+        .filter((o) => o.n > 0)
+    : [];
   return listOutput({
     key: 'counts',
     summary: `${plural(total, 'place')} of ${plural(wanted.length, 'text')} counted, in ${plural(rows.length, 'row')}${sized ? `, ${sized} sized by their tag frame` : ''}${otherwise ? `, ${otherwise} spelt another way` : ''}${twice ? `; ${plural(twice, 'label')} drawn twice at one place counted once` : ''}${nearCount ? `; ${plural(nearCount, 'near spelling')} not counted: add one with --count '<text>|<variant>' if it names the same item` : ''}`,
@@ -725,6 +840,15 @@ function countLabels(input: CommandInput): string {
       file: name,
       ...fontTextStatus,
       counted,
+      legend_box:
+        found && legendN
+          ? `${found.box.join(',')}: ${plural(legendN, 'label')} in it left out as the legend's samples; add --keep-legend to count them`
+          : keepLegend
+            ? 'kept: --keep-legend counts labels in the legend box'
+            : null,
+      outside_region: more.length
+        ? `${more.map((o) => `${o.text}: ${o.n} more outside the region`).join('; ')}. Run without --region to count the whole sheet, and use --exclude for a box to leave out`
+        : null,
       not_found: none.length
         ? `${none.map((w) => w.text).join(', ')}: no label reads it${fold ? ', case, quote marks and final letter forms aside' : ' exactly'}, so its row is 0`
         : null,
@@ -769,13 +893,55 @@ function countLabels(input: CommandInput): string {
   });
 }
 
+/** What a tags row counts, in the answer and the saved JSON. */
+const TAGGED =
+  'tags: an identifier with a pipe size written under or over it, by series, size and the shape of the closed outline (frame) round both; a letter alone or a number with a sub-number counts only inside a frame it shares with its size. risers: one label holding a series, a pipe size and a direction word, by series and size; one drawn twice at a place counted once';
+
+/** The direction words a riser label holds, from --risers, or none. */
+function riserWords(input: CommandInput): string[] {
+  const flag = str(input.values, 'risers');
+  if (flag === undefined) return [...RISER_WORDS];
+  if (flag === 'none') return [];
+  if (flag.length > 200) throw usage('--risers is at most 200 characters.');
+  const words = [
+    ...new Set(
+      flag
+        .split('|')
+        .map((w) => w.trim())
+        .filter(Boolean),
+    ),
+  ];
+  if (!words.length)
+    throw usage(
+      "--risers takes the words that mark a riser, joined by |: --risers 'UP|DN'. Give none to count no risers.",
+    );
+  return words;
+}
+
+/** A frame's shape as written in a row: none for a tag with no frame. */
+const frameName = (t: Tag): string => t.frame?.shape ?? 'none';
+
 export function tags(input: CommandInput): string {
+  const words = riserWords(input);
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
   const fontTextStatus = fontStatus(sheet);
-  const { picked } = pickLabels(input, sheet.labels, true);
-  const found = findTags(picked);
+  const { picked, area } = pickLabels(input, sheet.labels, true);
+  const frames = tagFrames(sheet);
+  const found = findTags(picked, frames);
+  const unclear: Label[] = [];
+  const risers = findRisers(picked, words, unclear);
+  const firstUnclear = unclear[0];
+  const unclearLine = firstUnclear
+    ? `${plural(unclear.length, 'label')} with a direction word and two size pieces, as right-to-left text can split one size, not counted as risers, first at ${Math.round((firstUnclear.x0 + firstUnclear.x1) / 2)},${Math.round((firstUnclear.y0 + firstUnclear.y1) / 2)}: render that place and read the size, never guess it`
+    : null;
+  // The legend's frame samples are read from the whole sheet: the legend may
+  // lie outside the region asked for.
+  const samples = frameSamples(
+    sheet,
+    sheet.labels.filter((l) => l.text !== ''),
+  );
   // Level tags and depth labels look like tags with a number, and are not:
   // they give heights. Said, so they are never counted as fixtures.
   const levelTags = findLevelTags(picked);
@@ -793,40 +959,75 @@ export function tags(input: CommandInput): string {
     tag: t.id,
     series: t.series,
     size: t.size,
+    frame: frameName(t),
     x: Math.round(t.x),
     y: Math.round(t.y),
   }));
-  const help = found.length
-    ? [
-        'Run `drawing-axi tags <file.pdf> --each` for where each tag is',
-        'Run `drawing-axi labels <file.pdf> --match <text>` to read what a series means in the legend',
-      ]
-    : [
-        'Run `drawing-axi labels <file.pdf> --sizes` for the sizes the sheet names in other ways',
-      ];
+  const riserPlaces = risers.map((r) => ({
+    text: r.text,
+    series: r.series,
+    size: r.size,
+    direction: r.direction,
+    x: Math.round(r.x),
+    y: Math.round(r.y),
+  }));
+  const settings = {
+    region: area.region,
+    exclude: area.exclude,
+    source: str(input.values, 'source') ?? 'all',
+    risers: words.length ? words.join('|') : 'none',
+  };
+  const help =
+    found.length || risers.length
+      ? [
+          'Run `drawing-axi tags <file.pdf> --each` for where each tag is',
+          'Run `drawing-axi bill <summary.json>... --counts <floor>=<tags.json> --xlsx <file.xlsx>` to price each series and size per floor, times its storeys',
+        ]
+      : [
+          'Run `drawing-axi labels <file.pdf> --sizes` for the sizes the sheet names in other ways',
+        ];
   if (input.values.each === true) {
-    const rows: Row[] = found
-      .map((t) => ({
-        tag: t.id,
-        size: t.size,
-        x: Math.round(t.x),
-        y: Math.round(t.y),
-      }))
-      .sort((a, b) => a.tag.localeCompare(b.tag, undefined, { numeric: true }));
+    const rows: Row[] = [
+      ...found
+        .map((t) => ({
+          tag: t.id,
+          size: t.size,
+          frame: frameName(t),
+          x: Math.round(t.x),
+          y: Math.round(t.y),
+        }))
+        .sort((a, b) =>
+          a.tag.localeCompare(b.tag, undefined, { numeric: true }),
+        ),
+      ...risers.map((r) => ({
+        tag: r.text,
+        size: r.size,
+        frame: 'riser label',
+        x: Math.round(r.x),
+        y: Math.round(r.y),
+      })),
+    ];
     const saved = save(input.io, str(input.values, 'save'), {
       file: name,
       ...fontTextStatus,
       tags: places,
+      risers: riserPlaces,
     });
     const shown = full ? rows : rows.slice(0, limit);
     return listOutput({
       key: 'tags',
       summary: rows.length
-        ? `${countLine(shown.length, rows.length, 'tag')} with a size`
+        ? `${countLine(shown.length, rows.length, 'tag')} with a size${risers.length ? `, ${plural(risers.length, 'riser label')} among them` : ''}`
         : '0 tags with a size',
-      head: { file: name, ...fontTextStatus, ...heights, saved },
+      head: {
+        file: name,
+        ...fontTextStatus,
+        ...heights,
+        risers_unclear: unclearLine,
+        saved,
+      },
       rows: shown,
-      columns: ['tag', 'size', 'x', 'y'],
+      columns: ['tag', 'size', 'frame', 'x', 'y'],
       full,
       narrower: 'drawing-axi tags <file.pdf> --each --region <x0,y0,x1,y1>',
       help,
@@ -834,42 +1035,128 @@ export function tags(input: CommandInput): string {
   }
   const groups = new Map<
     string,
-    { series: string; size: string; ids: string[] }
+    { series: string; size: string; frame: string; tags: Tag[] }
   >();
   for (const t of found) {
-    const key = `${t.series}|${t.size}`;
+    const key = `${t.series}|${t.size}|${frameName(t)}`;
     const g = groups.get(key);
-    if (g) g.ids.push(t.id);
-    else groups.set(key, { series: t.series, size: t.size, ids: [t.id] });
+    if (g) g.tags.push(t);
+    else
+      groups.set(key, {
+        series: t.series,
+        size: t.size,
+        frame: frameName(t),
+        tags: [t],
+      });
   }
-  const rows: Row[] = [...groups.values()]
+  // The legend line of each frame: the sample of the same shape and about
+  // the same size, by its caption.
+  const unmatched = new Set<string>();
+  const legendOfGroup = (g: { frame: string; tags: Tag[] }): string | null => {
+    const framed = g.tags.map((t) => t.frame).filter((f) => f !== null);
+    const f = framed[Math.floor(framed.length / 2)];
+    if (!f) return null;
+    const captions = [...new Set(samplesOf(f, samples).map((s) => s.caption))];
+    if (!captions.length) unmatched.add(g.frame);
+    return captions.length ? captions.join(' | ') : null;
+  };
+  const tagRows = [...groups.values()]
     .map((g) => ({
       series: g.series,
       size: g.size,
-      count: g.ids.length,
-      tags: g.ids
+      frame: g.frame,
+      count: g.tags.length,
+      legend: legendOfGroup(g),
+      tags: g.tags
+        .map((t) => t.id)
         .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
         .join(' '),
     }))
     .sort(
       (a, b) =>
-        a.series.localeCompare(b.series) || a.size.localeCompare(b.size),
+        a.series.localeCompare(b.series) ||
+        a.size.localeCompare(b.size, undefined, { numeric: true }) ||
+        a.frame.localeCompare(b.frame),
     );
-  const saved = save(input.io, str(input.values, 'save'), {
-    file: name,
-    ...fontTextStatus,
-    tags: rows,
-    places,
-  });
+  const riserGroups = new Map<
+    string,
+    { series: string; size: string; directions: string[] }
+  >();
+  for (const r of risers) {
+    const key = `${r.series}|${r.size}`;
+    const g = riserGroups.get(key);
+    if (g) g.directions.push(r.direction);
+    else
+      riserGroups.set(key, {
+        series: r.series,
+        size: r.size,
+        directions: [r.direction],
+      });
+  }
+  const riserRows = [...riserGroups.values()]
+    .map((g) => ({
+      series: g.series,
+      size: g.size,
+      frame: 'riser label',
+      count: g.directions.length,
+      legend: null,
+      tags: g.directions.join(' '),
+    }))
+    .sort(
+      (a, b) =>
+        a.series.localeCompare(b.series) ||
+        a.size.localeCompare(b.size, undefined, { numeric: true }),
+    );
+  const rows: Row[] = [...tagRows, ...riserRows];
+  const saved = save(
+    input.io,
+    str(input.values, 'save'),
+    seal({
+      file: name,
+      page: sheet.page,
+      ...fontTextStatus,
+      counted: TAGGED,
+      settings,
+      legend_samples: samples.map((s) => ({
+        shape: s.shape,
+        caption: s.caption,
+        at: `${Math.round(s.x)},${Math.round(s.y)}`,
+      })),
+      tags: tagRows,
+      places,
+      risers: riserRows.map(({ frame: _, legend: __, ...r }) => r),
+      riser_places: riserPlaces,
+    }),
+  );
+  const framedN = found.filter((t) => t.frame).length;
+  const noLegend = [...unmatched];
   const shown = full ? rows : rows.slice(0, limit);
   return listOutput({
     key: 'tags',
     summary: rows.length
-      ? `${plural(found.length, 'tag')} with a size, in ${countLine(shown.length, rows.length, 'series and size', 'series and sizes')}`
-      : '0 tags with a size: the sheet marks no identifier with a size beside it',
-    head: { file: name, ...fontTextStatus, ...heights, saved },
+      ? `${plural(found.length, 'tag')} with a size${framedN ? `, ${framedN} of them in a frame` : ''}${risers.length ? `, and ${plural(risers.length, 'riser label')}` : ''}, in ${countLine(shown.length, rows.length, 'row')} by series, size and frame`
+      : '0 tags with a size: the sheet marks no identifier with a size beside it, and no label names a riser with a size and a direction',
+    head: {
+      file: name,
+      ...fontTextStatus,
+      ...heights,
+      legend_samples: samples.length
+        ? samples
+            .map((s) => `${s.shape}: ${s.caption}`)
+            .filter((v, i, all) => all.indexOf(v) === i)
+            .join('; ')
+        : null,
+      no_legend: noLegend.length
+        ? `no legend sample of a ${noLegend.join(', ')} frame of that size beside a caption: read the legend for what these tags are, never guess`
+        : null,
+      risers: words.length ? null : 'not counted: --risers none',
+      risers_unclear: unclearLine,
+      saved,
+    },
     rows: shown,
-    columns: ['series', 'size', 'count', 'tags'],
+    columns: full
+      ? ['series', 'size', 'frame', 'count', 'legend', 'tags']
+      : ['series', 'size', 'frame', 'count', 'legend'],
     full,
     narrower: 'drawing-axi tags <file.pdf> --region <x0,y0,x1,y1>',
     help,
@@ -918,14 +1205,7 @@ export function legend(input: CommandInput): string {
     at: `${Math.round(e.x)},${Math.round(e.y)}`,
   }));
   // The box round the captions and their samples: what a takeoff leaves out.
-  const box = entries.length
-    ? [
-        Math.floor(Math.min(...entries.map((e) => e.x0)) - 10),
-        Math.floor(Math.min(...entries.map((e) => e.y0)) - 10),
-        Math.ceil(Math.max(...entries.map((e) => e.x1)) + 10),
-        Math.ceil(Math.max(...entries.map((e) => e.y1)) + 10),
-      ].join(',')
-    : null;
+  const box = entries.length ? legendBox(entries).join(',') : null;
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
     ...fontTextStatus,
