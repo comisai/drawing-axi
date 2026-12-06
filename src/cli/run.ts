@@ -155,6 +155,17 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'boolean',
         summary: 'Replace an --out or --xlsx file',
       },
+      system: {
+        type: 'string',
+        multiple: true,
+        value: '<name>=<layer>',
+        summary: 'Name a system, as --group',
+      },
+      'legend-from': {
+        type: 'string',
+        value: '<pdf[:page]>',
+        summary: 'Legend on another sheet',
+      },
       units: UNITS_FLAG,
       page: PAGE_FLAG,
       full: FULL_FLAG,

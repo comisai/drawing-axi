@@ -242,9 +242,10 @@ describe('AXI principles', () => {
         String(help.usage),
         new RegExp(`^drawing-axi ${command.name}`),
       );
-      // summary's saved JSON is the longest, with storeys, tag series and
-      // each unassigned colour's labels along it (run_labels, labelled_m).
-      assert.ok(r.stdout.length < 3300, `${command.name}: ${r.stdout.length}`);
+      // summary's help is the longest: its saved JSON has storeys, tag
+      // series, legend candidates and each unassigned colour's labels along
+      // it, two flags name systems by layer and one sets the units.
+      assert.ok(r.stdout.length < 3500, `${command.name}: ${r.stdout.length}`);
       assert.deepEqual(
         body((await run('help', command.name)).stdout),
         help,
