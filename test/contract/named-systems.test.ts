@@ -36,7 +36,7 @@ before(() => {
 });
 
 describe('summary without --system or --legend-from', () => {
-  it('names no system from a layer name by itself, and says where to name one', async () => {
+  it('names no system from a layer name by itself', async () => {
     const r = await run('summary', 'plan.pdf');
     assert.equal(r.code, 0, r.stdout);
     const doc = body(r.stdout);
@@ -44,7 +44,7 @@ describe('summary without --system or --legend-from', () => {
     assert.equal(doc.systems, undefined);
     assert.equal(doc.legend_from, undefined);
     assert.ok(!checkOf(doc, 'named systems'));
-    assert.match(r.stdout, /--legend-from <legend\.pdf>:<page>/);
+    assert.doesNotMatch(r.stdout, /--legend-from/);
   });
 
   it('keeps a sheet legend answer as it was: no basis column', async () => {

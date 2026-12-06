@@ -7,8 +7,7 @@
   - Named systems add to the sheet's own legend. A legend line of the sheet, or an unassigned colour, whose line a named system takes is left to that system; a legend-sheet row whose line a `--system` takes is left to the flag.
   - The new `named systems` check says what the systems rest on and what was left out (`pass`, `look`, or `fail` when a legend sheet names nothing on the plan); `named systems measured` fails for one under 1 m. The answer adds `legend_from`; `--save` adds `named_systems`.
   - Nothing names a system from a layer name unless one of these flags asks.
-- `summary`'s `legend` check, when no legend line is found, names the routes for a legend on another sheet in its `next`: `drawing-axi summary <file.pdf> --legend-from <legend.pdf>:<page>` or `--system <name>=<layer>`.
-- Output that changes: `summary` with `--system` or `--legend-from` (new): the systems, a `basis` column, the headline, the unassigned wording (`in no system`), the checks, `legend_from`, the workbook's `basis` column and the saved `named_systems`; the `next` of the `legend` check on a sheet with no legend line; and `summary --help`, whose saved-JSON notes are shorter to make room. Without the new flags, every other figure and line is as before.
+- Output that changes: `summary` with `--system` or `--legend-from` (new): the systems, a `basis` column, the headline, the unassigned wording (`in no system`), the checks, `legend_from`, the workbook's `basis` column and the saved `named_systems`; and `summary --help`, whose saved-JSON notes are shorter to make room. Without the new flags, `summary` answers, saves and writes byte for byte what it did before.
 
 ## 0.3.11
 

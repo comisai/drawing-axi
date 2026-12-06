@@ -1317,7 +1317,12 @@ export async function summary(input: CommandInput): Promise<string> {
         : systems.length
           ? 'no legend line found: only the colours a filled-swatch legend names are systems'
           : 'no legend line found: no colour is taken for a system',
-      next: 'Run `drawing-axi labels <file.pdf> --match <legend word> --each`, then `drawing-axi legend <file.pdf> --region <box>`; for a legend on another sheet, `drawing-axi summary <file.pdf> --legend-from <legend.pdf>:<page>` or `--system <name>=<layer>`',
+      // The routes for a legend on another sheet are named only once a
+      // caller uses them: a longer line here would cut rows from answers
+      // that fit before.
+      next: anyNamed
+        ? 'Run `drawing-axi labels <file.pdf> --match <legend word> --each`, then `drawing-axi legend <file.pdf> --region <box>`, or `summary --legend-from <legend.pdf>:<page>` for a legend on another sheet'
+        : 'Run `drawing-axi labels <file.pdf> --match <legend word> --each`, then `drawing-axi legend <file.pdf> --region <box>`',
     });
   else if (unlisted.length)
     checks.push({
