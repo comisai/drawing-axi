@@ -203,7 +203,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         multiple: true,
         value: "'<text>[|<variant>]'",
         summary:
-          'Count labels of exactly this text, one a place, by the size in their tag frame; --save for bill --counts',
+          'Count labels of this text in any spelling, one a place, by the size in their tag frame; --save for bill --counts',
+      },
+      exact: {
+        type: 'boolean',
+        summary:
+          "Match and count texts as written: quote marks, a number's spacing and a word's last he or tav are not folded",
       },
       ...AREA_FLAGS,
       page: PAGE_FLAG,
@@ -389,6 +394,17 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: "'<title>=<sheet.csv>'",
         summary:
           'Another sheet the owner asks for, such as risks, from a CSV whose first line is its headers',
+      },
+      rooms: {
+        type: 'boolean',
+        summary:
+          'A Rooms sheet: each room name the summaries read, with its count per floor and for the building by storeys; names that read as codes are left out',
+      },
+      'room-names': {
+        type: 'string',
+        value: "'<name>|<name>'",
+        summary:
+          'Count exactly these room names, on every floor, instead of the names --rooms takes by itself',
       },
       lang: {
         type: 'string',
