@@ -73,6 +73,11 @@ export interface ListView {
   full: boolean;
   /** A narrower command, named when even --full is too large. */
   narrower: string;
+  /**
+   * Tables printed whole on top of the bound, as an answer read whole: their
+   * fields are never cut, and the rest fits as it would without them.
+   */
+  uncut?: readonly string[];
   /** More tables, each printed whole after the rows. */
   tables?: ReadonlyArray<{
     key: string;
@@ -95,8 +100,19 @@ export interface ListView {
 
 /** A list bounded to the default output size: long fields are cut, then rows are dropped and counted. */
 export function listOutput(view: ListView): string {
+  const whole = (view.tables ?? []).filter(
+    (t) => view.uncut?.includes(t.key) && t.rows.length,
+  );
   return bounded(
     {
+      allowance: allowanceOf(
+        Object.fromEntries(
+          whole.map((t) => [
+            t.key,
+            t.rows.map((r) => tableRow(r, t.columns, Number.POSITIVE_INFINITY)),
+          ]),
+        ),
+      ),
       total: view.rows.length,
       narrower: view.narrower,
       extras: view.spare?.length ?? 0,
@@ -120,10 +136,11 @@ export function listOutput(view: ListView): string {
         for (const table of view.tables ?? []) {
           const rows = spare?.tables?.[table.key] ?? table.rows;
           const tableColumns = spare?.columns?.[table.key] ?? table.columns;
+          const limit = view.uncut?.includes(table.key)
+            ? Number.POSITIVE_INFINITY
+            : fieldLimit;
           if (rows.length)
-            doc[table.key] = rows.map((r) =>
-              tableRow(r, tableColumns, fieldLimit),
-            );
+            doc[table.key] = rows.map((r) => tableRow(r, tableColumns, limit));
         }
         return render(doc, view.help);
       },
@@ -132,16 +149,34 @@ export function listOutput(view: ListView): string {
   );
 }
 
-/** A single record: empty values dropped, long text cut unless --full. */
+/**
+ * The characters a record of these fields takes, printed whole on top of
+ * the bound: none for a record with none.
+ */
+export function allowanceOf(fields: Row): number {
+  const kept = Object.fromEntries(
+    Object.entries(fields).filter(([, v]) => !isEmpty(v)),
+  );
+  return Object.keys(kept).length ? render(kept).length + 1 : 0;
+}
+
+/**
+ * A single record: empty values dropped, long text cut unless --full. The
+ * `uncut` fields are never cut; the `over` fields are never cut either, and
+ * are printed on top of the bound, the rest fitting as it would without them.
+ */
 export function recordOutput(
   doc: Row,
   full: boolean,
   narrower: string,
   help: readonly string[] = [],
   uncut: readonly string[] = [],
+  over: readonly string[] = [],
 ): string {
+  uncut = [...uncut, ...over];
   return bounded(
     {
+      allowance: allowanceOf(Object.fromEntries(over.map((k) => [k, doc[k]]))),
       total: 1,
       narrower,
       build: (_shown, fieldLimit) => {

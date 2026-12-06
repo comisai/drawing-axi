@@ -23,6 +23,7 @@ import type { CommandInput } from '../cli/table.ts';
 import { AxiError, usage } from '../errors.ts';
 import { listOutput, plural, type Row } from '../output/views.ts';
 import type { Cell, Formula, Table } from '../output/xlsx.ts';
+import { answerOf, askOverOf } from './answer.ts';
 import {
   list,
   MAX_FILE_BYTES,
@@ -32,7 +33,7 @@ import {
   str,
 } from './common.ts';
 import { countText } from './labels.ts';
-import { billCheck, stampedWorkbook } from './stamp.ts';
+import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 
 type Json = Record<string, unknown>;
 
@@ -1237,6 +1238,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const storeys = readStoreys(input);
   const rtl = lang === 'he';
   const extraSheets = readExtraSheets(input, w, rtl);
+  const askOver = askOverOf(input.values);
   const sheets = readSheets(input);
   const overlaps = readOverlaps(input, sheets);
   const counts = readCounts(input, sheets);
@@ -1948,8 +1950,22 @@ export async function bill(input: CommandInput): Promise<string> {
     { name: w.gaps, columns: [...w.gapColumns], rows: gapRows, rtl },
     ...extraSheets,
   ];
+  // The answer: totals and the questions for the owner, kept in the
+  // workbook under its stamp.
+  const answer = answerOf({
+    lang,
+    floors: floors.map((floor, i) => ({
+      floor,
+      metres: floorTotals[i]?.metres ?? 0,
+      times: timesOf(floor),
+    })),
+    sheets: sheets.map((s) => ({ floor: s.floor, file: s.file, doc: s.doc })),
+    filed: assign,
+    askOver,
+    added: extraSheets.map((t) => t.name),
+  });
   try {
-    writeFileSync(xlsxPath, stampedWorkbook(tables, 'bill'));
+    writeFileSync(xlsxPath, stampedWorkbook(tables, 'bill', answer.json));
   } catch (error) {
     throw new AxiError(
       'not_found',
@@ -2078,6 +2094,7 @@ export async function bill(input: CommandInput): Promise<string> {
       workbook_sheets: workbookSheets,
       set_total_m: setMetres,
       ...(storeys.size ? { building_total_m: round(buildingM, 1) } : {}),
+      answer_note: `Give the owner each line of answer in your words: every total, and a question on each ask, naming its code. The workbook keeps it as its ${ANSWER} property, under its stamp.`,
       ...(byLabels.length
         ? {
             assigned_by_labels: `${byLabels.join('; ')}: each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.`,
@@ -2110,7 +2127,9 @@ export async function bill(input: CommandInput): Promise<string> {
         rows: checks,
         columns: ['check', 'result', 'detail'],
       },
+      { key: 'answer', rows: answer.rows, columns: ['kind', 'code', 'text'] },
     ],
+    uncut: ['answer'],
     help: help.slice(0, 3),
     full: input.values.full === true,
     narrower: 'fewer summaries',

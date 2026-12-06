@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { FULL_LIMIT, OUTPUT_LIMIT } from '../../src/output/toon.ts';
-import { type ListView, listOutput } from '../../src/output/views.ts';
+import {
+  type ListView,
+  listOutput,
+  recordOutput,
+} from '../../src/output/views.ts';
 
 describe('spare content', () => {
   const view = (rows: number, width: number, full = false): ListView => ({
@@ -65,5 +69,54 @@ describe('spare content', () => {
     assert.match(text, /\nnote: more left out\n/);
     assert.equal(without(text), base);
     assert.ok(Buffer.byteLength(text) <= FULL_LIMIT);
+  });
+});
+
+describe('content printed whole on top of the bound', () => {
+  const view = (rows: number, answer: number): ListView => ({
+    key: 'rows',
+    summary: `${rows} rows`,
+    head: { first: 'a'.repeat(600) },
+    rows: Array.from({ length: rows }, (_, i) => ({
+      name: `${i} ${'x'.repeat(90)}`,
+    })),
+    columns: ['name'],
+    help: [],
+    full: false,
+    narrower: 'a narrower command',
+    tables: [
+      {
+        key: 'answer',
+        rows: Array.from({ length: answer }, (_, i) => ({
+          text: `${i} ${'y'.repeat(700)}`,
+        })),
+        columns: ['text'],
+      },
+    ],
+    uncut: ['answer'],
+  });
+  /** The output less its answer table. */
+  const without = (text: string) =>
+    text.replace(/^answer\[\d+\].*\n( {2}.*\n)*/m, '');
+
+  it('leaves every row and field as the output without it has them', () => {
+    for (const rows of [1, 10, 40, 80]) {
+      const base = listOutput(view(rows, 0));
+      const text = listOutput(view(rows, 3));
+      assert.equal(without(text), base, `${rows} rows`);
+      assert.equal(text.match(/y{700}/g)?.length, 3, 'the answer is whole');
+    }
+  });
+
+  it('keeps a record field whole and the others as without it', () => {
+    const doc = {
+      first: 'a'.repeat(3000),
+      second: 'b'.repeat(900),
+      answer: 'c'.repeat(1500),
+    };
+    const base = recordOutput({ ...doc, answer: null }, false, 'n');
+    const text = recordOutput(doc, false, 'n', [], [], ['answer']);
+    assert.ok(text.includes('c'.repeat(1500)));
+    assert.equal(text.replace(/^answer: .*\n/m, ''), base);
   });
 });

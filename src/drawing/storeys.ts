@@ -1,0 +1,425 @@
+// The storeys a sheet names: a storey label ("12", "Floor 3", "B2", "41
+// Roof") read with the elevation written beside it, wherever it stands:
+// a level list beside a key plan, a section, a table or a title. A bill
+// can then say which storeys no sheet was given for.
+//
+// Two routes, each a rule of how drawings are written, not of one office:
+// - paired [universal]: a storey label with an elevation label on its line
+//   or just above or below it, in any layout. A label that is only a number
+//   is a storey only among at least MIN_PAIRED such pairs whose elevations
+//   rise with the storey number, as storeys do; a label with a storey word
+//   ("Floor 3", "קומה 3") needs no more.
+// - listed [universal]: a level list with no elevations, as a column of at
+//   least MIN_LISTED storey labels, its plain numbers running one way
+//   without repeats, and a storey word or a below-ground prefix among them
+//   (41 Roof, B2). Item numbers of a schedule or a revision table carry
+//   neither.
+// Defaults [default], each changeable:
+// - the storey words, in English and Hebrew (STOREY_WORDS); --storey-word
+//   adds more, such as another language's;
+// - a storey label: a number of up to 3 digits, an optional prefix of up to
+//   2 letters (B2, L05) or a minus sign, an optional suffix letter (26T),
+//   and an optional word before or after it;
+// - an elevation: a number with 2 or 3 decimals, signed, bracketed or
+//   after EL/LEVEL/מפלס, in metres.
+// `summary --storeys <box>` reads only that box, and a column there needs
+// no storey word and only 3 labels: for a sheet whose list the defaults
+// miss.
+
+import type { Label } from './model.ts';
+
+/** A column list holds at least this many storey labels. */
+export const MIN_LISTED = 6;
+/** In a box the caller names, at least this many. */
+export const MIN_IN_BOX = 3;
+/** Plain numbers paired with elevations: at least this many. */
+export const MIN_PAIRED = 3;
+/** The next label of a column is at most this many text heights lower. */
+const LINE_GAP = 3;
+/** An elevation is on the label's line within this share of its height. */
+const SAME_LINE = 0.6;
+/** And within this many text heights across. */
+const REACH = 20;
+/** Or stacked within this many text heights above or below. */
+const STACKED = 2.5;
+/** At most this many storeys in a range when a floor key is read. */
+const MAX_RANGE = 200;
+
+/** Words that mark a storey label, by language. */
+export const STOREY_WORDS: Record<string, readonly string[]> = {
+  en: [
+    'floor',
+    'fl',
+    'level',
+    'lvl',
+    'storey',
+    'story',
+    'roof',
+    'top',
+    'tech',
+    'technical',
+    'mech',
+    'plant',
+    'ground',
+    'gf',
+    'basement',
+    'base',
+    'cellar',
+    'parking',
+    'mezz',
+    'mezzanine',
+    'penthouse',
+    'ph',
+    'lobby',
+  ],
+  he: [
+    'קומה',
+    'קומת',
+    'מפלס',
+    'גג',
+    'טכני',
+    'טכנית',
+    'קרקע',
+    'מרתף',
+    'חניון',
+    'לובי',
+    'מסד',
+    'גלריה',
+  ],
+};
+
+/** A prefix that marks a storey below ground. */
+const BELOW_GROUND = /^(?:B|P|S|SB|LB|-|−)$/i;
+
+/** A storey label: [word] [prefix] number [suffix] [word]. */
+const STOREY =
+  /^(?:(\p{L}{2,12})\.?\s+)?([A-Za-z]{1,2}|[-−])?\s?(\d{1,3})([A-Za-z])?(?:\s+(\p{L}{2,12}))?$/u;
+/** An elevation: signed or bracketed, or after a level word, in metres. */
+const ELEVATION =
+  /^(?:(?:EL|ELEV|LEVEL|LVL|מפלס)\.?\s*[:=]?\s*)?\(?\s*([+\-±−]?)\s?(\d{1,4}[.,]\d{2,3})\s*\)?\s*(?:m|מ'?)?$/iu;
+
+export interface Storey {
+  /** The label as the sheet writes it. */
+  label: string;
+  /** The storey it names: prefix, number without leading zeros, suffix. */
+  id: string;
+  /** The elevation written beside it, in metres, or null. */
+  elevation: number | null;
+  x: number;
+  y: number;
+}
+
+export interface StoreyGroup {
+  storeys: Storey[];
+  /** Round the group, as x0,y0,x1,y1. */
+  box: [number, number, number, number];
+  /** How it was read: paired with elevations, a listed column, or in the box given. */
+  how: 'elevations' | 'storey words' | 'box given';
+}
+
+interface Parsed {
+  label: Label;
+  word: string;
+  prefix: string;
+  number: string;
+  suffix: string;
+}
+
+const middle = (l: Label) => ({ x: (l.x0 + l.x1) / 2, y: (l.y0 + l.y1) / 2 });
+const height = (l: Label) => Math.max(0.1, l.y1 - l.y0);
+
+/** The storey a label's parts name: L and F prefixes say nothing more and are dropped; a minus is B. */
+function idOf(prefix: string, number: string, suffix: string): string {
+  const p = prefix.toUpperCase();
+  const kept = p === 'L' || p === 'F' ? '' : p === '-' || p === '−' ? 'B' : p;
+  return `${kept}${Number(number)}${suffix.toUpperCase()}`;
+}
+
+/** The words that mark a storey label: the built-in ones and those given. */
+export function storeyWords(extra: readonly string[] = []): Set<string> {
+  return new Set(
+    [...Object.values(STOREY_WORDS).flat(), ...extra].map((w) =>
+      w.trim().toLowerCase(),
+    ),
+  );
+}
+
+function parse(label: Label): Parsed | null {
+  if (label.unreliable || label.vertical || label.source === 'note')
+    return null;
+  const m = STOREY.exec(label.text.trim());
+  if (!m) return null;
+  const before = m[1] ?? '';
+  const after = m[5] ?? '';
+  if (before && after) return null;
+  return {
+    label,
+    word: (before || after).toLowerCase(),
+    prefix: m[2] ?? '',
+    number: m[3] as string,
+    suffix: m[4] ?? '',
+  };
+}
+
+const elevationOf = (t: string): number | null => {
+  const m = ELEVATION.exec(t.trim());
+  if (!m) return null;
+  const sign = m[1] === '-' || m[1] === '−' ? -1 : 1;
+  return sign * Number((m[2] as string).replace(',', '.'));
+};
+
+/**
+ * The elevation label nearest a storey label: on its line, either side,
+ * or stacked just above or below it. Each elevation pairs once.
+ */
+function elevationBeside(
+  label: Label,
+  elevations: ReadonlyArray<{ label: Label; value: number }>,
+  taken: Set<Label>,
+): number | null {
+  const h = height(label);
+  const c = middle(label);
+  let best: { value: number; d: number; l: Label } | null = null;
+  for (const e of elevations) {
+    if (taken.has(e.label)) continue;
+    const o = middle(e.label);
+    const across =
+      e.label.x0 >= label.x1
+        ? e.label.x0 - label.x1
+        : label.x0 >= e.label.x1
+          ? label.x0 - e.label.x1
+          : 0;
+    const down = Math.abs(o.y - c.y);
+    let d: number;
+    if (down <= SAME_LINE * h + 0.5 && across <= REACH * h) d = across;
+    else if (across <= h && down <= STACKED * h) d = down;
+    else continue;
+    if (best && best.d <= d) continue;
+    best = { value: e.value, d, l: e.label };
+  }
+  if (!best) return null;
+  taken.add(best.l);
+  return best.value;
+}
+
+/** Labels standing in one column, each chained to the one above it. */
+function columns(parsed: Parsed[]): Parsed[][] {
+  const sorted = [...parsed].sort(
+    (a, b) => middle(a.label).y - middle(b.label).y,
+  );
+  const out: Parsed[][] = [];
+  for (const p of sorted) {
+    const l = p.label;
+    const h = height(l);
+    let home: Parsed[] | null = null;
+    for (const col of out) {
+      const last = (col[col.length - 1] as Parsed).label;
+      const gap = middle(l).y - middle(last).y;
+      if (gap <= 0 || gap > LINE_GAP * Math.max(h, height(last))) continue;
+      // Labels of a column may stand a text height apart across.
+      if (l.x1 + h < last.x0 || l.x0 > last.x1 + h) continue;
+      home = col;
+      break;
+    }
+    if (home) home.push(p);
+    else out.push([p]);
+  }
+  return out;
+}
+
+const plain = (p: Parsed) => !p.prefix && !p.suffix;
+
+/** Whether a column's plain numbers run one way, without repeats. */
+function oneWay(col: Parsed[]): boolean {
+  const n = col.filter(plain).map((p) => Number(p.number));
+  if (n.length < 2) return true;
+  return (
+    n.every((v, i) => i === 0 || v > (n[i - 1] as number)) ||
+    n.every((v, i) => i === 0 || v < (n[i - 1] as number))
+  );
+}
+
+const boxOf = (labels: Label[]): [number, number, number, number] => [
+  Math.floor(Math.min(...labels.map((l) => l.x0))),
+  Math.floor(Math.min(...labels.map((l) => l.y0))),
+  Math.ceil(Math.max(...labels.map((l) => l.x1))),
+  Math.ceil(Math.max(...labels.map((l) => l.y1))),
+];
+
+const storeyOf = (p: Parsed, elevation: number | null): Storey => ({
+  label: p.label.text.trim().replace(/\s+/g, ' '),
+  id: idOf(p.prefix, p.number, p.suffix),
+  elevation,
+  x: Math.round(middle(p.label).x),
+  y: Math.round(middle(p.label).y),
+});
+
+/**
+ * The storeys a sheet names, in groups as read. `box`, when given, is the
+ * only place read. `words` are the storey words; see storeyWords. A sheet
+ * that names none gives [].
+ */
+export function storeysOf(
+  labels: readonly Label[],
+  words: ReadonlySet<string> = storeyWords(),
+  box: [number, number, number, number] | null = null,
+): StoreyGroup[] {
+  const inBox = (l: Label) => {
+    if (!box) return true;
+    const { x, y } = middle(l);
+    return x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3];
+  };
+  const here = labels.filter(inBox);
+  const elevations = here.flatMap((l) => {
+    if (l.unreliable || l.source === 'note') return [];
+    const value = elevationOf(l.text);
+    return value === null ? [] : [{ label: l, value }];
+  });
+  const parsed = here
+    .map(parse)
+    .filter((p): p is Parsed => p !== null)
+    // A word that is no storey word makes the label something else, such
+    // as "Room 3", unless the caller named the box.
+    .filter((p) => box || !p.word || words.has(p.word));
+  const worded = (p: Parsed) =>
+    (!!p.word && words.has(p.word)) || BELOW_GROUND.test(p.prefix);
+  const groups: StoreyGroup[] = [];
+  const used = new Set<Label>();
+  const taken = new Set<Label>();
+
+  // Columns: a level list, with or without elevations.
+  for (const col of columns(parsed)) {
+    if (col.length < (box ? MIN_IN_BOX : MIN_LISTED)) continue;
+    if (!oneWay(col)) continue;
+    const ids = col.map((p) => idOf(p.prefix, p.number, p.suffix));
+    if (new Set(ids).size !== ids.length) continue;
+    const pairedTaken = new Set(taken);
+    const elev = col.map((p) =>
+      elevationBeside(p.label, elevations, pairedTaken),
+    );
+    const withElevation = elev.filter((e) => e !== null).length;
+    const how: StoreyGroup['how'] | null = box
+      ? 'box given'
+      : withElevation * 2 >= col.length
+        ? 'elevations'
+        : col.some(worded)
+          ? 'storey words'
+          : null;
+    if (!how) continue;
+    for (const l of pairedTaken) taken.add(l);
+    for (const p of col) used.add(p.label);
+    groups.push({
+      storeys: col.map((p, i) => storeyOf(p, elev[i] ?? null)),
+      box: boxOf(col.map((p) => p.label)),
+      how,
+    });
+  }
+
+  // Pairs in any layout: a section, a table, a title.
+  const pairs = parsed
+    .filter((p) => !used.has(p.label))
+    .map((p) => ({ p, elevation: elevationBeside(p.label, elevations, taken) }))
+    .filter((x): x is { p: Parsed; elevation: number } => x.elevation !== null);
+  const numbered = pairs.filter((x) => !x.p.word && plain(x.p));
+  const rising = (() => {
+    if (numbered.length < MIN_PAIRED) return false;
+    const byNumber = [...numbered].sort(
+      (a, b) => Number(a.p.number) - Number(b.p.number),
+    );
+    return byNumber.every(
+      (x, i) =>
+        i === 0 ||
+        (Number(x.p.number) > Number((byNumber[i - 1] as typeof x).p.number) &&
+          x.elevation > (byNumber[i - 1] as typeof x).elevation),
+    );
+  })();
+  const kept = pairs.filter(
+    (x) => worded(x.p) || box || (rising && numbered.includes(x)),
+  );
+  const seen = new Set(groups.flatMap((g) => g.storeys.map((s) => s.id)));
+  const fresh = kept.filter((x) => {
+    const id = idOf(x.p.prefix, x.p.number, x.p.suffix);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+  if (fresh.length)
+    groups.push({
+      storeys: fresh
+        .map((x) => storeyOf(x.p, x.elevation))
+        .sort((a, b) => (b.elevation ?? 0) - (a.elevation ?? 0)),
+      box: boxOf(fresh.map((x) => x.p.label)),
+      how: box ? 'box given' : 'elevations',
+    });
+  return groups;
+}
+
+/**
+ * The storeys a floor key names: each number in it, a range such as 05-12,
+ * L6-L9 or B1-B3 as every storey from its start to its end. A key with no
+ * number names none.
+ */
+export function storeysOfKey(key: string): Set<string> {
+  const out = new Set<string>();
+  const re =
+    /(?<![\p{L}\d])([A-Za-z]{1,2})?(\d{1,3})([A-Za-z](?!\p{L}))?(?:\s*[-–—]\s*([A-Za-z]{1,2})?(\d{1,3})([A-Za-z](?!\p{L}))?)?(?!\d)/gu;
+  for (const m of key.matchAll(re)) {
+    const [, p1 = '', n1, s1 = '', p2, n2, s2 = ''] = m;
+    if (
+      n2 !== undefined &&
+      !s1 &&
+      !s2 &&
+      (p2 ?? p1).toUpperCase() === p1.toUpperCase()
+    ) {
+      const a = Number(n1);
+      const b = Number(n2);
+      const [lo, hi] = a <= b ? [a, b] : [b, a];
+      if (hi - lo <= MAX_RANGE) {
+        for (let n = lo; n <= hi; n++) out.add(idOf(p1, String(n), ''));
+        continue;
+      }
+    }
+    out.add(idOf(p1, n1 as string, s1));
+    if (n2 !== undefined) out.add(idOf(p2 ?? '', n2, s2));
+  }
+  return out;
+}
+
+/**
+ * Storeys written short: those of one prefix in a run of numbers as one
+ * range, lowest first and kept as the sheet pads them (00-04, B1-B5), then
+ * each other storey as the sheet writes it, in the order read.
+ */
+export function storeyRanges(storeys: readonly Storey[]): string[] {
+  const groups = new Map<string, Storey[]>();
+  const others: string[] = [];
+  for (const s of storeys) {
+    const m = /^([A-Z]{0,2})(\d+)$/.exec(s.id);
+    if (!m || !/^[A-Za-z]{0,2}[-−]?\d+$/.test(s.label)) {
+      others.push(s.label);
+      continue;
+    }
+    const list = groups.get(m[1] as string) ?? [];
+    list.push(s);
+    groups.set(m[1] as string, list);
+  }
+  const numberOf = (s: Storey) => Number(/\d+$/.exec(s.id)?.[0]);
+  const out: string[] = [];
+  for (const prefix of [...groups.keys()].sort(
+    (a, b) => a.length - b.length || a.localeCompare(b),
+  )) {
+    const list = (groups.get(prefix) as Storey[]).sort(
+      (a, b) => numberOf(a) - numberOf(b),
+    );
+    let start = 0;
+    for (let i = 1; i <= list.length; i++) {
+      const prev = list[i - 1] as Storey;
+      const next = list[i];
+      if (next && numberOf(next) === numberOf(prev) + 1) continue;
+      const first = list[start] as Storey;
+      out.push(i - start === 1 ? first.label : `${first.label}-${prev.label}`);
+      start = i;
+    }
+  }
+  return [...out, ...others];
+}

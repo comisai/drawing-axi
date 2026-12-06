@@ -206,3 +206,62 @@ export function sizeInFrame(
   }
   return best;
 }
+
+/** A series of tags on a sheet, and whether the legend writes it. */
+export interface TagSeries {
+  /** The letters its identifiers start with, or # for numbers alone. */
+  series: string;
+  /** What an answer names it by: the letters, or its first identifier. */
+  code: string;
+  count: number;
+  /** Its identifiers, in number order, each once. */
+  ids: string[];
+  sizes: string[];
+  /** Whether a legend label writes it; null when no legend was read. */
+  legend: boolean | null;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The tag series found on a sheet, each with whether a label of its legend
+ * writes it: the series' letters as a word or before a number (R, R1,
+ * R-1), or for numbers alone, a number alone, as a numbered sample tag.
+ * With no legend labels given, `legend` is null: unknown, not missing.
+ */
+export function tagSeriesOf(
+  tags: readonly Tag[],
+  legendLabels: readonly Label[] | null,
+): TagSeries[] {
+  const bySeries = new Map<string, Tag[]>();
+  for (const t of tags) {
+    const list = bySeries.get(t.series) ?? [];
+    list.push(t);
+    bySeries.set(t.series, list);
+  }
+  const texts = legendLabels?.map((l) => l.text.trim()) ?? null;
+  const written = (series: string): boolean | null => {
+    if (!texts) return null;
+    if (series === '#') return texts.some((t) => /^\d{1,3}[A-Za-z]?$/.test(t));
+    const word = new RegExp(
+      `(?<![\\p{L}\\d])${escapeRe(series)}(?:[-.]?\\d|(?![\\p{L}\\d]))`,
+      'u',
+    );
+    return texts.some((t) => word.test(t));
+  };
+  return [...bySeries]
+    .map(([series, list]) => {
+      const ids = [...new Set(list.map((t) => t.id))].sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true }),
+      );
+      return {
+        series,
+        code: series === '#' ? (ids[0] as string) : series,
+        count: list.length,
+        ids,
+        sizes: [...new Set(list.map((t) => t.size))],
+        legend: written(series),
+      };
+    })
+    .sort((a, b) => b.count - a.count || a.series.localeCompare(b.series));
+}
