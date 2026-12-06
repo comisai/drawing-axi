@@ -121,7 +121,9 @@ const OUTLINE_END = 3;
  * sides would be one run each after `collapseEdgePairs`, and the diagonal a
  * run of its own along the pipe, counted twice. Each such outline, at most
  * `OUTLINE_BAND_MOST` wide and at least as long as it is wide, becomes the
- * one segment along its middle; its diagonals go with it. Its ends are square
+ * one segment along its middle; its diagonal goes with it (a box crossed by
+ * both diagonals, or holding another piece of its style, is a symbol, and
+ * stays as drawn). Its ends are square
  * across the band, or mitred where the polyline bends. Any other piece stays
  * as it was.
  */
@@ -144,6 +146,94 @@ function outlineCentres(
       if (list) list.push(i * 2 + e);
       else at.set(k, [i * 2 + e]);
     }
+  // Every end and middle, by cell, to find what lies inside an outline.
+  const cells = new Map<string, number[]>();
+  const cellOf = (x: number, y: number) =>
+    `${Math.floor(x / OUTLINE_BAND_MOST)},${Math.floor(y / OUTLINE_BAND_MOST)}`;
+  for (let i = 0; i < n; i++) {
+    const ax = segs[i * 4] as number;
+    const ay = segs[i * 4 + 1] as number;
+    const bx = segs[i * 4 + 2] as number;
+    const by = segs[i * 4 + 3] as number;
+    for (const [px, py] of [
+      [ax, ay],
+      [bx, by],
+      [(ax + bx) / 2, (ay + by) / 2],
+    ] as const) {
+      const k = cellOf(px, py);
+      const list = cells.get(k);
+      if (list) list.push(i);
+      else cells.set(k, [i]);
+    }
+  }
+  /**
+   * Whether a piece other than `own` lies wholly inside the band from
+   * (px, py) along (ux, uy) for `length`, `width` across on the side `side`,
+   * clear of its edges by a tenth of the width.
+   */
+  const holds = (
+    px: number,
+    py: number,
+    ux: number,
+    uy: number,
+    length: number,
+    width: number,
+    side: number,
+    own: ReadonlySet<number>,
+  ): boolean => {
+    const margin = width * OUTLINE_SKEW;
+    const xs = [px, px + ux * length, px - uy * side * width];
+    const ys = [py, py + uy * length, py + ux * side * width];
+    xs.push((xs[1] as number) - uy * side * width);
+    ys.push((ys[1] as number) + ux * side * width);
+    const gx0 = Math.floor(Math.min(...xs) / OUTLINE_BAND_MOST);
+    const gx1 = Math.floor(Math.max(...xs) / OUTLINE_BAND_MOST);
+    const gy0 = Math.floor(Math.min(...ys) / OUTLINE_BAND_MOST);
+    const gy1 = Math.floor(Math.max(...ys) / OUTLINE_BAND_MOST);
+    if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 400) return false;
+    const inside = (x: number, y: number) => {
+      const along = (x - px) * ux + (y - py) * uy;
+      const across = ((y - py) * ux - (x - px) * uy) * side;
+      return (
+        along > margin &&
+        along < length - margin &&
+        across > margin &&
+        across < width - margin
+      );
+    };
+    /** Whether a piece with an end at (x, y), other than `i`, ends outside. */
+    const leaves = (i: number, x: number, y: number) =>
+      (at.get(key(x, y)) ?? []).some((packed) => {
+        const j = packed >> 1;
+        if (j === i) return false;
+        const e = 1 - (packed & 1);
+        return !inside(
+          segs[j * 4 + e * 2] as number,
+          segs[j * 4 + e * 2 + 1] as number,
+        );
+      });
+    // A piece from corner to corner is a side or a diagonal drawn again.
+    const slack = Math.max(OUTLINE_GRID, width * OUTLINE_SKEW);
+    const corner = (x: number, y: number) =>
+      xs.some((cx, j) => Math.hypot(cx - x, (ys[j] as number) - y) <= slack);
+    for (let gx = gx0; gx <= gx1; gx++)
+      for (let gy = gy0; gy <= gy1; gy++)
+        for (const i of cells.get(`${gx},${gy}`) ?? []) {
+          if (own.has(i)) continue;
+          const ax = segs[i * 4] as number;
+          const ay = segs[i * 4 + 1] as number;
+          const bx = segs[i * 4 + 2] as number;
+          const by = segs[i * 4 + 3] as number;
+          if (corner(ax, ay) && corner(bx, by)) continue;
+          // Wholly inside, and joined to nothing that leaves: a pipe
+          // meeting this one at a tee ends at its edge or just inside it,
+          // and its end goes on out.
+          if (!inside(ax, ay) || !inside(bx, by)) continue;
+          if (leaves(i, ax, ay) || leaves(i, bx, by)) continue;
+          return true;
+        }
+    return false;
+  };
   // 1: an end, which the next outline along may share; 2: a long side or a
   // diagonal, of one outline only.
   const used = new Uint8Array(n);
@@ -223,18 +313,39 @@ function outlineCentres(
         const c = pc >> 1;
         if (pc < 0 || c === a || c === b || c === s || !hairline(c, width))
           continue;
+        // The diagonal that splits it into two triangles. A box crossed by
+        // both is a symbol, such as a shaft or a void, not a line's outline.
+        const diagonals = (
+          [
+            [px, py, rx, ry],
+            [qx, qy, sx, sy],
+          ] as const
+        )
+          .map(([d0x, d0y, d1x, d1y]) =>
+            between(d0x, d0y, d1x, d1y, OUTLINE_CORNER * 2),
+          )
+          .filter((d) => d >= 0);
+        if (diagonals.length > 1) continue;
+        // A line's outline is empty inside: a box holding another piece of
+        // its style, an arrow or a mark, is a symbol.
+        if (
+          holds(
+            px,
+            py,
+            ux,
+            uy,
+            length,
+            width,
+            Math.sign(offQ) || 1,
+            new Set([s, a, b, c, ...diagonals.map((d) => d >> 1)]),
+          )
+        )
+          continue;
         used[s] = Math.max(used[s] as number, 1);
         used[c] = Math.max(used[c] as number, 1);
         used[a] = 2;
         used[b] = 2;
-        // The diagonals that split it into triangles.
-        for (const [d0x, d0y, d1x, d1y] of [
-          [px, py, rx, ry],
-          [qx, qy, sx, sy],
-        ] as const) {
-          const d = between(d0x, d0y, d1x, d1y, OUTLINE_CORNER * 2);
-          if (d >= 0) used[d >> 1] = 2;
-        }
+        for (const d of diagonals) used[d >> 1] = 2;
         centres.push(
           (px + qx) / 2,
           (py + qy) / 2,

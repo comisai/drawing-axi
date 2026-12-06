@@ -334,11 +334,74 @@ const FRAME_CLOSED = 0.5;
 const FRAME_SLACK = 1;
 const FRAME_CELL = 48;
 
+/** A side of a box drawn as separate lines is square to the sheet within this, in points. */
+const SIDE_SQUARE = 0.2;
+/** Corners of a box drawn as separate lines meet within this, in points. */
+const SIDE_CORNER = 0.5;
+
 /**
- * The closed outlines on a sheet small enough to be tag frames. A layer of a
- * referenced file, whose name holds a bar, is the background others drew:
- * its boxes are rooms and fittings, not tags, unless `xrefs` asks for them,
- * as `tags` does for an id and a size in one frame.
+ * Boxes drawn as four separate lines, as many exports explode a rectangle:
+ * a side along x, two sides along y from its ends, as long as each other,
+ * and a side along x joining their far ends. Each as [x0, y0, x1, y1, layer].
+ */
+function boxesOfLines(
+  sheet: Sheet,
+  xrefs: boolean,
+): Array<[number, number, number, number, number]> {
+  const across: Array<[number, number, number, number]> = [];
+  const down = new Map<string, Array<[number, number, number]>>();
+  const at = (x: number, y: number) =>
+    `${Math.round(x / SIDE_CORNER)},${Math.round(y / SIDE_CORNER)}`;
+  const flat = new Set<string>();
+  for (const stroke of sheet.strokes) {
+    const p = stroke.pts;
+    if (p.length !== 4) continue;
+    if (!xrefs && sheet.layers[stroke.layer]?.name.includes('|')) continue;
+    let [ax, ay, bx, by] = p as unknown as [number, number, number, number];
+    const w = Math.abs(bx - ax);
+    const h = Math.abs(by - ay);
+    if (h <= SIDE_SQUARE && w >= 1 && w <= FRAME_MOST) {
+      if (bx < ax) [ax, bx] = [bx, ax];
+      across.push([ax, (ay + by) / 2, bx, stroke.layer]);
+      flat.add(`${at(ax, ay)}:${at(bx, ay)}`);
+    } else if (w <= SIDE_SQUARE && h >= 1 && h <= FRAME_MOST) {
+      if (by < ay) [ay, by] = [by, ay];
+      const x = (ax + bx) / 2;
+      for (const k of [at(x, ay), at(x, by)]) {
+        const list = down.get(k);
+        if (list) list.push([x, ay, by]);
+        else down.set(k, [[x, ay, by]]);
+      }
+    }
+  }
+  const out: Array<[number, number, number, number, number]> = [];
+  for (const [x0, y, x1, layer] of across) {
+    // The sides down from this side's ends: it is the box's top.
+    const left = (down.get(at(x0, y)) ?? []).filter(
+      ([x, ya]) =>
+        Math.abs(x - x0) <= SIDE_CORNER && Math.abs(ya - y) <= SIDE_CORNER,
+    );
+    const right = (down.get(at(x1, y)) ?? []).filter(
+      ([x, ya]) =>
+        Math.abs(x - x1) <= SIDE_CORNER && Math.abs(ya - y) <= SIDE_CORNER,
+    );
+    for (const [, , yl] of left)
+      for (const [, , yr] of right) {
+        if (Math.abs(yl - yr) > SIDE_CORNER) continue;
+        const y1 = (yl + yr) / 2;
+        if (!flat.has(`${at(x0, y1)}:${at(x1, y1)}`)) continue;
+        out.push([x0, y, x1, y1, layer]);
+      }
+  }
+  return out;
+}
+
+/**
+ * The closed outlines on a sheet small enough to be tag frames: a closed
+ * path, or a box drawn as four separate lines. A layer of a referenced file,
+ * whose name holds a bar, is the background others drew: its boxes are rooms
+ * and fittings, not tags, unless `xrefs` asks for them, as `tags` does for an
+ * id and a size in one frame.
  */
 export function tagFrames(
   sheet: Sheet,
@@ -382,6 +445,20 @@ export function tagFrames(
       shape: frameShape(p),
       layer: sheet.layers[stroke.layer]?.name ?? '',
     };
+    if (list) list.push(frame);
+    else grid.set(k, [frame]);
+  }
+  for (const [x0, y0, x1, y1, layer] of boxesOfLines(sheet, !!options.xrefs)) {
+    const k = `${Math.floor((x0 + x1) / 2 / FRAME_CELL)},${Math.floor((y0 + y1) / 2 / FRAME_CELL)}`;
+    const frame = {
+      x0,
+      y0,
+      x1,
+      y1,
+      shape: '4 corners',
+      layer: sheet.layers[layer]?.name ?? '',
+    };
+    const list = grid.get(k);
     if (list) list.push(frame);
     else grid.set(k, [frame]);
   }

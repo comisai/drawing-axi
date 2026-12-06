@@ -139,6 +139,33 @@ describe('riser tags need a frame', () => {
     );
   });
 
+  it('pairs an id and a size in a box drawn as four separate lines', () => {
+    // An export that explodes a split tag box into lines: top, sides and
+    // bottom, and the line between the id's cell and the size's. Three
+    // sides alone make no box.
+    const box = (x: number, open = false): Stroke[] => [
+      stroke([x, 90, x + 26, 90]),
+      stroke([x, 90, x, 116]),
+      stroke([x + 26, 90, x + 26, 116]),
+      stroke([x, 103, x + 26, 103]),
+      ...(open ? [] : [stroke([x, 116, x + 26, 116])]),
+    ];
+    const exploded = blank({
+      layers: [{ name: 'P-RISER', hidden: false }],
+      strokes: [...box(100), ...box(300, true)],
+      labels: [
+        label('A1', 107, 94, 119, 101),
+        label('Ø125', 104, 106, 122, 113),
+        label('A2', 307, 94, 319, 101),
+        label('Ø110', 304, 106, 322, 113),
+      ],
+    });
+    const frames = tagFrames(exploded, { xrefs: true });
+    const found = findTags(exploded.labels, frames);
+    assert.deepEqual(ids(found), ['A1 Ø125']);
+    assert.equal(found[0]?.frame?.shape, '4 corners');
+  });
+
   it('leaves out numbers in circles on architect and referenced layers', () => {
     const all = ids(findTags(sheet.labels));
     assert.deepEqual(all, ['12 Ø160', '14 Ø50', 'R1 Ø110', 'R2 Ø75']);
@@ -234,11 +261,35 @@ describe('a wide line plotted as its outline is one line', () => {
     assert.equal(segmentsOf(leaning, { bandOutlines: true }).length, 4);
   });
 
+  it('reads an outline with another meeting it at a tee', () => {
+    // A drop 2 points wide leaves a main 2 points wide: its end cap lies
+    // just inside the main's outline, and its sides go on out.
+    const main = stroke([0, -1, 100, -1, 100, 1, 0, 1, 0, -1]);
+    const drop = stroke([49, 0.5, 51, 0.5, 51, 60, 49, 60, 49, 0.5]);
+    const centres: number[] = [];
+    segmentsOf([main, drop], { bandOutlines: true, centres });
+    assert.equal(centres.length, 8);
+  });
+
   it('keeps a thick-lined box, a wide box and plain lines as they are', () => {
     const thick = [stroke([0, 0, 60, 0, 60, 4, 0, 4, 0, 0], 0, 2)];
     assert.equal(segmentsOf(thick, { bandOutlines: true }).length, 16);
     const wide = [stroke([0, 0, 60, 0, 60, 20, 0, 20, 0, 0])];
     assert.equal(segmentsOf(wide, { bandOutlines: true }).length, 16);
+    // A narrow box crossed by both diagonals is a symbol: a shaft or a void.
+    const crossed = [
+      stroke([0, 0, 60, 0, 60, 4, 0, 4, 0, 0]),
+      stroke([0, 0, 60, 4]),
+      stroke([0, 4, 60, 0]),
+    ];
+    assert.equal(segmentsOf(crossed, { bandOutlines: true }).length, 24);
+    // A narrow box with an arrow drawn inside it is a symbol too.
+    const marked = [
+      stroke([0, 0, 40, 0, 40, 8, 0, 8, 0, 0]),
+      stroke([5, 4, 35, 4]),
+      stroke([35, 4, 31, 2]),
+    ];
+    assert.equal(segmentsOf(marked, { bandOutlines: true }).length, 24);
     const lines = [stroke([0, 0, 100, 0]), stroke([0, 10, 100, 10])];
     assert.deepEqual(
       Array.from(segmentsOf(lines, { bandOutlines: true })),
