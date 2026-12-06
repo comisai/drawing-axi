@@ -387,8 +387,12 @@ interface Outside {
   groups: Array<{ group: string; m: number }>;
 }
 
-/** The answer's line for pipe outside the main view. */
-const outsideLine = (parts: Outside[], view: string): string =>
+/**
+ * The answer's line for pipe outside the main view. `kept` is the view
+ * widened to take in every part listed: given as --main-view, it confirms
+ * them as drawing.
+ */
+const outsideLine = (parts: Outside[], view: string, kept: string): string =>
   `${round(
     parts.reduce((t, p) => t + p.m, 0),
     1,
@@ -404,9 +408,7 @@ const outsideLine = (parts: Outside[], view: string): string =>
     )
     .join('; ')}. A key plan or title area? Exclude it with --exclude ${parts
     .map((p) => p.box)
-    .join(
-      ' --exclude ',
-    )}, or confirm it is drawing with --drawing ${parts.map((p) => p.box).join(' --drawing ')}`;
+    .join(' --exclude ')}, or confirm it is drawing with --main-view ${kept}`;
 
 /** "detail at 1:20" or "second plan at 1:50". */
 const viewName = (view: ViewApart): string =>
@@ -885,14 +887,11 @@ export async function summary(input: CommandInput): Promise<string> {
   const legendFlag = str(input.values, 'legend');
   const legendGiven =
     legendFlag === undefined ? null : boxText(parseBox(legendFlag, 'legend'));
-  // The main view as the caller gives it, and boxes outside it the caller
-  // confirms are drawing: their pipe is not listed as outside.
+  // The main view as the caller gives it: the override for reading it from
+  // the frame, and the way to confirm a part outside it is drawing.
   const viewFlag = str(input.values, 'main-view');
   const viewGiven =
     viewFlag === undefined ? null : parseBox(viewFlag, 'main-view');
-  const confirmed = list(input.values, 'drawing').map((d) =>
-    parseBox(d, 'drawing'),
-  );
   // A box to read storeys in, such as a level list the defaults miss.
   const storeyFlag = str(input.values, 'storey-box');
   const storeyBox =
@@ -1406,8 +1405,7 @@ export async function summary(input: CommandInput): Promise<string> {
       if (!from || !to) continue;
       const x = ((from[0] ?? 0) + (to[0] ?? 0)) / 2;
       const y = ((from[1] ?? 0) + (to[1] ?? 0)) / 2;
-      if (inBox(view.box, x, y) || confirmed.some((b) => inBox(b, x, y)))
-        continue;
+      if (inBox(view.box, x, y)) continue;
       const part = parts.find((p) => inBox(p.box, x, y));
       if (!part) continue;
       part.m += m;
@@ -1427,13 +1425,34 @@ export async function summary(input: CommandInput): Promise<string> {
             .map(([group, gm]) => ({ group, m: round(gm, 1) })),
         }));
   }
-  const outsideText = outside.length ? outsideLine(outside, viewText) : null;
+  const keptBox = (): string => {
+    const boxes = [
+      view?.box,
+      ...outside.map((p) => {
+        const [x0, y0, x1, y1] = p.box.split(',').map(Number) as [
+          number,
+          number,
+          number,
+          number,
+        ];
+        return { x0, y0, x1, y1 };
+      }),
+    ].filter((b): b is Box => !!b);
+    return boxFlag({
+      x0: Math.min(...boxes.map((b) => b.x0)),
+      y0: Math.min(...boxes.map((b) => b.y0)),
+      x1: Math.max(...boxes.map((b) => b.x1)),
+      y1: Math.max(...boxes.map((b) => b.y1)),
+    });
+  };
+  const outsideText = outside.length
+    ? outsideLine(outside, viewText, keptBox())
+    : null;
   if (outsideText)
     checks.push({
       check: 'main view',
       result: 'look',
       detail: outsideText,
-      next: 'Run `drawing-axi summary <file.pdf> --exclude <box> --save <sheet>.json` to leave a key plan or title area out, or --drawing <box> to keep it as drawing',
     });
   // Each view at its own scale: its lengths, symbols and floor. A second
   // plan's figures are added to the sheet's; a detail's are not.
@@ -2347,6 +2366,9 @@ export async function summary(input: CommandInput): Promise<string> {
     systemsShown: number,
     roomsShown: number,
     sizesShown = sizes.length,
+    // Without the lines for pipe outside the main view, to fit the rest as
+    // it fits without them.
+    bare = false,
   ): Row => ({
     summary: [
       scale ? `1:${scale.ratio}` : 'no scale',
@@ -2365,7 +2387,7 @@ export async function summary(input: CommandInput): Promise<string> {
       ...viewRows
         .filter((_, i) => apart[i]?.detail)
         .map((r) => `${text(r.view).split(',')[0]} ${num(r.length_m)} m apart`),
-      outside.length
+      outside.length && !bare
         ? `${round(
             outside.reduce((t, p) => t + p.m, 0),
             1,
@@ -2373,12 +2395,12 @@ export async function summary(input: CommandInput): Promise<string> {
         : null,
       plural(kindList.length, 'symbol kind'),
       spaces.length ? plural(spaces.length, 'room') : null,
-      `checks: ${passed} pass, ${open} open`,
+      `checks: ${passed} pass, ${bare && outside.length ? open - 1 : open} open`,
     ]
       .filter(Boolean)
       .join('; '),
     unassigned_note: unassignedNote,
-    outside_view: outsideText,
+    outside_view: bare ? null : outsideText,
     file: name,
     page: `${sheet.page} of ${sheet.pages}`,
     scale: scale ? scaleLine(scale) : 'not stated',
@@ -2448,7 +2470,9 @@ export async function summary(input: CommandInput): Promise<string> {
       areaDoc && rows({ w: areaDoc.warnings }, 'w').length
         ? areaDoc.warnings
         : null,
-    checks: checks.map(({ next: _n, ...c }) => c),
+    checks: checks
+      .filter((c) => !bare || c.check !== 'main view')
+      .map(({ next: _n, ...c }) => c),
     not_read: gaps.length ? gaps : null,
     picture: shown
       ? text(shown.wrote) || resolvePath(input.io, outFlag as string)
@@ -2490,9 +2514,6 @@ export async function summary(input: CommandInput): Promise<string> {
             basis: view.basis,
           }
         : null,
-      ...(confirmed.length
-        ? { drawing: confirmed.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
-        : {}),
       ...(outside.length
         ? {
             outside_view: outside.map((p) => ({
@@ -2609,8 +2630,16 @@ export async function summary(input: CommandInput): Promise<string> {
     roomsShown: number,
     whole = full,
     sizesShown = sizes.length,
+    bare = false,
+    extra = 0,
   ) => {
-    const record = recordOf(symbolsShown, systemsShown, roomsShown, sizesShown);
+    const record = recordOf(
+      symbolsShown,
+      systemsShown,
+      roomsShown,
+      sizesShown,
+      bare,
+    );
     if (saved) record.saved = saved;
     // The headline, the unassigned and the excluded pipe lines are read
     // whole or not trusted; so are the storeys and tag series bill asks the
@@ -2625,9 +2654,10 @@ export async function summary(input: CommandInput): Promise<string> {
         ...(unassigned.length || outside.length ? ['summary'] : []),
         ...(unassigned.length ? ['unassigned_note'] : []),
         ...(excludedM ? ['excluded_pipe'] : []),
-        ...(outside.length ? ['outside_view'] : []),
+        ...(outside.length && !bare ? ['outside_view'] : []),
       ],
       READ_OVER,
+      extra,
     );
   };
   if (full) return output(symbolRows.length, systems.length, roomRows.length);
@@ -2645,8 +2675,12 @@ export async function summary(input: CommandInput): Promise<string> {
       READ_OVER.map((k) => [k, recordOf(0, 0, 0)[k]] as [string, unknown]),
     ) as Row,
   );
+  // The rows are those that fit without the lines for pipe outside the main
+  // view; those lines are printed on top of the bound, as READ_OVER is, so no
+  // row shown before gives way to them.
   const fits = () =>
-    output(symbolsShown, systemsShown, roomsShown, true, sizesShown).length <=
+    output(symbolsShown, systemsShown, roomsShown, true, sizesShown, true)
+      .length <=
     OUTPUT_LIMIT + over;
   while (!fits()) {
     if (symbolsShown > 0 && symbolsShown >= roomsShown) symbolsShown--;
@@ -2656,12 +2690,19 @@ export async function summary(input: CommandInput): Promise<string> {
     else if (sizesShown > 0) sizesShown = 0;
     else break;
   }
+  const extra = outside.length
+    ? output(symbolsShown, systemsShown, roomsShown, true, sizesShown).length -
+      output(symbolsShown, systemsShown, roomsShown, true, sizesShown, true)
+        .length
+    : 0;
   const shownText = output(
     symbolsShown,
     systemsShown,
     roomsShown,
     full,
     sizesShown,
+    false,
+    extra,
   );
   return shownText;
 }

@@ -55,7 +55,7 @@ drawing-axi measure plan.pdf \
 
 - Put every system in one command, so a label goes to its own pipe and not to a neighbour's.
 - Exclude the legend, and a title block or detail that holds lines on the pipe layers. `legend` prints its own `box`; read other boxes off a picture with `render --grid`.
-- `summary` names pipe measured outside the main view, in the title strip or the margin, with its box: `A key plan or title area? Exclude it with --exclude <box>, or confirm it is drawing with --drawing <box>`. Look at the box on `--out` and do one or the other before `bill`; `bill` repeats the line until then.
+- `summary` names pipe measured outside the main view, in the title strip or the margin, with its box: `A key plan or title area? Exclude it with --exclude <box>, or confirm it is drawing with --main-view <box>`, the view widened to take it in. Look at the box on `--out` and do one or the other before `bill`; `bill` repeats the line until then.
 - `size_labels` says how many size labels found a run. Labels that found none belong to pipe you did not measure, or sit too far from any run.
 - When labels carry a system code (`F-Ø4"`, `CW1-Ø3"`: see `drawing-axi labels plan.pdf --sizes`), name each group by its code: `--group F=FIRE --group CW=WATER`. A coded label beside a line then sizes only the group of that code. A label written in a break of a line sizes that line whatever its group is called.
 - `sized_by` shows which label sized what. Check it: a label of another system there is a wrong pairing.

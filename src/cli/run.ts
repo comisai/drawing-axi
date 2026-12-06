@@ -132,15 +132,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'main-view': {
         type: 'string',
         value: '<x0,y0,x1,y1>',
-        summary:
-          "The plan's field, instead of the one read from the frame and title strip lines; pipe outside it is listed",
-      },
-      drawing: {
-        type: 'string',
-        multiple: true,
-        value: '<x0,y0,x1,y1>',
-        summary:
-          'Confirm this box outside the main view is drawing: its pipe is not listed as outside',
+        summary: "The plan's field",
       },
       'storey-box': {
         type: 'string',

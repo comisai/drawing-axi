@@ -1,6 +1,7 @@
 // Pipe outside the main view: `summary` lists the metres measured in a title
 // strip or the margin, such as a key plan, with their box, and `bill`
-// repeats the line until the box is excluded or confirmed as drawing. No
+// repeats the line until the box is excluded or confirmed as drawing with
+// --main-view. No
 // total changes. Made-up sheets in two layouts (test/fixtures/summary.ts),
 // with and without a key plan.
 
@@ -93,7 +94,7 @@ describe('summary: pipe outside the main view', () => {
     assert.match(
       String(doc.outside_view),
       new RegExp(
-        `^${keyM.toFixed(0)}(\\.\\d)? m of measured pipe lies outside the main view \\(20,20,880,822, inside the drawing's frame, clear of its title strip\\): .* in the right part, box ${box} \\(.*\\)\\. A key plan or title area\\? Exclude it with --exclude ${box}, or confirm it is drawing with --drawing ${box}$`,
+        `^${keyM.toFixed(0)}(\\.\\d)? m of measured pipe lies outside the main view \\(20,20,880,822, inside the drawing's frame, clear of its title strip\\): .* in the right part, box ${box} \\(.*\\)\\. A key plan or title area\\? Exclude it with --exclude ${box}, or confirm it is drawing with --main-view 20,0,1191,842$`,
       ),
     );
     const check = rowsOf(doc, 'checks').find((c) => c.check === 'main view');
@@ -144,9 +145,10 @@ describe('summary: pipe outside the main view', () => {
     const out = await summed('right.pdf', '--exclude', box);
     assert.equal(out.doc.outside_view, undefined);
     assert.equal(out.saved.totals.assigned, PLAN_M);
-    const kept = await summed('right.pdf', '--drawing', box);
+    // The view widened to take in the strip, as the line names it.
+    const kept = await summed('right.pdf', '--main-view', '20,0,1191,842');
     assert.equal(kept.doc.outside_view, undefined);
-    assert.deepEqual(kept.saved.drawing, [box.split(',').map(Number)]);
+    assert.equal(kept.saved.main_view.basis, 'given');
     assert.equal(kept.saved.totals.assigned, first.totals.assigned);
   });
 

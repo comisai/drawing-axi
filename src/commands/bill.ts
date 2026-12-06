@@ -2976,7 +2976,7 @@ export async function bill(input: CommandInput): Promise<string> {
         })
         .join(
           '; ',
-        )}${outsideSheets.length > OUTSIDE_SHOWN ? `; and ${outsideSheets.length - OUTSIDE_SHOWN} more` : ''}. A key plan or title area? Exclude it with --exclude <box> in that sheet's summary, or confirm it is drawing with --drawing <box>; see Coverage`,
+        )}${outsideSheets.length > OUTSIDE_SHOWN ? `; and ${outsideSheets.length - OUTSIDE_SHOWN} more` : ''}. A key plan or title area? Exclude it with --exclude <box> in that sheet's summary, or confirm it is drawing with the --main-view it names; see Coverage`,
     });
   if (unassignedAll > 0)
     checks.push({
