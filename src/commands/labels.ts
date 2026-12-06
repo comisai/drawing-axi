@@ -464,7 +464,10 @@ export function tags(input: CommandInput): string {
   // By default an id pairs with a size only in one tag frame, or beside its
   // frame on the sheet's own layer; --loose pairs any id and size stacked.
   const loose = input.values.loose === true;
-  const found = findTags(picked, loose ? undefined : tagFrames(sheet));
+  const found = findTags(
+    picked,
+    loose ? undefined : tagFrames(sheet, { xrefs: true }),
+  );
   const unframed = loose ? 0 : findTags(picked).length - found.length;
   const unframedNote = unframed
     ? `${plural(unframed, 'id and size pair')} stacked one line apart left out: no tag frame holds both, and the id has no frame of its own on a layer the sheet's office drew (a number in a circle on an architect's or a referenced layer is a room, grid line or stair). Run with --loose to count them as tags`

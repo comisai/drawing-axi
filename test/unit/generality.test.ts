@@ -119,10 +119,24 @@ describe('riser tags need a frame', () => {
   });
 
   it('pairs an id and a size in one frame, and beside a frame on its own layer', () => {
-    assert.deepEqual(ids(findTags(sheet.labels, tagFrames(sheet))), [
-      'R1 Ø110',
-      'R2 Ø75',
-    ]);
+    assert.deepEqual(
+      ids(findTags(sheet.labels, tagFrames(sheet, { xrefs: true }))),
+      ['R1 Ø110', 'R2 Ø75'],
+    );
+  });
+
+  it("pairs an id and a size in one frame on a referenced file's layer", () => {
+    // A consultant's whole plan referenced into the sheet: size over id in
+    // one circle, the circle on a layer whose name holds a bar.
+    const xref = blank({
+      layers: [{ name: 'PLUMBING|TAGS', hidden: false }],
+      strokes: [circle(100, 100, 12, 0)],
+      labels: [label('Ø125', 92, 92, 108, 99), label('3', 97, 101, 103, 108)],
+    });
+    assert.deepEqual(
+      ids(findTags(xref.labels, tagFrames(xref, { xrefs: true }))),
+      ['3 Ø125'],
+    );
   });
 
   it('leaves out numbers in circles on architect and referenced layers', () => {
@@ -132,7 +146,10 @@ describe('riser tags need a frame', () => {
 
   it('finds no tag on a sheet that draws no frames, unless loose', () => {
     const bare = blank({ layers, labels: sheet.labels });
-    assert.deepEqual(findTags(bare.labels, tagFrames(bare)), []);
+    assert.deepEqual(
+      findTags(bare.labels, tagFrames(bare, { xrefs: true })),
+      [],
+    );
     assert.equal(findTags(bare.labels).length, 4);
   });
 });

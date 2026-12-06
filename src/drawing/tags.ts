@@ -116,13 +116,18 @@ export interface Frame {
  * CAD offices follow (the US National CAD Standard, ISO 13567, AIA), a name
  * starting A- is architectural and I- interiors, where room, door and window
  * numbers are drawn in circles. A referenced file's layers (a bar in the
- * name) never hold a tag frame at all (`tagFrames`).
+ * name) are the background others drew, an architect's plan most often.
  */
 const ARCHITECT_LAYER = /^[AI][-_]/i;
 
-/** Whether a frame's layer may hold a riser tag drawn beside its size. */
+/**
+ * Whether a frame's layer may hold a riser tag drawn beside its size: not an
+ * architect's layer and not a referenced file's. A tag whose id and size lie
+ * in one frame needs no such layer: a consultant's whole plan is often a
+ * referenced file of the sheet, its tags with it.
+ */
 export const tagLayer = (layer: string): boolean =>
-  !ARCHITECT_LAYER.test(layer.trim());
+  !ARCHITECT_LAYER.test(layer.trim()) && !layer.includes('|');
 
 /**
  * Whether an id may pair with the size whose middle is at (x, y): both lie
@@ -154,9 +159,13 @@ const FRAME_CELL = 48;
 /**
  * The closed outlines on a sheet small enough to be tag frames. A layer of a
  * referenced file, whose name holds a bar, is the background others drew:
- * its boxes are rooms and fittings, not tags.
+ * its boxes are rooms and fittings, not tags, unless `xrefs` asks for them,
+ * as `tags` does for an id and a size in one frame.
  */
-export function tagFrames(sheet: Sheet): Map<string, Frame[]> {
+export function tagFrames(
+  sheet: Sheet,
+  options: { xrefs?: boolean } = {},
+): Map<string, Frame[]> {
   const grid = new Map<string, Frame[]>();
   for (const stroke of sheet.strokes) {
     const p = stroke.pts;
@@ -169,7 +178,8 @@ export function tagFrames(sheet: Sheet): Map<string, Frame[]> {
       ) > FRAME_CLOSED
     )
       continue;
-    if (sheet.layers[stroke.layer]?.name.includes('|')) continue;
+    if (!options.xrefs && sheet.layers[stroke.layer]?.name.includes('|'))
+      continue;
     let x0 = Infinity;
     let y0 = Infinity;
     let x1 = -Infinity;
