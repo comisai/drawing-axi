@@ -23,7 +23,8 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     lengthWarning,
   ],
   legend: [
-    `{${labelPage}, box: string | null, unread?: string, legend: {text: string, layer: string, color: string, at: string}[]}`,
+    `{${labelPage}, box: string | null, unread?: string, confirmed?: boolean, confidence?: number, doubts?: string[], legend: {text: string, layer: string, color: string, at: string}[]}`,
+    'confirmed, confidence: over the whole sheet only; doubts when not confirmed.',
   ],
   labels: [
     `Default: {${labelPage}, labels: {text: string, count: number, at: string}[]}`,
@@ -68,7 +69,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'P is [x, y][]. Keys before a type share it. scale, region, exclude: as in measure. net_m2: gross less voids; outline_m2: with attached spaces; with_m2: a recess closed. spaces: named rooms; centre_m2 to wall centres (one band thickness).',
   ],
   summary: [
-    `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, excluded?: [x0, y0, x1, y1][], excluded_m?: number, legend: {text, layer, color, at: string}[],`,
+    `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, excluded?: [x0, y0, x1, y1][], excluded_m?: number, legend, legend_candidates?: {text, layer, color, at: string}[],`,
     " totals: {assigned, unassigned, unassigned_share_pct} | null, systems: {system, selector: string, length_m, runs: number, in_legend: 'yes', legend: true}[], sizes, runs: as in measure, runs with scale?, note?,",
     ' unassigned: {selector: string, length_m, share_pct: number, labels, legend_colour_of?, layer?: string, legend: false}[], unassigned_note?,',
     ' views: {view, systems, symbols, box, caption: string, length_m: number, area_m2: number | string}[],',
@@ -76,7 +77,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     ' storeys: {storey, id, at: string, elevation: number | null}[], storey_groups: {box: [x0, y0, x1, y1], how: string, storeys: number}[], tag_series: {series, code, ids, sizes, count, legend: boolean | null}[],',
     ' rooms: as spaces in area, with symbols: string, area: gross_m2 to warnings, as in area, or null, measured, size_labels: string,',
     " checks: {check, detail: string, result: 'pass' | 'fail' | 'look' | 'unchecked', next?: string}[], not_read: string[], sealed: string}",
-    'A picture page: {file, page, sheet, checks, tiles, picture, sealed}; fills add knockout_walls, wall_bands. systems, sizes, runs: legend colours only, outside the legend box and --exclude (excluded_m held); other colours and layers are unassigned, in no total. symbols omit legend samples, scale bar. rooms, area: if rooms are named. views: other scales; a second plan adds to totals. next settles a check. tag_series.legend: null if no legend read. scale_warning: only when a stated ratio fits no view.',
+    'A picture page: {file, page, sheet, checks, tiles, picture, sealed}; fills add knockout_walls, wall_bands. systems, sizes, runs: legend colours only, outside the legend box and --exclude (excluded_m held); other colours and layers are unassigned, in no total; legend_candidates: a legend not confirmed. symbols omit legend samples, scale bar. rooms, area: if rooms are named. views: other scales; a second plan adds to totals. next settles a check. tag_series.legend: null if no legend read. scale_warning: only when a stated ratio fits no view.',
   ],
   overlap: [
     `{general: {file: string, page: number, scale}, details: {file: string, page: number, scale, placed: boolean, detail_m, shared_m, fit: {text: string, scale, stated_scale, turn_deg, transform: {a, b, tx, ty}, close_share, share, rms_mm, place: ${box}}}[], settings: {near_mm, gap_mm, min_mm, systems: 'bands' | 'layers' | 'groups', region, exclude}, totals: {general_m, detail_m, shared_m, only_m, net_m}, systems: {system: string, general_m, detail_m, shared_m, only_m, net_m, other_m, on_general: boolean}[], runs: {sheet, system: string, length_m, shared_m, from, to, at_from, at_to}[], sealed: string}`,

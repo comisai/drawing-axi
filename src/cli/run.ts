@@ -142,6 +142,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<layer>',
         summary: 'List a grey or black layer as unassigned',
       },
+      legend: {
+        type: 'string',
+        value: '<x0,y0,x1,y1>',
+        summary: "The legend's box",
+      },
       force: {
         type: 'boolean',
         summary: 'Replace an --out or --xlsx file',

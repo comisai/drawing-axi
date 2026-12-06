@@ -24,7 +24,13 @@ import {
   ROOM_M,
   WALL_M,
 } from '../drawing/knockout.ts';
-import { type LegendEntry, readLegend } from '../drawing/legend.ts';
+import {
+  type LegendConfidence,
+  type LegendEntry,
+  type LegendOptions,
+  legendConfidence,
+  readLegend,
+} from '../drawing/legend.ts';
 import {
   BAND,
   colorHex,
@@ -852,14 +858,45 @@ export function binPath(argv1: string | undefined): string {
 }
 
 /**
+ * A legend sample stands free: other ink of its layer within 1 mm of an end
+ * makes it a piece of the plan. A plotter joins a line's ends exactly, and a
+ * legend leaves a clear gap round its samples, so 1 mm tells the two apart.
+ */
+export const SAMPLE_FREE_MM = 1;
+
+/**
+ * A legend caption names a pipe, what it carries and where to, its material
+ * and its size: a dozen words at most. A longer caption is a sentence of a
+ * note.
+ */
+export const CAPTION_WORDS = 12;
+
+/**
+ * The tests a legend row found over the whole sheet must pass: its sample is
+ * not on a layer of a referenced file (a layer whose name holds a bar), it
+ * stands free of the plan, and its caption is no note.
+ */
+export function legendTests(
+  sheet: Sheet,
+): Pick<LegendOptions, 'background' | 'freeEnd' | 'maxWords'> {
+  return {
+    background: (layer) => !!sheet.layers[layer]?.name.includes('|'),
+    freeEnd: paperMm(SAMPLE_FREE_MM),
+    maxWords: CAPTION_WORDS,
+  };
+}
+
+/**
  * The legend in the area: each caption paired with the sample line or the
  * filled swatch on its row. Over the whole sheet, only the column of samples
- * that shows the most systems counts.
+ * that shows the most systems counts, and its rows pass `legendTests`;
+ * `tested` false reads it without them, to say what they passed over.
  */
 export function legendOf(
   sheet: Sheet,
   labels: readonly Label[],
   area: Area,
+  tested = true,
 ): LegendEntry[] {
   return readLegend(
     clipStrokes(sheet.strokes, area),
@@ -872,10 +909,29 @@ export function legendOf(
       // Inside a box the caller drew round the legend, every row counts.
       aligned: wholeSheet(area),
       maxSwatch: paperMm(15),
+      ...(tested ? legendTests(sheet) : {}),
     },
     [...sheet.fills, ...pictureSwatches(sheet)].filter((f) =>
       inArea(area, (f.x0 + f.x1) / 2, (f.y0 + f.y1) / 2),
     ),
+  );
+}
+
+/**
+ * How sure a legend found over the whole sheet is (see `legendConfidence`).
+ * A style shows on the plan with at least a sample's least length of ink,
+ * 4 mm, outside the legend. A legend read inside a box the caller drew is
+ * taken as the caller's: it needs no score.
+ */
+export function legendConfidenceOf(
+  sheet: Sheet,
+  entries: readonly LegendEntry[],
+): LegendConfidence {
+  return legendConfidence(
+    entries,
+    sheet.strokes,
+    [...sheet.fills, ...pictureSwatches(sheet)],
+    paperMm(4),
   );
 }
 
@@ -969,6 +1025,7 @@ export function swatchLegend(sheet: Sheet): LegendEntry[] {
       reach: paperMm(110),
       aligned: true,
       maxSwatch: paperMm(15),
+      ...legendTests(sheet),
     },
     [...sheet.fills, ...pictureSwatches(sheet)],
   );

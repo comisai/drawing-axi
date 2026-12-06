@@ -2,7 +2,11 @@
 // paired with their sizes.
 
 import type { CommandInput } from '../cli/table.ts';
-import type { LegendEntry } from '../drawing/legend.ts';
+import {
+  LEGEND_CONFIDENCE,
+  type LegendEntry,
+  readsAsNote,
+} from '../drawing/legend.ts';
 import { findLevelTags, isDepthLabel, pairsOf } from '../drawing/levels.ts';
 import {
   colorHex,
@@ -27,7 +31,9 @@ import { countLine, listOutput, plural, type Row } from '../output/views.ts';
 import {
   areaOf,
   inArea,
+  legendConfidenceOf,
   legendOf,
+  legendTests,
   list,
   NO_LAYER,
   openSheet,
@@ -448,7 +454,8 @@ const CAPTION_NEAR = 3;
 /**
  * The legend `legend` and `summary` find on the whole sheet: the box round
  * its captions and samples, 10 points out, and its captions. Null when the
- * sheet has no legend lines.
+ * sheet has no legend lines, or a legend its score does not confirm, which
+ * `summary` leaves no box out for either.
  */
 function sheetLegend(sheet: Sheet): {
   box: [number, number, number, number];
@@ -458,7 +465,8 @@ function sheetLegend(sheet: Sheet): {
     region: null,
     exclude: [],
   });
-  if (!entries.length) return null;
+  if (!entries.length || !legendConfidenceOf(sheet, entries).confirmed)
+    return null;
   return {
     box: legendBox(entries),
     captions: entries.map((e) => ({
@@ -1274,8 +1282,17 @@ export function legend(input: CommandInput): string {
   const full = input.values.full === true;
   const fontTextStatus = fontStatus(sheet);
   const { picked, area } = pickLabels(input, sheet.labels);
-  const entries = legendOf(sheet, picked, area);
-  const unread = unreadRows(sheet, picked, area, entries);
+  const tested = legendOf(sheet, picked, area);
+  // Over the whole sheet, when no row passes the tests of a legend's, the
+  // rows they passed over are listed as a legend not confirmed, with the
+  // tests they fail: they are no key, and whoever reads the answer sees
+  // what is set aside rather than nothing.
+  const passedOver =
+    !tested.length && wholeSheet(area)
+      ? legendOf(sheet, picked, area, false)
+      : [];
+  const entries = tested.length ? tested : passedOver;
+  const unread = unreadRows(sheet, picked, area, tested);
   const rows: Row[] = entries.map((e) => ({
     text: e.text,
     layer: sheet.layers[e.layer]?.name ?? NO_LAYER,
@@ -1284,25 +1301,48 @@ export function legend(input: CommandInput): string {
   }));
   // The box round the captions and their samples: what a takeoff leaves out.
   const box = entries.length ? legendBox(entries).join(',') : null;
+  // A legend found over the whole sheet is scored; one read in a box the
+  // caller drew is the caller's. A doubtful legend is listed, not trusted.
+  const confidence = passedOver.length
+    ? {
+        score: 0,
+        confirmed: false,
+        doubts: [failedTests(sheet, passedOver)],
+      }
+    : entries.length && wholeSheet(area)
+      ? legendConfidenceOf(sheet, entries)
+      : null;
+  const doubtful = confidence !== null && !confidence.confirmed;
+  const verdict = confidence
+    ? {
+        confirmed: confidence.confirmed,
+        confidence: confidence.score,
+        ...(doubtful ? { doubts: confidence.doubts } : {}),
+      }
+    : {};
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
     ...fontTextStatus,
     box,
+    ...verdict,
     ...(unread ? { unread } : {}),
     legend: rows,
   });
   const shown = full ? rows : rows.slice(0, limit);
   return listOutput({
     key: 'legend',
-    summary: rows.length
-      ? `${countLine(shown.length, rows.length, 'legend line')} paired with the layer its sample is drawn on`
-      : unread
-        ? '0 legend lines found: every caption beside a sample line is marked unreliable'
-        : '0 legend lines found: no caption has a sample line beside it',
+    summary: doubtful
+      ? `legend not confirmed: ${countLine(shown.length, rows.length, 'line')} beside short lines, confidence ${confidence.score} under ${LEGEND_CONFIDENCE}${confidence.doubts.length ? ` (${confidence.doubts.join('; ')})` : ''}. They may be notes, tags or plan lines, not a key to the systems`
+      : rows.length
+        ? `${countLine(shown.length, rows.length, 'legend line')} paired with the layer its sample is drawn on`
+        : unread
+          ? '0 legend lines found: every caption beside a sample line is marked unreliable'
+          : '0 legend lines found: no caption has a sample line beside it',
     head: {
       file: name,
       ...fontTextStatus,
       box,
+      ...(doubtful ? { confirmed: 'no' } : {}),
       ...(unread ? { unread } : {}),
       saved,
     },
@@ -1310,14 +1350,44 @@ export function legend(input: CommandInput): string {
     columns: ['text', 'layer', 'color', 'at'],
     full,
     narrower: 'drawing-axi legend <file.pdf> --region <x0,y0,x1,y1>',
-    help: rows.length
+    help: doubtful
       ? [
-          measureHint(sheet, entries),
-          'Run `drawing-axi layers <file.pdf>` for layers the legend does not name',
-        ]
-      : [
-          'Run `drawing-axi labels <file.pdf> --match <legend word> --each` to find the legend, then `drawing-axi legend <file.pdf> --region <x0,y0,x1,y1>` round it',
+          'Run `drawing-axi render <file.pdf> --region <box> --out legend.png` to see whether the box holds the legend',
+          'Run `drawing-axi summary <file.pdf> --legend <x0,y0,x1,y1>` with the box round the real legend, once a picture shows it',
           'Run `drawing-axi layers <file.pdf>` to tell systems apart by layer name and colour',
-        ],
+        ]
+      : rows.length
+        ? [
+            measureHint(sheet, entries),
+            'Run `drawing-axi layers <file.pdf>` for layers the legend does not name',
+          ]
+        : [
+            'Run `drawing-axi labels <file.pdf> --match <legend word> --each` to find the legend, then `drawing-axi legend <file.pdf> --region <x0,y0,x1,y1>` round it',
+            'Run `drawing-axi layers <file.pdf>` to tell systems apart by layer name and colour',
+          ],
   });
+}
+
+/**
+ * Which tests of a legend row the rows passed over fail, as a doubt: a
+ * sample on a layer of a referenced file, a caption that reads as a note,
+ * and otherwise a sample joined to other ink of its layer or a caption that
+ * is a line of a paragraph.
+ */
+function failedTests(sheet: Sheet, entries: readonly LegendEntry[]): string {
+  const tests = legendTests(sheet);
+  let background = 0;
+  let notes = 0;
+  for (const e of entries)
+    if (tests.background?.(e.layer)) background++;
+    else if (readsAsNote(e.text, tests.maxWords ?? Infinity)) notes++;
+  const joined = entries.length - background - notes;
+  const parts = [
+    background ? `${background} on layers of referenced files` : null,
+    notes ? `${plural(notes, 'caption')} written as a note` : null,
+    joined
+      ? `${joined} with a sample joined to other ink of its layer, or a caption in a paragraph`
+      : null,
+  ].filter((p) => p !== null);
+  return `no line passes the tests of a legend row: ${parts.join(', ')}`;
 }
