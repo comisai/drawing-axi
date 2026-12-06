@@ -5,18 +5,19 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Label, Sheet } from '../../src/drawing/model.ts';
-import { renderPixels } from '../../src/drawing/png.ts';
+import { renderPng } from '../../src/drawing/png.ts';
 import { renderSvg } from '../../src/drawing/svg.ts';
 import { plan, readTraced, verify } from '../../src/edit/apply.ts';
 import { editCheck } from '../../src/edit/check.ts';
 import { checkOps } from '../../src/edit/ops.ts';
 import { PdfDocument } from '../../src/pdf/document.ts';
-import { Name, Stream } from '../../src/pdf/objects.ts';
+import { Name, Ref, Stream } from '../../src/pdf/objects.ts';
 import { rewrite } from '../../src/pdf/write.ts';
 import {
   FORM_SHEET,
   formDrawing,
   NOTE,
+  PIPE,
   PLACES,
   TITLE,
 } from '../fixtures/forms.ts';
@@ -50,7 +51,7 @@ function forms(bytes: Uint8Array): number {
   const doc = PdfDocument.open(bytes);
   let n = 0;
   for (const num of doc.objectNumbers()) {
-    const o = doc.resolve({ num, gen: 0 } as never);
+    const o = doc.resolve(new Ref(num, 0));
     if (!(o instanceof Stream)) continue;
     const s = o.dict.get('Subtype');
     if (s instanceof Name && s.name === 'Form') n++;
@@ -67,7 +68,7 @@ function edit(pdf: Buffer, ops: unknown[]) {
   const checked = checkOps(ops);
   const p = plan(doc, page, traced, checked);
   const bytes = rewrite(doc, p.changes).bytes;
-  const after = verify(traced, bytes, 0, p, 1);
+  const after = verify(traced, bytes, 0, p, doc.pages().length);
   return {
     before: traced.sheet,
     after: after.sheet,
@@ -77,23 +78,22 @@ function edit(pdf: Buffer, ops: unknown[]) {
   };
 }
 
-/** The RGBA pixels of a sheet's ink and labels, within a box of the sheet. */
+/**
+ * A picture of a sheet's ink and labels within a box of the sheet, as PNG
+ * bytes: two pictures are the same bytes exactly when every pixel is.
+ */
 function pixels(
   sheet: Sheet,
   box: { x0: number; y0: number; x1: number; y1: number },
 ): Buffer {
   const picture = renderSvg(sheet.strokes, sheet.labels, {
     ...box,
+    fills: sheet.fills,
     width: Math.round((box.x1 - box.x0) * 2),
-  } as never);
-  const rgba = renderPixels(
-    picture.svg,
-    picture.width,
-    picture.height,
-    15_000,
-  );
-  assert.ok(rgba, 'the picture is drawn');
-  return rgba;
+    labels: true,
+    grid: false,
+  });
+  return renderPng(picture.svg, true, 15_000);
 }
 
 /** The box around the note drawn at one place, on the sheet. */
@@ -147,12 +147,6 @@ describe('editing a label inside a form', () => {
         pixels(r.after, boxAt(PLACES.first)),
       ),
       'the other drawing is the same, pixel for pixel',
-    );
-    assert.ok(
-      !pixels(r.before, boxAt(PLACES.second)).equals(
-        pixels(r.after, boxAt(PLACES.second)),
-      ),
-      'the edited drawing changed',
     );
   });
 
@@ -239,6 +233,87 @@ describe('editing ink inside a form', () => {
     assert.ok(
       lineAt(r.after, sheetY(PLACES.first) + 6),
       'the other drawing kept its line',
+    );
+    assert.ok(
+      pixels(r.before, boxAt(PLACES.first)).equals(
+        pixels(r.after, boxAt(PLACES.first)),
+      ),
+      'the other drawing is the same, pixel for pixel',
+    );
+    assert.ok(
+      !pixels(r.before, boxAt(PLACES.second)).equals(
+        pixels(r.after, boxAt(PLACES.second)),
+      ),
+      'the edited drawing changed',
+    );
+    assert.equal(forms(r.bytes), 2);
+  });
+});
+
+describe('a form drawn elsewhere too', () => {
+  it('copies a form another page also draws, and leaves that page alone', () => {
+    const pdf = formDrawing('other-page');
+    const doc = PdfDocument.open(pdf);
+    const sheet = readTraced(doc, 0).sheet;
+    const at = centre(noteAt(sheet, PLACES.first));
+    const r = edit(pdf, [{ op: 'set_text', at, value: 'Sample note B' }]);
+    assert.equal(noteAt(r.after, PLACES.first).text.trim(), 'Sample note B');
+    const out = PdfDocument.open(r.bytes);
+    const second = readTraced(out, 1).sheet;
+    assert.equal(noteAt(second, PLACES.second).text.trim(), NOTE);
+    assert.equal(forms(r.bytes), 2);
+  });
+
+  it('refuses plainly when the page shares its content with another page', () => {
+    const pdf = formDrawing('shared-content');
+    const doc = PdfDocument.open(pdf);
+    const page = doc.pages()[0];
+    assert.ok(page);
+    const traced = readTraced(doc, 0);
+    const at = centre(noteAt(traced.sheet, PLACES.first));
+    assert.throws(
+      () =>
+        plan(
+          doc,
+          page,
+          traced,
+          checkOps([{ op: 'set_text', at, value: 'Sample note B' }]),
+        ),
+      (e: Error & { code?: string }) =>
+        e.code === 'not_editable' &&
+        /another page draws the same content stream/i.test(e.message),
+    );
+  });
+});
+
+describe('editing a band inside a form', () => {
+  it('widens the pipe of one drawing of a shared form and keeps the other', () => {
+    const pdf = formDrawing('pipe-twice');
+    const y = sheetY(PLACES.second) - PIPE.gap / 2;
+    const r = edit(pdf, [
+      {
+        op: 'restyle_run',
+        at: [PLACES.second[0] + PIPE.length / 2, y],
+        width_pt: 6,
+      },
+    ]);
+    const linesNear = (sheet: Sheet, yy: number) =>
+      sheet.strokes
+        .filter(
+          (s) =>
+            s.pts.length >= 4 &&
+            Math.abs((s.pts[1] as number) - yy) < 5 &&
+            Math.abs((s.pts[s.pts.length - 1] as number) - yy) < 5,
+        )
+        .map((s) => (s.pts[1] as number).toFixed(2))
+        .sort();
+    const firstY = sheetY(PLACES.first) - PIPE.gap / 2;
+    assert.deepEqual(linesNear(r.after, firstY), linesNear(r.before, firstY));
+    assert.notDeepEqual(linesNear(r.after, y), linesNear(r.before, y));
+    assert.ok(
+      pixels(r.before, boxAt(PLACES.first)).equals(
+        pixels(r.after, boxAt(PLACES.first)),
+      ),
     );
     assert.equal(forms(r.bytes), 2);
   });
