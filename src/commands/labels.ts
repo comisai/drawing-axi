@@ -446,19 +446,22 @@ const FINALS = /[\u05DA\u05DD\u05DF\u05E3\u05E5\u03C2]/gu;
 
 /**
  * A label's text as --count and --match compare it unless --exact is given:
- * folded only in ways that never change a word, in any script. NFKC and
- * lower case, a final or positional letter form read as its letter, quote
- * marks (geresh and gershayim too) left out, spaces run together. A digit
- * or a letter is never folded: R1 and R2 are different items.
+ * folded only in ways that never change a word, in any script. NFKC, lower
+ * case, a final or positional letter form read as its letter, quote marks
+ * (geresh and gershayim too) left out, spaces run together. A digit or a
+ * letter is never folded: R1 and R2 are different items. Case is folded only
+ * in a text with two letters in a row: a code of single letters, such as C
+ * or c1, keeps its case, as tags of one letter can differ by it and a stray
+ * letter is common on a sheet (give --count 'C|c' to count both).
  */
-export const foldText = (s: string): string =>
-  countText(s)
-    .normalize('NFKC')
-    .toLowerCase()
+export const foldText = (s: string): string => {
+  const t = countText(s).normalize('NFKC');
+  return (/\p{L}{2}/u.test(t) ? t.toLowerCase() : t)
     .replace(FINALS, (c) => FINAL_FORMS[c] ?? c)
     .replace(QUOTES, '')
     .replace(/\s+/g, ' ')
     .trim();
+};
 
 /** A text without its digits, spaces run together. */
 const withoutDigits = (s: string): string =>
@@ -491,8 +494,8 @@ const NEAR_MIN = 4;
 /**
  * Which asked text a label counts for: the one whose compared text (folded,
  * or with --exact only trimmed) it equals. `near` gives, for a label that
- * counts for none, the text it equals once digits are dropped, or is one
- * edit from with digits dropped: another spelling, listed and not counted.
+ * counts for none, the text it equals once digits are dropped and case
+ * aside, or is one edit from so: another spelling, listed and not counted.
  */
 export function speller(texts: readonly string[][], fold: boolean) {
   const key = fold ? foldText : countText;
@@ -504,11 +507,11 @@ export function speller(texts: readonly string[][], fold: boolean) {
     }
   });
   const bare = [...owner]
-    .map(([k, i]) => ({ i, k: withoutDigits(k) }))
+    .map(([k, i]) => ({ i, k: withoutDigits(k).toLowerCase() }))
     .filter((b) => /\p{L}/u.test(b.k));
   const owns = (text: string): number | undefined => owner.get(key(text));
   const near = (text: string): number | undefined => {
-    const k = withoutDigits(key(text));
+    const k = withoutDigits(key(text)).toLowerCase();
     if (!k) return undefined;
     for (const b of bare)
       if (k === b.k || ([...b.k].length >= NEAR_MIN && oneEdit(k, b.k)))
@@ -522,7 +525,7 @@ export function speller(texts: readonly string[][], fold: boolean) {
 const COUNTED_EXACT =
   'labels whose whole text is the text or a variant, after trimming and NFC, invisible characters left out; one a place, two within 1 mm being one drawn twice; size is the pipe size written inside the closed outline round the label (a tag frame), when there is one';
 const COUNTED_FOLDED =
-  'labels whose whole text is the text or a variant, after trimming, NFKC and lower case, invisible characters and quote marks left out, a final letter form read as its letter; one a place, two within 1 mm being one drawn twice; size is the pipe size written inside the closed outline round the label (a tag frame), when there is one';
+  'labels whose whole text is the text or a variant, after trimming, NFKC and lower case (a code of single letters, such as C or c1, keeps its case), invisible characters and quote marks left out, a final letter form read as its letter; one a place, two within 1 mm being one drawn twice; size is the pipe size written inside the closed outline round the label (a tag frame), when there is one';
 
 /**
  * --count '<text>[|<variant>...]': the labels that read a text exactly, one a

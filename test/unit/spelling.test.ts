@@ -17,7 +17,7 @@ describe('foldText', () => {
     assert.equal(foldText('\uff26\uff24'), 'fd');
     assert.equal(foldText("Station '3'"), 'station 3');
     assert.equal(foldText('Station \u05f43\u05f4'), 'station 3');
-    assert.equal(foldText('F.D.'), 'f.d.');
+    assert.equal(foldText('F.D.'), 'F.D.');
   });
 
   it('reads a final letter form as its letter, in Hebrew and Greek', () => {
@@ -42,6 +42,21 @@ describe('oneEdit', () => {
     assert.equal(oneEdit('station', 'stations'), true);
     assert.equal(oneEdit('station', 'stotion'), true);
     assert.equal(oneEdit('station', 'stotoin'), false);
+  });
+});
+
+describe('case', () => {
+  it('folds case in a word and keeps it in a one-letter code', () => {
+    assert.equal(foldText('Hose STATION'), foldText('hose station'));
+    assert.notEqual(foldText('C'), foldText('c'));
+    assert.notEqual(foldText('C1'), foldText('c1'));
+  });
+
+  it('lists a one-letter code in another case as near, not counted', () => {
+    const s = speller([['C']], true);
+    assert.equal(s.owns('c'), undefined);
+    assert.equal(s.near('c'), 0);
+    assert.equal(speller([['C|c'.split('|')].flat()], true).owns('c'), 0);
   });
 });
 

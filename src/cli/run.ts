@@ -203,12 +203,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         multiple: true,
         value: "'<text>[|<variant>]'",
         summary:
-          'Count labels of this text in any spelling, one a place, by the size in their tag frame; --save for bill --counts',
+          'Count labels of this text, case, quote marks and final letter forms aside, one a place, by the size in their tag frame; near spellings are listed, not counted; --save for bill --counts',
       },
       exact: {
         type: 'boolean',
         summary:
-          "Match and count texts as written: quote marks, a number's spacing and a word's last he or tav are not folded",
+          'Match and count texts as written: case, quote marks and final letter forms are not folded',
       },
       ...AREA_FLAGS,
       page: PAGE_FLAG,
