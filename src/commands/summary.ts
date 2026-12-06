@@ -21,7 +21,7 @@ import {
   storeysOf,
   storeyWords,
 } from '../drawing/storeys.ts';
-import { findTags, tagSeriesOf } from '../drawing/tags.ts';
+import { findTags, tagFrames, tagSeriesOf } from '../drawing/tags.ts';
 import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
 import {
@@ -756,6 +756,12 @@ async function filledSummary(
  * they were read; or, when --storey-box named a box, that none is there. A
  * sheet that names none says nothing.
  */
+/** How a line names a tag series with no letters of its own. */
+const SERIES_NAMES: Record<string, string> = {
+  '#': 'numbers',
+  '#-#': 'numbers with a sub-number',
+  letter: 'single letters',
+};
 /** The lines summary prints whole on top of its bound. */
 const READ_OVER = ['storeys', 'tags_not_in_legend', 'tags_unchecked'];
 /** The most tag series a line names; --save holds them all. */
@@ -1829,6 +1835,9 @@ export async function summary(input: CommandInput): Promise<string> {
           !inLegend(l, 0) &&
           !excluded.some((b) => inBox(b, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)),
       ),
+      // As `tags` reads them: a letter alone or a number with a sub-number
+      // is a tag where it shares a frame with its size.
+      tagFrames(sheet),
     ),
     legendBox ? labels.filter((l) => inLegend(l, LEGEND_MARGIN)) : null,
   );
@@ -1837,7 +1846,7 @@ export async function summary(input: CommandInput): Promise<string> {
       .slice(0, SERIES_SHOWN)
       .map(
         (t) =>
-          `${t.series === '#' ? 'numbers' : t.series}: ${plural(t.count, 'tag')} (${t.ids.slice(0, 4).join(', ')}${t.ids.length > 4 ? '…' : ''}) ${t.sizes.slice(0, 4).join(', ')}`,
+          `${SERIES_NAMES[t.series] ?? t.series}: ${plural(t.count, 'tag')} (${t.ids.slice(0, 4).join(', ')}${t.ids.length > 4 ? '…' : ''}) ${t.sizes.slice(0, 4).join(', ')}`,
       )
       .join('; ') +
     (list.length > SERIES_SHOWN

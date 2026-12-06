@@ -12,7 +12,7 @@ import {
   storeysOfKey,
   storeyWords,
 } from '../../src/drawing/storeys.ts';
-import { type Tag, tagSeriesOf } from '../../src/drawing/tags.ts';
+import { seriesOf, type Tag, tagSeriesOf } from '../../src/drawing/tags.ts';
 
 /** A label of text h points high, its left end at x and middle at y. */
 const label = (text: string, x: number, y: number, h = 3): Label => ({
@@ -267,11 +267,12 @@ describe('storeysOfKey', () => {
 describe('tagSeriesOf', () => {
   const tag = (id: string, size = 'Ø110'): Tag => ({
     id,
-    series: /^\d/.test(id) ? '#' : (/^[^\d\-.]+/.exec(id)?.[0] ?? '#'),
+    series: seriesOf(id),
     size,
     x: 0,
     y: 0,
     sizeLabel: label(size, 0, 0),
+    frame: null,
   });
   const tags = [tag('R1'), tag('R2'), tag('V1', 'Ø160'), tag('3'), tag('4')];
 
@@ -294,6 +295,17 @@ describe('tagSeriesOf', () => {
     assert.equal(v?.legend, true);
     const [w] = tagSeriesOf([tag('V1')], [label('Valve', 0, 0)]);
     assert.equal(w?.legend, false);
+  });
+
+  it('names a series with no letters by its first tag, and finds its sample tag', () => {
+    const kinds = [tag('3-1'), tag('3-2'), tag('A'), tag('B')];
+    const by = Object.fromEntries(
+      tagSeriesOf(kinds, [label('3-1', 0, 0)]).map((s) => [s.series, s]),
+    );
+    assert.equal(by['#-#']?.code, '3-1');
+    assert.equal(by['#-#']?.legend, true);
+    assert.equal(by.letter?.code, 'A');
+    assert.equal(by.letter?.legend, false);
   });
 
   it('leaves it unknown, not missing, when no legend was read', () => {

@@ -101,7 +101,11 @@ const WORDS = {
       `${n} more ${what}: see the workbook's Unassigned sheet and the summaries.`,
     tags: (series: string, n: number, ids: string, floors: string) =>
       `Tag series ${series} (${n} ${n === 1 ? 'tag' : 'tags'}: ${ids}) on ${floors} is in no legend. Ask the owner what it marks.`,
-    numbers: 'of numbers',
+    kinds: {
+      '#': 'of numbers',
+      '#-#': 'of numbers with a sub-number',
+      letter: 'of single letters',
+    } as Record<string, string>,
     unchecked: (list: string) =>
       `Tag series ${list} are on sheets whose legend was not read: not checked against one.`,
     floors: (ranges: string, sheets: string) =>
@@ -130,7 +134,11 @@ const WORDS = {
       `עוד ${n} ${what}: ראו בגיליון לא משויך ובסיכומי הגיליונות.`,
     tags: (series: string, n: number, ids: string, floors: string) =>
       `סדרת התגים ${series} (${n} תגים: ${ids}) בגיליונות של ${floors} אינה בשום מקרא. לשאול את הבעלים מה היא מסמנת.`,
-    numbers: 'של מספרים',
+    kinds: {
+      '#': 'של מספרים',
+      '#-#': 'של מספרים עם תת-מספר',
+      letter: 'של אותיות בודדות',
+    } as Record<string, string>,
     unchecked: (list: string) =>
       `סדרות התגים ${list} נמצאו בגיליונות שהמקרא שלהם לא נקרא: לא נבדקו מולו.`,
     floors: (ranges: string, sheets: string) =>
@@ -297,7 +305,7 @@ export function answerOf(a: AnswerInput): Answer {
       'ask',
       e.code,
       w.tags(
-        k === '#' ? w.numbers : k,
+        w.kinds[k] ?? k,
         e.count,
         `${ids.slice(0, IDS_NAMED).join(', ')}${ids.length > IDS_NAMED ? '…' : ''}`,
         e.floors.join(', '),
