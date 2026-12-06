@@ -1243,7 +1243,7 @@ function measureHint(sheet: Sheet, entries: readonly LegendEntry[]): string {
  * sample's layer and the caption's place, never the caption's text, so the
  * name can be read on a render.
  */
-function unreadRows(
+export function unreadRows(
   sheet: Sheet,
   picked: Label[],
   area: ReturnType<typeof pickLabels>['area'],
