@@ -83,7 +83,22 @@ drawing-axi tags plan.pdf --exclude 1000,0,1400,900
 drawing-axi tags plan.pdf --each --match '^O|Ø'
 ```
 
-A tag is an identifier with a size beside it. What a series letter means is in the legend or the notes: `drawing-axi labels plan.pdf --match <word>`. `--save` writes every tag with its place, so a tag on both the floor sheet and the ceiling sheet of a level can be matched and counted once.
+A tag is an identifier with a size beside it. Each row is a series, a size and the tag's frame, the closed outline round it, as plain geometry: `circle`, `4 corners`, `4 corners, turned 45°`, `6 corners`, `other outline` or `none`. Its `legend` is the caption beside the legend's sample of the same frame. Shapes mean what each office's legend says they mean, so read the type from `legend`, never from the shape's name; when `no_legend` names a frame, read the legend or the notes (`drawing-axi labels plan.pdf --match <word>`) or ask. A riser written as one label, such as `P-7 Ø4" UP/DN`, is a row with `frame` `riser label`; give an office's own direction words with `--risers 'RISE|DROP'`. `--save` writes every tag with its place, so a tag on both the floor sheet and the ceiling sheet of a level can be matched and counted once.
+
+Price the tags per floor and storey with the summaries, never in a script: `bill <floor>=<summary.json>... --counts <floor>=<tags.json> --xlsx bill.xlsx`. Each series, size and frame is a row on its floor, and a range floor such as `3-7` counts each once per storey on the `Summary` sheet.
+
+### The defaults, and why
+
+These rules hold on any CAD plot; the numbers are defaults, chosen on real sheets of one office, with a flag where another office may well differ.
+
+| Rule | Default | Why | Change it |
+| --- | --- | --- | --- |
+| A tag frame holds its identifier's whole box | at most four text heights and 15 mm across | a frame is drawn round its text; a room or a fitting box is larger | none: the rule `labels --count` sizes a label by |
+| A letter alone or a number with a sub-number is an identifier only in a frame shared with its size | always | bare, such text is a grid line, a view or a note as often as a tag | none: a bare one is not counted |
+| A frame's geometry | circle when 12 or more points lie within 8% of one radius; corners where the outline turns 30° or more; `turned` when no side is within 10° of the sheet's axes, to 5° | geometry, not meaning: a square on its corner and one square to the sheet are drawn apart on purpose | none |
+| A legend sample | an empty outline of the same geometry, from half to three times the frame's size, a caption on its row within eight sample widths, in a column of two or more samples | a legend draws its samples one under another, captions on one side; a lone outline beside a word on the plan is no legend | read the legend with `labels --match` |
+| Riser words | `UP`, `DN`, `DOWN`, alone or as `UP/DN`, outside the size (`DN 50` is a size); a label with two size pieces is set aside in `risers_unclear` | the words most plots write; right-to-left text can split a size, and a split size is never guessed | `--risers 'RISE|DROP'`, or `--risers none` |
+| `labels --count` leaves the legend box out | the box `legend` finds, 10 points round it; a caption counts | a sample beside its caption is no fixture | `--keep-legend` |
 
 ## How many of this fixture, per floor?
 
@@ -91,7 +106,7 @@ A tag is an identifier with a size beside it. What a series letter means is in t
 drawing-axi labels plan.pdf --count R1 --count 'R2|R-2' --count FD --save counts.json
 ```
 
-When the plan marks fixtures, boxes or riser tags by a written text, count the text, not the symbols, and never in a script. `--count` takes the label's whole text, with other spellings after `|`; case, quote marks and final letter forms do not matter (`--exact` makes them), digits and other letters do; a code of single letters such as `C` or `c1` keeps its case. Labels drawn twice at one place count once, and a tag's size comes from the frame round it. `near` lists labels that differ from a text only by digits or by one letter, such as `Station3''` beside `Station 3`: they are not counted. When one names the same item, add it as a variant; when unsure, ask. A text with 0 is in `not_found`: find how the sheet writes it with `labels --match`, whose `near` lists such spellings too, and add that spelling as a variant. Then price the counts per floor with the summaries: `bill <floor>=<summary.json>... --counts <floor>=<counts.json> --xlsx bill.xlsx`, one `--counts` per sheet. `bill` leaves out the labels in the summary's legend box and `--exclude` boxes, nets two sheets of a floor through their `--overlap`, and counts a typical floor's storeys on its `Summary` sheet.
+When the plan marks fixtures, boxes or riser tags by a written text, count the text, not the symbols, and never in a script. `--count` takes the label's whole text, with other spellings after `|`; case, quote marks and final letter forms do not matter (`--exact` makes them), digits and other letters do; a code of single letters such as `C` or `c1` keeps its case. Labels drawn twice at one place count once, and a tag's size comes from the frame round it. Labels in the legend box are left out by themselves (`legend_box` says how many; `--keep-legend` counts them). With `--region`, `outside_region` says how many more of each text lie outside it: count the whole sheet and leave a box out with `--exclude` rather than pick a region by hand. `near` lists labels that differ from a text only by digits or by one letter, such as `Station3''` beside `Station 3`: they are not counted. When one names the same item, add it as a variant; when unsure, ask. A text with 0 is in `not_found`: find how the sheet writes it with `labels --match`, whose `near` lists such spellings too, and add that spelling as a variant. Then price the counts per floor with the summaries: `bill <floor>=<summary.json>... --counts <floor>=<counts.json> --xlsx bill.xlsx`, one `--counts` per sheet. `bill` leaves out the labels in the summary's legend box and `--exclude` boxes, nets two sheets of a floor through their `--overlap`, and counts a typical floor's storeys on its `Summary` sheet.
 
 ## How many of this symbol?
 

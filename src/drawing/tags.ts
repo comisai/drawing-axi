@@ -1,26 +1,79 @@
 // A riser or fixture is often marked by a tag: a short identifier with the
 // pipe size written under or over it, both inside one symbol ("O8" above
-// "Ø110"). Pairing the two gives a count of vertical pipes per size.
+// "Ø110"). Pairing the two gives a count of vertical pipes per size. The
+// outline round a tag (its frame: a circle, or straight sides with some
+// number of corners) often says
+// what the tag is, and the legend shows the same frame beside a caption.
+// A riser may also be written as one label: a code, a size and a direction
+// ("P-7 Ø4\" UP/DN").
 
 import type { Label, Sheet } from './model.ts';
 import { pipeSize, sizeOf, sizeText } from './sizes.ts';
 
 export interface Tag {
   id: string;
-  /** The letters the identifier starts with, or # for a number alone. */
+  /**
+   * The letters the identifier starts with; # for a number alone, #-# for a
+   * number with a sub-number, letter for a letter alone.
+   */
   series: string;
   size: string;
   x: number;
   y: number;
   /** The label that gave the size. */
   sizeLabel: Label;
+  /** The closed outline round the identifier and its size, when there is one. */
+  frame: Frame | null;
 }
 
 const ID =
   /^(?:[A-Za-z\u05d0-\u05ea]{1,3}[-.]?\d{1,3}[A-Za-z]?|\d{1,3}[A-Za-z]?)$/;
+/**
+ * Identifiers that are a tag only inside a frame shared with their size: a
+ * letter alone ("A"), or a number with a sub-number ("3-2"). Bare, such text
+ * is as often a grid line, a view or a dimension.
+ */
+const FRAMED_ID = /^(?:[A-Za-z]|\d{1,3}-\d{1,2})$/;
 
-export function findTags(labels: readonly Label[]): Tag[] {
+/** Whether a label's middle lies in a frame's box. */
+export const middleIn = (l: Label, f: Frame): boolean => {
+  const x = (l.x0 + l.x1) / 2;
+  const y = (l.y0 + l.y1) / 2;
+  return x >= f.x0 && x <= f.x1 && y >= f.y0 && y <= f.y1;
+};
+
+/**
+ * The tag frame an identifier and its size share: the smallest frame round
+ * the identifier (see frameRound), when the size's middle lies in it too.
+ * Null when they share none.
+ */
+export function frameShared(
+  id: Label,
+  size: Label,
+  frames: ReadonlyMap<string, readonly Frame[]>,
+): Frame | null {
+  const f = frameRound(id, frames);
+  return f && middleIn(size, f) ? f : null;
+}
+
+/** The series an identifier belongs to. */
+export function seriesOf(id: string): string {
+  if (/^\d{1,3}-\d{1,2}$/.test(id)) return '#-#';
+  if (/^[A-Za-z]$/.test(id)) return 'letter';
+  return /^\d/.test(id) ? '#' : (/^[^\d\-.]+/.exec(id)?.[0] ?? '#');
+}
+
+/**
+ * The tags among labels. Given the sheet's tag frames, a letter alone or a
+ * number with a sub-number is an identifier too, when it shares a frame with
+ * its size; and each tag carries its frame.
+ */
+export function findTags(
+  labels: readonly Label[],
+  frames?: ReadonlyMap<string, readonly Frame[]>,
+): Tag[] {
   const ids: Label[] = [];
+  const framedOnly = new Set<Label>();
   const sizes: Array<{ label: Label; size: string }> = [];
   for (const label of labels) {
     // A broken font map spells the wrong letters. Do not name a series from it.
@@ -34,6 +87,10 @@ export function findTags(labels: readonly Label[]): Tag[] {
     if (size && pipeSize(size) && /^\u00d8?\s*[\d./ ]+"?$/.test(sizeText(text)))
       sizes.push({ label, size });
     else if (ID.test(text)) ids.push(label);
+    else if (frames && FRAMED_ID.test(text)) {
+      ids.push(label);
+      framedOnly.add(label);
+    }
   }
   const cell = 40;
   const grid = new Map<string, Label[]>();
@@ -57,6 +114,8 @@ export function findTags(labels: readonly Label[]): Tag[] {
       for (let dy = -1; dy <= 1; dy++) {
         for (const id of grid.get(`${gx + dx},${gy + dy}`) ?? []) {
           if (used.has(id)) continue;
+          if (framedOnly.has(id) && !(frames && frameShared(id, label, frames)))
+            continue;
           const ix = (id.x0 + id.x1) / 2;
           const iy = (id.y0 + id.y1) / 2;
           // Stacked: one above the other, about a text line apart.
@@ -77,22 +136,143 @@ export function findTags(labels: readonly Label[]): Tag[] {
     const id = best.text.trim();
     tags.push({
       id,
-      series: /^\d/.test(id) ? '#' : (/^[^\d\-.]+/.exec(id)?.[0] ?? '#'),
+      series: seriesOf(id),
       size,
       x: (best.x0 + best.x1) / 2,
       y: (best.y0 + best.y1) / 2,
       sizeLabel: label,
+      frame: frames ? frameShared(best, label, frames) : null,
     });
   }
   return tags;
 }
 
-/** A closed outline round a tag: a circle, square or diamond. */
+/**
+ * The outline of a frame, as plain geometry with no meaning built in:
+ * "circle"; "N corners" for a closed outline of straight sides, with
+ * "turned D°" when no side is square to the sheet (a square stood on its
+ * corner is "4 corners, turned 45°"); or "other outline" for a curve that is
+ * no circle. What a frame means comes from the sheet's own legend.
+ */
+export type FrameShape = string;
+
+/** A closed outline round a tag. */
 export interface Frame {
   x0: number;
   y0: number;
   x1: number;
   y1: number;
+  shape: FrameShape;
+}
+
+/** The shape of a closed curve that is no circle and has no corners. */
+export const OTHER_OUTLINE = 'other outline';
+
+/** A circle has at least this many points round it, all this close to one radius. */
+const CIRCLE_POINTS = 12;
+const CIRCLE_SPREAD = 0.08;
+/** A corner turns at least this far, in radians (30 degrees). */
+const CORNER_TURN = Math.PI / 6;
+/** A side this close to the sheet's axes, in radians (10 degrees), is square to the sheet. */
+const EDGE_SLACK = Math.PI / 18;
+/** Outlines with more corners than this are not told apart by them. */
+const MOST_CORNERS = 12;
+/** A turn is given to this many degrees. */
+const TURN_STEP = 5;
+
+/** The shape of a closed outline given as x0, y0, x1, y1, ... */
+export function frameShape(pts: readonly number[]): FrameShape {
+  const v: Array<[number, number]> = [];
+  for (let i = 0; i + 1 < pts.length; i += 2) {
+    const x = pts[i] as number;
+    const y = pts[i + 1] as number;
+    const last = v[v.length - 1];
+    if (last && Math.hypot(last[0] - x, last[1] - y) < 0.01) continue;
+    v.push([x, y]);
+  }
+  const first = v[0];
+  const end = v[v.length - 1];
+  if (
+    first &&
+    end &&
+    v.length > 1 &&
+    Math.hypot(first[0] - end[0], first[1] - end[1]) <= FRAME_CLOSED
+  )
+    v.pop();
+  if (v.length < 3) return OTHER_OUTLINE;
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const [x, y] of v) {
+    x0 = Math.min(x0, x);
+    y0 = Math.min(y0, y);
+    x1 = Math.max(x1, x);
+    y1 = Math.max(y1, y);
+  }
+  const w = x1 - x0;
+  const h = y1 - y0;
+  if (!(w > 0 && h > 0)) return OTHER_OUTLINE;
+  if (v.length >= CIRCLE_POINTS && Math.min(w, h) / Math.max(w, h) >= 0.85) {
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    const radii = v.map(([x, y]) => Math.hypot(x - cx, y - cy));
+    const mean = radii.reduce((a, r) => a + r, 0) / radii.length;
+    if (radii.every((r) => Math.abs(r - mean) <= CIRCLE_SPREAD * mean))
+      return 'circle';
+  }
+  // The corners: points where the outline turns. Between them it runs
+  // straight, or it is a curve.
+  const n = v.length;
+  const corners: Array<[number, number]> = [];
+  for (let i = 0; i < n; i++) {
+    const a = v[(i + n - 1) % n] as [number, number];
+    const b = v[i] as [number, number];
+    const c = v[(i + 1) % n] as [number, number];
+    const turn = Math.abs(
+      Math.atan2(
+        (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]),
+        (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]),
+      ),
+    );
+    if (turn >= CORNER_TURN) corners.push(b);
+  }
+  const k = corners.length;
+  if (k < 3 || k > MOST_CORNERS) return OTHER_OUTLINE;
+  // Straight sides: every point between two corners lies on the line
+  // joining them, within a twentieth of the outline's size.
+  const slack = Math.max(w, h) / 20;
+  const at = corners.map((c) => v.indexOf(c));
+  for (let j = 0; j < k; j++) {
+    const p = corners[j] as [number, number];
+    const q = corners[(j + 1) % k] as [number, number];
+    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
+    if (!(len > 0)) return OTHER_OUTLINE;
+    for (
+      let i = ((at[j] as number) + 1) % n;
+      i !== at[(j + 1) % k];
+      i = (i + 1) % n
+    ) {
+      const [x, y] = v[i] as [number, number];
+      const off =
+        Math.abs((q[0] - p[0]) * (p[1] - y) - (p[0] - x) * (q[1] - p[1])) / len;
+      if (off > slack) return OTHER_OUTLINE;
+    }
+  }
+  // The turn: the angle of the side nearest the sheet's horizontal, folded
+  // into 0 to 90 degrees.
+  let turn = Math.PI / 2;
+  for (let j = 0; j < k; j++) {
+    const p = corners[j] as [number, number];
+    const q = corners[(j + 1) % k] as [number, number];
+    const angle = Math.atan2(q[1] - p[1], q[0] - p[0]);
+    const folded = ((angle % (Math.PI / 2)) + Math.PI / 2) % (Math.PI / 2);
+    const off = Math.min(folded, Math.PI / 2 - folded);
+    if (off <= EDGE_SLACK) return `${k} corners`;
+    turn = Math.min(turn, folded);
+  }
+  const degrees = Math.round((turn * 180) / Math.PI / TURN_STEP) * TURN_STEP;
+  return `${k} corners, turned ${degrees}\u00b0`;
 }
 
 /** A tag frame is at most this many times the height of its text. */
@@ -140,7 +320,7 @@ export function tagFrames(sheet: Sheet): Map<string, Frame[]> {
       continue;
     const k = `${Math.floor((x0 + x1) / 2 / FRAME_CELL)},${Math.floor((y0 + y1) / 2 / FRAME_CELL)}`;
     const list = grid.get(k);
-    const frame = { x0, y0, x1, y1 };
+    const frame = { x0, y0, x1, y1, shape: frameShape(p) };
     if (list) list.push(frame);
     else grid.set(k, [frame]);
   }
@@ -208,4 +388,297 @@ export function sizeInFrame(
     }
   }
   return best;
+}
+
+/** A frame drawn empty beside a caption: the legend's sample of a kind of tag. */
+export interface FrameSample {
+  shape: FrameShape;
+  caption: string;
+  /** The sample's width and height, in points. */
+  w: number;
+  h: number;
+  x: number;
+  y: number;
+  /** How many samples stand in its legend column, itself included. */
+  column: number;
+}
+
+/** A legend sample is at most this many times the largest tag frame. */
+const SAMPLE_MOST = 2;
+/** A caption starts within this many sample widths of its sample. */
+const CAPTION_REACH = 8;
+/** A legend sample's short side is at least this share of its long side. */
+const SAMPLE_ASPECT = 0.3;
+/** Legend samples stand one under another at most this many sample heights apart. */
+const COLUMN_STEP = 4;
+/** Samples of one legend column are within this factor of each other in size. */
+const COLUMN_SIZES = 2;
+
+/**
+ * The legend's frame samples: closed outlines, a circle or straight sides,
+ * holding no word or number, each with a caption written on its row beside
+ * it. A caption is a label with letters in it, not a size or a tag
+ * identifier. Over the whole sheet, a sample counts only in a column of
+ * them: two or more one under another, captions on the same side, as a
+ * legend draws them. Inside a box given round the legend, every one counts.
+ */
+export function frameSamples(
+  sheet: Sheet,
+  labels: readonly Label[],
+  legendBox: readonly [number, number, number, number] | null = null,
+): FrameSample[] {
+  const most = FRAME_MOST * SAMPLE_MOST;
+  const content = labels.filter((l) => /[\p{L}\p{N}]/u.test(l.text));
+  const words = content.filter((l) => {
+    const t = l.text.trim();
+    return (
+      !l.unreliable &&
+      (t.match(/\p{L}/gu)?.length ?? 0) >= 3 &&
+      !sizeOf(t) &&
+      !ID.test(t)
+    );
+  });
+  const inLegend = (x: number, y: number): boolean =>
+    !legendBox ||
+    (x >= legendBox[0] &&
+      x <= legendBox[2] &&
+      y >= legendBox[1] &&
+      y <= legendBox[3]);
+  const found: Array<Omit<FrameSample, 'column'> & { side: number }> = [];
+  for (const stroke of sheet.strokes) {
+    const p = stroke.pts;
+    const n = p.length;
+    if (n < 8) continue;
+    if (
+      Math.hypot(
+        (p[0] as number) - (p[n - 2] as number),
+        (p[1] as number) - (p[n - 1] as number),
+      ) > FRAME_CLOSED
+    )
+      continue;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (let i = 0; i < n; i += 2) {
+      const x = p[i] as number;
+      const y = p[i + 1] as number;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+    const w = x1 - x0;
+    const h = y1 - y0;
+    if (Math.max(w, h) > most || w < 1 || h < 1) continue;
+    // A sample is about as wide as tall: a sliver is a rule or a box edge.
+    if (Math.min(w, h) < SAMPLE_ASPECT * Math.max(w, h)) continue;
+    if (!inLegend((x0 + x1) / 2, (y0 + y1) / 2)) continue;
+    const shape = frameShape(p);
+    if (shape === OTHER_OUTLINE) continue;
+    const f = { x0, y0, x1, y1, shape };
+    if (content.some((l) => middleIn(l, f))) continue;
+    const cy = (y0 + y1) / 2;
+    let caption: Label | null = null;
+    let gap = Infinity;
+    let side = 0;
+    for (const l of words) {
+      const ly = (l.y0 + l.y1) / 2;
+      if (Math.abs(ly - cy) > h / 2) continue;
+      const right = l.x0 >= x1;
+      const d = right ? l.x0 - x1 : l.x1 <= x0 ? x0 - l.x1 : -1;
+      if (d < 0 || d > CAPTION_REACH * w) continue;
+      if (d < gap) {
+        caption = l;
+        gap = d;
+        side = right ? 1 : -1;
+      }
+    }
+    if (!caption) continue;
+    found.push({
+      shape,
+      caption: caption.text.trim(),
+      w,
+      h,
+      x: (x0 + x1) / 2,
+      y: cy,
+      side,
+    });
+  }
+  // One sample drawn twice is one.
+  const once = found.filter(
+    (s, i) =>
+      !found
+        .slice(0, i)
+        .some(
+          (o) =>
+            o.shape === s.shape &&
+            o.caption === s.caption &&
+            Math.hypot(o.x - s.x, o.y - s.y) <= FRAME_CLOSED * 4,
+        ),
+  );
+  type Found = (typeof once)[number];
+  const near = (s: Found, o: Found) =>
+    o !== s &&
+    o.side === s.side &&
+    o.caption !== s.caption &&
+    Math.max(o.w, o.h, s.w, s.h) <=
+      COLUMN_SIZES * Math.min(Math.max(o.w, o.h), Math.max(s.w, s.h)) &&
+    Math.abs(o.x - s.x) <= Math.max(o.w, s.w) / 2 &&
+    Math.abs(o.y - s.y) <= COLUMN_STEP * Math.max(o.h, s.h);
+  // The columns: samples linked one under another.
+  const column = once.map((_, i) => i);
+  const root = (i: number): number => {
+    while (column[i] !== i) i = column[i] as number;
+    return i;
+  };
+  for (let i = 0; i < once.length; i++)
+    for (let j = i + 1; j < once.length; j++)
+      if (near(once[i] as Found, once[j] as Found)) column[root(j)] = root(i);
+  const sizes = new Map<number, number>();
+  for (let i = 0; i < once.length; i++)
+    sizes.set(root(i), (sizes.get(root(i)) ?? 0) + 1);
+  return once
+    .map(({ side: _, ...s }, i) => ({
+      ...s,
+      column: legendBox ? once.length : (sizes.get(root(i)) ?? 1),
+    }))
+    .filter((s) => legendBox || s.column >= 2);
+}
+
+/** A legend sample matches a tag frame of its shape from this share of its size to this many times it. */
+const SAMPLE_SMALLEST = 0.5;
+const SAMPLE_LARGEST = 3;
+/** Samples this much further from the frame's size than the nearest, on a log scale (about 20%), are as near. */
+const SAMPLE_NEAREST = 0.2;
+
+/** The legend samples of a frame's shape and about its size. */
+export function samplesOf(
+  frame: { shape: FrameShape; x0: number; y0: number; x1: number; y1: number },
+  samples: readonly FrameSample[],
+): FrameSample[] {
+  const size = Math.max(frame.x1 - frame.x0, frame.y1 - frame.y0);
+  const fit = samples.filter((s) => {
+    if (s.shape !== frame.shape) return false;
+    const ratio = Math.max(s.w, s.h) / size;
+    return ratio >= SAMPLE_SMALLEST && ratio <= SAMPLE_LARGEST;
+  });
+  // Samples in several columns: those of the longest column, the legend;
+  // of columns as long, the samples nearest the frame's size.
+  const longest = Math.max(0, ...fit.map((s) => s.column));
+  const off = (s: FrameSample) => Math.abs(Math.log(Math.max(s.w, s.h) / size));
+  const inLongest = fit.filter((s) => s.column === longest);
+  const best = Math.min(...inLongest.map(off));
+  return inLongest.filter((s) => off(s) <= best + SAMPLE_NEAREST);
+}
+
+/** The words that mark a label as a riser going up or down, by default. */
+export const RISER_WORDS = ['UP', 'DN', 'DOWN'];
+
+/** A riser written as one label: a code, a pipe size and a direction. */
+export interface Riser {
+  /** The text before the size, such as P-7. */
+  series: string;
+  size: string;
+  /** The direction as written, such as UP/DN. */
+  direction: string;
+  text: string;
+  x: number;
+  y: number;
+}
+
+/**
+ * Where a label writes its size: Ø110, 4", 1 1/2" or DN100, else 110Ø as
+ * right-to-left text stores it. The forward forms come first, so "P-7Ø4\""
+ * is P-7 at Ø4\", not SP at 2Ø.
+ */
+const SIZE_TOKENS = [
+  /\u00d8\s*\d+(?:[.,]\d+)?(?:\s*\d\/\d)?\s*"?/,
+  /\d+(?:\s+\d\/\d|\/\d+)?\s*"/,
+  /\bDN\s*\d+/i,
+  /\d+(?:[.,]\d+)?\s*\u00d8/,
+];
+const sizeToken = (text: string): RegExpExecArray | null => {
+  for (const re of SIZE_TOKENS) {
+    const m = re.exec(text);
+    if (m) return m;
+  }
+  return null;
+};
+
+/** Spaces, dashes, underscores, colons and commas at either end left out. */
+const trimSeparators = (t: string): string =>
+  t.replace(/^[\s\-\u2010-\u2015_:,]+|[\s\-\u2010-\u2015_:,]+$/gu, '');
+
+/** A number beside a diameter mark or an inch mark. */
+const SIZE_PIECE = /\d\s*[\u00d8"]|\u00d8\s*\d/;
+
+/** A label this close to another of the same text, in points (1 mm), is one drawn twice. */
+const SAME_RISER = 72 / 25.4;
+
+/**
+ * Risers written as one label: a pipe size and a direction word ("UP", "DN"
+ * or both), with the series written before the size. One drawn twice at a
+ * place is one.
+ */
+export function findRisers(
+  labels: readonly Label[],
+  words: readonly string[] = RISER_WORDS,
+  unclear: Label[] = [],
+): Riser[] {
+  if (!words.length) return [];
+  // A word stands alone when no letter of its own script, nor a digit, is
+  // glued to it: UP glued to a Hebrew word is still UP.
+  const one = words
+    .map((w) => {
+      const edge = /^[\x20-\x7e]+$/.test(w) ? '[A-Za-z0-9]' : '[\\p{L}\\p{N}]';
+      const e = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return `(?<!${edge})${e}(?!${edge})`;
+    })
+    .join('|');
+  const dir = new RegExp(`(?:${one})(?:\\s*/\\s*(?:${one}))?`, 'iu');
+  const out: Riser[] = [];
+  for (const l of labels) {
+    if (l.unreliable) continue;
+    const text = l.text.trim();
+    const size = sizeOf(text);
+    if (!size) continue;
+    // The direction is a word outside the size, so the DN of a size such
+    // as DN 50 is no direction. The series is what is written before the
+    // size, or after it when the size comes first, less the direction and
+    // the separators.
+    const token = sizeToken(text);
+    if (!token) continue;
+    const head = text.slice(0, token.index);
+    const tail = text.slice(token.index + token[0].length);
+    const d = dir.exec(head) ?? dir.exec(tail);
+    if (!d) continue;
+    // A second size piece, such as 1/2" 1\u00d8 where right-to-left
+    // reordering split \u00d81 1/2", leaves the size unclear: never guess it.
+    if (SIZE_PIECE.test(head) || SIZE_PIECE.test(tail)) {
+      unclear.push(l);
+      continue;
+    }
+    const before = trimSeparators(head.replace(dir, ' '));
+    const after = trimSeparators(tail.replace(dir, ' '));
+    const series = before || after;
+    if (!series) continue;
+    const x = (l.x0 + l.x1) / 2;
+    const y = (l.y0 + l.y1) / 2;
+    if (
+      out.some(
+        (r) => r.text === text && Math.hypot(r.x - x, r.y - y) <= SAME_RISER,
+      )
+    )
+      continue;
+    out.push({
+      series,
+      size,
+      direction: d[0].replace(/\s+/g, '').toUpperCase(),
+      text,
+      x,
+      y,
+    });
+  }
+  return out;
 }
