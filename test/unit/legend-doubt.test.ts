@@ -11,6 +11,7 @@ import {
   type LegendOptions,
   legendConfidence,
   readLegend,
+  tagCaption,
 } from '../../src/drawing/legend.ts';
 import type { Label, Stroke } from '../../src/drawing/model.ts';
 
@@ -309,6 +310,93 @@ describe('legend confidence', () => {
       c.doubts.some((d) => d.includes('name a system')),
       c.doubts.join('; '),
     );
+  });
+
+  // Tags whose points came to exactly the line: a code in an airflow tag
+  // named its row, and an airflow in a style of its own scored a half.
+  const lineTags = {
+    right: ['VMAL-100 282 CFM', '35X30 RT', '1300 CFM'],
+    left: ['VAV-12 2000 m3/h', '600x300 EXH', '1500 CMH'],
+  };
+  for (const side of ['right', 'left'] as const) {
+    it(`does not confirm tags at the line: a code in a tag names no system (captions ${side})`, () => {
+      const { strokes, entries } = entriesOf(lineTags[side], side, (row) =>
+        row < 2 ? 0 : 1,
+      );
+      const sameColour = strokes.map((s) => ({ ...s, color: s.layer }));
+      const tagged = entries.map((e) => ({ ...e, color: e.layer }));
+      const c = legendConfidence(
+        tagged,
+        [...sameColour, ...planOf(sameColour)],
+        [],
+        4 * MM,
+      );
+      assert.deepEqual(
+        c.rows.map((r) => [r.named, r.own, r.tag]),
+        [
+          [false, false, true],
+          [false, false, true],
+          [false, true, true],
+        ],
+      );
+      assert.equal(c.score, 0);
+      assert.equal(c.confirmed, false);
+      assert.ok(
+        c.doubts.includes(
+          '3 of 3 rows are tags, a flow or a duct size, not a system',
+        ),
+        c.doubts.join('; '),
+      );
+    });
+  }
+
+  it('keeps a legend that keys its pipes by size, and one whose codes hold numbers', () => {
+    for (const captions of [
+      ['Ø110 PVC', 'Ø160 PVC', 'Ø200 HDPE'],
+      ['CW-1', 'HW-2', 'GAS'],
+    ]) {
+      const { strokes, entries } = entriesOf(captions, 'right');
+      const c = legendConfidence(
+        entries,
+        [...strokes, ...planOf(strokes)],
+        [],
+        4 * MM,
+      );
+      assert.equal(c.confirmed, true, captions.join());
+      assert.ok(
+        c.rows.every((r) => !r.tag),
+        captions.join(),
+      );
+    }
+  });
+
+  it('tells a tag from a caption', () => {
+    for (const tag of [
+      '1300 CFM',
+      '( 282 CFM)',
+      '450 L/S',
+      '2000 m3/h',
+      '2000 m³/h',
+      '40 GPM',
+      '35X30 RT',
+      '600x300',
+      '12"x10"',
+      '1200 CMH',
+    ])
+      assert.equal(tagCaption(tag), true, tag);
+    for (const caption of [
+      'Ø110',
+      '2"',
+      'CW',
+      'VMAL-100',
+      'Supply air 1300 CFM',
+      'PE 110x6.6',
+      'Ø110x10',
+      'SCALE 1:50',
+      'Kaltwasser',
+      'קו מים',
+    ])
+      assert.equal(tagCaption(caption), false, caption);
   });
 
   it('gives three quarters to a named system the plan does not draw', () => {
