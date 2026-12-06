@@ -117,7 +117,7 @@ const WORDS = {
       'net_m',
       'check',
     ],
-    excludedColumn: 'left_out',
+    excludedColumns: ['left_out', 'left_out_m', 'left_out_pct'],
     unassignedColumns: [
       'floor',
       'sheet',
@@ -174,7 +174,8 @@ const WORDS = {
         .join(', '),
     noSize: 'no size label or band width: see Gaps',
     bothSheets: (s: string) => `${s}: drawn on both sheets, counted once`,
-    filedRemark: (hex: string) => `colour ${hex}, not in the legend`,
+    filedRemark: (key: string) =>
+      `${key.startsWith('#') ? 'colour' : 'layer'} ${key}, not in the legend`,
     floorRemark: (m: number) =>
       `${m} m unassigned, in no total: see Unassigned`,
     storeysRemark: (n: number) =>
@@ -260,7 +261,7 @@ const WORDS = {
       "נטו (מ')",
       'בדיקה',
     ],
-    excludedColumn: 'אזורים שהושמטו',
+    excludedColumns: ['אזורים שהושמטו', "הושמט (מ')", 'הושמט (%)'],
     unassignedColumns: [
       'קומה',
       'גיליון',
@@ -317,7 +318,8 @@ const WORDS = {
         .join(', '),
     noSize: 'אין תווית קוטר או רוחב פס: ראו פערים',
     bothSheets: (s: string) => `${s}: מצויר בשני הגיליונות, נספר פעם אחת`,
-    filedRemark: (hex: string) => `צבע ${hex}, לא במקרא`,
+    filedRemark: (key: string) =>
+      `${key.startsWith('#') ? 'צבע' : 'שכבה'} ${key}, לא במקרא`,
     floorRemark: (m: number) => `${m} מ' לא משויכים, מחוץ לסיכום: ראו לא משויך`,
     storeysRemark: (n: number) =>
       `לקומה אחת; בסיכום לבניין הקומה נספרת ${n} פעמים`,
@@ -457,6 +459,22 @@ const excludedText = (doc: Json): string =>
     )
     .map((b) => b.join(','))
     .join('; ');
+
+/**
+ * The measured pipe a summary's --exclude boxes left out, and its share of
+ * the sheet's: the boxes' metres and the summary's own. Null for a sheet
+ * that left none out, or a summary saved before it recorded them.
+ */
+function excludedShare(s: {
+  doc: Json;
+  assigned: number;
+  unassignedM: number;
+}): [number | null, number | null] {
+  const out = s.doc.excluded_m;
+  if (typeof out !== 'number' || !excludedText(s.doc)) return [null, null];
+  const whole = out + s.assigned + s.unassignedM;
+  return [round(out, 1), whole > 0 ? Math.round((out / whole) * 100) : 0];
+}
 
 /** "floor=file.json", or a file whose floor is its sheet's name. */
 function splitArg(
@@ -923,6 +941,8 @@ const CSV_COLUMNS = [
 interface ExtraRow {
   to: 'bill' | 'gaps';
   values: Record<string, string>;
+  /** Its line in the CSV, the header being line 1. */
+  line: number;
 }
 
 function readRows(input: CommandInput): ExtraRow[] {
@@ -973,23 +993,77 @@ function readRows(input: CommandInput): ExtraRow[] {
       );
     if (to === 'bill' && !values.floor)
       throw usage(`Row ${r + 2} of the --rows file names no floor.`);
-    return { to, values };
+    return { to, values, line: r + 2 };
   });
 }
 
-/** --assign '#rrggbb=system': an unassigned colour filed under a system. */
+/**
+ * --assign '<key>=<system>': an unassigned colour or layer filed under a
+ * system. A key of six hex digits, with or without #, is a colour; any
+ * other is a layer, or a layer and colour as a summary's selector writes it.
+ */
 function readAssign(input: CommandInput): Map<string, string> {
   const out = new Map<string, string>();
   for (const a of list(input.values, 'assign')) {
-    const m = /^#?([0-9a-f]{6})=(.{1,60})$/i.exec(a.trim());
-    if (!m || !(m[2] as string).trim())
+    const m = /^(.{1,80}?)=(.{1,60})$/.exec(a.trim());
+    const key = (m?.[1] ?? '').trim();
+    const system = (m?.[2] ?? '').trim();
+    if (!key || !system)
       throw usage(
-        "--assign takes a colour and a system: --assign '#rrggbb=<system>'.",
+        "--assign takes a colour or a layer, and a system: --assign '#rrggbb=<system>' or --assign '<layer>=<system>'.",
       );
-    out.set(`#${(m[1] as string).toLowerCase()}`, (m[2] as string).trim());
+    const hex = /^#?([0-9a-f]{6})$/i.exec(key)?.[1];
+    out.set(hex ? `#${hex.toLowerCase()}` : key, system);
   }
   return out;
 }
+
+/** The layer of a selector such as LAYER@#rrggbb, or null. */
+const layerOf = (selector: string): string | null =>
+  /^(.{1,80}?)@#[0-9a-f]{6}\b/i.exec(selector.trim())?.[1] ?? null;
+
+/**
+ * What a summary's unassigned row is filed by: its layer, for a row the
+ * summary lists as a layer (its runs in a grey or black no legend line
+ * names), else its colour.
+ */
+export const rowKey = (u: Json): string => {
+  const layer = text(u.layer);
+  if (layer && layer !== '-') return layer;
+  const selector = text(u.selector);
+  return hexOf(selector) ?? selector;
+};
+
+/**
+ * The system --assign (or the labels) file a selector under, and the key
+ * that files it: the whole selector, then its layer, then its colour. A
+ * layer row is filed only by its layer or selector: its colour is the grey
+ * or black of the background.
+ */
+function filedFor(
+  assign: ReadonlyMap<string, string>,
+  selector: string,
+  layerRow = false,
+): { system: string; key: string } | null {
+  const sel = selector.trim();
+  const keys = [sel, layerOf(sel), layerRow ? null : hexOf(sel)];
+  for (const key of keys) {
+    const system = key ? assign.get(key) : undefined;
+    if (key && system) return { system, key };
+  }
+  return null;
+}
+
+/** filedFor of a summary's unassigned row. */
+const filedRow = (assign: ReadonlyMap<string, string>, u: Json) => {
+  const layer = text(u.layer);
+  return layer && layer !== '-'
+    ? (filedFor(assign, text(u.selector), true) ??
+        (assign.has(layer)
+          ? { system: assign.get(layer) as string, key: layer }
+          : null))
+    : filedFor(assign, text(u.selector));
+};
 
 /** A pipe label: a system code, then a size, such as W1-Ø40 or CW-P2 ⌀32. */
 const PIPE_LABEL = /^([A-Za-z][A-Za-z0-9-]*?)-?\s*[Ø⌀]/u;
@@ -998,52 +1072,86 @@ const RISER_TAG = /\b(UP|DN)\b/i;
 /** The end of a list of labels a summary cut short. */
 const CUT_LIST = / and \d+ more$/;
 
+/** A colour or layer its own pipe labels file under one system. */
+export interface LabelFiling {
+  /** The colour (#rrggbb) or layer the row is filed by. */
+  key: string;
+  code: string;
+  /** Labels naming the code, of the labels listed beside the row. */
+  of: number;
+  total: number;
+  shown: string[];
+}
+
 /**
  * A colour the legend leaves out whose pipe labels all name one system, such
- * as CW-P2-Ø40 and CW-P2-Ø32, filed under that system for the whole set,
- * unless --assign files it. Labels come from each summary's unassigned rows.
- * A riser tag (UP, DN) and a label that is not a pipe label, such as a room
+ * as W1-Ø40 and W1-Ø32, filed under that system for the whole set, unless
+ * --assign files it. Labels come from each summary's unassigned rows. A
+ * riser tag (UP, DN) and a label that is not a pipe label, such as a room
  * name, do not count. A cut list, labels of two systems or a single label
- * leave the colour unassigned. Each filed colour is added to `assign`, and
- * its line for the answer returned.
+ * leave the colour unassigned. A row the summary lists as a layer is filed
+ * by its layer. `summary` names these filings in its unassigned note, and
+ * `bill` makes them.
  */
-export function assignByLabels(
+export function labelFilings(
   docs: readonly Json[],
-  assign: Map<string, string>,
-): string[] {
-  const byHex = new Map<
+  assign: ReadonlyMap<string, string>,
+): LabelFiling[] {
+  const byKey = new Map<
     string,
-    { codes: Set<string>; shown: Set<string>; cut: boolean }
+    { codes: Set<string>; shown: Set<string>; all: Set<string>; cut: boolean }
   >();
   for (const doc of docs)
     for (const u of rows(doc, 'unassigned')) {
-      const hex = hexOf(text(u.selector));
+      const key = rowKey(u);
       const raw = text(u.labels).trim();
-      if (!hex || assign.has(hex) || !raw || raw === '-') continue;
-      const e = byHex.get(hex) ?? {
+      if (!key || filedRow(assign, u) || !raw || raw === '-') continue;
+      const e = byKey.get(key) ?? {
         codes: new Set<string>(),
         shown: new Set<string>(),
+        all: new Set<string>(),
         cut: false,
       };
-      byHex.set(hex, e);
+      byKey.set(key, e);
       if (CUT_LIST.test(raw)) e.cut = true;
       for (const label of raw.replace(CUT_LIST, '').split(';')) {
         const t = label.trim();
-        if (!t || RISER_TAG.test(t)) continue;
+        if (!t) continue;
+        e.all.add(t);
+        if (RISER_TAG.test(t)) continue;
         const m = PIPE_LABEL.exec(t);
         if (!m) continue;
         e.codes.add((m[1] as string).toUpperCase());
         e.shown.add(t);
       }
     }
-  const lines: string[] = [];
-  for (const [hex, e] of byHex) {
+  const out: LabelFiling[] = [];
+  for (const [key, e] of byKey) {
     const [code, other] = [...e.codes];
     if (e.cut || !code || other !== undefined || e.shown.size < 2) continue;
-    assign.set(hex, code);
-    lines.push(`${hex}=${code} (${[...e.shown].slice(0, 3).join(', ')})`);
+    out.push({
+      key,
+      code,
+      of: e.shown.size,
+      total: e.all.size,
+      shown: [...e.shown],
+    });
   }
-  return lines;
+  return out;
+}
+
+/**
+ * labelFilings for the whole set: each filed colour or layer is added to
+ * `assign`, and its line for the answer returned.
+ */
+export function assignByLabels(
+  docs: readonly Json[],
+  assign: Map<string, string>,
+): string[] {
+  return labelFilings(docs, assign).map((f) => {
+    assign.set(f.key, f.code);
+    return `${f.key}=${f.code} (${f.shown.slice(0, 3).join(', ')})`;
+  });
 }
 
 /**
@@ -1215,6 +1323,88 @@ interface Line {
 const onceOf = (l: Line, allSizes: string): number =>
   l.size === allSizes ? l.once : Math.min(l.once, l.length);
 
+/** Floor names compared without spaces, case, or the kind of dash. */
+const floorKey = (floor: string): string =>
+  floor
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+
+/**
+ * The bases a --rows row in metres may have on a floor its summaries
+ * measure: a riser or stack height (vertical), or a length written on the
+ * sheet (stated), in English or Hebrew.
+ */
+const OWN_METRES = /^\s*(vertical|stated|אנכי|נקוב)(?![\p{L}\p{N}])/iu;
+
+/**
+ * Lengths of a floor come from its summaries: a --rows row in metres for a
+ * floor a summary measures is refused, unless its basis is vertical or
+ * stated. Pipe measured outside the summaries would carry the workbook's
+ * stamp without the summaries' checks.
+ */
+function checkMetreRows(extra: ExtraRow[], sheets: SheetIn[], w: Words): void {
+  const measured = new Map<string, string>();
+  for (const s of sheets)
+    if (s.measured && s.assigned + s.unassignedM > 0)
+      measured.set(floorKey(s.floor), s.floor);
+  const own = extra.filter(
+    (e) =>
+      e.to === 'bill' &&
+      unitOf(e.values.unit ?? '', w) === w.metre &&
+      (e.values.quantity ?? '') !== '' &&
+      !OWN_METRES.test(e.values.basis ?? '') &&
+      measured.has(floorKey(e.values.floor ?? '')),
+  );
+  const first = own[0];
+  if (!first) return;
+  const floor = measured.get(floorKey(first.values.floor ?? '')) as string;
+  const more =
+    own.length > 1
+      ? ` Rows ${own
+          .slice(1, 6)
+          .map((e) => e.line)
+          .join(
+            ', ',
+          )}${own.length > 6 ? ` and ${own.length - 6} more` : ''} do the same.`
+      : '';
+  throw usage(
+    `Row ${first.line} of the --rows file gives metres for floor ${floor}, which its summaries measure. Lengths come from the summaries. bill files a colour by its pipe labels; --assign files another colour or a layer. A riser or stack height takes basis vertical, and a length written on the sheet basis stated.${more}`,
+  );
+}
+
+/**
+ * --storeys may raise the storeys a floor named as a range stands for, but
+ * not lower them: a sheet that stands for one storey is named by it.
+ */
+function checkStoreys(storeys: ReadonlyMap<string, number>): void {
+  const named = storeysFromNames([...storeys.keys()], new Map());
+  for (const [floor, n] of storeys) {
+    const range = named.get(floor);
+    if (range !== undefined && n < range)
+      throw usage(
+        `${floor} names ${range} storeys, and --storeys gives it ${n}. If the sheet stands for one storey, name that storey as the floor.`,
+      );
+  }
+}
+
+/**
+ * Each colour or layer --assign names must be one a summary lists under
+ * unassigned: an --assign that files nothing is a mistyped key.
+ */
+function checkAssign(
+  assign: ReadonlyMap<string, string>,
+  sheets: SheetIn[],
+): void {
+  const all = sheets.flatMap((s) => rows(s.doc, 'unassigned'));
+  [...assign].forEach(([key, system], i) => {
+    if (!all.some((u) => filedRow(new Map([[key, system]]), u)))
+      throw usage(
+        `--assign ${i + 1} names a ${key.startsWith('#') ? 'colour' : 'layer'} that no summary given lists under unassigned. File a colour or layer a summary lists: its selector, its layer, or its #rrggbb.`,
+      );
+  });
+}
+
 export async function bill(input: CommandInput): Promise<string> {
   if (input.values.check !== undefined) return billCheck(input);
   const xlsxFlag = str(input.values, 'xlsx');
@@ -1241,6 +1431,9 @@ export async function bill(input: CommandInput): Promise<string> {
   const overlaps = readOverlaps(input, sheets);
   const counts = readCounts(input, sheets);
   const counted = countLines(counts, overlaps);
+  checkAssign(assign, sheets);
+  checkMetreRows(extra, sheets, w);
+  checkStoreys(storeys);
   const byLabels = assignByLabels(
     sheets.map((s) => s.doc),
     assign,
@@ -1326,10 +1519,9 @@ export async function bill(input: CommandInput): Promise<string> {
       sumFails.push(`${nameOf(s)}: ${w.sumText(round(sum, 2), s.assigned)}`);
     // Colours the owner's labels name, filed under their system.
     for (const u of rows(s.doc, 'unassigned')) {
-      const hex = hexOf(text(u.selector));
-      const system = hex ? assign.get(hex) : undefined;
-      if (!system || !hex) continue;
-      const line = lineOf(s.floor, system, w.unsized, hex);
+      const filed = filedRow(assign, u);
+      if (!filed) continue;
+      const line = lineOf(s.floor, filed.system, w.unsized, filed.key);
       line.length += num(u.length_m);
       line.sheets.set(s.file, (line.sheets.get(s.file) ?? 0) + num(u.length_m));
     }
@@ -1384,17 +1576,24 @@ export async function bill(input: CommandInput): Promise<string> {
         take(s.key, lineOf(s.floor, named, w.allSizes), shared);
         continue;
       }
-      const hex = hexOf(system);
-      const filed = hex ? assign.get(hex) : undefined;
-      if (hex && filed) {
-        take(s.key, lineOf(s.floor, filed, w.unsized, hex), shared);
+      const filed = filedFor(assign, system);
+      if (filed) {
+        take(
+          s.key,
+          lineOf(s.floor, filed.system, w.unsized, filed.key),
+          shared,
+        );
         continue;
       }
-      if (
-        hex &&
-        rows(s.doc, 'unassigned').some((u) => hexOf(text(u.selector)) === hex)
-      ) {
-        const k = `${s.key}\u0000${hex}`;
+      const hex = hexOf(system);
+      const layer = layerOf(system);
+      const row = rows(s.doc, 'unassigned').find((u) =>
+        text(u.layer) && text(u.layer) !== '-'
+          ? text(u.layer) === layer
+          : hexOf(text(u.selector)) === hex,
+      );
+      if (row) {
+        const k = `${s.key}\u0000${rowKey(row)}`;
         onceUnassigned.set(k, (onceUnassigned.get(k) ?? 0) + shared);
         continue;
       }
@@ -1416,10 +1615,7 @@ export async function bill(input: CommandInput): Promise<string> {
       (t, s) =>
         t +
         rows(s.doc, 'unassigned')
-          .filter((u) => {
-            const hex = hexOf(text(u.selector));
-            return !(hex && assign.has(hex));
-          })
+          .filter((u) => !filedRow(assign, u))
           .reduce((a, u) => a + num(u.length_m), 0),
       0,
     );
@@ -1751,7 +1947,7 @@ export async function bill(input: CommandInput): Promise<string> {
         shared,
         net,
         check,
-        ...(leftOut ? [excludedText(s.doc) || null] : []),
+        ...(leftOut ? [excludedText(s.doc) || null, ...excludedShare(s)] : []),
       ]);
     }
   }
@@ -1762,12 +1958,11 @@ export async function bill(input: CommandInput): Promise<string> {
   const colours = new Set<string>();
   for (const s of sheets)
     for (const u of rows(s.doc, 'unassigned')) {
-      const hex = hexOf(text(u.selector));
-      const filed = hex ? (assign.get(hex) ?? null) : null;
-      const once = hex ? onceUnassigned.get(`${s.key}\u0000${hex}`) : undefined;
+      const filed = filedRow(assign, u)?.system ?? null;
+      const once = onceUnassigned.get(`${s.key}\u0000${rowKey(u)}`);
       if (!filed) {
         unassignedAll += num(u.length_m);
-        colours.add(hex ?? text(u.selector));
+        colours.add(rowKey(u));
       }
       unassigned.push([
         s.floor,
@@ -1848,8 +2043,8 @@ export async function bill(input: CommandInput): Promise<string> {
     const n = new Set(
       here.flatMap((s) =>
         rows(s.doc, 'unassigned')
-          .map((u) => hexOf(text(u.selector)) ?? text(u.selector))
-          .filter((h) => !assign.has(h)),
+          .filter((u) => !filedRow(assign, u))
+          .map(rowKey),
       ),
     ).size;
     if (m > 0) gap(floor, null, w.gap.unassigned, w.unassignedText(r1(m), n));
@@ -1931,7 +2126,7 @@ export async function bill(input: CommandInput): Promise<string> {
       : []),
     {
       name: w.coverage,
-      columns: [...w.coverageColumns, ...(leftOut ? [w.excludedColumn] : [])],
+      columns: [...w.coverageColumns, ...(leftOut ? w.excludedColumns : [])],
       rows: coverage,
       rtl,
     },
@@ -2090,7 +2285,7 @@ export async function bill(input: CommandInput): Promise<string> {
         : {}),
       ...(fromNames.size
         ? {
-            storeys_from_floor_names: `${[...fromNames].map(([f, n]) => `${f}=${n}`).join(', ')}; the Summary sheet counts each floor that often. Give --storeys '<floor>=1' where a range names one storey.`,
+            storeys_from_floor_names: `${[...fromNames].map(([f, n]) => `${f}=${n}`).join(', ')}; the Summary sheet counts each floor that often. A sheet that stands for one storey is named by that storey, not by a range.`,
           }
         : {}),
     },
