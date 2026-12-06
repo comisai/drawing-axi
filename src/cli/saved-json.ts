@@ -23,14 +23,14 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     lengthWarning,
   ],
   legend: [
-    `{${labelPage}, box: string | null, legend: {text: string, layer: string, color: string, at: string}[]}`,
+    `{${labelPage}, box: string | null, unread?: string, legend: {text: string, layer: string, color: string, at: string}[]}`,
   ],
   labels: [
     `Default: {${labelPage}, labels: {text: string, count: number, at: string}[]}`,
     `--each: {${labelPage}, labels: {text: string, ${xy}, source: 'shx' | 'text' | 'note', stored?: string | null}[]}`,
     `--sizes (takes precedence over --each): {${labelPage}, sizes: {code: string, size: string, slope: string, labels: number}[]}`,
     `--count: {${labelPage}, page: number, counted: string, settings: {region, exclude, source, spelling, keep_legend}, legend_box: [x0, y0, x1, y1] | null, counts: {text: string, variants: string[], size: string | null, count: number, places: [x, y][], left_out: number, outside_region?: number}[], spellings?: {text, spelling: string, count: number}[], near?: {text, near: string, count: number, at, places}[], sealed: string}; bill --counts takes it unchanged`,
-    'The stored key is present with --each --full. It is the stored text where decoding changed it, or unreliable when the font map cannot be trusted. The text_status key is present when font text could not be decoded or comes from a broken character map.',
+    'The stored key is present with --each --full. It is the stored text where decoding changed it, or unreliable when the text cannot be trusted. The text_status key is present when font text could not be decoded, comes from a broken character map, or lost letters.',
   ],
   tags: [
     `Default: {${labelPage}, page: number, counted: string, settings: {region, exclude, source, risers}, legend_samples: {shape, caption, at: string}[], tags: {series, size, frame: string, count: number, legend: string | null, tags: string}[], places: ${tag}[], risers: {series, size: string, count: number, tags: string}[], riser_places: {text, series, size, direction: string, ${xy}}[], sealed: string}; bill --counts takes it unchanged`,
