@@ -6,9 +6,10 @@
 // Two routes, each a rule of how drawings are written, not of one office:
 // - paired [universal]: a storey label with an elevation label on its line
 //   or just above or below it, in any layout. A label that is only a number
-//   is a storey only among at least MIN_PAIRED such pairs whose elevations
-//   rise with the storey number, as storeys do; a label with a storey word
-//   ("Floor 3", "קומה 3") needs no more.
+//   or with a prefix (B2, L5) is a storey only among at least MIN_PAIRED
+//   such pairs of one prefix whose elevations run with the storey number,
+//   as storeys do: up, or down for a below-ground prefix; a label with a
+//   storey word ("Floor 3", "קומה 3") needs no more.
 // - listed [universal]: a level list with no elevations, as a column of at
 //   least MIN_LISTED storey labels, its plain numbers running one way
 //   without repeats, and a storey word or a below-ground prefix among them
@@ -228,7 +229,6 @@ function columns(parsed: Parsed[]): Parsed[][] {
 }
 
 const plain = (p: Parsed) => !p.prefix && !p.suffix;
-
 /** Whether a column's plain numbers run one way, without repeats. */
 function oneWay(col: Parsed[]): boolean {
   const n = col.filter(plain).map((p) => Number(p.number));
@@ -320,22 +320,36 @@ export function storeysOf(
     .filter((p) => !used.has(p.label))
     .map((p) => ({ p, elevation: elevationBeside(p.label, elevations, taken) }))
     .filter((x): x is { p: Parsed; elevation: number } => x.elevation !== null);
-  const numbered = pairs.filter((x) => !x.p.word && plain(x.p));
-  const rising = (() => {
-    if (numbered.length < MIN_PAIRED) return false;
-    const byNumber = [...numbered].sort(
+  // A label with a storey word is a storey on its own. Others, plain
+  // numbers or with a prefix such as B or L, are storeys only as at least
+  // MIN_PAIRED of one prefix whose elevations run as storeys do: up with the
+  // number, or down for a below-ground prefix (B1 over B2). A lone tag such
+  // as S2 beside a spot level on a plan is not.
+  const named = (x: { p: Parsed }) => !!x.p.word && words.has(x.p.word);
+  const byPrefix = new Map<string, typeof pairs>();
+  for (const x of pairs) {
+    if (named(x) || x.p.word || x.p.suffix) continue;
+    const key = x.p.prefix.toUpperCase();
+    byPrefix.set(key, [...(byPrefix.get(key) ?? []), x]);
+  }
+  const ordered = new Set<(typeof pairs)[number]>();
+  for (const [prefix, group] of byPrefix) {
+    if (group.length < MIN_PAIRED) continue;
+    const down = BELOW_GROUND.test(prefix);
+    const byNumber = [...group].sort(
       (a, b) => Number(a.p.number) - Number(b.p.number),
     );
-    return byNumber.every(
-      (x, i) =>
-        i === 0 ||
-        (Number(x.p.number) > Number((byNumber[i - 1] as typeof x).p.number) &&
-          x.elevation > (byNumber[i - 1] as typeof x).elevation),
-    );
-  })();
-  const kept = pairs.filter(
-    (x) => worded(x.p) || box || (rising && numbered.includes(x)),
-  );
+    const runs = byNumber.every((x, i) => {
+      const before = byNumber[i - 1];
+      if (!before) return true;
+      if (Number(x.p.number) <= Number(before.p.number)) return false;
+      return down
+        ? x.elevation < before.elevation
+        : x.elevation > before.elevation;
+    });
+    if (runs) for (const x of group) ordered.add(x);
+  }
+  const kept = pairs.filter((x) => named(x) || box || ordered.has(x));
   const seen = new Set(groups.flatMap((g) => g.storeys.map((s) => s.id)));
   const fresh = kept.filter((x) => {
     const id = idOf(x.p.prefix, x.p.number, x.p.suffix);

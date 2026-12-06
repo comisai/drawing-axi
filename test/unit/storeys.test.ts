@@ -165,6 +165,34 @@ describe('storeysOf', () => {
     assert.deepEqual(storeysOf(plan), []);
   });
 
+  it('takes prefixed labels beside elevations only as a group that runs as storeys do', () => {
+    // Basements in a section: the deeper, the lower.
+    const basements = [
+      label('B1', 400, 100),
+      label('-3.20', 410, 100),
+      label('B2', 400, 140),
+      label('-6.40', 410, 140),
+      label('B3', 400, 180),
+      label('-9.60', 410, 180),
+    ];
+    assert.deepEqual(ids(basements), ['B1', 'B2', 'B3']);
+    // The same labels with levels that rise as they go down are no storeys.
+    const odd = [
+      label('B1', 400, 100),
+      label('-9.60', 410, 100),
+      label('B2', 400, 140),
+      label('-6.40', 410, 140),
+      label('B3', 400, 180),
+      label('-3.20', 410, 180),
+    ];
+    assert.deepEqual(storeysOf(odd), []);
+    // A lone tag beside a spot level on a plan, such as a sump, is none.
+    assert.deepEqual(
+      storeysOf([label('S2', 700, 300), label('-12.75', 712, 300)]),
+      [],
+    );
+  });
+
   it('names none on a sheet without them: a revision table, item numbers, a plan', () => {
     const revisions = [
       ...column(['0', '1', '2', '3', '4', '5', '6'], 30, 50, 13),
