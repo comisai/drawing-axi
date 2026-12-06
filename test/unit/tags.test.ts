@@ -86,7 +86,7 @@ describe('seriesOf', () => {
     assert.equal(seriesOf('R2'), 'R');
     assert.equal(seriesOf('12'), '#');
     assert.equal(seriesOf('3A'), '#');
-    assert.equal(seriesOf('7-2'), '#-#');
+    assert.equal(seriesOf('3-2'), '#-#');
     assert.equal(seriesOf('C'), 'letter');
   });
 });
@@ -94,32 +94,32 @@ describe('seriesOf', () => {
 describe('findRisers', () => {
   it('reads a series, a size and a direction from one label, whichever comes first', () => {
     const risers = findRisers([
-      label('SP-2 \u00d84" UP/DN', 0, 0),
-      label('SP-2\u00d84" UP', 100, 0),
+      label('P-7 \u00d84" UP/DN', 0, 0),
+      label('P-7\u00d84" UP', 100, 0),
       label('\u00d83" W-2 DN', 200, 0),
-      label('FS-1 DN100 down', 300, 0),
+      label('K-3 DN100 down', 300, 0),
     ]);
     assert.deepEqual(
       risers.map((r) => [r.series, r.size, r.direction]),
       [
-        ['SP-2', '4"', 'UP/DN'],
-        ['SP-2', '4"', 'UP'],
+        ['P-7', '4"', 'UP/DN'],
+        ['P-7', '4"', 'UP'],
         ['W-2', '3"', 'DN'],
-        ['FS-1', 'DN100', 'DOWN'],
+        ['K-3', 'DN100', 'DOWN'],
       ],
     );
   });
 
   it('counts a label drawn twice at a place once, and needs a size and a direction word', () => {
     const risers = findRisers([
-      label('SP-2 \u00d84" UP/DN', 0, 0),
-      label('SP-2 \u00d84" UP/DN', 0.5, 0),
-      label('SP-2 \u00d84"', 100, 0),
+      label('P-7 \u00d84" UP/DN', 0, 0),
+      label('P-7 \u00d84" UP/DN', 0.5, 0),
+      label('P-7 \u00d84"', 100, 0),
       label('UP', 200, 0),
       // A word that only holds the direction word is not one.
-      label('SP-2 \u00d84" SUPPLY', 300, 0),
+      label('P-7 \u00d84" SUPPLY', 300, 0),
       // The DN of a nominal size is no direction.
-      label('Floor Trap DN 75', 400, 0),
+      label('Floor Trap DN 50', 400, 0),
     ]);
     assert.equal(risers.length, 1);
   });

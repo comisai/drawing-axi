@@ -117,18 +117,18 @@ export function framesA(): Buffer {
   comments.push(at('PUMP', 140, 320));
   // The legend: frames in a column, captions to their right.
   turned(c, 480, 60, 12);
-  comments.push(at('ROOF DRAIN', 540, 60));
+  comments.push(at('TERRACE DRAIN', 540, 60));
   c.square(480, 100, 22);
-  comments.push(at('BALCONY DRAIN', 549, 100));
+  comments.push(at('WASTE STACK', 549, 100));
   circle(c, 480, 140, 11);
-  comments.push(at('SOIL STACK', 540, 140));
+  comments.push(at('RAIN LEADER', 540, 140));
   c.end();
   // Risers written as one label: one drawn twice at one place.
   comments.push(
-    at('SP-2 \u00d84" UP/DN', 100, 350),
-    at('SP-2 \u00d84" UP/DN', 100.5, 350),
-    at('SP-2\u00d84" UP', 250, 350),
-    at('FS-1 \u00d82" DN', 340, 350),
+    at('P-7 \u00d84" UP/DN', 100, 350),
+    at('P-7 \u00d84" UP/DN', 100.5, 350),
+    at('P-7\u00d84" UP', 250, 350),
+    at('K-3 \u00d82" DN', 340, 350),
   );
   // Pipes, and a line legend naming them, with a drain's mark at a sample.
   c.layer('DRAIN').pen(0x00aa00, 1).line(60, 270, 380, 270).end();

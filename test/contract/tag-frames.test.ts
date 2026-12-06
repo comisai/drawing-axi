@@ -73,27 +73,27 @@ describe('tags frames', () => {
       [
         // A number over a size with no outline round it.
         ['#', '\u00d8110', 'none', 1, null, '5'],
-        ['#', '\u00d8125', 'circle', 3, 'SOIL STACK', '1 2 3'],
-        ['#-#', '\u00d8110', 'circle', 1, 'SOIL STACK', '4-1'],
+        ['#', '\u00d8125', 'circle', 3, 'RAIN LEADER', '1 2 3'],
+        ['#-#', '\u00d8110', 'circle', 1, 'RAIN LEADER', '4-1'],
         // Letters count only in a frame shared with their size: D has none.
-        ['letter', '\u00d8110', '4 corners', 2, 'BALCONY DRAIN', 'A B'],
+        ['letter', '\u00d8110', '4 corners', 2, 'WASTE STACK', 'A B'],
         [
           'letter',
           '\u00d8160',
           '4 corners, turned 45\u00b0',
           1,
-          'ROOF DRAIN',
+          'TERRACE DRAIN',
           'C',
         ],
         // Risers written as one label; one drawn twice at a place is one.
-        ['FS-1', '2"', 'riser label', 1, null, 'DN'],
-        ['SP-2', '4"', 'riser label', 2, null, 'UP/DN UP'],
+        ['K-3', '2"', 'riser label', 1, null, 'DN'],
+        ['P-7', '4"', 'riser label', 2, null, 'UP/DN UP'],
       ],
     );
     // A lone empty circle beside a word is no legend: it stands in no column.
     assert.equal(
       doc.legend_samples,
-      '4 corners, turned 45\u00b0: ROOF DRAIN; 4 corners: BALCONY DRAIN; circle: SOIL STACK',
+      '4 corners, turned 45\u00b0: TERRACE DRAIN; 4 corners: WASTE STACK; circle: RAIN LEADER',
     );
     const file = saved('a-tags.json');
     assert.match(String(file.sealed), /^[0-9a-f]{32}$/);
@@ -178,7 +178,7 @@ describe('labels --count and the legend', () => {
       '--count',
       'FD',
       '--count',
-      'SOIL STACK',
+      'RAIN LEADER',
       '--region',
       '0,0,130,400',
     );
@@ -186,7 +186,7 @@ describe('labels --count and the legend', () => {
     // The legend's FD is left out of the rest of the sheet too.
     assert.equal(
       doc.outside_region,
-      'FD: 1 more outside the region; SOIL STACK: 1 more outside the region. Run without --region to count the whole sheet, and use --exclude for a box to leave out',
+      'FD: 1 more outside the region; RAIN LEADER: 1 more outside the region. Run without --region to count the whole sheet, and use --exclude for a box to leave out',
     );
     const whole = await ok('labels', 'a.pdf', '--count', 'FD');
     assert.equal(whole.outside_region, undefined);
@@ -224,22 +224,17 @@ describe('bill --counts with tags', () => {
         .map((r) => [r.description, r.size, r.unit, r.quantity]),
       [
         ['# tags, no frame', '\u00d8110', 'each', 1],
-        ['SOIL STACK: # tags, frame: circle', '\u00d8125', 'each', 3],
-        ['SOIL STACK: #-# tags, frame: circle', '\u00d8110', 'each', 1],
+        ['RAIN LEADER: # tags, frame: circle', '\u00d8125', 'each', 3],
+        ['RAIN LEADER: #-# tags, frame: circle', '\u00d8110', 'each', 1],
+        ['WASTE STACK: letter tags, frame: 4 corners', '\u00d8110', 'each', 2],
         [
-          'BALCONY DRAIN: letter tags, frame: 4 corners',
-          '\u00d8110',
-          'each',
-          2,
-        ],
-        [
-          'ROOF DRAIN: letter tags, frame: 4 corners, turned 45\u00b0',
+          'TERRACE DRAIN: letter tags, frame: 4 corners, turned 45\u00b0',
           '\u00d8160',
           'each',
           1,
         ],
-        ['FS-1 riser', '2"', 'each', 1],
-        ['SP-2 riser', '4"', 'each', 2],
+        ['K-3 riser', '2"', 'each', 1],
+        ['P-7 riser', '4"', 'each', 2],
       ],
     );
     // The label count of the same sheet stays beside the tags.
@@ -250,7 +245,7 @@ describe('bill --counts with tags', () => {
     );
     // The typical floor stands for 5 storeys on the Summary sheet.
     const total = sheetRows('tags.xlsx', 'Summary').find(
-      (r) => r.description === 'SOIL STACK: # tags, frame: circle',
+      (r) => r.description === 'RAIN LEADER: # tags, frame: circle',
     );
     assert.equal(total?.quantity, 3 + 3 * 5);
     // labels --count left the legend out itself: no summary needed for it.
@@ -281,7 +276,7 @@ describe('bill --counts with tags', () => {
     );
     assert.ok(
       descriptions.includes(
-        'ROOF DRAIN: \u05ea\u05d2\u05d9 letter, \u05de\u05e1\u05d2\u05e8\u05ea 4 \u05e4\u05d9\u05e0\u05d5\u05ea, \u05de\u05e1\u05d5\u05d1\u05d1 45\u00b0',
+        'TERRACE DRAIN: \u05ea\u05d2\u05d9 letter, \u05de\u05e1\u05d2\u05e8\u05ea 4 \u05e4\u05d9\u05e0\u05d5\u05ea, \u05de\u05e1\u05d5\u05d1\u05d1 45\u00b0',
       ),
       descriptions.join('\n'),
     );

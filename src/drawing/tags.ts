@@ -5,7 +5,7 @@
 // number of corners) often says
 // what the tag is, and the legend shows the same frame beside a caption.
 // A riser may also be written as one label: a code, a size and a direction
-// ("SP-2 Ø4\" UP/DN").
+// ("P-7 Ø4\" UP/DN").
 
 import type { Label, Sheet } from './model.ts';
 import { sizeOf } from './sizes.ts';
@@ -30,7 +30,7 @@ const ID =
   /^(?:[A-Za-z\u05d0-\u05ea]{1,3}[-.]?\d{1,3}[A-Za-z]?|\d{1,3}[A-Za-z]?)$/;
 /**
  * Identifiers that are a tag only inside a frame shared with their size: a
- * letter alone ("A"), or a number with a sub-number ("7-2"). Bare, such text
+ * letter alone ("A"), or a number with a sub-number ("3-2"). Bare, such text
  * is as often a grid line, a view or a dimension.
  */
 const FRAMED_ID = /^(?:[A-Za-z]|\d{1,3}-\d{1,2})$/;
@@ -574,7 +574,7 @@ export const RISER_WORDS = ['UP', 'DN', 'DOWN'];
 
 /** A riser written as one label: a code, a pipe size and a direction. */
 export interface Riser {
-  /** The text before the size, such as SP-2. */
+  /** The text before the size, such as P-7. */
   series: string;
   size: string;
   /** The direction as written, such as UP/DN. */
@@ -586,8 +586,8 @@ export interface Riser {
 
 /**
  * Where a label writes its size: Ø110, 4", 1 1/2" or DN100, else 110Ø as
- * right-to-left text stores it. The forward forms come first, so "SP-2Ø4\""
- * is SP-2 at Ø4\", not SP at 2Ø.
+ * right-to-left text stores it. The forward forms come first, so "P-7Ø4\""
+ * is P-7 at Ø4\", not SP at 2Ø.
  */
 const SIZE_TOKENS = [
   /\u00d8\s*\d+(?:[.,]\d+)?(?:\s*\d\/\d)?\s*"?/,
@@ -641,7 +641,7 @@ export function findRisers(
     const size = sizeOf(text);
     if (!size) continue;
     // The direction is a word outside the size, so the DN of a size such
-    // as DN 75 is no direction. The series is what is written before the
+    // as DN 50 is no direction. The series is what is written before the
     // size, or after it when the size comes first, less the direction and
     // the separators.
     const token = sizeToken(text);
