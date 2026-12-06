@@ -212,6 +212,10 @@ const WORDS = {
     sumText: (s: number, a: number) =>
       `its sizes add up to ${s} m, its assigned total is ${a} m`,
     countedBasis: 'counted labels',
+    tagsBasis: 'tags',
+    tagText: (series: string, frame: string, legend: string | null) =>
+      `${legend ? `${legend}: ` : ''}${series} tags${frame === 'none' ? ', no frame' : `, frame: ${frame}`}`,
+    riserText: (series: string) => `${series} riser`,
     countOnce: (n: number) => `${n} drawn on two sheets, counted once`,
     countLeftOut: (n: number) =>
       `${n} in the legend box or a box left out, not counted`,
@@ -353,6 +357,10 @@ const WORDS = {
     sumText: (s: number, a: number) =>
       `סכום הקטרים ${s} מ', הסיכום המשויך ${a} מ'`,
     countedBasis: 'ספירת תוויות',
+    tagsBasis: 'תגים',
+    tagText: (series: string, frame: string, legend: string | null) =>
+      `${legend ? `${legend}: ` : ''}תגי ${series}${frame === 'none' ? ', ללא מסגרת' : `, מסגרת ${frameHe(frame)}`}`,
+    riserText: (series: string) => `זקף ${series}`,
     countOnce: (n: number) => `${n} מצוירות בשני גיליונות, נספרו פעם אחת`,
     countLeftOut: (n: number) => `${n} בתיבת המקרא או בתיבה שהושמטה, לא נספרו`,
     countNone: 'אין תווית בנוסח הזה: ראו פערים',
@@ -368,6 +376,18 @@ const WORDS = {
 } as const;
 
 type Words = (typeof WORDS)[Lang];
+
+/** A tag frame's geometry in Hebrew: circle, N corners, turned, other. */
+const frameHe = (frame: string): string =>
+  frame === 'circle'
+    ? '\u05e2\u05d9\u05d2\u05d5\u05dc'
+    : frame
+        .replace(/^(\d+) corners/, '$1 \u05e4\u05d9\u05e0\u05d5\u05ea')
+        .replace(', turned', ', \u05de\u05e1\u05d5\u05d1\u05d1')
+        .replace(
+          'other outline',
+          '\u05e7\u05d5 \u05de\u05ea\u05d0\u05e8 \u05d0\u05d7\u05e8',
+        );
 
 interface SheetIn {
   /** The argument's place, from 1, for messages. */
@@ -598,6 +618,8 @@ const SAME_LABEL = (3 * 72) / 25.4;
 
 interface CountsIn {
   index: number;
+  /** counted: a `labels --count` save; tags: a `tags` save. */
+  kind: 'counted' | 'tags';
   floor: string;
   file: string;
   page: number;
@@ -605,6 +627,8 @@ interface CountsIn {
   doc: Json;
   /** The summary of the same sheet, when one is given. */
   summary: SheetIn | null;
+  /** The save left its own legend box out already, so no summary is needed for that. */
+  ownLegend: boolean;
   rows: Array<{
     text: string;
     size: string | null;
@@ -629,13 +653,80 @@ const boxArray = (v: unknown): number[] | null =>
     ? (v as number[])
     : null;
 
+/** A saved point [x, y], or null. */
+const pointOf = (p: unknown): [number, number] | null =>
+  Array.isArray(p) && typeof p[0] === 'number' && typeof p[1] === 'number'
+    ? [p[0], p[1]]
+    : p !== null &&
+        typeof p === 'object' &&
+        typeof (p as Json).x === 'number' &&
+        typeof (p as Json).y === 'number'
+      ? [(p as Json).x as number, (p as Json).y as number]
+      : null;
+
 /**
- * --counts '<floor>=<counts.json>': a sheet's `labels --count --save`. Its
- * places in the legend box of the sheet's summary, or in a box the summary
- * left out, are the legend's samples and the boxes the owner left out: they
- * are not counted.
+ * The rows of a `tags --save`: a row per series, size and frame, its places
+ * those of its tags, and a row per series and size of the risers written as
+ * one label.
  */
-function readCounts(input: CommandInput, sheets: SheetIn[]): CountsIn[] {
+function tagRows(
+  doc: Json,
+  w: Words,
+): Array<{
+  text: string;
+  size: string | null;
+  names: Set<string>;
+  places: Array<[number, number]>;
+}> {
+  const out = rows(doc, 'tags').map((r) => {
+    const series = text(r.series);
+    const size = text(r.size) || null;
+    const frame = text(r.frame) || 'none';
+    const places = rows(doc, 'places')
+      .filter(
+        (p) =>
+          text(p.series) === series &&
+          (text(p.size) || null) === size &&
+          (text(p.frame) || 'none') === frame,
+      )
+      .map(pointOf)
+      .filter((p): p is [number, number] => p !== null);
+    return {
+      text: w.tagText(series, frame, text(r.legend) || null),
+      size,
+      names: new Set<string>(),
+      places,
+    };
+  });
+  for (const r of rows(doc, 'risers')) {
+    const series = text(r.series);
+    const size = text(r.size) || null;
+    out.push({
+      text: w.riserText(series),
+      size,
+      names: new Set<string>(),
+      places: rows(doc, 'riser_places')
+        .filter(
+          (p) => text(p.series) === series && (text(p.size) || null) === size,
+        )
+        .map(pointOf)
+        .filter((p): p is [number, number] => p !== null),
+    });
+  }
+  return out;
+}
+
+/**
+ * --counts '<floor>=<counts.json>': a sheet's `labels --count --save` or
+ * `tags --save`. Its places in the legend box of the sheet's summary, or in
+ * a box the summary left out, are the legend's samples and the boxes the
+ * owner left out: they are not counted.
+ */
+function readCounts(
+  input: CommandInput,
+  sheets: SheetIn[],
+  w: Words,
+): CountsIn[] {
   const specs = list(input.values, 'counts');
   if (specs.length > MAX_FILES)
     throw usage(`Give at most ${MAX_FILES} --counts files.`);
@@ -647,32 +738,50 @@ function readCounts(input: CommandInput, sheets: SheetIn[]): CountsIn[] {
     if (floor === '') throw usage(`${what} has an empty floor name before =.`);
     const doc = readJson(input, file, what);
     const name = text(doc.file);
-    if (!name || !Array.isArray(doc.counts))
+    const kind = Array.isArray(doc.counts)
+      ? 'counted'
+      : Array.isArray(doc.tags)
+        ? 'tags'
+        : null;
+    if (!name || !kind)
       throw new AxiError(
         'unsupported',
-        `${what} is not a saved label count. Save one with \`drawing-axi labels <file.pdf> --count '<text>' --save <counts.json>\`.`,
+        `${what} is not a saved label count or tag count. Save one with \`drawing-axi labels <file.pdf> --count '<text>' --save <counts.json>\` or \`drawing-axi tags <file.pdf> --save <tags.json>\`.`,
+      );
+    if (kind === 'tags' && !Array.isArray(doc.places))
+      throw new AxiError(
+        'unsupported',
+        `${what} is a tags --each save, which bill does not price. Save the tags again without --each.`,
       );
     checkSeal(
       doc,
       what,
       file,
-      'labels --count',
-      'bill takes saved counts unchanged; run labels --count again to change what it counts.',
+      kind === 'tags' ? 'tags' : 'labels --count',
+      kind === 'tags'
+        ? 'bill takes saved tags unchanged; run tags again to change what it counts.'
+        : 'bill takes saved counts unchanged; run labels --count again to change what it counts.',
     );
     const page = pageOf(doc.page);
     const key = sheetKey(name, page);
-    if (seen.has(key))
+    if (seen.has(`${kind}|${key}`))
       throw usage(
-        `${what} is the same sheet and page as an earlier --counts file. Count every text of a sheet in one labels call.`,
+        kind === 'tags'
+          ? `${what} is the same sheet and page as an earlier --counts tags file. Give one tags save a sheet.`
+          : `${what} is the same sheet and page as an earlier --counts file. Count every text of a sheet in one labels call.`,
       );
-    seen.add(key);
+    seen.add(`${kind}|${key}`);
     const summary = byKey.get(key) ?? null;
     const here = floor ?? summary?.floor ?? name.replace(/\.pdf$/i, '');
     if (summary && summary.floor !== here)
       throw usage(
         `${what} puts ${name} on floor ${here}, and its summary puts it on floor ${summary.floor}. Give one floor for a sheet.`,
       );
-    const legendBox = summary ? boxArray(summary.doc.legend_box) : null;
+    // labels --count --keep-legend counted the legend box on purpose.
+    const keepLegend =
+      (doc.settings as Json | null | undefined)?.keep_legend === true;
+    const legendBox =
+      summary && !keepLegend ? boxArray(summary.doc.legend_box) : null;
     const excluded = summary
       ? (Array.isArray(summary.doc.excluded)
           ? summary.doc.excluded.map(boxArray)
@@ -703,14 +812,41 @@ function readCounts(input: CommandInput, sheets: SheetIn[]): CountsIn[] {
           (c) =>
             names.has(c.text) && Math.hypot(c.x - x, c.y - y) <= CAPTION_NEAR,
         ));
+    const keep = (
+      names: Set<string>,
+      all: Array<[number, number]>,
+    ): { places: Array<[number, number]>; leftOut: number } => {
+      const kept = all.filter((p) => !leftOut(names, p[0], p[1]));
+      return { places: kept, leftOut: all.length - kept.length };
+    };
+    if (kind === 'tags')
+      return {
+        index: i + 1,
+        kind,
+        floor: here,
+        file: name,
+        page,
+        key,
+        doc,
+        summary,
+        // A tag's legend sample is an empty frame, never a tag.
+        ownLegend: true,
+        rows: tagRows(doc, w).map((r) => ({
+          text: r.text,
+          size: r.size,
+          ...keep(r.names, r.places),
+        })),
+      };
     return {
       index: i + 1,
+      kind,
       floor: here,
       file: name,
       page,
       key,
       doc,
       summary,
+      ownLegend: 'legend_box' in doc,
       rows: rows(doc, 'counts')
         .filter((c) => text(c.text))
         .map((c) => {
@@ -726,11 +862,14 @@ function readCounts(input: CommandInput, sheets: SheetIn[]): CountsIn[] {
               .map(countText),
           );
           const kept = all.filter((p) => !leftOut(names, p[0], p[1]));
+          // The legend's samples labels --count left out itself.
+          const own =
+            typeof c.left_out === 'number' && c.left_out > 0 ? c.left_out : 0;
           return {
             text: text(c.text),
             size: text(c.size) || null,
             places: kept,
-            leftOut: all.length - kept.length,
+            leftOut: all.length - kept.length + own,
           };
         }),
     };
@@ -738,6 +877,7 @@ function readCounts(input: CommandInput, sheets: SheetIn[]): CountsIn[] {
 }
 
 interface CountLine {
+  kind: 'counted' | 'tags';
   text: string;
   size: string | null;
   quantity: number;
@@ -758,15 +898,23 @@ function countLines(
   overlaps: OverlapIn[],
 ): Map<string, CountLine[]> {
   const out = new Map<string, CountLine[]>();
-  const lineOf = (floor: string, t: string, size: string | null) => {
+  const lineOf = (
+    floor: string,
+    kind: 'counted' | 'tags',
+    t: string,
+    size: string | null,
+  ) => {
     let list = out.get(floor);
     if (!list) {
       list = [];
       out.set(floor, list);
     }
-    let line = list.find((l) => l.text === t && l.size === size);
+    let line = list.find(
+      (l) => l.kind === kind && l.text === t && l.size === size,
+    );
     if (!line) {
       line = {
+        kind,
         text: t,
         size,
         quantity: 0,
@@ -778,7 +926,9 @@ function countLines(
     }
     return line;
   };
-  const byKey = new Map(counts.map((c) => [c.key, c] as const));
+  // A sheet's label counts and its tags, by sheet.
+  const byKey = new Map<string, CountsIn[]>();
+  for (const c of counts) byKey.set(c.key, [...(byKey.get(c.key) ?? []), c]);
   // Where each counted sheet lies: on its own, or laid on a general sheet.
   const laid = new Map<
     string,
@@ -789,31 +939,40 @@ function countLines(
   >();
   const order: CountsIn[] = [];
   for (const o of overlaps) {
-    const g = byKey.get(o.general.key);
-    if (!g) continue;
+    const gs = byKey.get(o.general.key);
+    const g = gs?.[0];
+    if (!gs || !g) continue;
     if (!laid.has(g.key)) {
       laid.set(g.key, { general: g.key, transform: null });
-      order.push(g);
+      order.push(...gs);
     }
     for (const d of o.details) {
-      const c = byKey.get(d.sheet.key);
+      const cs = byKey.get(d.sheet.key);
+      const c = cs?.[0];
       const t = (d.doc.fit as Json | null | undefined)?.transform as
         | Json
         | null
         | undefined;
-      if (!c || !d.netted || !t || laid.has(c.key) || c.floor !== g.floor)
+      if (
+        !cs ||
+        !c ||
+        !d.netted ||
+        !t ||
+        laid.has(c.key) ||
+        c.floor !== g.floor
+      )
         continue;
       laid.set(c.key, {
         general: g.key,
         transform: { a: num(t.a), b: num(t.b), tx: num(t.tx), ty: num(t.ty) },
       });
-      order.push(c);
+      order.push(...cs);
     }
   }
   for (const c of counts)
     if (!laid.has(c.key)) {
       laid.set(c.key, { general: c.key, transform: null });
-      order.push(c);
+      order.push(...(byKey.get(c.key) ?? []));
     }
   // The places counted so far on each general sheet, by text.
   const placed = new Map<string, Array<[number, number]>>();
@@ -824,9 +983,10 @@ function countLines(
     };
     const fresh = new Map<string, Array<[number, number]>>();
     for (const r of c.rows) {
-      const line = lineOf(c.floor, r.text, r.size);
+      const line = lineOf(c.floor, c.kind, r.text, r.size);
       line.leftOut += r.leftOut;
-      const k = `${at.general}\u0000${r.text}`;
+      // A tag is placed by its series, size and frame: its row's text.
+      const k = `${at.general}\u0000${c.kind}\u0000${r.text}\u0000${c.kind === 'tags' ? (r.size ?? '') : ''}`;
       const before = placed.get(k) ?? [];
       let n = 0;
       for (const [x, y] of r.places) {
@@ -858,7 +1018,8 @@ function countLines(
       floor,
       list.filter((l) => {
         const other = list.find(
-          (o) => o !== l && o.text === l.text && o.quantity > 0,
+          (o) =>
+            o !== l && o.kind === l.kind && o.text === l.text && o.quantity > 0,
         );
         if (l.quantity > 0 || l.size !== null || !other) return true;
         other.leftOut += l.leftOut;
@@ -1239,7 +1400,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const extraSheets = readExtraSheets(input, w, rtl);
   const sheets = readSheets(input);
   const overlaps = readOverlaps(input, sheets);
-  const counts = readCounts(input, sheets);
+  const counts = readCounts(input, sheets, w);
   const counted = countLines(counts, overlaps);
   const byLabels = assignByLabels(
     sheets.map((s) => s.doc),
@@ -1504,7 +1665,7 @@ export async function bill(input: CommandInput): Promise<string> {
         own.length > 1
           ? own.map(([s, q]) => `${s} ${q}`).join('; ')
           : (own[0]?.[0] ?? ([...l.sheets.keys()].join('; ') || null));
-      cells[C.basis] = w.countedBasis;
+      cells[C.basis] = l.kind === 'tags' ? w.tagsBasis : w.countedBasis;
       cells[C.remarks] =
         [
           l.quantity === 0 && !l.leftOut && !l.once ? w.countNone : null,
@@ -1874,7 +2035,8 @@ export async function bill(input: CommandInput): Promise<string> {
   for (const c of counts) {
     if (text(c.doc.text_status))
       gap(c.floor, c.file, w.gap.notRead, text(c.doc.text_status));
-    if (!c.summary) gap(c.floor, c.file, w.gap.counts, w.countNoSummaryText);
+    if (!c.summary && !c.ownLegend)
+      gap(c.floor, c.file, w.gap.counts, w.countNoSummaryText);
   }
   const countsApart: string[] = [];
   for (const [floor, here] of countSheets) {

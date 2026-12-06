@@ -205,6 +205,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary:
           'Count labels of exactly this text, one a place, by the size in their tag frame; --save for bill --counts',
       },
+      'keep-legend': {
+        type: 'boolean',
+        summary:
+          'With --count, count labels in the legend box too; by default its samples are left out',
+      },
       ...AREA_FLAGS,
       page: PAGE_FLAG,
       limit: LIMIT_FLAG,
@@ -222,13 +227,20 @@ export const COMMANDS: readonly CommandSpec[] = [
       match: MATCH,
       source: SOURCE,
       each: EACH,
+      risers: {
+        type: 'string',
+        value: "'<word>[|<word>]'",
+        summary:
+          'Words that mark a one-label riser with its size, default UP|DN|DOWN; none for no risers',
+      },
       ...AREA_FLAGS,
       page: PAGE_FLAG,
       limit: LIMIT_FLAG,
       full: FULL_FLAG,
       save: SAVE_FLAG,
     },
-    summary: 'Riser tags with the size written beside each, counted by series',
+    summary:
+      'Riser tags with the size written beside each, by series, size and frame, with the legend line of the frame',
     run: tags,
   },
   {
@@ -367,7 +379,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         multiple: true,
         value: "'<floor>=<counts.json>'",
         summary:
-          "A sheet's labels --count --save: a row per text and size, each, netted by --overlap, the summary's legend box left out",
+          "A sheet's labels --count --save (a row per text and size) or tags --save (a row per series, size and frame, and per riser), each, netted by --overlap, the legend box left out",
       },
       assign: {
         type: 'string',

@@ -5,7 +5,7 @@ const box = '{x0, y0, x1, y1: number}';
 const scale =
   "ratio: number, pt_per_m: number, basis: 'flag' | 'bar' | 'label'";
 const labelPage = 'file: string, text_status?: string';
-const tag = `{tag: string, series: string, size: string, ${xy}}`;
+const tag = `{tag: string, series: string, size: string, frame: string, ${xy}}`;
 
 const lengthWarning = 'Mixed scales add scale_warning to length rows.';
 
@@ -29,12 +29,13 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     `Default: {${labelPage}, labels: {text: string, count: number, at: string}[]}`,
     `--each: {${labelPage}, labels: {text: string, ${xy}, source: 'shx' | 'text' | 'note', stored?: string | null}[]}`,
     `--sizes (takes precedence over --each): {${labelPage}, sizes: {code: string, size: string, slope: string, labels: number}[]}`,
-    `--count: {${labelPage}, page: number, counted: string, settings: {region, exclude, source}, counts: {text: string, variants: string[], size: string | null, count: number, places: [x, y][]}[], sealed: string}; bill --counts takes it unchanged`,
+    `--count: {${labelPage}, page: number, counted: string, settings: {region, exclude, source, keep_legend}, legend_box: [x0, y0, x1, y1] | null, counts: {text: string, variants: string[], size: string | null, count: number, places: [x, y][], left_out: number, outside_region?: number}[], sealed: string}; bill --counts takes it unchanged`,
     'The stored key is present with --each --full. It is the stored text where decoding changed it, or unreliable when the font map cannot be trusted. The text_status key is present when font text could not be decoded or comes from a broken character map.',
   ],
   tags: [
-    `Default: {${labelPage}, tags: {series: string, size: string, count: number, tags: string}[], places: ${tag}[]}`,
-    `--each: {${labelPage}, tags: ${tag}[]}`,
+    `Default: {${labelPage}, page: number, counted: string, settings: {region, exclude, source, risers}, legend_samples: {shape, caption, at: string}[], tags: {series, size, frame: string, count: number, legend: string | null, tags: string}[], places: ${tag}[], risers: {series, size: string, count: number, tags: string}[], riser_places: {text, series, size, direction: string, ${xy}}[], sealed: string}; bill --counts takes it unchanged`,
+    `--each: {${labelPage}, tags: ${tag}[], risers: {text, series, size, direction: string, ${xy}}[]}`,
+    'frame: circle, N corners, N corners turned D degrees, other outline, or none; risers tags: their directions.',
     'The output head also says level_tags (T.L./I.L. pipe levels, never fixtures) and depth_labels (H=) when the sheet has them; they are not saved here.',
   ],
   runs: [
