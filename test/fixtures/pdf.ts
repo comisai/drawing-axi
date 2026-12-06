@@ -15,6 +15,8 @@ export interface Comment {
   y1: number;
   /** The comment's author; CAD stroke-font text names its font technology. */
   author?: string;
+  /** Store the text as a string of bytes, one per character, not UTF-16. */
+  bytes?: boolean;
 }
 
 export interface PageSpec {
@@ -221,6 +223,16 @@ function utf16Hex(text: string): string {
   return `<${out}>`;
 }
 
+function byteHex(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++)
+    out += (text.charCodeAt(i) & 0xff)
+      .toString(16)
+      .padStart(2, '0')
+      .toUpperCase();
+  return `<${out}>`;
+}
+
 const literal = (text: string): string =>
   `(${text.replace(/[\\()]/g, (c) => `\\${c}`)})`;
 
@@ -330,7 +342,7 @@ export function buildPdf(pages: PageSpec[], options: PdfOptions = {}): Buffer {
       annots.push(n);
       objects.set(
         n,
-        `<< /Type /Annot /Subtype /Square /Rect [${num(Math.min(ax, bx))} ${num(Math.min(ay, by))} ${num(Math.max(ax, bx))} ${num(Math.max(ay, by))}] /T ${literal(c.author ?? 'AutoCAD SHX Text')} /F 4 /Contents ${utf16Hex(c.text)} /Border [0 0 0] >>`,
+        `<< /Type /Annot /Subtype /Square /Rect [${num(Math.min(ax, bx))} ${num(Math.min(ay, by))} ${num(Math.max(ax, bx))} ${num(Math.max(ay, by))}] /T ${literal(c.author ?? 'AutoCAD SHX Text')} /F 4 /Contents ${c.bytes ? byteHex(c.text) : utf16Hex(c.text)} /Border [0 0 0] >>`,
       );
     }
     const properties = layerNames

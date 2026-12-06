@@ -37,7 +37,7 @@ import {
   swatchPixels,
 } from './pictures.ts';
 import { renderPixels } from './png.ts';
-import { decodeLabels, visualToLogical } from './shx.ts';
+import { decodeLabels, strokeFontText, visualToLogical } from './shx.ts';
 import { turnedCorners } from './symbols.ts';
 
 export type Matrix = [number, number, number, number, number, number];
@@ -1806,7 +1806,14 @@ export function readSheet(
       ['Link', 'Widget', 'Popup'].includes(subtype.name)
     )
       continue;
-    const raw = doc.text(annot.get('Contents'));
+    const author = doc.text(annot.get('T')) ?? '';
+    const shx = /SHX/i.test(author);
+    const contents = doc.resolve(annot.get('Contents'));
+    // A stroke font's comment keeps its bytes, for the DOS Hebrew decoding.
+    const raw =
+      shx && contents instanceof PdfString
+        ? strokeFontText(contents.bytes)
+        : doc.text(annot.get('Contents'));
     const rect = doc.numbers(annot.get('Rect'));
     if (!raw?.trim() || rect.length !== 4) continue;
     const [ax, ay, bx, by] = rect as [number, number, number, number];
@@ -1824,11 +1831,10 @@ export function readSheet(
       outside++;
       continue;
     }
-    const author = doc.text(annot.get('T')) ?? '';
     (onPage({ x0, y0, x1, y1 }) ? comments : offComments).push({
       text: '',
       raw,
-      source: /SHX/i.test(author) ? 'shx' : 'note',
+      source: shx ? 'shx' : 'note',
       layer: ocLayer(annot.get('OC')),
       x0,
       y0,

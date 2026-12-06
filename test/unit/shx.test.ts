@@ -7,6 +7,7 @@ import type { Label } from '../../src/drawing/model.ts';
 import {
   controlCodes,
   decodeLabels,
+  strokeFontText,
   visualToLogical,
 } from '../../src/drawing/shx.ts';
 
@@ -180,4 +181,183 @@ it('Stroke-font labels: a Latin system code in brackets after Hebrew words stays
       '\u05e7\u05d5 \u05e1\u05e0\u05d9\u05e7\u05d4 \u05dc\u05de\u05e4\u05e8\u05d9\u05d3 \u05e9\u05d5\u05de\u05df (OD)',
     ],
   );
+});
+
+// Windows-1252 for bytes 0x80 to 0x9A, 0 where it has none: how DOS Hebrew
+// letters reach a PDF.
+const CP1252 = [
+  0x20ac, 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030,
+  0x0160, 0x2039, 0x0152, 0, 0x017d, 0, 0, 0x2018, 0x2019, 0x201c, 0x201d,
+  0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161,
+];
+
+/**
+ * A Hebrew text as a DOS Hebrew stroke font stores it, in sheet order. A
+ * byte Windows-1252 leaves undefined is its C1 control, as Windows converts
+ * it. A letter in `lost` is a space, as a PDF writer leaves for a byte its
+ * code page lacks.
+ */
+function dos(text: string, lost = ''): string {
+  return [...text]
+    .reverse()
+    .map((c) => {
+      const i = c.charCodeAt(0) - 0x05d0;
+      if (i < 0 || i > 26) return c;
+      if (lost.includes(c)) return ' ';
+      return String.fromCharCode(CP1252[i] || 0x80 + i);
+    })
+    .join('');
+}
+
+function shxLabels(raws: string[]): Label[] {
+  const labels: Label[] = raws.map((raw) => ({
+    text: '',
+    raw,
+    source: 'shx',
+    layer: -1,
+    x0: 0,
+    y0: 0,
+    x1: 10,
+    y1: 10,
+    vertical: false,
+  }));
+  decodeLabels(labels);
+  return labels;
+}
+
+// Invented captions of a plumbing legend: 109 letters in all, 67 of them
+// left when the letters in LOST are lost.
+const CAPTIONS = [
+  'צינור מים קרים',
+  'צינור מים חמים',
+  'קו ניקוז',
+  'מרזב גשם',
+  'שסתום אל חוזר',
+  'מגוף ראשי',
+  'צינור דלוחין',
+  'קו סניקה',
+  'גוף חימום',
+  'תא ביקורת',
+  'מחסום רצפה',
+  'כיור ידיים',
+];
+// Letters one writer cannot convert: the bytes Windows-1252 leaves undefined
+// and five others.
+const LOST = 'בםןנאלמרת';
+
+describe('DOS Hebrew that lost letters', () => {
+  it('reads every letter when the writer kept them, undefined bytes as C1 controls', () => {
+    const labels = shxLabels(CAPTIONS.map((c) => dos(c)));
+    assert.deepEqual(
+      labels.map((l) => l.text),
+      CAPTIONS,
+    );
+    assert.equal(
+      labels.some((l) => l.unreliable),
+      false,
+    );
+  });
+
+  it('reads a comment stored as bytes, not as PDFDocEncoding', () => {
+    // 0x81 0x90 0x89 0x89 0x8F: bet nun yod yod final-nun, in sheet order.
+    const bytes = Uint8Array.of(0x8f, 0x89, 0x89, 0x90, 0x81);
+    const raw = strokeFontText(bytes);
+    assert.equal(raw, '\u008f\u0089\u0089\u0090\u0081');
+    assert.deepEqual(
+      shxLabels([raw]).map((l) => l.text),
+      ['בניין'],
+    );
+    // UTF-16 with its byte order mark reads as before.
+    assert.equal(strokeFontText(Uint8Array.of(0xfe, 0xff, 0, 0x41)), 'A');
+    // Other bytes read as PDFDocEncoding, as before.
+    assert.equal(strokeFontText(Uint8Array.of(0x41, 0xa0)), 'A€');
+  });
+
+  it('marks every DOS Hebrew label on a sheet whose common letters never occur', () => {
+    const labels = shxLabels([
+      ...CAPTIONS.map((c) => dos(c, LOST)),
+      'FS',
+      'Ø110',
+    ]);
+    const marked = labels.map((l) => l.unreliable === true);
+    // One caption keeps a whole word and no lone letter: the sheet still
+    // shows the loss.
+    assert.equal(labels[2]?.text, 'קו  יקוז');
+    assert.deepEqual(marked, [...CAPTIONS.map(() => true), false, false]);
+    // Latin labels on the sheet keep their text.
+    assert.deepEqual(
+      labels.slice(CAPTIONS.length).map((l) => l.text),
+      ['FS', 'Ø110'],
+    );
+  });
+
+  it('reads letters coded as %%nnn, and still sees the loss on a sheet that codes some', () => {
+    // A writer that codes some labels' letters as %%nnn and leaves spaces
+    // for the same letters in the others.
+    const coded = (text: string) =>
+      [...dos(text)]
+        .map((c) => {
+          const code = c.charCodeAt(0);
+          const index = CP1252.indexOf(code);
+          if (index >= 0) return `%%${0x80 + index}`;
+          return code >= 0x80 && code <= 0x9a ? `%%${code}` : c;
+        })
+        .join('');
+    const labels = shxLabels([
+      coded('צינור מים קרים'),
+      ...CAPTIONS.slice(1).map((c) => dos(c, LOST)),
+    ]);
+    assert.equal(labels[0]?.text, 'צינור מים קרים');
+    assert.equal(
+      labels.every((l) => l.unreliable === true),
+      true,
+    );
+  });
+
+  it('marks a label with a letter standing alone on a sheet too short to judge', () => {
+    const labels = shxLabels([dos('צינור מים קרים', LOST), dos('קו חוזק')]);
+    assert.equal(labels[0]?.unreliable, true);
+    assert.equal(labels[1]?.text, 'קו חוזק');
+    assert.equal(labels[1]?.unreliable, undefined);
+  });
+
+  it('keeps abbreviations and a one-letter grid name', () => {
+    const labels = shxLabels([dos('ק"ק מים'), dos("ק' צינור"), dos('ציר א.')]);
+    assert.equal(
+      labels.some((l) => l.unreliable),
+      false,
+    );
+  });
+
+  it('never turns an English sheet into Hebrew', () => {
+    const raws = [
+      'PUMP “A” – SEE NOTE 2…',
+      'VALVE ‘B’ TYP.',
+      'RISER 1\u00962',
+      'COLD WATER SUPPLY',
+    ];
+    const labels = shxLabels(raws);
+    assert.deepEqual(
+      labels.map((l) => l.text),
+      [
+        'PUMP “A” – SEE NOTE 2…',
+        'VALVE ‘B’ TYP.',
+        'RISER 1–2',
+        'COLD WATER SUPPLY',
+      ],
+    );
+    assert.equal(
+      labels.some((l) => l.unreliable),
+      false,
+    );
+  });
+
+  it('leaves Hebrew typed on Latin keys unmarked', () => {
+    const labels = shxLabels(HEBREW_SHEET);
+    assert.equal(labels[0]?.text, 'צנרת מים קרים');
+    assert.equal(
+      labels.some((l) => l.unreliable),
+      false,
+    );
+  });
 });

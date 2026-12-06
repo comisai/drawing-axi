@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Hebrew stroke-font text no longer loses letters silently. An older Hebrew stroke font stores DOS Hebrew bytes, and some PDF writers leave a space for each letter their code page lacks, so an invented `קו ניקוז` would read `קו  יקוז` and name a legend row, a symbol kind or a count.
+  - All 27 letters, bytes 0x80 to 0x9A, are read, whether the file holds a byte as its Windows-1252 character or as the C1 control of its value; Windows-1252 has no character for bet, final mem, final nun and nun. A letter coded `%%nnn`, as some writers code a few of them, reads too. A comment stored as bytes rather than UTF-16 keeps those bytes, not PDFDocEncoding. Text that is not DOS Hebrew reads a C1 control as Windows-1252, and is never turned into Hebrew.
+  - A DOS Hebrew label is marked unreliable when a Hebrew letter stands alone as a word in it, and every DOS Hebrew label on a sheet is when, in 40 or more of its letters, three or more of the eight commonest Hebrew letters (י ו ה ל מ א ר ת) never occur outside `%%nnn` codes. Both are facts of the language, not of an office. A marked label keeps its text in `labels`, where `--each --full` shows `stored` as `unreliable`.
+  - `text_status` says `Stroke-font text lost letters in this PDF on the selected page` and points to `render`. `legend` and `summary` name no legend row and no symbol kind from a marked caption; `tags` names no series. `legend` adds `unread`, also saved, with the layer and place of each row whose caption is marked, and says `every caption beside a sample line is marked unreliable` when no row is left. `summary`'s `legend` check says the text lost letters and its `next` points to that line.
+  - `labels --count` counts no label marked unreliable, from a lost letter or a broken character map, and its head line `not_counted` says how many it passed over.
+- Output that changes: on a sheet whose DOS Hebrew labels lost letters, `labels` (`text_status`, `stored`), `legend` (no partial-word rows, `unread`, the summary line), `summary` (no legend system or symbol kind named from them, its `legend` check), `symbols`, `tags` and `labels --count`; `labels --count` where a label is marked unreliable for a broken character map; DOS Hebrew labels with letters coded `%%nnn` or stored as C1 controls or bytes, which now read those letters. Every other sheet answers, saves and writes what it did before.
+
 ## 0.3.11
 
 - `labels --count '<text>'`, once a text, counts the labels of exactly that text, one a place, and `bill --counts '<floor>=<counts.json>'` prices them per floor, so a worker no longer counts fixture, box and riser labels in a script, where the count and its pricing varied run to run.

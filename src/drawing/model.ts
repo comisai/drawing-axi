@@ -89,8 +89,9 @@ export interface Label {
   /** Reads up or down the sheet instead of across it. */
   vertical: boolean;
   /**
-   * The font's Unicode map failed the encoding recovery, so this text is not
-   * safe to use as a name. Absent when the text can be trusted.
+   * The font's Unicode map failed the encoding recovery, or a stroke font's
+   * PDF writer lost letters of it, so this text is not safe to use as a name
+   * or to count. Absent when the text can be trusted.
    */
   unreliable?: boolean;
 }

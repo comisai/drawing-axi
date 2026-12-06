@@ -36,8 +36,25 @@ import {
 const SOURCES: readonly LabelSource[] = ['shx', 'text', 'note'];
 const REEXPORT = 'Ask for a PDF re-exported with selectable text.';
 
+/** Stroke-font labels whose PDF writer lost letters: partial words. */
+const LOST_LETTERS =
+  'Stroke-font text lost letters in this PDF on the selected page: the labels marked unreliable are partial words, and no legend row or count is named from them. Read those words on `drawing-axi render`.';
+
 function fontStatus(sheet: Sheet): { text_status?: string } {
-  const unreliable = sheet.labels.some((l) => l.unreliable);
+  const base = brokenMapStatus(sheet);
+  if (!sheet.labels.some((l) => l.unreliable && l.source === 'shx'))
+    return base;
+  return {
+    text_status: base.text_status
+      ? `${base.text_status} ${LOST_LETTERS}`
+      : LOST_LETTERS,
+  };
+}
+
+function brokenMapStatus(sheet: Sheet): { text_status?: string } {
+  const unreliable = sheet.labels.some(
+    (l) => l.unreliable && l.source !== 'shx',
+  );
   const readable = sheet.labels.some((l) => l.source === 'text');
   if (sheet.unreadableText && unreliable)
     return {
@@ -344,7 +361,10 @@ function countLabels(input: CommandInput): string {
     () => [] as Array<{ x: number; y: number; size: string | null }>,
   );
   let twice = 0;
+  // A partial word or a wrong letter is never counted as a text.
+  const unreliable = picked.filter((l) => l.unreliable).length;
   for (const l of [...picked].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)) {
+    if (l.unreliable) continue;
     const i = owner.get(countText(l.text));
     if (i === undefined) continue;
     const x = (l.x0 + l.x1) / 2;
@@ -437,6 +457,11 @@ function countLabels(input: CommandInput): string {
       not_found: none.length
         ? `${none.map((w) => w.text).join(', ')}: no label reads it exactly, so its row is 0`
         : null,
+      ...(unreliable
+        ? {
+            not_counted: `${plural(unreliable, 'label')} marked unreliable, not read for any text: see text_status`,
+          }
+        : {}),
       saved,
     },
     rows: shown,
@@ -590,6 +615,44 @@ function measureHint(sheet: Sheet, entries: readonly LegendEntry[]): string {
   return `Run \`drawing-axi measure <file.pdf> --group <name>=<layer>@#rrggbb --exclude <box>\` and name the sample colour where a layer holds more than one: ${listed}`;
 }
 
+/**
+ * Rows the legend would have, were its unreliable captions trusted: their
+ * sample's layer and the caption's place, never the caption's text, so the
+ * name can be read on a render.
+ */
+function unreadRows(
+  sheet: Sheet,
+  picked: Label[],
+  area: ReturnType<typeof pickLabels>['area'],
+  entries: LegendEntry[],
+): string | null {
+  const doubtful = picked.filter((l) => l.unreliable);
+  if (!doubtful.length) return null;
+  const trusted = picked.map((l) =>
+    l.unreliable ? { ...l, unreliable: false } : l,
+  );
+  const extra = legendOf(sheet, trusted, area).filter(
+    (e) =>
+      !entries.some((k) => k.x === e.x && k.y === e.y) &&
+      doubtful.some(
+        (l) =>
+          l.text === e.text &&
+          e.x >= l.x0 &&
+          e.x <= l.x1 &&
+          e.y >= l.y0 &&
+          e.y <= l.y1,
+      ),
+  );
+  if (!extra.length) return null;
+  const places = extra
+    .map(
+      (e) =>
+        `${sheet.layers[e.layer]?.name ?? NO_LAYER} at ${Math.round(e.x)},${Math.round(e.y)}`,
+    )
+    .join('; ');
+  return `${plural(extra.length, 'row')} whose caption is marked unreliable, not named: ${places}. Read each name on \`drawing-axi render <file.pdf> --region <x0,y0,x1,y1>\`, then measure its layer with --group <name>=<layer>`;
+}
+
 export function legend(input: CommandInput): string {
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 40);
@@ -597,6 +660,7 @@ export function legend(input: CommandInput): string {
   const fontTextStatus = fontStatus(sheet);
   const { picked, area } = pickLabels(input, sheet.labels);
   const entries = legendOf(sheet, picked, area);
+  const unread = unreadRows(sheet, picked, area, entries);
   const rows: Row[] = entries.map((e) => ({
     text: e.text,
     layer: sheet.layers[e.layer]?.name ?? NO_LAYER,
@@ -616,6 +680,7 @@ export function legend(input: CommandInput): string {
     file: name,
     ...fontTextStatus,
     box,
+    ...(unread ? { unread } : {}),
     legend: rows,
   });
   const shown = full ? rows : rows.slice(0, limit);
@@ -623,8 +688,16 @@ export function legend(input: CommandInput): string {
     key: 'legend',
     summary: rows.length
       ? `${countLine(shown.length, rows.length, 'legend line')} paired with the layer its sample is drawn on`
-      : '0 legend lines found: no caption has a sample line beside it',
-    head: { file: name, ...fontTextStatus, box, saved },
+      : unread
+        ? '0 legend lines found: every caption beside a sample line is marked unreliable'
+        : '0 legend lines found: no caption has a sample line beside it',
+    head: {
+      file: name,
+      ...fontTextStatus,
+      box,
+      ...(unread ? { unread } : {}),
+      saved,
+    },
     rows: shown,
     columns: ['text', 'layer', 'color', 'at'],
     full,
