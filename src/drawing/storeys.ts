@@ -1,4 +1,4 @@
-// The storeys a sheet names: a storey label ("12", "Floor 3", "B2", "41
+// The storeys a sheet names: a storey label ("12", "Floor 3", "B2", "9
 // Roof") read with the elevation written beside it, wherever it stands:
 // a level list beside a key plan, a section, a table or a title. A bill
 // can then say which storeys no sheet was given for.
@@ -13,13 +13,13 @@
 // - listed [universal]: a level list with no elevations, as a column of at
 //   least MIN_LISTED storey labels, its plain numbers running one way
 //   without repeats, and a storey word or a below-ground prefix among them
-//   (41 Roof, B2). Item numbers of a schedule or a revision table carry
+//   (9 Roof, B2). Item numbers of a schedule or a revision table carry
 //   neither.
 // Defaults [default], each changeable:
 // - the storey words, in English and Hebrew (STOREY_WORDS); --storey-word
 //   adds more, such as another language's;
 // - a storey label: a number of up to 3 digits, an optional prefix of up to
-//   2 letters (B2, L05) or a minus sign, an optional suffix letter (26T),
+//   2 letters (B2, L05) or a minus sign, an optional suffix letter (12A),
 //   and an optional word before or after it;
 // - an elevation: a number with 2 or 3 decimals, signed, bracketed or
 //   after EL/LEVEL/מפלס, in metres.
@@ -324,7 +324,7 @@ export function storeysOf(
   // numbers or with a prefix such as B or L, are storeys only as at least
   // MIN_PAIRED of one prefix whose elevations run as storeys do: up with the
   // number, or down for a below-ground prefix (B1 over B2). A lone tag such
-  // as S2 beside a spot level on a plan is not.
+  // as T4 beside a spot level on a plan is not.
   const named = (x: { p: Parsed }) => !!x.p.word && words.has(x.p.word);
   const byPrefix = new Map<string, typeof pairs>();
   for (const x of pairs) {
@@ -369,7 +369,7 @@ export function storeysOf(
 }
 
 /**
- * The storeys a floor key names: each number in it, a range such as 05-12,
+ * The storeys a floor key names: each number in it, a range such as 4-9,
  * L6-L9 or B1-B3 as every storey from its start to its end. A key with no
  * number names none.
  */

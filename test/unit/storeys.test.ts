@@ -188,7 +188,7 @@ describe('storeysOf', () => {
     assert.deepEqual(storeysOf(odd), []);
     // A lone tag beside a spot level on a plan, such as a sump, is none.
     assert.deepEqual(
-      storeysOf([label('S2', 700, 300), label('-12.75', 712, 300)]),
+      storeysOf([label('T4', 700, 300), label('-8.40', 712, 300)]),
       [],
     );
   });
