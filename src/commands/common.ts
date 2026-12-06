@@ -41,6 +41,8 @@ import {
 } from '../drawing/model.ts';
 import {
   asIndicated,
+  NO_TEXT,
+  readableText,
   type Scale,
   ScaleUnknown,
   sheetScale,
@@ -423,6 +425,11 @@ export function scaleOf(values: Values, sheet: Sheet): Scale {
       const fit = asIndicated(sheet)
         ? ' Its title block gives the scale as indicated: run `drawing-axi overlap <this.pdf> <detail.pdf>` with a detail of the same floor to read the scale from where the detail fits.'
         : '';
+      if (!readableText(sheet))
+        throw new AxiError(
+          'scale_unknown',
+          `No readable scale text: ${NO_TEXT}. Read the scale from the title block on \`drawing-axi render <file.pdf>\` and pass --scale 1:N, or measure a known length and pass --pt-per-m.`,
+        );
       throw new AxiError(
         'scale_unknown',
         `The sheet states no scale.${bar}${fit} Read it from the title block and pass --scale 1:N, or measure a known length and pass --pt-per-m.`,

@@ -176,7 +176,7 @@ export function scale(input: CommandInput): string {
     pt_per_m: round(found.ptPerM, 3),
     basis: basisText(found),
     scale_bar: found.bar
-      ? `${found.bar.metres} m in ${found.bar.cells} cells at x=${Math.round(found.bar.x)} y=${Math.round(found.bar.y)}`
+      ? `${found.bar.shown} in ${found.bar.cells} cells at x=${Math.round(found.bar.x)} y=${Math.round(found.bar.y)}`
       : null,
     scale_bar_length_pt: found.bar && round(found.bar.lengthPt, 3),
     scale_bar_label: found.bar?.label,

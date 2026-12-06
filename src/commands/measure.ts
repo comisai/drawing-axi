@@ -12,6 +12,7 @@ import {
 import {
   buildRuns,
   collapseEdgePairs,
+  dashPeriodGap,
   distanceToRun,
   dropHatch,
   dropShadows,
@@ -242,6 +243,8 @@ function leftoverText(
 
 export interface Settings {
   gapMm: number;
+  /** --gap was given: no style learns a gap of its own. */
+  gapGiven: boolean;
   minMm: number;
   area: Area;
   /** A gap for one group by name, from --group-gap. */
@@ -251,6 +254,7 @@ export interface Settings {
 export function settingsOf(input: CommandInput): Settings {
   return {
     gapMm: positiveNumber(input.values, 'gap', 8, 100),
+    gapGiven: input.values.gap !== undefined,
     minMm: positiveNumber(input.values, 'min', 6, 1000),
     area: areaOf(input.values),
     groupGaps: groupGapsOf(input),
@@ -293,6 +297,8 @@ interface RunNotes {
   /** Band pipe stubs kept below the shortest run, and their length. */
   stubs: number;
   stubPt: number;
+  /** Styles that joined at the wider gap their own dash pattern repeats. */
+  learned: Array<{ group: string; gapMm: number }>;
   /** Groups whose runs grow by much at 1.5 times the gap. */
   wider: Array<{ group: number; gapMm: number; pt: number; widerPt: number }>;
   /** A group measured on a layer of more than one colour. */
@@ -319,6 +325,7 @@ const emptyNotes = (): RunNotes => ({
   pairs: [],
   stubs: 0,
   stubPt: 0,
+  learned: [],
   wider: [],
   colours: [],
   hatch: [],
@@ -400,11 +407,15 @@ export function runsOf(
   const min = paperMm(settings.minMm);
   const letters = linetypeLetters(sheet);
   // Runs of one layer at a gap, with the runs that ride along others left out.
-  const build = (segs: Float64Array, gapMm: number) => {
+  const build = (
+    segs: Float64Array,
+    gapMm: number,
+    letterGapMm = gapMm * LETTER_GAPS,
+  ) => {
     const found = buildRuns(segs, {
       gap: paperMm(gapMm),
       letters,
-      letterGap: paperMm(gapMm * LETTER_GAPS),
+      letterGap: paperMm(letterGapMm),
     });
     const all = found.filter((r) => r.length >= min);
     const shadows = dropShadows(all);
@@ -472,8 +483,32 @@ export function runsOf(
         : [[null, strokes]];
       const tracked = new Map<number, number>();
       for (const [color, subset] of subsets) {
-        const segs = segmentsOf(subset);
-        const built = build(segs, gapMm);
+        const segs = segmentsOf(subset, { bandOutlines: true });
+        // A style whose own dash pattern breaks wider than the gap joins at
+        // that break, unless --gap or --group-gap sets one.
+        // The pattern is the style's, so it is read on the whole sheet: a
+        // region shows too few breaks.
+        const period =
+          settings.gapGiven || settings.groupGaps.has(group.name)
+            ? null
+            : dashPeriodGap(
+                wholeSheet(settings.area)
+                  ? segs
+                  : segmentsOf(
+                      color === null
+                        ? strokesOf(sheet, pick)
+                        : strokesOf(sheet, pick).filter(
+                            (s) => s.color === color,
+                          ),
+                      { bandOutlines: true },
+                    ),
+                paperMm(gapMm),
+              );
+        const ownGapMm = period === null ? gapMm : period / paperMm(1);
+        if (notes && period !== null)
+          notes.learned.push({ group: group.name, gapMm: ownGapMm });
+        const letterGapMm = Math.max(gapMm * LETTER_GAPS, ownGapMm);
+        const built = build(segs, ownGapMm, letterGapMm);
         // A pipe drawn as a filled band is as wide as the pipe: a run is cut
         // where its width changes, and its labels sit beside its edge.
         const pieces = widePieces(subset);
@@ -543,7 +578,7 @@ export function runsOf(
         }
         if (notes && !settings.groupGaps.has(group.name))
           widerPt += unhatched(
-            build(segs, gapMm * WIDER).edges,
+            build(segs, ownGapMm * WIDER, letterGapMm).edges,
             pieces,
           ).kept.reduce((s, r) => s + r.length, 0);
       }
@@ -643,6 +678,23 @@ function areaText(area: Area): string {
     : 'inside the region only';
 }
 
+/**
+ * "; group W joins pieces up to 12.6 mm apart, the break its dash pattern
+ * repeats": the gaps styles learned, widest for each group.
+ */
+function learnedText(notes?: RunNotes): string {
+  if (!notes?.learned.length) return '';
+  const widest = new Map<string, number>();
+  for (const { group, gapMm } of notes.learned)
+    widest.set(group, Math.max(widest.get(group) ?? 0, gapMm));
+  return [...widest]
+    .map(
+      ([group, mm]) =>
+        `; group ${group} joins pieces up to ${round(mm, 1)} mm apart, the break its own dash pattern repeats (--gap or --group-gap sets one)`,
+    )
+    .join('');
+}
+
 const settingsLine = (
   s: Settings,
   extra = '',
@@ -655,7 +707,7 @@ const settingsLine = (
     .map(([name, mm]) => `; group ${name} joins pieces up to ${mm} mm apart`)
     .join(
       '',
-    )}; runs under ${s.minMm} mm on paper are left out${notes?.stubs && m ? `, except ${plural(notes.stubs, 'band pipe stub')}, ${round(m(notes.stubPt), 1)} m, each a standard size and at least ${STUB_WIDTHS} times as long as it is wide` : ''}${notes?.shadows && m ? `; ${notes.shadows} run${notes.shadows === 1 ? '' : 's'} that ride${notes.shadows === 1 ? 's' : ''} along another, ${round(m(notes.shadowPt), 1)} m, left out as linetype lettering` : ''}${
+    )}${learnedText(notes)}; runs under ${s.minMm} mm on paper are left out${notes?.stubs && m ? `, except ${plural(notes.stubs, 'band pipe stub')}, ${round(m(notes.stubPt), 1)} m, each a standard size and at least ${STUB_WIDTHS} times as long as it is wide` : ''}${notes?.shadows && m ? `; ${notes.shadows} run${notes.shadows === 1 ? '' : 's'} that ride${notes.shadows === 1 ? 's' : ''} along another, ${round(m(notes.shadowPt), 1)} m, left out as linetype lettering` : ''}${
     notes?.hatch.length && m
       ? `; ${plural(
           notes.hatch.reduce((t, h) => t + h.fields, 0),

@@ -44,9 +44,17 @@ const MIN_PIECE = 0.3;
 /** The most line ends and pairs looked at when joining across letters. */
 const LETTER_WORK = 20_000_000;
 
-/** Split strokes into single segments, dropping dots and exact repeats. */
-export function segmentsOf(strokes: Iterable<Stroke>): Float64Array {
+/**
+ * Split strokes into single segments, dropping dots and exact repeats. With
+ * `bandOutlines`, a wide line plotted as its hairline outline becomes its
+ * centre line: see `outlineCentres`.
+ */
+export function segmentsOf(
+  strokes: Iterable<Stroke>,
+  options: { bandOutlines?: boolean } = {},
+): Float64Array {
   const out: number[] = [];
+  const widths: number[] = [];
   const seen = new Set<string>();
   for (const stroke of strokes) {
     const p = stroke.pts;
@@ -64,9 +72,220 @@ export function segmentsOf(strokes: Iterable<Stroke>): Float64Array {
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(x0, y0, x1, y1);
+      widths.push(stroke.width);
     }
   }
+  return options.bandOutlines
+    ? outlineCentres(out, widths)
+    : Float64Array.from(out);
+}
+
+/**
+ * The widest band, in points, whose hairline outline is read as one line:
+ * the widest filled band read as a pipe (12 points, 4.2 mm on paper).
+ */
+export const OUTLINE_BAND_MOST = 12;
+/** The narrowest such band, in points: thinner is one line drawn twice. */
+const OUTLINE_BAND_LEAST = 0.15;
+/**
+ * An outline's own line is at most this share of the band's width: a
+ * hairline round a wide line, not a thick stroke drawing a small box.
+ */
+const OUTLINE_HAIRLINE = 0.25;
+/** Corners of one outline meet within this, in points. */
+const OUTLINE_CORNER = 0.05;
+/** A corner may sit this share of the width off a true rectangle's. */
+const OUTLINE_SKEW = 0.1;
+/** Sides of one outline are square to each other within this sine (about 2°). */
+const OUTLINE_SQUARE = 0.035;
+
+/**
+ * Some programs plot a wide polyline, such as a thick water main, as the
+ * hairline outline of the band it covers: a closed four-sided outline, often
+ * split by its diagonal into the two triangles that fill it. Its two long
+ * sides would be one run each after `collapseEdgePairs`, and the diagonal a
+ * run of its own along the pipe, counted twice. Each such outline, at most
+ * `OUTLINE_BAND_MOST` wide and at least as long as it is wide, becomes the
+ * one segment along its middle; its diagonals go with it. Any other piece
+ * stays as it was.
+ */
+function outlineCentres(segs: number[], widths: number[]): Float64Array {
+  const n = segs.length / 4;
+  const key = (x: number, y: number) =>
+    `${Math.round(x / OUTLINE_CORNER)},${Math.round(y / OUTLINE_CORNER)}`;
+  const at = new Map<string, number[]>();
+  for (let i = 0; i < n; i++)
+    for (let e = 0; e < 2; e++) {
+      const k = key(
+        segs[i * 4 + e * 2] as number,
+        segs[i * 4 + e * 2 + 1] as number,
+      );
+      const list = at.get(k);
+      if (list) list.push(i * 2 + e);
+      else at.set(k, [i * 2 + e]);
+    }
+  // 1: a short side, which the next outline along may share; 2: a long
+  // side or a diagonal, of one outline only.
+  const used = new Uint8Array(n);
+  const x = (i: number, e: number) => segs[i * 4 + e * 2] as number;
+  const y = (i: number, e: number) => segs[i * 4 + e * 2 + 1] as number;
+  const hairline = (i: number, width: number) =>
+    (widths[i] as number) <= width * OUTLINE_HAIRLINE;
+  /**
+   * The segment from end (ax, ay) to an end within `slack` of (bx, by), as
+   * index * 2 + the end at (ax, ay), or -1. A short side already taken is
+   * found only with `shared`.
+   */
+  const between = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    slack = OUTLINE_CORNER * 2,
+    shared = false,
+  ): number => {
+    for (const packed of at.get(key(ax, ay)) ?? []) {
+      const i = packed >> 1;
+      const e = packed & 1;
+      if (used[i] === 2 || (used[i] === 1 && !shared)) continue;
+      if (Math.hypot(x(i, 1 - e) - bx, y(i, 1 - e) - by) <= slack)
+        return packed;
+    }
+    return -1;
+  };
+  const centres: number[] = [];
+  for (let s = 0; s < n; s++) {
+    if (used[s] === 2) continue;
+    const px = x(s, 0);
+    const py = y(s, 0);
+    const qx = x(s, 1);
+    const qy = y(s, 1);
+    const width = Math.hypot(qx - px, qy - py);
+    if (width > OUTLINE_BAND_MOST || width < OUTLINE_BAND_LEAST) continue;
+    if (!hairline(s, width)) continue;
+    const ux = (qx - px) / width;
+    const uy = (qy - py) / width;
+    // A side from P square to PQ, at least as long as PQ; the side from Q
+    // beside it, as long and the same way; and the side joining their ends.
+    for (const packed of at.get(key(px, py)) ?? []) {
+      const a = packed >> 1;
+      if (a === s || used[a]) continue;
+      const sx = x(a, 1 - (packed & 1));
+      const sy = y(a, 1 - (packed & 1));
+      const length = Math.hypot(sx - px, sy - py);
+      if (length < width || !hairline(a, width)) continue;
+      if (Math.abs(ux * (sx - px) + uy * (sy - py)) > OUTLINE_SQUARE * length)
+        continue;
+      // A plotter rounds each corner on its own: the far corner may sit a
+      // tenth of the width from where a true rectangle puts it.
+      const pb = between(
+        qx,
+        qy,
+        qx + (sx - px),
+        qy + (sy - py),
+        Math.max(OUTLINE_CORNER * 2, width * OUTLINE_SKEW),
+      );
+      const b = pb >> 1;
+      if (pb < 0 || b === a || b === s || !hairline(b, width)) continue;
+      const rx = x(b, 1 - (pb & 1));
+      const ry = y(b, 1 - (pb & 1));
+      const pc = between(rx, ry, sx, sy, OUTLINE_CORNER * 2, true);
+      const c = pc >> 1;
+      if (pc < 0 || c === a || c === b || c === s || !hairline(c, width))
+        continue;
+      used[s] = Math.max(used[s] as number, 1);
+      used[c] = Math.max(used[c] as number, 1);
+      used[a] = 2;
+      used[b] = 2;
+      // The diagonals that split it into triangles.
+      for (const [d0x, d0y, d1x, d1y] of [
+        [px, py, rx, ry],
+        [qx, qy, sx, sy],
+      ] as const) {
+        const d = between(d0x, d0y, d1x, d1y, OUTLINE_CORNER * 2);
+        if (d >= 0) used[d >> 1] = 2;
+      }
+      centres.push((px + qx) / 2, (py + qy) / 2, (sx + rx) / 2, (sy + ry) / 2);
+      break;
+    }
+  }
+  if (!centres.length) return Float64Array.from(segs);
+  const out: number[] = [];
+  for (let i = 0; i < n; i++)
+    if (!used[i]) out.push(...segs.slice(i * 4, i * 4 + 4));
+  out.push(...centres);
   return Float64Array.from(out);
+}
+
+/** The widest break a dash pattern may teach, as a share of the default gap. */
+export const PERIOD_GAP_MOST = 3;
+/** Breaks of one pattern agree within this share of their length. */
+const PERIOD_AGREE = 0.15;
+/** A pattern is learned from at least this many breaks... */
+const PERIOD_BREAKS = 8;
+/** ...on at least this many lines... */
+const PERIOD_LINES = 2;
+/** ...and the pattern's break is at least this share of all breaks seen. */
+const PERIOD_SHARE = 0.6;
+/** The gap learned is the pattern's break with this much to spare. */
+const PERIOD_SLACK = 1.15;
+
+/**
+ * The join gap a style's own dash pattern asks for, in points, or null when
+ * its pieces show no repeating pattern wider than `gap`. A linetype plotted
+ * as separate dashes repeats one break (dash, gap, dot, gap: the dot too
+ * small to keep or drawn in another style) all along each line, and offices
+ * set it as they like, some wider than the default gap. Pieces are joined on one line at up
+ * to `PERIOD_GAP_MOST` times `gap`, and the breaks between them read. When
+ * most breaks, on at least two lines, agree within 15%, that break with 15%
+ * to spare is the gap. A gap is only ever widened: the default also bridges
+ * the breaks at fittings and letters, which no pattern shows.
+ */
+export function dashPeriodGap(segs: Float64Array, gap: number): number | null {
+  const probe = buildRuns(segs, { gap: gap * PERIOD_GAP_MOST });
+  const breaks: number[] = [];
+  const lines: number[][] = [];
+  for (const run of probe) {
+    const d = run.drawn;
+    const own: number[] = [];
+    // A break the gap already joins tells nothing.
+    for (let i = 2; i < d.length; i += 2) {
+      const brk = (d[i] as number) - (d[i - 1] as number);
+      if (brk > gap) own.push(brk);
+    }
+    if (!own.length) continue;
+    lines.push(own);
+    breaks.push(...own);
+  }
+  if (breaks.length < PERIOD_BREAKS) return null;
+  breaks.sort((a, b) => a - b);
+  // The break most others agree with.
+  let best = 0;
+  let bestCount = 0;
+  for (let i = 0, j = 0; i < breaks.length; i++) {
+    const b = breaks[i] as number;
+    while ((breaks[j] as number) < b * (1 - PERIOD_AGREE)) j++;
+    let k = i;
+    while (
+      k + 1 < breaks.length &&
+      (breaks[k + 1] as number) <= b * (1 + PERIOD_AGREE)
+    )
+      k++;
+    if (k - j + 1 > bestCount) {
+      bestCount = k - j + 1;
+      best = b;
+    }
+  }
+  if (bestCount < PERIOD_BREAKS || bestCount < breaks.length * PERIOD_SHARE)
+    return null;
+  const agrees = (b: number) => Math.abs(b - best) <= best * PERIOD_AGREE;
+  if (lines.filter((own) => own.some(agrees)).length < PERIOD_LINES)
+    return null;
+  // The widest break of the pattern, so every break of it is joined.
+  const widest = Math.max(...breaks.filter(agrees));
+  const learned = widest * PERIOD_SLACK;
+  if (learned <= gap) return null;
+  return Math.min(learned, gap * PERIOD_GAP_MOST);
 }
 
 export function buildRuns(segs: Float64Array, options: RunOptions): Run[] {

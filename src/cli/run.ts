@@ -36,6 +36,12 @@ import {
   usageLine,
 } from './table.ts';
 
+const UNITS_FLAG = {
+  type: 'string',
+  value: '<m|ft>',
+  summary: 'Feet, LF, SF; --save stays in metres',
+} as const;
+
 const FILE = [{ name: '<file.pdf>', required: true }];
 const GAP: FlagSpec = {
   type: 'string',
@@ -117,12 +123,13 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       exclude: {
         ...AREA_FLAGS.exclude,
-        summary: 'Leave this box out, such as a title block or key plan',
+        summary: 'Leave a box out, such as a title block or key plan',
       },
       force: {
         type: 'boolean',
         summary: 'Replace an --out or --xlsx file',
       },
+      units: UNITS_FLAG,
       page: PAGE_FLAG,
       full: FULL_FLAG,
       save: SAVE_FLAG,
@@ -219,6 +226,11 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'tags',
     args: FILE,
     flags: {
+      loose: {
+        type: 'boolean',
+        summary:
+          'Pair any id with a size stacked beside it, framed or not, as before 0.3.12',
+      },
       match: MATCH,
       source: SOURCE,
       each: EACH,
@@ -394,6 +406,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: '<en|he>',
         summary: 'The language of the headers and notes, default en',
+      },
+      units: {
+        ...UNITS_FLAG,
+        summary:
+          'Write pipe in linear feet (LF) and areas in square feet, default m; summaries stay in metres',
       },
       force: {
         type: 'boolean',

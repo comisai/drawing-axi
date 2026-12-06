@@ -1,0 +1,405 @@
+// Routes that must hold on drawings from any office, each on invented
+// drawings in at least two conventions and on one that lacks the feature:
+// riser tags and their frames, wide lines plotted as outlines, dash patterns,
+// slopes written like scales, scale bars, text drawn as lines, and feet.
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { statedArea } from '../../src/drawing/area.ts';
+import { readSheet } from '../../src/drawing/extract.ts';
+import type { Label, Sheet, Stroke } from '../../src/drawing/model.ts';
+import {
+  buildRuns,
+  dashPeriodGap,
+  type Run,
+  segmentsOf,
+} from '../../src/drawing/runs.ts';
+import {
+  nominalPtPerM,
+  readableText,
+  sheetScale,
+  statedRatios,
+} from '../../src/drawing/scale.ts';
+import { findTags, tagFrames } from '../../src/drawing/tags.ts';
+import {
+  FEET_PER_M,
+  feetDoc,
+  feetTables,
+  feetText,
+  SF_PER_M2,
+  unitsOf,
+} from '../../src/output/units.ts';
+import { PdfDocument } from '../../src/pdf/document.ts';
+import { buildPdf, Content } from '../fixtures/pdf.ts';
+
+const MM = 72 / 25.4;
+
+const label = (
+  text: string,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): Label => ({
+  text,
+  raw: text,
+  source: 'shx',
+  layer: -1,
+  x0,
+  y0,
+  x1,
+  y1,
+  vertical: false,
+});
+
+const stroke = (pts: number[], layer = 0, width = 0): Stroke => ({
+  layer,
+  color: 0,
+  width,
+  dash: '',
+  pts,
+});
+
+function circle(cx: number, cy: number, r: number, layer: number): Stroke {
+  const pts: number[] = [];
+  for (let i = 0; i <= 24; i++) {
+    const a = (2 * Math.PI * i) / 24;
+    pts.push(cx + r * Math.cos(a), cy + r * Math.sin(a));
+  }
+  return stroke(pts, layer);
+}
+
+const blank = (over: Partial<Sheet>): Sheet =>
+  ({
+    page: 1,
+    pages: 1,
+    width: 1200,
+    height: 800,
+    layers: [],
+    strokes: [],
+    fills: [],
+    wallBands: [],
+    labels: [],
+    unreadableText: 0,
+    images: 0,
+    ...over,
+  }) as Sheet;
+
+const ids = (tags: ReturnType<typeof findTags>) =>
+  tags.map((t) => `${t.id} ${t.size}`).sort();
+
+describe('riser tags need a frame', () => {
+  // Convention one: id over size, both inside one circle. Convention two:
+  // the id in a circle on the office's own layer, the size stacked below
+  // the circle. A room number in a circle on an architect's layer, and one
+  // on a referenced file's layer, with a pipe size just below, are not tags.
+  const layers = [
+    { name: 'P-RISER', hidden: false },
+    { name: 'A-ROOM-IDEN', hidden: false },
+    { name: 'ARCH|ROOM-NUMBERS', hidden: false },
+  ];
+  const sheet = blank({
+    layers,
+    strokes: [
+      circle(100, 100, 12, 0),
+      circle(300, 100, 7, 0),
+      circle(500, 100, 7, 1),
+      circle(700, 100, 7, 2),
+    ],
+    labels: [
+      label('R1', 94, 92, 106, 99),
+      label('Ø110', 92, 101, 108, 108),
+      label('R2', 294, 96, 306, 103),
+      label('Ø75', 293, 107, 307, 114),
+      label('12', 495, 96, 505, 103),
+      label('Ø160', 492, 107, 508, 114),
+      label('14', 695, 96, 705, 103),
+      label('Ø50', 693, 107, 707, 114),
+    ],
+  });
+
+  it('pairs an id and a size in one frame, and beside a frame on its own layer', () => {
+    assert.deepEqual(ids(findTags(sheet.labels, tagFrames(sheet))), [
+      'R1 Ø110',
+      'R2 Ø75',
+    ]);
+  });
+
+  it('leaves out numbers in circles on architect and referenced layers', () => {
+    const all = ids(findTags(sheet.labels));
+    assert.deepEqual(all, ['12 Ø160', '14 Ø50', 'R1 Ø110', 'R2 Ø75']);
+  });
+
+  it('finds no tag on a sheet that draws no frames, unless loose', () => {
+    const bare = blank({ layers, labels: sheet.labels });
+    assert.deepEqual(findTags(bare.labels, tagFrames(bare)), []);
+    assert.equal(findTags(bare.labels).length, 4);
+  });
+});
+
+/** A wide line plotted as two hairline triangles, as some exports do. */
+function triangulated(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+): Stroke[] {
+  const length = Math.hypot(x1 - x0, y1 - y0);
+  const nx = (-(y1 - y0) / length) * (width / 2);
+  const ny = ((x1 - x0) / length) * (width / 2);
+  const a = [x0 + nx, y0 + ny];
+  const b = [x0 - nx, y0 - ny];
+  const c = [x1 + nx, y1 + ny];
+  const d = [x1 - nx, y1 - ny];
+  return [stroke([...a, ...b, ...c, ...a]), stroke([...b, ...c, ...d, ...b])];
+}
+
+const lengths = (runs: Run[]) =>
+  runs.map((r) => Math.round(r.length * 10) / 10).sort((p, q) => q - p);
+
+describe('a wide line plotted as its outline is one line', () => {
+  it('reads a triangulated outline as its centre line, diagonal dropped', () => {
+    const segs = segmentsOf(triangulated(0, 0, 100, 0, 5), {
+      bandOutlines: true,
+    });
+    assert.equal(segs.length, 4);
+    assert.deepEqual(Array.from(segs).map(Math.round), [0, 0, 100, 0]);
+  });
+
+  it('reads a plain four-sided outline the same, and two dashes sharing an end', () => {
+    const box = stroke([0, -2, 60, -2, 60, 2, 0, 2, 0, -2]);
+    const next = stroke([60, -2, 120, -2, 120, 2, 60, 2]);
+    const runs = buildRuns(segmentsOf([box, next], { bandOutlines: true }), {
+      gap: 1,
+    });
+    assert.deepEqual(lengths(runs), [120]);
+  });
+
+  it('keeps a thick-lined box, a wide box and plain lines as they are', () => {
+    const thick = [stroke([0, 0, 60, 0, 60, 4, 0, 4, 0, 0], 0, 2)];
+    assert.equal(segmentsOf(thick, { bandOutlines: true }).length, 16);
+    const wide = [stroke([0, 0, 60, 0, 60, 20, 0, 20, 0, 0])];
+    assert.equal(segmentsOf(wide, { bandOutlines: true }).length, 16);
+    const lines = [stroke([0, 0, 100, 0]), stroke([0, 10, 100, 10])];
+    assert.deepEqual(
+      Array.from(segmentsOf(lines, { bandOutlines: true })),
+      Array.from(segmentsOf(lines)),
+    );
+  });
+});
+
+/** Dashes along y, `dash` long with `gap` between, from 0 to `to`. */
+function dashed(x: number, to: number, dash: number, gap: number): Stroke[] {
+  const out: Stroke[] = [];
+  for (let y = 0; y + dash <= to; y += dash + gap)
+    out.push(stroke([x, y, x, y + dash]));
+  return out;
+}
+
+describe('a style learns its join gap from its own dash pattern', () => {
+  const gap = 8 * MM;
+  it('learns a break past the default, on two lines or more', () => {
+    // A dash-dot whose dot is too small to keep breaks 11 mm on paper.
+    const pattern = [
+      ...dashed(0, 600, 30, 11 * MM),
+      ...dashed(100, 600, 30, 11 * MM),
+    ];
+    const learned = dashPeriodGap(segmentsOf(pattern), gap);
+    assert.ok(learned !== null && learned > 11 * MM && learned < 13 * MM);
+    const runs = buildRuns(segmentsOf(pattern), { gap: learned });
+    assert.equal(runs.length, 2);
+  });
+
+  it('learns nothing where the default joins every break, or on one line', () => {
+    const tight = [
+      ...dashed(0, 600, 30, 3 * MM),
+      ...dashed(100, 600, 30, 3 * MM),
+    ];
+    assert.equal(dashPeriodGap(segmentsOf(tight), gap), null);
+    assert.equal(
+      dashPeriodGap(segmentsOf(dashed(0, 900, 30, 11 * MM)), gap),
+      null,
+    );
+  });
+
+  it('learns nothing from breaks that do not repeat', () => {
+    const ragged: Stroke[] = [];
+    let y = 0;
+    for (const b of [24, 40, 31, 55, 27, 46, 36, 60, 25, 50, 33])
+      for (const x of [0, 100]) {
+        ragged.push(stroke([x, y, x, y + 20]));
+        y += x ? 20 + b : 0;
+      }
+    assert.equal(dashPeriodGap(segmentsOf(ragged), gap), null);
+  });
+});
+
+describe('a slope is not a scale', () => {
+  const ratios = (...texts: string[]) =>
+    statedRatios(
+      blank({
+        labels: texts.map((t, i) =>
+          label(t, 10, 10 + i * 30, 200, 20 + i * 30),
+        ),
+      }),
+    );
+  it('reads 1:N after a slope word as a fall, in several conventions', () => {
+    assert.deepEqual(ratios('SCALE 1:50', 'FALL: 1:80', 'FALL: 1:80'), [50]);
+    assert.deepEqual(ratios('SCALE 1:100', 'GRADIENT 1 : 40'), [100]);
+    assert.deepEqual(ratios('SCALE 1:100', 'Slope 1/60'), [100]);
+    assert.deepEqual(ratios('קנ"מ 1:50', 'שיפוע 1:50', 'שיפוע 1:80'), [50]);
+    assert.deepEqual(ratios('SCALE 1:100', 'PIPE @ 1:60'), [100]);
+  });
+  it('still reads a scale caption with no slope beside it', () => {
+    assert.deepEqual(ratios('SCALE 1:50'), [50]);
+    assert.deepEqual(ratios('FALL 2%'), []);
+  });
+});
+
+describe('a scale bar needs numbers at its ends', () => {
+  /** A bar of five cells, alternate cells ticked, with captions at its ends. */
+  const bar = (
+    caption: string,
+    ptPerUnit: number,
+    units: number,
+    ends: [string, string] | null,
+  ) => {
+    const length = ptPerUnit * units;
+    const c = new Content().text(caption, 40, 20);
+    c.line(40, 80, 40 + length, 80).line(40, 86, 40 + length, 86);
+    const cell = length / 5;
+    for (let i = 0; i < 5; i += 2)
+      for (const offset of [0.25, 0.5, 0.75]) {
+        const x = 40 + (i + offset) * cell;
+        c.line(x, 81, x, 85);
+      }
+    if (ends) c.text(ends[0], 36, 72, 6).text(ends[1], 40 + length - 8, 72, 6);
+    return sheetScale(
+      readSheet(
+        PdfDocument.open(buildPdf([{ width: 900, height: 400, content: c }])),
+        0,
+      ),
+    );
+  };
+
+  it('reads a metric bar with 0 and a number at its ends', () => {
+    const scale = bar('SCALE 1:100', nominalPtPerM(100), 5, ['0', '5']);
+    assert.equal(scale.basis, 'bar');
+    assert.equal(scale.bar?.shown, '5 m');
+  });
+
+  it('reads a bar in feet on a sheet scaled in feet and inches', () => {
+    const scale = bar(`SCALE 1/8" = 1'-0"`, nominalPtPerM(96) * 0.3048, 16, [
+      '0',
+      "16'",
+    ]);
+    assert.equal(scale.ratio, 96);
+    assert.equal(scale.basis, 'bar');
+    assert.equal(scale.bar?.shown, '16 ft');
+  });
+
+  it('takes no unlabelled ruling for a bar', () => {
+    const scale = bar('SCALE 1:100', nominalPtPerM(100), 5, null);
+    assert.equal(scale.basis, 'label');
+    assert.equal(scale.bar, undefined);
+  });
+});
+
+describe('text drawn as lines', () => {
+  it('says the sheet holds no readable text, not that it states no scale', () => {
+    assert.equal(
+      readableText(blank({ labels: [label('F', 0, 0, 5, 5)] })),
+      false,
+    );
+    assert.equal(
+      readableText(blank({ labels: [label('SCALE 1:50', 0, 0, 50, 5)] })),
+      true,
+    );
+    assert.equal(
+      readableText(blank({ labels: [label('קנה מידה 1:50', 0, 0, 50, 5)] })),
+      true,
+    );
+  });
+});
+
+describe('feet', () => {
+  it('reads areas in square feet as well as square metres', () => {
+    assert.ok(
+      Math.abs((statedArea('OFFICE 135 SF') ?? 0) - 135 / SF_PER_M2) < 1e-9,
+    );
+    assert.ok(
+      Math.abs((statedArea('1,200 sq. ft.') ?? 0) - 1200 / SF_PER_M2) < 1e-9,
+    );
+    assert.ok(Math.abs((statedArea('135 ft²') ?? 0) - 135 / SF_PER_M2) < 1e-9);
+    assert.equal(statedArea('12.5 m²'), 12.5);
+    assert.equal(statedArea('SF-1 supply fan'), null);
+    assert.equal(statedArea('ROOM 101'), null);
+  });
+
+  it('restates lengths and areas, and leaves ratios and millimetres', () => {
+    assert.equal(
+      feetText('544 m in 2 systems'),
+      `${Math.round(544 * FEET_PER_M * 10) / 10} ft in 2 systems`,
+    );
+    assert.equal(
+      feetText('gross 10 m²'),
+      `gross ${Math.round(10 * SF_PER_M2 * 10) / 10} SF`,
+    );
+    assert.equal(
+      feetText('1:50, 20 mm on paper, 56.69 pt per m'),
+      '1:50, 20 mm on paper, 56.69 pt per m',
+    );
+    assert.equal(
+      feetText("12 מ' ללא קוטר"),
+      `${Math.round(12 * FEET_PER_M * 10) / 10} ft ללא קוטר`,
+    );
+    assert.deepEqual(
+      feetDoc({ length_m: 10, columns: ['floor', 'length_m'] }),
+      {
+        length_ft: 32.8,
+        columns: ['floor', 'length_ft'],
+      },
+    );
+    assert.equal(unitsOf(undefined), 'm');
+    assert.throws(() => unitsOf('yd'));
+  });
+
+  it('writes pipe rows in LF and sums them by LF', () => {
+    const [bill] = feetTables(
+      [
+        {
+          name: 'Bill',
+          columns: ['description', 'unit', 'quantity', 'labelled_m'],
+          rows: [
+            ['CW', 'm', 10, 5],
+            ['heads', 'each', 12, null],
+            [
+              'floor total, m',
+              'm',
+              { formula: 'SUMIF(B2:B3,"m",C2:C3)', value: 10 },
+              null,
+            ],
+          ],
+        },
+      ],
+      'm',
+      'unit',
+      'quantity',
+    );
+    assert.deepEqual(bill?.columns, [
+      'description',
+      'unit',
+      'quantity',
+      'labelled_ft',
+    ]);
+    assert.deepEqual(bill?.rows[0], ['CW', 'LF', 32.81, 16.4]);
+    assert.deepEqual(bill?.rows[1], ['heads', 'each', 12, null]);
+    assert.deepEqual(bill?.rows[2], [
+      'floor total, ft',
+      'LF',
+      { formula: 'SUMIF(B2:B3,"LF",C2:C3)', value: 32.81 },
+      null,
+    ]);
+  });
+});

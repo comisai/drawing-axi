@@ -39,8 +39,8 @@ const LISTS: Array<[string, string[]]> = [
   ['labels', ['labels', 'plan.pdf']],
   ['labels', ['labels', 'plan.pdf', '--each']],
   ['sizes', ['labels', 'plan.pdf', '--sizes']],
-  ['tags', ['tags', 'plan.pdf']],
-  ['tags', ['tags', 'plan.pdf', '--each']],
+  ['tags', ['tags', 'plan.pdf', '--loose']],
+  ['tags', ['tags', 'plan.pdf', '--each', '--loose']],
   ['runs', ['runs', 'plan.pdf', '--layer', 'SEWER']],
   ['sizes', ['measure', 'plan.pdf', '--layer', 'SEWER', '--layer', 'RAIN']],
   ['groups', ['measure', 'plan.pdf', '--layer', 'SEWER', '--layer', 'RAIN']],
@@ -296,7 +296,7 @@ describe('AXI principles', () => {
     );
     assert.equal(full.code, 0);
     assert.ok(Buffer.byteLength(full.stdout) <= FULL_LIMIT);
-    assert.equal(rowsOf(body(full.stdout), 'labels').length, 26);
+    assert.equal(rowsOf(body(full.stdout), 'labels').length, 28);
   });
 
   it('text from the file cannot hide or reorder output', async () => {

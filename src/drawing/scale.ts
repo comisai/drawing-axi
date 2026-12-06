@@ -5,6 +5,8 @@ import type { Label, Sheet } from './model.ts';
 
 interface ScaleBar {
   metres: number;
+  /** The bar's length as its captions give it: "4 m", or "16 ft" on a bar in feet. */
+  shown: string;
   cells: number;
   x: number;
   y: number;
@@ -62,7 +64,18 @@ const RATIO =
 const IMPERIAL =
   /(?:^|[^\d./-])(?:(\d{1,3})\s+)?(\d{1,4}(?:\.\d{1,4})?)(?:\s*\/\s*(\d{1,4}))?\s*["\u201c\u201d\u2033]\s*=\s*(\d{1,4})\s*['\u2018\u2019\u2032](?:\s*-?\s*(\d{1,2})\s*["\u201c\u201d\u2033])?(?!\s*[-\d./])/;
 
-function captionRatio(text: string): number | null {
+/**
+ * A ratio written after a word for a slope is a fall, not a scale: "FALL:
+ * 1:80", "GRADIENT 1 : 40", "SLOPE 1/100", "\u05e9\u05d9\u05e4\u05d5\u05e2 1:50"
+ * (Hebrew for slope), "@ 1:60". Drainage plans in many countries write the
+ * fall of a pipe this way, beside the very pipe they scale. Each is taken out
+ * of the text before a ratio is read from it.
+ */
+const SLOPE_RATIO =
+  /(?:\b(?:falls?|falling|gradients?|grade|slopes?|sloped|sloping|pitch(?:ed)?|incline)\b|\u05e9\u05d9?\u05e4\u05d5\u05e2|@)\s*[:=-]?\s*(?:(?:at|of)\s+)?1\s*[:/]\s*\d{1,5}/giu;
+
+function captionRatio(caption: string): number | null {
+  const text = caption.replace(SLOPE_RATIO, ' ');
   const imperial = IMPERIAL.exec(text);
   if (imperial) {
     const [, whole, numerator, denominator, feet, inches] = imperial;
@@ -552,8 +565,52 @@ const ROUND_METRES = [
   0.1, 0.2, 0.5, 1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 40, 50, 100, 150, 200, 250,
   500, 1000, 2000, 5000,
 ];
+/**
+ * Round lengths a bar in feet is drawn to: 0-4-8-16 ft and its kin, as
+ * imperial plans draw their graphic scales.
+ */
+const ROUND_FEET = [
+  1, 2, 4, 5, 8, 10, 16, 20, 25, 30, 32, 40, 50, 60, 64, 80, 100, 150, 200, 250,
+  400, 500, 1000,
+];
+const FOOT = 0.3048;
+
+/** The unit a bar is drawn in. */
+interface BarUnit {
+  name: 'm' | 'ft';
+  /** One unit, in metres. */
+  metres: number;
+  round: readonly number[];
+}
+const METRE_BAR: BarUnit = { name: 'm', metres: 1, round: ROUND_METRES };
+const FOOT_BAR: BarUnit = { name: 'ft', metres: FOOT, round: ROUND_FEET };
+
 const MAX_BAR_DIFFERENCE_PCT = 2;
 const LABEL_REACH_PT = 16;
+
+/** A length in feet: 16', 16 ft, 16 FEET. */
+function labelFeet(text: string): number | undefined {
+  const match =
+    /^(\d{1,5}(?:\.\d{1,3})?)\s*(?:['\u2019\u2032]|ft\.?|feet|foot)$/i.exec(
+      text,
+    );
+  return match ? Number(match[1]) : undefined;
+}
+
+/** A length a bar caption gives with its unit, in the bar's unit. */
+function labelLength(text: string, unit: BarUnit): number | undefined {
+  const metres = labelMetres(text);
+  if (metres !== undefined) return metres / unit.metres;
+  const feet = labelFeet(text);
+  return feet === undefined ? undefined : (feet * FOOT) / unit.metres;
+}
+
+/**
+ * A number printed at a bar's end, with or without its unit: the caption
+ * that makes a ruled band a scale bar. A table's ruling has none.
+ */
+const BAR_NUMBER =
+  /^\d{1,5}(?:[.,]\d{1,3})?\s*(?:mm|cm|m|metres?|meters?|ft\.?|feet|['\u2019\u2032])?$/i;
 
 function labelMetres(text: string): number | undefined {
   const match = /^(\d{1,7}(?:\.\d{1,3})?)\s*(mm|cm|m)$/i.exec(text);
@@ -581,9 +638,13 @@ function dimensionLengths(text: string): number[] {
   return [];
 }
 
-/** A 0, or any number with a metric unit, printed at a bar's end. */
+/** A 0, or any number with a unit, printed at a bar's end. */
 function isBarEndText(text: string): boolean {
-  return /^0+(?:\.0+)?$/.test(text) || labelMetres(text) !== undefined;
+  return (
+    /^0+(?:\.0+)?$/.test(text) ||
+    labelMetres(text) !== undefined ||
+    labelFeet(text) !== undefined
+  );
 }
 
 interface Edge {
@@ -602,8 +663,13 @@ interface Edge {
  * A bundle of pipes or a hatch is not a bar: an end must be labelled 0 or with
  * a unit, or the cells must hold no long line of the plan.
  */
-function findScaleBar(sheet: Sheet, ratio: number): ScaleBar | null {
-  const nominal = nominalPtPerM(ratio);
+function findScaleBar(
+  sheet: Sheet,
+  ratio: number,
+  unit: BarUnit = METRE_BAR,
+): ScaleBar | null {
+  // Points per unit of the bar at the stated ratio.
+  const nominal = nominalPtPerM(ratio) * unit.metres;
   // Straight sides of short strokes. A bar drawn as one box per cell has
   // no side as long as the bar: the cells' sides are chained end to end.
   const pieces: Edge[] = [];
@@ -640,8 +706,8 @@ function findScaleBar(sheet: Sheet, ratio: number): ScaleBar | null {
   for (const e of chainEdges(pieces)) {
     const length = e.to - e.from;
     if (length < 40 || length > 1500) continue;
-    const metres = length / nominal;
-    if (!ROUND_METRES.some((r) => Math.abs(metres / r - 1) <= 0.05)) continue;
+    const units = length / nominal;
+    if (!unit.round.some((r) => Math.abs(units / r - 1) <= 0.05)) continue;
     edges.push(e);
   }
   let best: {
@@ -678,6 +744,9 @@ function findScaleBar(sheet: Sheet, ratio: number): ScaleBar | null {
       // Two or three cells alternate by chance in a plan too; such a bar
       // needs a 0 at one end and a distance with a unit at the other.
       if (cells < 4 && !labelledAtBothEnds(sheet.labels, a, b, cells)) continue;
+      // Any bar needs a number at each end. The ruled rows of a table or a
+      // title block alternate too, and carry none.
+      if (!numberedEnds(sheet.labels, a, b, cells)) continue;
       // A scale bar stands alone. A hatch, such as paving drawn in the plan,
       // is a field: the same ink goes on beyond the band on both sides. Of
       // equal bars, the one with the least ink beside it is taken.
@@ -701,21 +770,31 @@ function findScaleBar(sheet: Sheet, ratio: number): ScaleBar | null {
   if (!best || !ink) return null;
   const { edge, opposite, cells } = best;
   const lengthPt = edge.to - edge.from;
-  const inferred = ROUND_METRES.find(
+  const inferred = unit.round.find(
     (r) => Math.abs(lengthPt / nominal / r - 1) <= 0.05,
   );
   if (inferred === undefined) return null;
-  const printed = terminalLabel(sheet.labels, edge, opposite, cells, inferred);
-  const metres = printed?.metres ?? inferred;
+  const printed = terminalLabel(
+    sheet.labels,
+    edge,
+    opposite,
+    cells,
+    inferred,
+    unit,
+  );
+  const length = printed?.length ?? inferred;
+  const metres = length * unit.metres;
   const ptPerM = lengthPt / metres;
   // Round to hundredths of a percentage point before comparing to 2%.
-  const differencePct = Math.round((ptPerM / nominal - 1) * 10_000) / 100;
+  const differencePct =
+    Math.round((ptPerM / nominalPtPerM(ratio) - 1) * 10_000) / 100;
   const dimensionLabel =
     Math.abs(differencePct) > MAX_BAR_DIFFERENCE_PCT
       ? confirmingDimension(sheet.labels, ink, edge, opposite, ptPerM)
       : undefined;
   return {
     metres,
+    shown: `${length} ${unit.name}`,
     cells,
     x: edge.horizontal ? edge.from : edge.at,
     y: edge.horizontal ? edge.at : edge.from,
@@ -753,8 +832,9 @@ function terminalLabel(
   opposite: Edge,
   cells: number,
   inferred: number,
-): { text: string; metres: number } | undefined {
-  let nearest: { text: string; metres: number } | undefined;
+  unit: BarUnit,
+): { text: string; length: number } | undefined {
+  let nearest: { text: string; length: number } | undefined;
   let best = Infinity;
   for (const label of labels) {
     if (label.source === 'note') continue;
@@ -762,11 +842,12 @@ function terminalLabel(
     if (distance === null || distance >= best) continue;
     const caption = label.text.trim();
     // A bare number can identify the label, but it supplies no units.
-    const metres =
-      labelMetres(caption) ?? (caption === String(inferred) ? inferred : 0);
-    if (metres <= 0) continue;
+    const length =
+      labelLength(caption, unit) ??
+      (caption === String(inferred) ? inferred : 0);
+    if (length <= 0) continue;
     best = distance;
-    nearest = { text: caption, metres };
+    nearest = { text: caption, length };
   }
   return nearest;
 }
@@ -801,6 +882,42 @@ function chainEdges(pieces: readonly Edge[]): Edge[] {
   // touches a longer line of the plan is still found.
   for (const e of pieces) if (e.to - e.from >= 40) out.push(e);
   return out;
+}
+
+/** Which end of a bar a label sits at, or null when it is at neither. */
+function endOf(
+  label: Label,
+  edge: Edge,
+  opposite: Edge,
+  cells: number,
+): 'start' | 'end' | null {
+  if (endDistance(label, edge, opposite, cells) === null) return null;
+  const [from, to] = edge.horizontal
+    ? [label.x0, label.x1]
+    : [label.y0, label.y1];
+  const end = Math.max(from - edge.to, edge.to - to, 0);
+  const start = Math.max(from - edge.from, edge.from - to, 0);
+  return start <= end ? 'start' : 'end';
+}
+
+/** A number printed at each end of the bar: 0 and 20 m, or 0 and 16'. */
+function numberedEnds(
+  labels: readonly Label[],
+  edge: Edge,
+  opposite: Edge,
+  cells: number,
+): boolean {
+  let start = false;
+  let end = false;
+  for (const label of labels) {
+    if (label.source === 'note' || label.unreliable) continue;
+    if (!BAR_NUMBER.test(label.text.trim())) continue;
+    const at = endOf(label, edge, opposite, cells);
+    if (at === 'start') start = true;
+    else if (at === 'end') end = true;
+    if (start && end) return true;
+  }
+  return false;
 }
 
 /** A 0 at one end of the bar and a distance with a unit at the other. */
@@ -1165,6 +1282,28 @@ function barCells(ink: InkIndex, a: Edge, b: Edge): number {
   return 0;
 }
 
+/** Whether a caption states this ratio in feet and inches, as 1/4" = 1'-0". */
+function statesImperial(sheet: Sheet, ratio: number): boolean {
+  return sheet.labels.some((l) => {
+    if (!IMPERIAL.test(l.text)) return false;
+    const stated = captionRatio(l.text);
+    return stated !== null && Math.abs(stated - ratio) < 0.01;
+  });
+}
+
+/**
+ * Whether the sheet holds any text a scale could be read from: a label with
+ * a word of three letters or more. A sheet whose words are drawn as lines
+ * keeps at most a linetype's letters as text.
+ */
+export function readableText(sheet: Sheet): boolean {
+  return sheet.labels.some((l) => !l.unreliable && /\p{L}{3}/u.test(l.text));
+}
+
+/** Why a sheet with no readable text states no scale that can be read. */
+export const NO_TEXT =
+  'the sheet holds no word as text; its words, the scale among them, are drawn as lines or set in a font that cannot be read';
+
 export class ScaleUnknown extends Error {
   readonly stated: number[];
   /** The graphic-bar caption, when that is all the sheet gives. */
@@ -1209,7 +1348,10 @@ export function sheetScale(sheet: Sheet, options: ScaleOptions = {}): Scale {
     };
   }
   const given = options.ratio !== undefined;
-  const bar = findScaleBar(sheet, ratio);
+  // A sheet that states its scale in feet and inches draws its bar in feet.
+  const bar = statesImperial(sheet, ratio)
+    ? (findScaleBar(sheet, ratio, FOOT_BAR) ?? findScaleBar(sheet, ratio))
+    : findScaleBar(sheet, ratio);
   const useBar =
     bar !== null &&
     (Math.abs(bar.differencePct) <= MAX_BAR_DIFFERENCE_PCT ||

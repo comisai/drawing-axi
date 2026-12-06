@@ -1,6 +1,13 @@
 // A riser or fixture is often marked by a tag: a short identifier with the
 // pipe size written under or over it, both inside one symbol ("O8" above
 // "Ø110"). Pairing the two gives a count of vertical pipes per size.
+//
+// A number in a circle is also how plans mark rooms, grid lines and stairs,
+// and a size label of a pipe often sits just below one. So by default an id
+// pairs with a size only inside the same closed tag frame, or when its own
+// frame is drawn by the sheet's own office on a layer that is not an
+// architect's (see `tagLayer`). `--loose` pairs any id and size stacked one
+// line apart, as before.
 
 import type { Label, Sheet } from './model.ts';
 import { sizeOf } from './sizes.ts';
@@ -19,7 +26,16 @@ export interface Tag {
 const ID =
   /^(?:[A-Za-z\u05d0-\u05ea]{1,3}[-.]?\d{1,3}[A-Za-z]?|\d{1,3}[A-Za-z]?)$/;
 
-export function findTags(labels: readonly Label[]): Tag[] {
+/**
+ * The tags among labels. With `frames`, from `tagFrames`, an id pairs only
+ * with a size inside its own tag frame, or with one stacked beside it when
+ * that frame lies on a layer of the sheet's own office (`tagLayer`). Without
+ * them, any id and size stacked one line apart pair.
+ */
+export function findTags(
+  labels: readonly Label[],
+  frames?: ReadonlyMap<string, readonly Frame[]>,
+): Tag[] {
   const ids: Label[] = [];
   const sizes: Array<{ label: Label; size: string }> = [];
   for (const label of labels) {
@@ -61,6 +77,7 @@ export function findTags(labels: readonly Label[]): Tag[] {
           const down = Math.abs(iy - cy);
           if (down > height * 1.8 || across > height * 1.5) continue;
           if (down < height * 0.3) continue;
+          if (frames && !framed(id, cx, cy, frames)) continue;
           const d = Math.hypot(across, down);
           if (d < bestDistance) {
             best = id;
@@ -90,6 +107,38 @@ export interface Frame {
   y0: number;
   x1: number;
   y1: number;
+  /** The name of the layer it is drawn on, empty for none. */
+  layer: string;
+}
+
+/**
+ * Layers whose frames are an architect's marks: by the layer standards most
+ * CAD offices follow (the US National CAD Standard, ISO 13567, AIA), a name
+ * starting A- is architectural and I- interiors, where room, door and window
+ * numbers are drawn in circles. A referenced file's layers (a bar in the
+ * name) never hold a tag frame at all (`tagFrames`).
+ */
+const ARCHITECT_LAYER = /^[AI][-_]/i;
+
+/** Whether a frame's layer may hold a riser tag drawn beside its size. */
+export const tagLayer = (layer: string): boolean =>
+  !ARCHITECT_LAYER.test(layer.trim());
+
+/**
+ * Whether an id may pair with the size whose middle is at (x, y): both lie
+ * in one tag frame, or the id's frame lies on a layer `tagLayer` allows.
+ */
+function framed(
+  id: Label,
+  x: number,
+  y: number,
+  frames: ReadonlyMap<string, readonly Frame[]>,
+): boolean {
+  const frame = frameRound(id, frames);
+  if (!frame) return false;
+  if (x >= frame.x0 && x <= frame.x1 && y >= frame.y0 && y <= frame.y1)
+    return true;
+  return tagLayer(frame.layer);
 }
 
 /** A tag frame is at most this many times the height of its text. */
@@ -137,7 +186,13 @@ export function tagFrames(sheet: Sheet): Map<string, Frame[]> {
       continue;
     const k = `${Math.floor((x0 + x1) / 2 / FRAME_CELL)},${Math.floor((y0 + y1) / 2 / FRAME_CELL)}`;
     const list = grid.get(k);
-    const frame = { x0, y0, x1, y1 };
+    const frame = {
+      x0,
+      y0,
+      x1,
+      y1,
+      layer: sheet.layers[stroke.layer]?.name ?? '',
+    };
     if (list) list.push(frame);
     else grid.set(k, [frame]);
   }
