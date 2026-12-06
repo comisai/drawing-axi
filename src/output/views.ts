@@ -157,7 +157,8 @@ export function allowanceOf(fields: Row): number {
   const kept = Object.fromEntries(
     Object.entries(fields).filter(([, v]) => !isEmpty(v)),
   );
-  return Object.keys(kept).length ? render(kept).length + 1 : 0;
+  // Its lines and the newline that ends the last of them.
+  return Object.keys(kept).length ? render(kept).trimEnd().length + 1 : 0;
 }
 
 /**

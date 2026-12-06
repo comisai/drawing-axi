@@ -73,12 +73,17 @@ describe('spare content', () => {
 });
 
 describe('content printed whole on top of the bound', () => {
-  const view = (rows: number, answer: number): ListView => ({
+  const view = (
+    rows: number,
+    answer: number,
+    width = 90,
+    pad = 0,
+  ): ListView => ({
     key: 'rows',
     summary: `${rows} rows`,
-    head: { first: 'a'.repeat(600) },
+    head: { first: 'a'.repeat(600), pad: 'p'.repeat(pad) },
     rows: Array.from({ length: rows }, (_, i) => ({
-      name: `${i} ${'x'.repeat(90)}`,
+      name: `${i} ${'x'.repeat(width)}`,
     })),
     columns: ['name'],
     help: [],
@@ -106,6 +111,11 @@ describe('content printed whole on top of the bound', () => {
       assert.equal(without(text), base, `${rows} rows`);
       assert.equal(text.match(/y{700}/g)?.length, 3, 'the answer is whole');
     }
+    // One character at a time across the bound: not one more of room.
+    for (let pad = 1; pad <= 120; pad++) {
+      const base = listOutput(view(35, 0, 90, pad));
+      assert.equal(without(listOutput(view(35, 2, 90, pad))), base, `${pad}`);
+    }
   });
 
   it('keeps a record field whole and the others as without it', () => {
@@ -118,5 +128,12 @@ describe('content printed whole on top of the bound', () => {
     const text = recordOutput(doc, false, 'n', [], [], ['answer']);
     assert.ok(text.includes('c'.repeat(1500)));
     assert.equal(text.replace(/^answer: .*\n/m, ''), base);
+    // A field just under or over what fits is cut as it is without it.
+    for (let n = 3400; n <= 4100; n += 7) {
+      const at = { first: 'a'.repeat(n), answer: 'c'.repeat(300) };
+      const without = recordOutput({ ...at, answer: null }, false, 'n');
+      const withIt = recordOutput(at, false, 'n', [], [], ['answer']);
+      assert.equal(withIt.replace(/^answer: .*\n/m, ''), without, `${n}`);
+    }
   });
 });
