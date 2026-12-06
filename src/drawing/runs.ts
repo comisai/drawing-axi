@@ -226,8 +226,13 @@ function outlineCentres(
   return Float64Array.from(out);
 }
 
-/** The widest break a dash pattern may teach, as a share of the default gap. */
-export const PERIOD_GAP_MOST = 3;
+/**
+ * The widest gap a dash pattern may teach, as a share of the default gap:
+ * the break the tool already bridges for a linetype letter (16 mm on paper
+ * by default). Linetypes break a line by a few millimetres; repeated breaks
+ * wider than this are rows of furniture, fittings or symbols, not a dash.
+ */
+export const PERIOD_GAP_MOST = 2;
 /** Breaks of one pattern agree within this share of their length. */
 const PERIOD_AGREE = 0.15;
 /** A pattern is learned from at least this many breaks... */
@@ -298,7 +303,7 @@ export function dashPeriodGap(segs: Float64Array, gap: number): number | null {
   // The widest break of the pattern, so every break of it is joined.
   const widest = Math.max(...breaks.filter(agrees));
   const learned = widest * PERIOD_SLACK;
-  if (learned <= gap) return null;
+  if (learned <= gap || widest > gap * PERIOD_GAP_MOST) return null;
   return Math.min(learned, gap * PERIOD_GAP_MOST);
 }
 

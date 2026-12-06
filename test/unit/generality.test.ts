@@ -227,6 +227,15 @@ describe('a style learns its join gap from its own dash pattern', () => {
     );
   });
 
+  it('learns nothing from a row of pieces spaced wider than a letter break', () => {
+    // Desks 30 points long, 18 mm apart, in two rows: regular, but no dash.
+    const desks = [
+      ...dashed(0, 900, 30, 18 * MM),
+      ...dashed(100, 900, 30, 18 * MM),
+    ];
+    assert.equal(dashPeriodGap(segmentsOf(desks), gap), null);
+  });
+
   it('learns nothing from one fitting drawn in each of a row of risers', () => {
     // Ten risers, each broken once by the same fitting 10 mm long: every
     // break agrees, but no line repeats it, so it is no dash pattern.
