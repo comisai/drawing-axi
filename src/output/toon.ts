@@ -48,6 +48,11 @@ export interface BoundedView {
   extras?: number;
   /** The command that reads more, named when the full read is too large. */
   narrower: string;
+  /**
+   * Characters printed whole on top of the bound, such as an answer: the
+   * rest is fitted as if they were not there.
+   */
+  allowance?: number;
 }
 
 /**
@@ -88,13 +93,14 @@ export function bounded(view: BoundedView, full: boolean): string {
       (t) => Buffer.byteLength(t) <= FULL_LIMIT,
     );
   }
-  const fits = (t: string) => t.length <= OUTPUT_LIMIT;
+  const limit = OUTPUT_LIMIT + (view.allowance ?? 0);
+  const fits = (t: string) => t.length <= limit;
   let fieldLimit = FIELD_LIMIT;
   let text = view.build(view.total, fieldLimit);
   if (fits(text)) return withSpare(text, view.total, fieldLimit, fits);
   while (
     fieldLimit > 16 &&
-    view.build(Math.min(1, view.total), fieldLimit).length > OUTPUT_LIMIT
+    view.build(Math.min(1, view.total), fieldLimit).length > limit
   ) {
     fieldLimit = Math.floor(fieldLimit / 2);
   }
@@ -104,7 +110,7 @@ export function bounded(view: BoundedView, full: boolean): string {
   let high = view.total;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (view.build(mid, fieldLimit).length <= OUTPUT_LIMIT) low = mid;
+    if (view.build(mid, fieldLimit).length <= limit) low = mid;
     else high = mid - 1;
   }
   return withSpare(view.build(low, fieldLimit), low, fieldLimit, fits);
