@@ -86,6 +86,23 @@ export const KEY_PLAN = {
   frame_m: round2((2 * (240 + 200)) / M100),
 };
 
+/**
+ * The frame and title strip `plumbingSheet({ titleStrip })` draws: a frame
+ * 20 points in from the sheet's edge, and a line across the whole frame that
+ * sets a title strip apart, on the right (the legend, title block and key
+ * plan inside it) or along the bottom (a key plan inside it).
+ */
+export const TITLE_STRIP = {
+  inset: 20,
+  /** The right strip's line, between the plan and the legend. */
+  right_x: 880,
+  /** The bottom strip's line, under the plan and the title block. */
+  bottom_y: 760,
+  /** The bottom strip's key plan: a run of cold and of hot water. */
+  bottom_cold_m: 4,
+  bottom_hot_m: 3,
+};
+
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
@@ -99,17 +116,21 @@ function round2(n: number): number {
  * key plan (KEY_PLAN) sits under the legend, drawn in the pipes' colours.
  * With `lone`, that size is written alone just above the cold run's last
  * metres, and on no other pipe; with `dimension`, that text is written just
- * above the hot run's last metres, as a dimension would be.
+ * above the hot run's last metres, as a dimension would be. With
+ * `titleStrip`, the sheet has a frame and a title strip (TITLE_STRIP); with
+ * `keyPlan` too and a bottom strip, the key plan is drawn in that strip.
  */
 export function plumbingSheet({
   singleSample = false,
   keyPlan = false,
   lone = '',
   dimension = '',
+  titleStrip,
   extra,
 }: {
   singleSample?: boolean;
   keyPlan?: boolean;
+  titleStrip?: 'right' | 'bottom';
   lone?: string;
   dimension?: string;
   /** More to draw on the sheet, such as a level list or tags. */
@@ -213,7 +234,27 @@ export function plumbingSheet({
   c.text('GROUND FLOOR PLUMBING PLAN', 900, 670, 11);
   c.text('Scale 1:100 at A3', 900, 690, 9);
   cellBar(c, 900, 600, 5, M100, 5);
-  if (keyPlan) {
+  if (titleStrip) {
+    const { inset, right_x, bottom_y } = TITLE_STRIP;
+    const w = A3.width - inset;
+    const h = A3.height - inset;
+    c.grey(0, 0.5);
+    box(c, inset, inset, w - inset, h - inset);
+    if (titleStrip === 'right') {
+      // Drawn in two pieces that meet, as a title block template draws it.
+      c.line(right_x, inset, right_x, 400);
+      c.line(right_x, 400, right_x, h);
+    } else c.line(inset, bottom_y, w, bottom_y);
+  }
+  if (keyPlan && titleStrip === 'bottom') {
+    const { bottom_cold_m, bottom_hot_m } = TITLE_STRIP;
+    c.pen(0x0040d9, 1.2);
+    c.line(100, 790, 100 + bottom_cold_m * M100, 790);
+    c.pen(0xd91a1a, 1.2);
+    c.line(100, 805, 100 + bottom_hot_m * M100, 805);
+    c.grey(0, 1);
+    c.text('KEY PLAN', 300, 800, 9);
+  } else if (keyPlan) {
     // A frame not in the legend, and the plan's pipes again, small.
     c.pen(0xe07000, 1);
     box(c, 910, 300, 240, 200);
