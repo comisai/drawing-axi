@@ -58,6 +58,8 @@ describe('inch sizes', () => {
     assert.equal(sizeOf('2-1/2" CW'), '2 1/2"');
     assert.equal(sizeOf('HW-1-1/2"'), '1 1/2"');
     assert.equal(one('1-1/2"')?.alone, true);
+    // A decimal inch size is written alone too.
+    assert.equal(one('Ø2.5"')?.alone, true);
     // A number right after a letter is the code's: W1 then 3/4".
     assert.equal(sizeOf('W1-3/4"'), '3/4"');
   });

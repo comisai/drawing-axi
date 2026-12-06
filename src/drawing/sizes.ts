@@ -65,11 +65,11 @@ const MILLIMETRES =
 export const SLOPE = /\d\s*-\s*\d+(?:\.\d+)?\s*%|\d\s*%|%\s*\d+(?:\.\d+)?\s*-/;
 const PREFIX = /^[A-Za-z][A-Za-z0-9.]{0,5}\s*-/;
 /**
- * A size and nothing else: Ø63, 4", Ø2", 3/4", Ø1 1/2", DN100, 110 mm,
- * 110mmØ. Read on the text as `sizeText` writes it.
+ * A size and nothing else: Ø63, 4", Ø2", 3/4", Ø1 1/2", Ø1.5", DN100,
+ * 110 mm, 110mmØ. Read on the text as `sizeText` writes it.
  */
 const ALONE =
-  /^(?:Ø\s*\d+(?:[.,]\d+)?(?:\s*mm)?|\d+\s*(?:mm\s*)?Ø|(?:Ø\s*)?\d+(?:\/\d+)?(?:\s*\d\/\d)?\s*"(?:\s*Ø)?|DN\s*\d+|\d{2,3}\s*mm)$/i;
+  /^(?:Ø\s*\d+(?:[.,]\d+)?(?:\s*mm)?|\d+\s*(?:mm\s*)?Ø|(?:Ø\s*)?\d+(?:\.\d+|\/\d+)?(?:\s*\d\/\d)?\s*"(?:\s*Ø)?|DN\s*\d+|\d{2,3}\s*mm)$/i;
 
 /**
  * Words a label may start with to say what is done to the pipe, not which
