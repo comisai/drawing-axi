@@ -27,6 +27,7 @@ import {
   NO_LAYER,
   openSheet,
   positiveInt,
+  round,
   save,
   seal,
   str,
@@ -73,10 +74,66 @@ function matcher(
   return (text) => re.test(text);
 }
 
+/** A --match pattern folded as `foldText` folds a label's text. */
+const foldPattern = (pattern: string): string =>
+  pattern
+    .normalize('NFKC')
+    .replace(FINALS, (c) => FINAL_FORMS[c] ?? c)
+    .replace(
+      /\\?[\u0027\u0022\u0060\u05F3\u05F4\u2018\u2019\u201C\u201D]/gu,
+      '',
+    );
+
+/**
+ * A --match pattern tested on labels' folded text, or null. Only a plain
+ * pattern, or one folding changes, is folded: a wildcard such as . in an
+ * expression could match across the space after a word's final letter once
+ * it reads as the plain letter, and find what the pattern never meant.
+ */
+function foldedMatcher(pattern: string): ((text: string) => boolean) | null {
+  const folded = foldPattern(pattern);
+  if (literalOf(pattern) === null && folded === pattern) return null;
+  try {
+    const re = new RegExp(folded, 'iu');
+    return (text) => re.test(foldText(text));
+  } catch {
+    return null;
+  }
+}
+
+/** The text a --match pattern reads, when it uses no expression syntax. */
+function literalOf(pattern: string): string | null {
+  const plainText = pattern.replace(/\\([^\p{L}\p{N}\s])/gu, '');
+  if (/[.*+?^${}()|[\]\\]/.test(plainText)) return null;
+  return pattern.replace(/\\([^\p{L}\p{N}\s])/gu, '$1');
+}
+
+/** Whether some part of `text` is at most one edit from `part`. */
+function nearPart(text: string, part: string): boolean {
+  const t = [...text];
+  const p = [...part];
+  // Sellers' edit distance of `part` to any substring of `text`.
+  let prev = new Array(p.length + 1).fill(0).map((_, j) => j);
+  if ((prev[p.length] as number) <= 1) return true;
+  for (const ch of t) {
+    const cur = [0];
+    for (let j = 1; j <= p.length; j++)
+      cur[j] = Math.min(
+        (prev[j] as number) + 1,
+        (cur[j - 1] as number) + 1,
+        (prev[j - 1] as number) + (p[j - 1] === ch ? 0 : 1),
+      );
+    if ((cur[p.length] as number) <= 1) return true;
+    prev = cur;
+  }
+  return false;
+}
+
 function pickLabels(
   input: CommandInput,
   labels: readonly Label[],
   everySource = false,
+  fold = false,
 ) {
   const sourceFlag = str(input.values, 'source');
   if (
@@ -104,17 +161,42 @@ function pickLabels(
         : [sourceFlag],
   );
   const area = areaOf(input.values);
-  const test = matcher(str(input.values, 'match'));
-  const picked = labels.filter(
-    (l) =>
-      sources.has(l.source) &&
-      l.text !== '' &&
-      inArea(area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2) &&
-      (!test || test(l.text)),
-  );
+  const pattern = str(input.values, 'match');
+  const test = matcher(pattern);
+  // Folded, a label spelt another way matches too; one a letter away from
+  // a plain pattern is listed as near, and not matched.
+  const folded = fold && pattern !== undefined ? foldedMatcher(pattern) : null;
+  const literal = fold && pattern !== undefined ? literalOf(pattern) : null;
+  const nearText =
+    literal !== null && [...withoutDigits(foldText(literal))].length >= NEAR_MIN
+      ? withoutDigits(foldText(literal))
+      : null;
+  const byFold = new Set<Label>();
+  const near: Label[] = [];
+  const picked = labels.filter((l) => {
+    if (
+      !sources.has(l.source) ||
+      l.text === '' ||
+      !inArea(area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)
+    )
+      return false;
+    if (!test || test(l.text)) return true;
+    if (folded?.(l.text)) {
+      byFold.add(l);
+      return true;
+    }
+    if (
+      nearText !== null &&
+      nearPart(withoutDigits(foldText(l.text)), nearText)
+    )
+      near.push(l);
+    return false;
+  });
   const left = SOURCES.filter((s) => !sources.has(s) && counts[s] > 0);
   return {
     picked,
+    byFold,
+    near,
     area,
     filtered: test !== null || !wholeSheet(area),
     hiddenNote:
@@ -129,13 +211,60 @@ export function labels(input: CommandInput): string {
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
-  const { picked, filtered, hiddenNote } = pickLabels(
+  const { picked, byFold, near, filtered, hiddenNote } = pickLabels(
     input,
     sheet.labels,
     input.values.sizes === true,
+    input.values.sizes !== true && input.values.exact !== true,
   );
   const fontTextStatus = fontStatus(sheet);
   const head: Row = { file: name, also: hiddenNote, ...fontTextStatus };
+  // What folding the spelling added to a --match, and what it left near.
+  const byText = (list: Iterable<Label>): Row[] => {
+    const groups = new Map<string, { count: number; first: Label }>();
+    for (const l of list) {
+      const g = groups.get(l.text);
+      if (g) g.count++;
+      else groups.set(l.text, { count: 1, first: l });
+    }
+    return [...groups]
+      .map(([text, g]) => ({
+        text,
+        count: g.count,
+        at: `${Math.round((g.first.x0 + g.first.x1) / 2)},${Math.round((g.first.y0 + g.first.y1) / 2)}`,
+      }))
+      .sort(
+        (a, b) =>
+          b.count - a.count || String(a.text).localeCompare(String(b.text)),
+      );
+  };
+  const variantRows = byText(byFold);
+  const nearRows = byText(near);
+  const cap = (rows: Row[]) => (full ? rows : rows.slice(0, NOTE_ROWS));
+  const spellingHead: Row = {
+    spelling: byFold.size
+      ? `${plural(byFold.size, 'label')} ${byFold.size === 1 ? 'matches' : 'match'} only with ${byFold.size === 1 ? 'its' : 'their'} spelling folded (quote marks left out, a final letter form read as its letter): variants lists them. Add --exact to match as written`
+      : null,
+    variants_more:
+      !full && variantRows.length > NOTE_ROWS
+        ? `${variantRows.length - NOTE_ROWS} more spellings, use --full`
+        : null,
+    near_more:
+      !full && nearRows.length > NOTE_ROWS
+        ? `${nearRows.length - NOTE_ROWS} more near texts, use --full`
+        : null,
+  };
+  const nearLine = near.length
+    ? `; ${plural(near.length, 'near spelling')} not matched: widen --match to take one if it names the same item`
+    : '';
+  const spellingTables = [
+    {
+      key: 'variants',
+      rows: cap(variantRows),
+      columns: ['text', 'count', 'at'],
+    },
+    { key: 'near', rows: cap(nearRows), columns: ['text', 'count', 'at'] },
+  ];
   if (input.values.sizes === true) {
     // One row per way a size is written: with a system code, with a slope,
     // or alone. A size written alone belongs to a tag.
@@ -218,13 +347,14 @@ export function labels(input: CommandInput): string {
     return listOutput({
       key: 'labels',
       summary: rows.length
-        ? `${countLine(shown.length, rows.length, 'label')}${filtered ? ' matching' : ''}, top of the sheet first`
-        : `0 labels${filtered ? ' match' : ''}`,
-      head: { ...head, saved },
+        ? `${countLine(shown.length, rows.length, 'label')}${filtered ? ' matching' : ''}, top of the sheet first${nearLine}`
+        : `0 labels${filtered ? ' match' : ''}${nearLine}`,
+      head: { ...head, ...spellingHead, saved },
       rows: shown,
       columns: full
         ? ['text', 'x', 'y', 'source', 'stored']
         : ['text', 'x', 'y', 'source'],
+      tables: spellingTables,
       full,
       narrower: 'drawing-axi labels <file.pdf> --each --region <x0,y0,x1,y1>',
       help: rows.length
@@ -261,11 +391,12 @@ export function labels(input: CommandInput): string {
   return listOutput({
     key: 'labels',
     summary: rows.length
-      ? `${countLine(shown.length, rows.length, 'different label')} from ${plural(picked.length, 'label')}${filtered ? ' matching' : ''}, most frequent first`
-      : `0 labels${filtered ? ' match' : ''}`,
-    head: { ...head, saved },
+      ? `${countLine(shown.length, rows.length, 'different label')} from ${plural(picked.length, 'label')}${filtered ? ' matching' : ''}, most frequent first${nearLine}`
+      : `0 labels${filtered ? ' match' : ''}${nearLine}`,
+    head: { ...head, ...spellingHead, saved },
     rows: shown,
     columns: ['text', 'count', 'at'],
+    tables: spellingTables,
     full,
     narrower: 'drawing-axi labels <file.pdf> --match <text>',
     help: rows.length
@@ -277,6 +408,8 @@ export function labels(input: CommandInput): string {
   });
 }
 
+/** At most this many spellings and near texts are shown; --save keeps them all. */
+const NOTE_ROWS = 20;
 /** At most this many texts in one --count call, each at most this long. */
 const MAX_COUNT_TEXTS = 50;
 const MAX_COUNT_CHARS = 200;
@@ -295,9 +428,105 @@ export const countText = (s: string): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
+/** Quote marks: ' " ` and the Hebrew geresh and gershayim, straight or curly. */
+const QUOTES = /[\u0027\u0022\u0060\u05F3\u05F4\u2018\u2019\u201C\u201D]/gu;
+/**
+ * Final letter forms and the letter each is: Hebrew final kaf, mem, nun, pe
+ * and tsadi, and Greek final sigma. NFKC already reads Arabic positional
+ * forms as their letter.
+ */
+const FINAL_FORMS: Readonly<Record<string, string>> = {
+  '\u05DA': '\u05DB',
+  '\u05DD': '\u05DE',
+  '\u05DF': '\u05E0',
+  '\u05E3': '\u05E4',
+  '\u05E5': '\u05E6',
+  '\u03C2': '\u03C3',
+};
+const FINALS = /[\u05DA\u05DD\u05DF\u05E3\u05E5\u03C2]/gu;
+
+/**
+ * A label's text as --count and --match compare it unless --exact is given:
+ * folded only in ways that never change a word, in any script. NFKC, lower
+ * case, a final or positional letter form read as its letter, quote marks
+ * (geresh and gershayim too) left out, spaces run together. A digit or a
+ * letter is never folded: R1 and R2 are different items. Case is folded only
+ * in a text with two letters in a row: a code of single letters, such as C
+ * or c1, keeps its case, as tags of one letter can differ by it and a stray
+ * letter is common on a sheet (give --count 'C|c' to count both).
+ */
+export const foldText = (s: string): string => {
+  const t = countText(s).normalize('NFKC');
+  return (/\p{L}{2}/u.test(t) ? t.toLowerCase() : t)
+    .replace(FINALS, (c) => FINAL_FORMS[c] ?? c)
+    .replace(QUOTES, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+};
+
+/** A text without its digits, spaces run together. */
+const withoutDigits = (s: string): string =>
+  s
+    .replace(/\p{N}+/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** Whether two texts are at most one insertion, deletion or change apart. */
+export function oneEdit(a: string, b: string): boolean {
+  if (a === b) return true;
+  const x = [...a];
+  const y = [...b];
+  if (Math.abs(x.length - y.length) > 1) return false;
+  let i = 0;
+  while (i < x.length && i < y.length && x[i] === y[i]) i++;
+  if (x.length === y.length)
+    return x.slice(i + 1).join('') === y.slice(i + 1).join('');
+  return x.length > y.length
+    ? x.slice(i + 1).join('') === y.slice(i).join('')
+    : y.slice(i + 1).join('') === x.slice(i).join('');
+}
+
+/**
+ * A text is near another one edit away only from this many characters,
+ * digits aside: shorter codes are one edit from many others.
+ */
+const NEAR_MIN = 4;
+
+/**
+ * Which asked text a label counts for: the one whose compared text (folded,
+ * or with --exact only trimmed) it equals. `near` gives, for a label that
+ * counts for none, the text it equals once digits are dropped and case
+ * aside, or is one edit from so: another spelling, listed and not counted.
+ */
+export function speller(texts: readonly string[][], fold: boolean) {
+  const key = fold ? foldText : countText;
+  const owner = new Map<string, number>();
+  texts.forEach((variants, i) => {
+    for (const v of variants) {
+      const k = key(v);
+      if (k && !owner.has(k)) owner.set(k, i);
+    }
+  });
+  const bare = [...owner]
+    .map(([k, i]) => ({ i, k: withoutDigits(k).toLowerCase() }))
+    .filter((b) => /\p{L}/u.test(b.k));
+  const owns = (text: string): number | undefined => owner.get(key(text));
+  const near = (text: string): number | undefined => {
+    const k = withoutDigits(key(text)).toLowerCase();
+    if (!k) return undefined;
+    for (const b of bare)
+      if (k === b.k || ([...b.k].length >= NEAR_MIN && oneEdit(k, b.k)))
+        return b.i;
+    return undefined;
+  };
+  return { key, owner, owns, near };
+}
+
 /** What a --count row counts, in the answer and the saved JSON. */
-const COUNTED =
+const COUNTED_EXACT =
   'labels whose whole text is the text or a variant, after trimming and NFC, invisible characters left out; one a place, two within 1 mm being one drawn twice; size is the pipe size written inside the closed outline round the label (a tag frame), when there is one';
+const COUNTED_FOLDED =
+  'labels whose whole text is the text or a variant, after trimming, NFKC and lower case (a code of single letters, such as C or c1, keeps its case), invisible characters and quote marks left out, a final letter form read as its letter; one a place, two within 1 mm being one drawn twice; size is the pipe size written inside the closed outline round the label (a tag frame), when there is one';
 
 /**
  * --count '<text>[|<variant>...]': the labels that read a text exactly, one a
@@ -310,10 +539,12 @@ function countLabels(input: CommandInput): string {
       throw usage(
         `--count counts exact texts; leave out --${flag}, or run it in a call of its own.`,
       );
+  const fold = input.values.exact !== true;
+  const key = fold ? foldText : countText;
   const specs = list(input.values, 'count');
   if (specs.length > MAX_COUNT_TEXTS)
     throw usage(`Give at most ${MAX_COUNT_TEXTS} --count texts.`);
-  const owner = new Map<string, number>();
+  const given = new Map<string, { i: number; text: string }>();
   const wanted = specs.map((spec, i) => {
     if (spec.length > MAX_COUNT_CHARS)
       throw usage(`A --count text is at most ${MAX_COUNT_CHARS} characters.`);
@@ -325,14 +556,21 @@ function countLabels(input: CommandInput): string {
         "--count takes a label's text, and any other spellings after |: --count 'FD|F.D.'.",
       );
     for (const v of variants) {
-      if (owner.has(v))
+      const had = given.get(key(v));
+      if (had && had.i !== i)
         throw usage(
-          `--count gives one text twice: ${v}. Give each text and variant once.`,
+          had.text === v
+            ? `--count gives one text twice: ${v}. Give each text and variant once.`
+            : `--count gives one text twice once its spelling is folded: ${had.text} and ${v}. Give them as one text with |, or add --exact to count each as written.`,
         );
-      owner.set(v, i);
+      if (!had) given.set(key(v), { i, text: v });
     }
     return { text: variants[0] as string, variants };
   });
+  const spell = speller(
+    wanted.map((w) => w.variants),
+    fold,
+  );
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
@@ -344,12 +582,28 @@ function countLabels(input: CommandInput): string {
   const places = wanted.map(
     () => [] as Array<{ x: number; y: number; size: string | null }>,
   );
+  // Each spelling counted for a text, and the labels one edit from one.
+  const spellings = wanted.map(() => new Map<string, number>());
+  const near = new Map<
+    string,
+    { i: number; text: string; places: Array<[number, number]> }
+  >();
   let twice = 0;
   for (const l of [...picked].sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0)) {
-    const i = owner.get(countText(l.text));
-    if (i === undefined) continue;
     const x = (l.x0 + l.x1) / 2;
     const y = (l.y0 + l.y1) / 2;
+    const i = spell.owns(l.text);
+    if (i === undefined) {
+      const j = spell.near(l.text);
+      if (j === undefined) continue;
+      const t = countText(l.text);
+      const k = `${j}\u0000${t}`;
+      const had = near.get(k);
+      const at: [number, number] = [round(x, 1), round(y, 1)];
+      if (had) had.places.push(at);
+      else near.set(k, { i: j, text: t, places: [at] });
+      continue;
+    }
     const frame = frameRound(l, frames);
     const size = frame ? sizeInFrame(l, frame, sizeLabels) : null;
     const here = places[i] as Array<{
@@ -364,7 +618,27 @@ function countLabels(input: CommandInput): string {
       continue;
     }
     here.push({ x, y, size });
+    const spelt = spellings[i] as Map<string, number>;
+    const t = countText(l.text);
+    spelt.set(t, (spelt.get(t) ?? 0) + 1);
   }
+  // A text whose labels are spelt otherwise than asked lists every spelling.
+  const variantRows: Row[] = wanted.flatMap((w, i) => {
+    const spelt = [...(spellings[i] ?? new Map<string, number>())];
+    if (!spelt.some(([t]) => !w.variants.includes(t))) return [];
+    return spelt
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([spelling, count]) => ({ text: w.text, spelling, count }));
+  });
+  const nearRows: Row[] = [...near.values()]
+    .sort((a, b) => a.i - b.i || b.places.length - a.places.length)
+    .map((n) => ({
+      text: wanted[n.i]?.text ?? '',
+      near: n.text,
+      count: n.places.length,
+      at: `${Math.round(n.places[0]?.[0] ?? 0)},${Math.round(n.places[0]?.[1] ?? 0)}`,
+      places: n.places,
+    }));
   const counts = wanted.flatMap((w, i) => {
     const bySize = new Map<string, Array<{ x: number; y: number }>>();
     for (const p of places[i] ?? []) {
@@ -373,8 +647,13 @@ function countLabels(input: CommandInput): string {
       if (list) list.push(p);
       else bySize.set(k, [p]);
     }
+    // The texts this row counts: those asked, then any other spelling read.
+    const read = [...(spellings[i]?.keys() ?? [])].filter(
+      (t) => !w.variants.includes(t),
+    );
+    const variants = [...w.variants, ...read];
     if (!bySize.size)
-      return [{ text: w.text, variants: w.variants, size: null, places: [] }];
+      return [{ text: w.text, variants, size: null, places: [] }];
     return [...bySize]
       .sort(
         (a, b) =>
@@ -384,7 +663,7 @@ function countLabels(input: CommandInput): string {
       )
       .map(([size, at]) => ({
         text: w.text,
-        variants: w.variants,
+        variants,
         size: size || null,
         places: at,
       }));
@@ -397,6 +676,7 @@ function countLabels(input: CommandInput): string {
       ? `${Math.round(c.places[0].x)},${Math.round(c.places[0].y)}`
       : '-',
   }));
+  const counted = fold ? COUNTED_FOLDED : COUNTED_EXACT;
   const saved = save(
     input.io,
     str(input.values, 'save'),
@@ -404,11 +684,12 @@ function countLabels(input: CommandInput): string {
       file: name,
       page: sheet.page,
       ...fontTextStatus,
-      counted: COUNTED,
+      counted,
       settings: {
         region: area.region,
         exclude: area.exclude,
         source: str(input.values, 'source') ?? 'all',
+        spelling: fold ? 'folded' : 'exact',
       },
       counts: counts.map((c) => ({
         text: c.text,
@@ -420,6 +701,8 @@ function countLabels(input: CommandInput): string {
           Math.round(p.y * 10) / 10,
         ]),
       })),
+      ...(variantRows.length ? { spellings: variantRows } : {}),
+      ...(nearRows.length ? { near: nearRows } : {}),
     }),
   );
   const total = counts.reduce((a, c) => a + c.places.length, 0);
@@ -427,21 +710,52 @@ function countLabels(input: CommandInput): string {
   const sized = counts
     .filter((c) => c.size)
     .reduce((a, c) => a + c.places.length, 0);
+  const otherwise = variantRows
+    .filter((r) => {
+      const w = wanted.find((x) => x.text === r.text);
+      return !w?.variants.includes(String(r.spelling));
+    })
+    .reduce((a, r) => a + Number(r.count), 0);
+  const nearCount = nearRows.reduce((a, r) => a + Number(r.count), 0);
   const shown = full ? rows : rows.slice(0, limit);
+  const cap = (list: Row[]) => (full ? list : list.slice(0, NOTE_ROWS));
   return listOutput({
     key: 'counts',
-    summary: `${plural(total, 'place')} of ${plural(wanted.length, 'text')} counted, in ${plural(rows.length, 'row')}${sized ? `, ${sized} sized by their tag frame` : ''}${twice ? `; ${plural(twice, 'label')} drawn twice at one place counted once` : ''}`,
+    summary: `${plural(total, 'place')} of ${plural(wanted.length, 'text')} counted, in ${plural(rows.length, 'row')}${sized ? `, ${sized} sized by their tag frame` : ''}${otherwise ? `, ${otherwise} spelt another way` : ''}${twice ? `; ${plural(twice, 'label')} drawn twice at one place counted once` : ''}${nearCount ? `; ${plural(nearCount, 'near spelling')} not counted: add one with --count '<text>|<variant>' if it names the same item` : ''}`,
     head: {
       file: name,
       ...fontTextStatus,
-      counted: COUNTED,
+      counted,
       not_found: none.length
-        ? `${none.map((w) => w.text).join(', ')}: no label reads it exactly, so its row is 0`
+        ? `${none.map((w) => w.text).join(', ')}: no label reads it${fold ? ', case, quote marks and final letter forms aside' : ' exactly'}, so its row is 0`
         : null,
+      spelling: otherwise
+        ? `${plural(otherwise, 'label')} spelt otherwise than asked, in case, quote marks or a final letter form, ${otherwise === 1 ? 'is' : 'are'} counted: variants lists every spelling with its count. Add --exact to count only the texts as written`
+        : null,
+      variants_more:
+        !full && variantRows.length > NOTE_ROWS
+          ? `${variantRows.length - NOTE_ROWS} more spellings, use --save or --full`
+          : null,
+      near_more:
+        !full && nearRows.length > NOTE_ROWS
+          ? `${nearRows.length - NOTE_ROWS} more near texts, use --save or --full`
+          : null,
       saved,
     },
     rows: shown,
     columns: ['text', 'size', 'count', 'at'],
+    tables: [
+      {
+        key: 'variants',
+        rows: cap(variantRows),
+        columns: ['text', 'spelling', 'count'],
+      },
+      {
+        key: 'near',
+        rows: cap(nearRows),
+        columns: ['text', 'near', 'count', 'at'],
+      },
+    ],
     full,
     narrower:
       "drawing-axi labels <file.pdf> --count '<text>' --region <x0,y0,x1,y1>",

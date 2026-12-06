@@ -225,6 +225,22 @@ const WORDS = {
       `${n} sheets of this floor are counted and no --overlap places them on each other: a label drawn on both is counted on each`,
     countNoSummaryText:
       'no summary of this sheet is given, so no legend box is left out of its counts',
+    rooms: 'Rooms',
+    roomColumns: [
+      'floor',
+      'room',
+      'count',
+      'storeys',
+      'building',
+      'sheet',
+      'remarks',
+    ],
+    allFloors: 'all floors',
+    roomOnce: (n: number) => `${n} named on two sheets, counted once`,
+    roomNone: 'no label on the floor names it',
+    roomApartText: (n: number) =>
+      `${n} sheets of this floor name rooms and no --overlap places them on each other: a room named on both is counted on each`,
+    roomGap: 'rooms',
   },
   he: {
     bill: 'כתב כמויות',
@@ -366,6 +382,14 @@ const WORDS = {
       `נספרו ${n} גיליונות של הקומה ואין --overlap שממקם אותם זה על זה: תווית המצוירת בשניהם נספרת בכל אחד`,
     countNoSummaryText:
       'לא ניתן סיכום של הגיליון, ולכן תיבת המקרא לא הושמטה מהספירה שלו',
+    rooms: 'חדרים',
+    roomColumns: ['קומה', 'חדר', 'כמות', 'קומות', 'לבניין', 'גיליון', 'הערות'],
+    allFloors: 'כל הקומות',
+    roomOnce: (n: number) => `${n} מסומנים בשני גיליונות, נספרו פעם אחת`,
+    roomNone: 'אין בקומה תווית בשם הזה',
+    roomApartText: (n: number) =>
+      `${n} גיליונות של הקומה מציינים חדרים ואין --overlap שממקם אותם זה על זה: חדר המסומן בשניהם נספר בכל אחד`,
+    roomGap: 'חדרים',
   },
 } as const;
 
@@ -753,6 +777,81 @@ function readCounts(input: CommandInput, sheets: SheetIn[]): CountsIn[] {
         }),
     };
   });
+}
+
+/**
+ * A room name, by default: a word of three letters or more, and no pipe size.
+ * Codes such as a riser tag (R-2), a size (DN 75) or two letters (WC) are
+ * left out; --room-names names the rooms to count instead.
+ */
+export const isRoomName = (name: string): boolean =>
+  /\p{L}{3,}/u.test(name) &&
+  !/(?:\b(?:DN|NB)\s*\d|[\u00D8\u2300]\s*\d)/iu.test(name);
+
+/**
+ * --rooms: each summary's room_names, as counts of one sheet, so that two
+ * sheets of a floor are netted by position as counted labels are. With
+ * --room-names only those names are counted, each with a row on every floor;
+ * without, every name `isRoomName` takes.
+ */
+function readRooms(
+  input: CommandInput,
+  sheets: SheetIn[],
+): { rooms: CountsIn[]; left: string[]; asked: string[] | null } {
+  const namesFlag = str(input.values, 'room-names');
+  if (input.values.rooms !== true && namesFlag === undefined)
+    return { rooms: [], left: [], asked: null };
+  const asked =
+    namesFlag === undefined
+      ? null
+      : [...new Set(namesFlag.split('|').map(countText).filter(Boolean))];
+  if (asked && !asked.length)
+    throw usage(
+      "--room-names takes the rooms to count, after |: --room-names 'WC|Bath'.",
+    );
+  const left = new Set<string>();
+  const rooms = sheets.map((s): CountsIn => {
+    const saved = rows(s.doc, 'room_names');
+    if (!Array.isArray(s.doc.room_names) && rows(s.doc, 'rooms').length)
+      throw new AxiError(
+        'unsupported',
+        `Summary ${s.index} (${s.file}) does not say where each room is named: it was saved by an earlier version. Run \`drawing-axi summary <file.pdf> --save <sheet>.json\` again.`,
+      );
+    const found = saved
+      .map((r) => ({
+        text: countText(text(r.room)),
+        places: (Array.isArray(r.places) ? r.places : []).filter(
+          (p): p is [number, number] =>
+            Array.isArray(p) &&
+            typeof p[0] === 'number' &&
+            typeof p[1] === 'number',
+        ),
+      }))
+      .filter((r) => r.text);
+    for (const r of found) if (!asked && !isRoomName(r.text)) left.add(r.text);
+    const kept = asked
+      ? asked.map((name) => ({
+          text: name,
+          places: found.find((r) => r.text === name)?.places ?? [],
+        }))
+      : found.filter((r) => isRoomName(r.text));
+    return {
+      index: s.index,
+      floor: s.floor,
+      file: s.file,
+      page: s.page,
+      key: s.key,
+      doc: s.doc,
+      summary: s,
+      rows: kept.map((r) => ({
+        text: r.text,
+        size: null,
+        places: r.places,
+        leftOut: 0,
+      })),
+    };
+  });
+  return { rooms, left: [...left], asked };
 }
 
 interface CountLine {
@@ -1460,6 +1559,8 @@ export async function bill(input: CommandInput): Promise<string> {
   checkAssign(assign, sheets);
   checkMetreRows(extra, sheets, w);
   checkStoreys(storeys);
+  const roomsIn = readRooms(input, sheets);
+  const roomLines = countLines(roomsIn.rooms, overlaps);
   const byLabels = assignByLabels(
     sheets.map((s) => s.doc),
     assign,
@@ -1891,6 +1992,59 @@ export async function bill(input: CommandInput): Promise<string> {
     ]);
   }
 
+  // Rooms: each name's count per floor, and the building's by storeys. The
+  // rooms are in no total: they say what the floors hold.
+  const roomRows: Cell[][] = [];
+  const roomList: Row[] = [];
+  const roomTotals = new Map<string, number>();
+  for (const floor of floors)
+    for (const l of roomLines.get(floor) ?? []) {
+      const r = roomRows.length + 2;
+      const times = timesOf(floor);
+      const own = [...l.sheets].filter(([, q]) => q > 0);
+      roomRows.push([
+        floor,
+        l.text,
+        l.quantity,
+        times,
+        { formula: `C${r}*D${r}`, value: l.quantity * times },
+        own.length > 1
+          ? own.map(([sheet, q]) => `${sheet} ${q}`).join('; ')
+          : (own[0]?.[0] ?? null),
+        [
+          l.quantity === 0 && !l.once ? w.roomNone : null,
+          l.once ? w.roomOnce(l.once) : null,
+        ]
+          .filter(Boolean)
+          .join('; ') || null,
+      ]);
+      roomList.push({
+        floor,
+        room: l.text,
+        count: l.quantity,
+        storeys: times,
+        building: l.quantity * times,
+      });
+      roomTotals.set(
+        l.text,
+        (roomTotals.get(l.text) ?? 0) + l.quantity * times,
+      );
+    }
+  const roomLast = roomRows.length + 1;
+  for (const [room, n] of roomTotals)
+    roomRows.push([
+      w.allFloors,
+      room,
+      null,
+      null,
+      {
+        formula: `SUMIF(B2:B${roomLast},"${room.replace(/[~*?]/g, '~$&').replace(/"/g, '""')}",E2:E${roomLast})`,
+        value: n,
+      },
+      null,
+      null,
+    ]);
+
   // Coverage: every sheet, its own length, and how it was netted. A sheet
   // summarised with --exclude names the boxes it left out.
   const leftOut = sheets.some((s) => excludedText(s.doc));
@@ -2115,6 +2269,27 @@ export async function bill(input: CommandInput): Promise<string> {
       countsApart.push(floor);
     }
   }
+  const roomsApart: string[] = [];
+  for (const floor of floors) {
+    const naming = roomsIn.rooms.filter(
+      (c) => c.floor === floor && c.rows.some((r) => r.places.length),
+    );
+    if (naming.length < 2) continue;
+    const placedOn = new Set<string>();
+    for (const o of overlaps) {
+      if (!naming.some((c) => c.key === o.general.key)) continue;
+      placedOn.add(o.general.key);
+      for (const d of o.details) if (d.netted) placedOn.add(d.sheet.key);
+    }
+    const generals = naming.filter(
+      (c) =>
+        !placedOn.has(c.key) || overlaps.some((o) => o.general.key === c.key),
+    ).length;
+    if (generals > 1) {
+      gap(floor, null, w.roomGap, w.roomApartText(naming.length));
+      roomsApart.push(floor);
+    }
+  }
   const countsNone: string[] = [];
   for (const [floor, list] of counted)
     for (const l of list)
@@ -2146,6 +2321,16 @@ export async function bill(input: CommandInput): Promise<string> {
             name: w.summary,
             columns: [...w.summaryColumns],
             rows: summaryRows,
+            rtl,
+          },
+        ]
+      : []),
+    ...(roomRows.length
+      ? [
+          {
+            name: w.rooms,
+            columns: [...w.roomColumns],
+            rows: roomRows,
             rtl,
           },
         ]
@@ -2235,6 +2420,21 @@ export async function bill(input: CommandInput): Promise<string> {
       result: countsNone.length || countsApart.length ? 'look' : 'pass',
       detail: `${plural(countedAll, 'label')} in ${plural(countRows.length, 'row')} from ${plural(counts.length, 'sheet')}${countedOnce ? `, ${countedOnce} drawn on two sheets counted once` : ''}${countedOut ? `, ${countedOut} in a legend box or a box left out not counted` : ''}${countsNone.length ? `; no label reads ${countsNone.join(', ')}: see Gaps` : ''}${countsApart.length ? `; not netted, no overlap places their sheets: ${countsApart.join(', ')}` : ''}`,
     });
+  if (roomsIn.rooms.length) {
+    const named = roomList.reduce((a, r) => a + Number(r.count), 0);
+    const roomOnce = [...roomLines.values()]
+      .flat()
+      .reduce((a, l) => a + l.once, 0);
+    checks.push({
+      check: 'rooms',
+      result: !named || roomsApart.length ? 'look' : 'pass',
+      detail: named
+        ? `${plural(named, 'room')} of ${plural(roomTotals.size, 'name')} on ${plural(new Set(roomList.filter((r) => Number(r.count) > 0).map((r) => r.floor)).size, 'floor')}, on the Rooms sheet and in no total${roomOnce ? `, ${roomOnce} named on two sheets counted once` : ''}${roomsApart.length ? `; not netted, no overlap places their sheets: ${roomsApart.join(', ')}` : ''}`
+        : roomsIn.asked
+          ? `no label on the sheets names ${roomsIn.asked.join(', ')} in a room the walls close`
+          : 'no summary names a room: the sheets show no room that walls close and a label names. Run `drawing-axi area <file.pdf>` to see the rooms it reads',
+    });
+  }
   if (unassignedAll > 0)
     checks.push({
       check: 'unassigned',
@@ -2309,6 +2509,11 @@ export async function bill(input: CommandInput): Promise<string> {
             same_scale_views: `${atScale.join('; ')}: a view of its floor at the general sheet's scale, such as a ceiling, draws the runs it shares twice, so they count once, however small the share. Each floor's counted_once_m holds them.`,
           }
         : {}),
+      ...(roomsIn.left.length
+        ? {
+            rooms_left_out: `${roomsIn.left.slice(0, 12).join(', ')}${roomsIn.left.length > 12 ? ` and ${roomsIn.left.length - 12} more` : ''}: read as codes or sizes, not rooms (no word of three letters, or a pipe size). Give --room-names '<name>|<name>' to count exactly the rooms you name`,
+          }
+        : {}),
       ...(fromNames.size
         ? {
             storeys_from_floor_names: `${[...fromNames].map(([f, n]) => `${f}=${n}`).join(', ')}; the Summary sheet counts each floor that often. A sheet that stands for one storey is named by that storey, not by a range.`,
@@ -2326,6 +2531,11 @@ export async function bill(input: CommandInput): Promise<string> {
       ...(counts.length ? ['counted'] : []),
     ],
     tables: [
+      {
+        key: 'rooms',
+        rows: roomList,
+        columns: ['floor', 'room', 'count', 'storeys', 'building'],
+      },
       {
         key: 'checks',
         rows: checks,
