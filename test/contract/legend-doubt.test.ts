@@ -10,7 +10,10 @@ import { before, describe, it } from 'node:test';
 import {
   furnitureSheet,
   LEFT,
+  LINE_TAG_DUCT_M,
+  LINE_TAGS,
   leftLegendSheet,
+  lineTagsSheet,
   TAGS,
   tagsSheet,
 } from '../fixtures/doubtful-legend.ts';
@@ -24,6 +27,8 @@ before(() => {
   writeFileSync(join(dir, 'tags.pdf'), tagsSheet());
   writeFileSync(join(dir, 'furniture.pdf'), furnitureSheet());
   writeFileSync(join(dir, 'left.pdf'), leftLegendSheet());
+  writeFileSync(join(dir, 'imperial.pdf'), lineTagsSheet('imperial'));
+  writeFileSync(join(dir, 'metric.pdf'), lineTagsSheet('metric'));
 });
 
 describe('a doubtful legend', () => {
@@ -114,6 +119,79 @@ describe('a doubtful legend', () => {
     assert.equal(r.code, 2);
     assert.match(r.stdout, /--legend takes four numbers/);
   });
+});
+
+// Duct tags whose rows came to exactly the legend's line: an airflow tag's
+// code named its row, and an airflow in a style of its own scored a half.
+describe('duct tags at the legend line', () => {
+  for (const convention of ['imperial', 'metric'] as const) {
+    const pdf = `${convention}.pdf`;
+    const { captions, box } = LINE_TAGS[convention];
+    it(`legend does not confirm them: they are tags (${convention})`, async () => {
+      const r = await run('legend', pdf, '--save', `${convention}-l.json`);
+      assert.equal(r.code, 0, r.stdout);
+      const doc = body(r.stdout);
+      assert.match(String(doc.summary), /^legend not confirmed: 3 lines/);
+      assert.match(
+        String(doc.summary),
+        /3 of 3 rows are tags, a flow or a duct size, not a system/,
+      );
+      assert.deepEqual(
+        rowsOf(doc, 'legend').map((x) => x.text),
+        captions,
+      );
+      const saved = JSON.parse(
+        readFileSync(join(dir, `${convention}-l.json`), 'utf8'),
+      );
+      assert.equal(saved.confirmed, false);
+      assert.equal(saved.confidence, 0);
+    });
+
+    it(`summary makes no system of them: both duct styles are unassigned (${convention})`, async () => {
+      const r = await run('summary', pdf, '--save', `${convention}-s.json`);
+      assert.equal(r.code, 0, r.stdout);
+      assert.match(
+        String(body(r.stdout).summary),
+        /^1:50; legend not confirmed \(3 candidate lines\): no system measured;/,
+      );
+      const saved = JSON.parse(
+        readFileSync(join(dir, `${convention}-s.json`), 'utf8'),
+      );
+      assert.deepEqual(saved.systems, []);
+      assert.equal(saved.legend_confirmed, false);
+      assert.equal(saved.totals.assigned, 0);
+      const byStyle = new Map<string, number>(
+        saved.unassigned.map((u: { selector: string; length_m: number }) => [
+          u.selector,
+          u.length_m,
+        ]),
+      );
+      const first = byStyle.get('M-DUCT@#ff0000') ?? 0;
+      const second = byStyle.get('M-DUCT-EXH@#00a000') ?? 0;
+      assert.ok(first >= LINE_TAG_DUCT_M.first, String(first));
+      assert.ok(second >= LINE_TAG_DUCT_M.second, String(second));
+    });
+
+    it(`summary --legend still reads them when the caller points at them (${convention})`, async () => {
+      const r = await run(
+        'summary',
+        pdf,
+        '--legend',
+        box,
+        '--save',
+        `${convention}-g.json`,
+      );
+      assert.equal(r.code, 0, r.stdout);
+      const saved = JSON.parse(
+        readFileSync(join(dir, `${convention}-g.json`), 'utf8'),
+      );
+      assert.equal(saved.legend_given, box);
+      assert.equal(
+        saved.totals.assigned,
+        LINE_TAG_DUCT_M.first + LINE_TAG_DUCT_M.second,
+      );
+    });
+  }
 });
 
 describe('a legend on the layers of a referenced file', () => {

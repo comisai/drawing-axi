@@ -101,3 +101,69 @@ export function leftLegendSheet(): Buffer {
   c.text('SCALE 1:50', 900, 780, 9);
   return buildPdf([{ ...A3, content: c }]);
 }
+
+/** The two drawing conventions of the tag sheets at the legend's line. */
+export type TagConvention = 'imperial' | 'metric';
+
+/**
+ * What a tag sheet at the line holds, by convention: three rows, the first
+ * an airflow tag beside its box's code, the second a duct size in the first
+ * row's style, the third an airflow in a style of its own. Before tags were
+ * told apart, the code named the first row (1) and the third had its own
+ * style on the plan (0.5): 1.5 over 3 rows, exactly the line.
+ */
+export const LINE_TAGS: Record<
+  TagConvention,
+  { captions: string[]; box: string; side: 'right' | 'left' }
+> = {
+  imperial: {
+    captions: ['VMAL-100 282 CFM', '35X30 RT', '1300 CFM'],
+    box: '380,80,620,180',
+    side: 'right',
+  },
+  metric: {
+    captions: ['VAV-12 2000 m3/h', '600x300 EXH', '1500 CMH'],
+    box: '300,80,560,180',
+    side: 'left',
+  },
+};
+
+/** Duct drawn on the plan in the first style and in the second. */
+export const LINE_TAG_DUCT_M = { first: 12, second: 6 };
+
+/**
+ * Duct tags in a column beside short lines of two duct layers, as a
+ * legend's rows are, in one of two conventions: imperial tags written to
+ * the right of their lines, or metric ones to the left. The plan draws the
+ * duct of each style its stated length.
+ */
+export function lineTagsSheet(convention: TagConvention): Buffer {
+  const { captions, side } = LINE_TAGS[convention];
+  const c = new Content();
+  captions.forEach((caption, i) => {
+    const y = 100 + i * 30;
+    if (i < 2) c.layer('M-DUCT').pen(0xff0000, 0.5);
+    else c.layer('M-DUCT-EXH').pen(0x00a000, 0.5);
+    c.line(side === 'right' ? 400 : 480, y, side === 'right' ? 460 : 540, y);
+    c.end();
+    c.grey(0, 1);
+    // Written to the left, the captions end together, 10 points short of
+    // their lines (8-point text is about 4 points a character).
+    c.text(
+      caption,
+      side === 'right' ? 475 : 470 - caption.length * 4,
+      y + 3,
+      8,
+    );
+  });
+  c.layer('M-DUCT').pen(0xff0000, 0.5);
+  c.line(200, 500, 200 + LINE_TAG_DUCT_M.first * M50, 500);
+  c.end();
+  c.layer('M-DUCT-EXH').pen(0x00a000, 0.5);
+  c.line(200, 600, 200 + LINE_TAG_DUCT_M.second * M50, 600);
+  c.end();
+  c.grey(0, 1);
+  c.text('AIR PLAN', 900, 760, 11);
+  c.text('SCALE 1:50', 900, 780, 9);
+  return buildPdf([{ ...A3, content: c }]);
+}
