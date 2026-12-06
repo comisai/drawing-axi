@@ -1505,6 +1505,51 @@ describe('bill', () => {
       const r = await rowsFile('L2', basis);
       assert.equal(r.code, 0, r.stdout);
     }
+    // A summary whose boxes left out all of its sheet's pipe still measures
+    // its floor: counts pass, metres do not.
+    save('l2-boxed-out.json', {
+      ...L2_FLOOR,
+      file: 'l2-boxed.pdf',
+      totals: { assigned: 0, unassigned: 0, unassigned_share_pct: 0 },
+      systems: [],
+      sizes: [],
+      excluded: [[0, 0, 2000, 2000]],
+      excluded_m: 18,
+    });
+    writeFileSync(
+      join(dir, 'boxed.csv'),
+      'floor,description,size,unit,quantity,basis\n' +
+        'L2,Floor drain,,each,4,counted\n' +
+        'L2,Cold water,Ø25,m,12.5,measured\n',
+    );
+    const boxed = await run(
+      'bill',
+      'L2=l2-boxed-out.json',
+      '--rows',
+      'boxed.csv',
+      '--xlsx',
+      'boxed.xlsx',
+    );
+    assert.equal(boxed.code, 2, boxed.stdout);
+    assert.match(
+      String(body(boxed.stdout).message),
+      /^Row 3 of the --rows file gives metres for floor L2, which its summaries measure\./,
+    );
+    writeFileSync(
+      join(dir, 'boxed.csv'),
+      'floor,description,size,unit,quantity,basis\nL2,Floor drain,,each,4,counted\n',
+    );
+    const counts = await ok(
+      'bill',
+      'L2=l2-boxed-out.json',
+      '--rows',
+      'boxed.csv',
+      '--xlsx',
+      'boxed.xlsx',
+    );
+    assert.equal(counts.set_total_m, 0);
+    assert.equal(records(book('boxed.xlsx'), 'Coverage')[0]?.left_out_pct, 100);
+
     // A floor no summary measures takes metres as before.
     const other = await rowsFile('Roof', 'measured');
     assert.equal(other.code, 0, other.stdout);

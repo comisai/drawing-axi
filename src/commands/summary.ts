@@ -294,7 +294,12 @@ const excludedLine = (
   boxes.length
     ? `${plural(boxes.length, 'box', 'boxes')} left out of every length, symbol and area: ${boxes.map(boxText).join('; ')}${
         metres
-          ? `; they hold ${round(metres.out, 1)} m of the sheet's ${round(metres.whole, 1)} m of measured pipe (${metres.whole > 0 ? Math.round((metres.out / metres.whole) * 100) : 0}%)`
+          ? `; they hold ${round(metres.out, 1)} m of the sheet's ${round(metres.whole, 1)} m of measured pipe (${metres.whole > 0 ? Math.round((metres.out / metres.whole) * 100) : 0}%)${
+              metres.whole >= MIN_SYSTEM_M &&
+              metres.whole - metres.out < MIN_SYSTEM_M
+                ? '. The boxes leave out the whole drawing: bill takes counts for its floor, but no metres from --rows. Exclude only a legend, key plan or title area to bill its pipe'
+                : ''
+            }`
           : ''
       }`
     : null;
@@ -1060,9 +1065,10 @@ export async function summary(input: CommandInput): Promise<string> {
           'measure',
         )
       : null;
-  // What the boxes left out: the same groups measured without them. Boxes
-  // that leave none of the sheet's measured pipe are refused, so no
-  // summary stands for a sheet it did not measure.
+  // What the boxes left out: the same groups measured without them, saved
+  // for bill. Boxes that leave none of the sheet's measured pipe are said:
+  // bill then takes no metres for its floor from --rows, so a summary that
+  // measures nothing cannot stand for a sheet whose pipe was boxed out.
   const groupsM = (doc: Json | null): number =>
     rows(doc, 'groups').reduce((t, g) => t + num(g.length_m), 0);
   let excludedM: { out: number; whole: number } | null = null;
@@ -1085,10 +1091,6 @@ export async function summary(input: CommandInput): Promise<string> {
         : null;
     const wholeM = groupsM(whole);
     const keptM = groupsM(measureDoc);
-    if (whole && keptM < MIN_SYSTEM_M && wholeM >= MIN_SYSTEM_M)
-      throw usage(
-        `The boxes leave out the whole drawing: of the sheet's ${round(wholeM, 1)} m of measured pipe, ${round(keptM, 1)} m is left. Exclude only a legend, key plan or title area.`,
-      );
     if (whole)
       excludedM = {
         out: round(Math.max(0, wholeM - keptM), 2),

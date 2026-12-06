@@ -1341,13 +1341,18 @@ const OWN_METRES = /^\s*(vertical|stated|אנכי|נקוב)(?![\p{L}\p{N}])/iu;
  * Lengths of a floor come from its summaries: a --rows row in metres for a
  * floor a summary measures is refused, unless its basis is vertical or
  * stated. Pipe measured outside the summaries would carry the workbook's
- * stamp without the summaries' checks.
+ * stamp without the summaries' checks. A summary whose --exclude boxes left
+ * out the sheet's pipe measures its floor too: its pipe is there, boxed out.
  */
 function checkMetreRows(extra: ExtraRow[], sheets: SheetIn[], w: Words): void {
   const measured = new Map<string, string>();
-  for (const s of sheets)
-    if (s.measured && s.assigned + s.unassignedM > 0)
+  for (const s of sheets) {
+    const out = s.doc.excluded_m;
+    const boxedOut =
+      !!excludedText(s.doc) && (typeof out !== 'number' || out > 0);
+    if (s.measured && (s.assigned + s.unassignedM > 0 || boxedOut))
       measured.set(floorKey(s.floor), s.floor);
+  }
   const own = extra.filter(
     (e) =>
       e.to === 'bill' &&

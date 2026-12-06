@@ -887,13 +887,13 @@ describe('summary --exclude', () => {
     }
   });
 
-  it('refuses boxes that leave none of the measured pipe, by colour or by layer', async () => {
+  it('says when the boxes leave out the whole drawing, by colour or by layer', async () => {
     for (const [file, boxes] of [
       ['key-plan.pdf', ['0,0,1191,842']],
       // Two boxes that leave only the title block and the legend.
       ['layered.pdf', ['0,0,880,842', '880,300,1191,590']],
     ] as const) {
-      const refused = await run(
+      const r = await run(
         'summary',
         file,
         ...boxes.flatMap((b) => ['--exclude', b]),
@@ -901,12 +901,16 @@ describe('summary --exclude', () => {
         'none-left.json',
         '--force',
       );
-      assert.equal(refused.code, 2, refused.stdout);
+      assert.equal(r.code, 0, r.stdout);
       assert.match(
-        String(body(refused.stdout).message),
-        /^The boxes leave out the whole drawing: of the sheet's [\d.]+ m of measured pipe, 0 m is left\. Exclude only a legend, key plan or title area\.$/,
+        String(body(r.stdout).excluded),
+        /; they hold ([\d.]+) m of the sheet's \1 m of measured pipe \(100%\)\. The boxes leave out the whole drawing: bill takes counts for its floor, but no metres from --rows\. Exclude only a legend, key plan or title area to bill its pipe$/,
       );
-      assert.equal(existsSync(join(dir, 'none-left.json')), false);
+      const saved = JSON.parse(
+        readFileSync(join(dir, 'none-left.json'), 'utf8'),
+      );
+      assert.ok(saved.excluded_m > 0);
+      assert.equal(saved.totals?.assigned ?? 0, 0);
     }
   });
 });
