@@ -580,7 +580,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         required: true,
         value: '<ops.json>',
         summary:
-          'The changes: set_text, add_text, restyle_run, delete_run, reroute, add_polyline, add_arrow, add_cloud, remove_annotations. like copies the run or the arrow at a point',
+          "The changes: set_text (an empty value removes the label), add_text, restyle_run, delete_run, reroute, add_polyline, add_arrow, add_cloud, delete_markup (a colour's clouds, notes and comments in a region), highlight_text, remove_annotations. like copies the run or the arrow at a point, colour exactly as the drawing writes it",
       },
       out: {
         type: 'string',
