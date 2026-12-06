@@ -20,7 +20,8 @@ export const TAGS = {
 /**
  * Airflow tags beside short lines of a duct layer, in a column as a legend's
  * rows are: four captions, two styles, no system named. The plan draws 12 m
- * of duct in the first style and 6 m in the second.
+ * of duct in the first style and 6 m in the second. A damper mark, VD,
+ * lies over the first line.
  */
 export function tagsSheet(): Buffer {
   const c = new Content();
@@ -39,7 +40,10 @@ export function tagsSheet(): Buffer {
   c.layer('M-DUCT-BOX').pen(0x00a000, 0.5);
   c.line(200, 600, 200 + TAGS.box_m * M50, 600);
   c.end();
+  // A damper mark drawn over the first duct line: a label in the box that
+  // is no caption.
   c.grey(0, 1);
+  c.text('VD', 425, 96, 6);
   c.text('AIR PLAN', 900, 760, 11);
   c.text('SCALE 1:50', 900, 780, 9);
   return buildPdf([{ ...A3, content: c }]);

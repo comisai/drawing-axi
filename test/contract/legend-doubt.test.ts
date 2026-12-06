@@ -101,6 +101,14 @@ describe('a doubtful legend', () => {
     );
   });
 
+  it('labels --count leaves no box out for it, as summary does', async () => {
+    const r = await run('labels', 'tags.pdf', '--count', 'VD');
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.equal(rowsOf(doc, 'counts')[0]?.count, 1);
+    assert.equal(doc.legend_box, undefined);
+  });
+
   it('summary --legend takes a box of four numbers', async () => {
     const r = await run('summary', 'tags.pdf', '--legend', '1,2,3');
     assert.equal(r.code, 2);
