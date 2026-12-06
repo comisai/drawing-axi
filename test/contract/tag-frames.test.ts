@@ -59,7 +59,7 @@ describe('tags frames', () => {
     const doc = await ok('tags', 'a.pdf', '--full', '--save', 'a-tags.json');
     assert.equal(
       doc.summary,
-      '8 tags with a size, 7 of them in a frame, and 3 riser labels, in 7 rows by series, size and frame',
+      '7 tags with a size, 7 of them in a frame, and 3 riser labels, in 6 rows by series, size and frame',
     );
     assert.deepEqual(
       rowsOf(doc, 'tags').map((r) => [
@@ -71,8 +71,7 @@ describe('tags frames', () => {
         r.tags,
       ]),
       [
-        // A number over a size with no outline round it.
-        ['#', '\u00d8110', 'none', 1, null, '5'],
+        // A number over a size with no outline round it is left out.
         ['#', '\u00d8125', 'circle', 3, 'RAIN LEADER', '1 2 3'],
         ['#-#', '\u00d8110', 'circle', 1, 'RAIN LEADER', '4-1'],
         // Letters count only in a frame shared with their size: D has none.
@@ -100,10 +99,21 @@ describe('tags frames', () => {
     assert.equal(file.page, 1);
     assert.equal(
       (file.places as unknown[]).length,
-      8,
+      7,
       'every tag place is saved',
     );
     assert.equal((file.riser_places as unknown[]).length, 3);
+    // It is counted with --loose, with no frame.
+    assert.match(String(doc.left_out), /^1 id and size pair stacked/);
+    const loose = await ok('tags', 'a.pdf', '--full', '--loose');
+    assert.deepEqual(rowsOf(loose, 'tags')[0], {
+      series: '#',
+      size: '\u00d8110',
+      frame: 'none',
+      count: 1,
+      legend: null,
+      tags: '5',
+    });
   });
 
   it('reads a legend with captions left of its samples, and says plainly when a frame has none', async () => {
@@ -223,7 +233,6 @@ describe('bill --counts with tags', () => {
         .filter((r) => r.floor === '1')
         .map((r) => [r.description, r.size, r.unit, r.quantity]),
       [
-        ['# tags, no frame', '\u00d8110', 'each', 1],
         ['RAIN LEADER: # tags, frame: circle', '\u00d8125', 'each', 3],
         ['RAIN LEADER: #-# tags, frame: circle', '\u00d8110', 'each', 1],
         ['WASTE STACK: letter tags, frame: 4 corners', '\u00d8110', 'each', 2],

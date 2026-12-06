@@ -11,7 +11,9 @@ import { isPale, type Label, type Sheet } from '../drawing/model.ts';
 import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
   asIndicated,
+  NO_TEXT,
   nominalPtPerM,
+  readableText,
   type Scale,
   type ViewApart,
   viewsApart,
@@ -25,6 +27,7 @@ import {
 import { findTags, tagFrames, tagSeriesOf } from '../drawing/tags.ts';
 import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
+import { feetDoc, feetTables, unitsOf } from '../output/units.ts';
 import {
   allowanceOf,
   plural,
@@ -300,14 +303,22 @@ function tableOf(name: string, columns: string[], list: Row[]): Table {
 }
 
 /** Write the workbook, and say which sheets it holds and how many rows. */
+/** What summary shows, in the units --units asks for; saved files stay in metres. */
+const inUnits = (input: CommandInput, record: Row): Row =>
+  unitsOf(input.values.units) === 'ft' ? feetDoc(record) : record;
+
 function writeWorkbook(
   input: CommandInput,
   file: string,
   tables: Table[],
 ): Row {
   const path = resolvePath(input.io, file);
+  const shown =
+    unitsOf(input.values.units) === 'ft'
+      ? feetTables(tables, '', '', '')
+      : tables;
   try {
-    writeFileSync(path, stampedWorkbook(tables, 'summary'));
+    writeFileSync(path, stampedWorkbook(shown, 'summary'));
   } catch (error) {
     throw new AxiError(
       'not_found',
@@ -387,13 +398,13 @@ function scaleChecks(
     out.push({
       check: 'scale',
       result: 'pass',
-      detail: `the scale bar's ${bar.metres} m agrees with 1:${scale.ratio} within ${Math.abs(bar.differencePct)}%${bar.dimensionLabel ? `, and the dimension ${bar.dimensionLabel} confirms it` : ''}`,
+      detail: `the scale bar's ${bar.shown} agrees with 1:${scale.ratio} within ${Math.abs(bar.differencePct)}%${bar.dimensionLabel ? `, and the dimension ${bar.dimensionLabel} confirms it` : ''}`,
     });
   else if (bar)
     out.push({
       check: 'scale',
       result: 'fail',
-      detail: `the scale bar reads ${bar.metres} m, ${bar.differencePct}% off 1:${scale.ratio}, and no dimension confirms either`,
+      detail: `the scale bar reads ${bar.shown}, ${bar.differencePct}% off 1:${scale.ratio}, and no dimension confirms either`,
       next: 'Run `drawing-axi scale <file.pdf>`, then confirm one written dimension and pass --scale 1:N',
     });
   else if (scale.basis === 'flag')
@@ -519,14 +530,20 @@ const NO_SCALE_CHECK: Check = {
  * states one gives it through `overlap`.
  */
 const noScaleCheck = (sheet: Sheet): Check =>
-  asIndicated(sheet)
+  !readableText(sheet)
     ? {
         ...NO_SCALE_CHECK,
-        detail:
-          'the sheet states no scale, and its title block gives it as indicated, so nothing is measured',
-        next: 'Run `drawing-axi overlap <file.pdf> <detail.pdf>` with a detail of the same floor to read the scale from where the detail fits, then run `drawing-axi summary <file.pdf> --scale 1:N`',
+        detail: `no readable scale text: ${NO_TEXT}, so nothing is measured`,
+        next: 'Read the scale from the title block on `drawing-axi render <file.pdf>`, then run `drawing-axi summary <file.pdf> --scale 1:N`',
       }
-    : NO_SCALE_CHECK;
+    : asIndicated(sheet)
+      ? {
+          ...NO_SCALE_CHECK,
+          detail:
+            'the sheet states no scale, and its title block gives it as indicated, so nothing is measured',
+          next: 'Run `drawing-axi overlap <file.pdf> <detail.pdf>` with a detail of the same floor to read the scale from where the detail fits, then run `drawing-axi summary <file.pdf> --scale 1:N`',
+        }
+      : NO_SCALE_CHECK;
 
 /** The scale checks, with next steps that need no stroked line. */
 function filledScaleChecks(scale: Scale, coverM: number): Check[] {
@@ -750,7 +767,7 @@ async function filledSummary(
     };
     if (saved) record.saved = saved;
     return recordOutput(
-      record,
+      inUnits(input, record),
       whole,
       'drawing-axi summary <file.pdf> --save <file.json>',
       help,
@@ -812,6 +829,7 @@ export async function summary(input: CommandInput): Promise<string> {
   if (xlsxFlag !== undefined && !/\.xlsx$/i.test(xlsxFlag))
     throw usage('--xlsx must end in .xlsx.');
   const force = input.values.force === true;
+  unitsOf(input.values.units);
   for (const [flag, path] of [
     ['--out', outFlag],
     ['--xlsx', xlsxFlag],
@@ -973,9 +991,12 @@ export async function summary(input: CommandInput): Promise<string> {
       );
     const saved = save(input.io, str(input.values, 'save'), seal(record));
     if (saved) record.saved = saved;
-    return recordOutput(record, full, 'drawing-axi render <file.pdf>', [
-      ...new Set(checks.flatMap((c) => (c.next ? [c.next] : []))),
-    ]);
+    return recordOutput(
+      inUnits(input, record),
+      full,
+      'drawing-axi render <file.pdf>',
+      [...new Set(checks.flatMap((c) => (c.next ? [c.next] : [])))],
+    );
   }
 
   let scale: Scale | null = null;
@@ -2101,9 +2122,10 @@ export async function summary(input: CommandInput): Promise<string> {
           !inLegend(l, 0) &&
           !excluded.some((b) => inBox(b, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)),
       ),
-      // As `tags` reads them: a letter alone or a number with a sub-number
-      // is a tag where it shares a frame with its size.
-      tagFrames(sheet),
+      // As `tags` reads them: an id pairs with a size in a tag frame, a
+      // referenced plan's frames among them, and a letter alone or a number
+      // with a sub-number is a tag where it shares a frame with its size.
+      tagFrames(sheet, { xrefs: true }),
     ),
     legendBox ? labels.filter((l) => inLegend(l, LEGEND_MARGIN)) : null,
   );
@@ -2454,7 +2476,7 @@ export async function summary(input: CommandInput): Promise<string> {
     // owner about, printed on top of the bound so that no row shown before
     // gives way to them.
     return recordOutput(
-      record,
+      inUnits(input, record),
       whole,
       narrower,
       help,

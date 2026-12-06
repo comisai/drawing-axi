@@ -21,7 +21,13 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
 import { AxiError, usage } from '../errors.ts';
-import { listOutput, plural, type Row } from '../output/views.ts';
+import { feetDoc, feetTables, unitsOf } from '../output/units.ts';
+import {
+  type ListView,
+  listOutput,
+  plural,
+  type Row,
+} from '../output/views.ts';
 import type { Cell, Formula, Table } from '../output/xlsx.ts';
 import { answerOf, askOverOf } from './answer.ts';
 import {
@@ -1947,6 +1953,7 @@ export async function bill(input: CommandInput): Promise<string> {
     throw usage('--lang takes en or he.');
   const lang = langFlag as Lang;
   const w: Words = WORDS[lang];
+  const units = unitsOf(input.values.units);
   const xlsxPath = resolvePath(input.io, xlsxFlag);
   if (input.values.force !== true && existsSync(xlsxPath))
     throw new AxiError(
@@ -2838,7 +2845,22 @@ export async function bill(input: CommandInput): Promise<string> {
     labelledShare: rules.labelledShare,
   });
   try {
-    writeFileSync(xlsxPath, stampedWorkbook(tables, 'bill', answer.json));
+    // In feet, the tables the bill builds are restated; an owner's own
+    // --sheet is written as given. The answer kept in it stays in metres,
+    // as saved files do.
+    const shown =
+      units === 'ft'
+        ? [
+            ...feetTables(
+              tables.slice(0, tables.length - extraSheets.length),
+              w.metre,
+              w.billColumns[4],
+              w.billColumns[5],
+            ),
+            ...extraSheets,
+          ]
+        : tables;
+    writeFileSync(xlsxPath, stampedWorkbook(shown, 'bill', answer.json));
   } catch (error) {
     throw new AxiError(
       'not_found',
@@ -2974,7 +2996,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const systemsN = new Set(
     [...lines.values()].flatMap((m) => [...m.values()].map((l) => l.system)),
   ).size;
-  return listOutput({
+  const view: ListView = {
     key: 'floors',
     summary: `bill of ${plural(floors.length, 'floor')} from ${plural(sheets.length, 'sheet')}: ${round(billM, 1)} m in ${plural(systemsN, 'system')}${onceAll ? `, ${round(onceAll, 1)} m drawn on two sheets counted once` : ''}${unassignedAll > 0 ? `; ${round(unassignedAll, 1)} m unassigned, in no total` : ''}${counts.length ? `; ${plural(countedAll, 'counted label')} in ${plural(countRows.length, 'row')}` : ''}${storeys.size ? `; the building with its storeys: ${round(buildingM, 1)} m` : ''}`,
     head: {
@@ -3031,7 +3053,8 @@ export async function bill(input: CommandInput): Promise<string> {
     help: help.slice(0, 3),
     full: input.values.full === true,
     narrower: 'fewer summaries',
-  });
+  };
+  return listOutput(units === 'ft' ? feetDoc(view) : view);
 }
 
 /** The row's total: its quantity times its unit price, empty until priced. */

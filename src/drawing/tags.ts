@@ -6,6 +6,13 @@
 // what the tag is, and the legend shows the same frame beside a caption.
 // A riser may also be written as one label: a code, a size and a direction
 // ("P-7 Ø4\" UP/DN").
+//
+// A number in a circle is also how plans mark rooms, grid lines and stairs,
+// and a size label of a pipe often sits just below one. So by default an id
+// pairs with a size only inside the same closed tag frame, or when its own
+// frame is drawn by the sheet's own office on a layer that is not an
+// architect's (see `tagLayer`). `--loose` pairs any id and size stacked one
+// line apart, as before.
 
 import type { Label, Sheet } from './model.ts';
 import { pipeSize, sizeOf, sizeText } from './sizes.ts';
@@ -36,7 +43,10 @@ const ID =
 const FRAMED_ID = /^(?:[A-Za-z]|\d{1,3}-\d{1,2})$/;
 
 /** Whether a label's middle lies in a frame's box. */
-export const middleIn = (l: Label, f: Frame): boolean => {
+export const middleIn = (
+  l: Label,
+  f: Pick<Frame, 'x0' | 'y0' | 'x1' | 'y1'>,
+): boolean => {
   const x = (l.x0 + l.x1) / 2;
   const y = (l.y0 + l.y1) / 2;
   return x >= f.x0 && x <= f.x1 && y >= f.y0 && y <= f.y1;
@@ -64,13 +74,17 @@ export function seriesOf(id: string): string {
 }
 
 /**
- * The tags among labels. Given the sheet's tag frames, a letter alone or a
- * number with a sub-number is an identifier too, when it shares a frame with
- * its size; and each tag carries its frame.
+ * The tags among labels. Given the sheet's tag frames, an id pairs only
+ * with a size inside its own tag frame, or with one stacked beside it when
+ * that frame lies on a layer of the sheet's own office (`tagLayer`); with
+ * `loose`, or no frames, any id and size stacked one line apart pair. Given
+ * frames, a letter alone or a number with a sub-number is an identifier too,
+ * when it shares a frame with its size; and each tag carries its frame.
  */
 export function findTags(
   labels: readonly Label[],
   frames?: ReadonlyMap<string, readonly Frame[]>,
+  options: { loose?: boolean } = {},
 ): Tag[] {
   const ids: Label[] = [];
   const framedOnly = new Set<Label>();
@@ -123,6 +137,7 @@ export function findTags(
           const down = Math.abs(iy - cy);
           if (down > height * 1.8 || across > height * 1.5) continue;
           if (down < height * 0.3) continue;
+          if (frames && !options.loose && !framed(id, cx, cy, frames)) continue;
           const d = Math.hypot(across, down);
           if (d < bestDistance) {
             best = id;
@@ -163,6 +178,8 @@ export interface Frame {
   x1: number;
   y1: number;
   shape: FrameShape;
+  /** The name of the layer it is drawn on, empty for none. */
+  layer: string;
 }
 
 /** The shape of a closed curve that is no circle and has no corners. */
@@ -275,6 +292,41 @@ export function frameShape(pts: readonly number[]): FrameShape {
   return `${k} corners, turned ${degrees}\u00b0`;
 }
 
+/**
+ * Layers whose frames are an architect's marks: by the layer standards most
+ * CAD offices follow (the US National CAD Standard, ISO 13567, AIA), a name
+ * starting A- is architectural and I- interiors, where room, door and window
+ * numbers are drawn in circles. A referenced file's layers (a bar in the
+ * name) are the background others drew, an architect's plan most often.
+ */
+const ARCHITECT_LAYER = /^[AI][-_]/i;
+
+/**
+ * Whether a frame's layer may hold a riser tag drawn beside its size: not an
+ * architect's layer and not a referenced file's. A tag whose id and size lie
+ * in one frame needs no such layer: a consultant's whole plan is often a
+ * referenced file of the sheet, its tags with it.
+ */
+export const tagLayer = (layer: string): boolean =>
+  !ARCHITECT_LAYER.test(layer.trim()) && !layer.includes('|');
+
+/**
+ * Whether an id may pair with the size whose middle is at (x, y): both lie
+ * in one tag frame, or the id's frame lies on a layer `tagLayer` allows.
+ */
+function framed(
+  id: Label,
+  x: number,
+  y: number,
+  frames: ReadonlyMap<string, readonly Frame[]>,
+): boolean {
+  const frame = frameRound(id, frames);
+  if (!frame) return false;
+  if (x >= frame.x0 && x <= frame.x1 && y >= frame.y0 && y <= frame.y1)
+    return true;
+  return tagLayer(frame.layer);
+}
+
 /** A tag frame is at most this many times the height of its text. */
 const FRAME_TEXT_HEIGHTS = 4;
 /** A tag frame is at most this large on paper, in points (15 mm). */
@@ -285,12 +337,79 @@ const FRAME_CLOSED = 0.5;
 const FRAME_SLACK = 1;
 const FRAME_CELL = 48;
 
+/** A side of a box drawn as separate lines is square to the sheet within this, in points. */
+const SIDE_SQUARE = 0.2;
+/** Corners of a box drawn as separate lines meet within this, in points. */
+const SIDE_CORNER = 0.5;
+
 /**
- * The closed outlines on a sheet small enough to be tag frames. A layer of a
- * referenced file, whose name holds a bar, is the background others drew:
- * its boxes are rooms and fittings, not tags.
+ * Boxes drawn as four separate lines, as many exports explode a rectangle:
+ * a side along x, two sides along y from its ends, as long as each other,
+ * and a side along x joining their far ends. Each as [x0, y0, x1, y1, layer].
  */
-export function tagFrames(sheet: Sheet): Map<string, Frame[]> {
+function boxesOfLines(
+  sheet: Sheet,
+  xrefs: boolean,
+): Array<[number, number, number, number, number]> {
+  const across: Array<[number, number, number, number]> = [];
+  const down = new Map<string, Array<[number, number, number]>>();
+  const at = (x: number, y: number) =>
+    `${Math.round(x / SIDE_CORNER)},${Math.round(y / SIDE_CORNER)}`;
+  const flat = new Set<string>();
+  for (const stroke of sheet.strokes) {
+    const p = stroke.pts;
+    if (p.length !== 4) continue;
+    if (!xrefs && sheet.layers[stroke.layer]?.name.includes('|')) continue;
+    let [ax, ay, bx, by] = p as unknown as [number, number, number, number];
+    const w = Math.abs(bx - ax);
+    const h = Math.abs(by - ay);
+    if (h <= SIDE_SQUARE && w >= 1 && w <= FRAME_MOST) {
+      if (bx < ax) [ax, bx] = [bx, ax];
+      across.push([ax, (ay + by) / 2, bx, stroke.layer]);
+      flat.add(`${at(ax, ay)}:${at(bx, ay)}`);
+    } else if (w <= SIDE_SQUARE && h >= 1 && h <= FRAME_MOST) {
+      if (by < ay) [ay, by] = [by, ay];
+      const x = (ax + bx) / 2;
+      for (const k of [at(x, ay), at(x, by)]) {
+        const list = down.get(k);
+        if (list) list.push([x, ay, by]);
+        else down.set(k, [[x, ay, by]]);
+      }
+    }
+  }
+  const out: Array<[number, number, number, number, number]> = [];
+  for (const [x0, y, x1, layer] of across) {
+    // The sides down from this side's ends: it is the box's top.
+    const left = (down.get(at(x0, y)) ?? []).filter(
+      ([x, ya]) =>
+        Math.abs(x - x0) <= SIDE_CORNER && Math.abs(ya - y) <= SIDE_CORNER,
+    );
+    const right = (down.get(at(x1, y)) ?? []).filter(
+      ([x, ya]) =>
+        Math.abs(x - x1) <= SIDE_CORNER && Math.abs(ya - y) <= SIDE_CORNER,
+    );
+    for (const [, , yl] of left)
+      for (const [, , yr] of right) {
+        if (Math.abs(yl - yr) > SIDE_CORNER) continue;
+        const y1 = (yl + yr) / 2;
+        if (!flat.has(`${at(x0, y1)}:${at(x1, y1)}`)) continue;
+        out.push([x0, y, x1, y1, layer]);
+      }
+  }
+  return out;
+}
+
+/**
+ * The closed outlines on a sheet small enough to be tag frames: a closed
+ * path, or a box drawn as four separate lines. A layer of a referenced file,
+ * whose name holds a bar, is the background others drew: its boxes are rooms
+ * and fittings, not tags, unless `xrefs` asks for them, as `tags` does for an
+ * id and a size in one frame.
+ */
+export function tagFrames(
+  sheet: Sheet,
+  options: { xrefs?: boolean } = {},
+): Map<string, Frame[]> {
   const grid = new Map<string, Frame[]>();
   for (const stroke of sheet.strokes) {
     const p = stroke.pts;
@@ -303,7 +422,8 @@ export function tagFrames(sheet: Sheet): Map<string, Frame[]> {
       ) > FRAME_CLOSED
     )
       continue;
-    if (sheet.layers[stroke.layer]?.name.includes('|')) continue;
+    if (!options.xrefs && sheet.layers[stroke.layer]?.name.includes('|'))
+      continue;
     let x0 = Infinity;
     let y0 = Infinity;
     let x1 = -Infinity;
@@ -320,7 +440,28 @@ export function tagFrames(sheet: Sheet): Map<string, Frame[]> {
       continue;
     const k = `${Math.floor((x0 + x1) / 2 / FRAME_CELL)},${Math.floor((y0 + y1) / 2 / FRAME_CELL)}`;
     const list = grid.get(k);
-    const frame = { x0, y0, x1, y1, shape: frameShape(p) };
+    const frame = {
+      x0,
+      y0,
+      x1,
+      y1,
+      shape: frameShape(p),
+      layer: sheet.layers[stroke.layer]?.name ?? '',
+    };
+    if (list) list.push(frame);
+    else grid.set(k, [frame]);
+  }
+  for (const [x0, y0, x1, y1, layer] of boxesOfLines(sheet, !!options.xrefs)) {
+    const k = `${Math.floor((x0 + x1) / 2 / FRAME_CELL)},${Math.floor((y0 + y1) / 2 / FRAME_CELL)}`;
+    const frame = {
+      x0,
+      y0,
+      x1,
+      y1,
+      shape: '4 corners',
+      layer: sheet.layers[layer]?.name ?? '',
+    };
+    const list = grid.get(k);
     if (list) list.push(frame);
     else grid.set(k, [frame]);
   }

@@ -962,8 +962,18 @@ export function tags(input: CommandInput): string {
   const full = input.values.full === true;
   const fontTextStatus = fontStatus(sheet);
   const { picked, area } = pickLabels(input, sheet.labels, true);
-  const frames = tagFrames(sheet);
-  const found = findTags(picked, frames);
+  // By default an id pairs with a size only in one tag frame, or beside its
+  // frame on the sheet's own layer; --loose pairs any id and size stacked.
+  // A referenced plan's frames count: its tags come with it.
+  const loose = input.values.loose === true;
+  const frames = tagFrames(sheet, { xrefs: true });
+  const found = findTags(picked, frames, { loose });
+  const unframed = loose
+    ? 0
+    : findTags(picked, frames, { loose: true }).length - found.length;
+  const unframedNote = unframed
+    ? `${plural(unframed, 'id and size pair')} stacked one line apart left out: no tag frame holds both, and the id has no frame of its own on a layer the sheet's office drew (a number in a circle on an architect's or a referenced layer is a room, grid line or stair). Run with --loose to count them as tags`
+    : null;
   const unclear: Label[] = [];
   const risers = findRisers(picked, words, unclear);
   const firstUnclear = unclear[0];
@@ -1010,6 +1020,7 @@ export function tags(input: CommandInput): string {
     exclude: area.exclude,
     source: str(input.values, 'source') ?? 'all',
     risers: words.length ? words.join('|') : 'none',
+    loose,
   };
   const help =
     found.length || risers.length
@@ -1057,6 +1068,7 @@ export function tags(input: CommandInput): string {
         file: name,
         ...fontTextStatus,
         ...heights,
+        left_out: unframedNote,
         risers_unclear: unclearLine,
         saved,
       },
@@ -1174,6 +1186,7 @@ export function tags(input: CommandInput): string {
       file: name,
       ...fontTextStatus,
       ...heights,
+      left_out: unframedNote,
       legend_samples: samples.length
         ? samples
             .map((s) => `${s.shape}: ${s.caption}`)

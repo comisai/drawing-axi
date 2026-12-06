@@ -281,7 +281,7 @@ it('does not let tags or the legend name a series from an unreliable label', asy
   const dir = tempDir();
   writeFileSync(join(dir, 'fixture.pdf'), pdf);
   const tagged = await runBinary(
-    ['tags', 'fixture.pdf', '--save', 'tags.json'],
+    ['tags', 'fixture.pdf', '--loose', '--save', 'tags.json'],
     dir,
   );
   assert.equal(tagged.code, 0, tagged.stdout);

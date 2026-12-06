@@ -25,11 +25,13 @@ function marked(c: Content): void {
   ['5 Roof', '04', '03', '02', '01', '00', 'B1'].forEach((t, i) => {
     c.text(t, 20, 660 + i * 9, 7);
   });
-  // Tags: an identifier over its size.
+  // Tags: an identifier over its size, in one frame.
   c.text('V1', 400, 440, 7);
   c.text('Ø110', 398, 449, 7);
+  c.square(406, 443, 24);
   c.text('R1', 500, 440, 7);
   c.text('Ø110', 498, 449, 7);
+  c.square(506, 443, 24);
   c.text('R1 rain riser', 960, 240, 9);
 }
 

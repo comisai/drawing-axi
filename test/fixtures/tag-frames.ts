@@ -71,7 +71,7 @@ export const FRAMES_A = {
   diamond: [220, 180] as Point,
   /** A letter over a size with no frame: not a tag. */
   bareLetter: [300, 180] as Point,
-  /** A number over a size with no frame: a tag with no frame. */
+  /** A number over a size with no frame: a tag only with --loose. */
   bareNumber: [360, 180] as Point,
   /** The line legend's box holds a floor drain mark at its sample. */
   legendDrain: [450, 244] as Point,

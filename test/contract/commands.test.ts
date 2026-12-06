@@ -124,7 +124,7 @@ describe('home', () => {
       pages: 2,
       sheet: '494 x 317 mm',
       layers: EXPECT.layers,
-      comments: 25,
+      comments: 27,
     });
     assert.equal(rows[0]?.sheet, 'not readable');
   });
@@ -151,7 +151,7 @@ describe('info and scale', () => {
       doc.layers,
       `${EXPECT.layers - 1} with ink on this page, ${EXPECT.layers} in the file (1 switched off)`,
     );
-    assert.equal(doc.labels, '24 stroke-font, 1 font text, 1 notes');
+    assert.equal(doc.labels, '26 stroke-font, 1 font text, 1 notes');
     assert.equal(
       doc.size_labels,
       '9 (4 carry a slope or a system code, as a label on a pipe does)',
@@ -181,7 +181,7 @@ describe('info and scale', () => {
     assert.equal(doc.plotted_at, '98% of the stated scale');
     assert.match(String(doc.scale_bar), /^10 m in 10 cells at x=1090 y=820$/);
     assert.equal(doc.scale_bar_length_pt, 277.795);
-    assert.equal(doc.scale_bar_label, undefined);
+    assert.equal(doc.scale_bar_label, '10');
     const given = await ok('scale', 'plan.pdf', '--pt-per-m', '30');
     assert.equal(given.pt_per_m, 30);
     assert.equal(given.basis, 'points per metre given by flag');
@@ -238,7 +238,9 @@ describe('info and scale', () => {
           c.line(x, 66, x, 70);
         }
       }
-      c.text('5 m', 30 + 5 * cell, 60).text(barLabel, end - 7, 60);
+      c.text('0', 27, 60)
+        .text('5 m', 30 + 5 * cell, 60)
+        .text(barLabel, end - 7, 60);
       c.layer('PIPE')
         .line(30, 100, 30 + 5 * nominal, 100)
         .end();
@@ -417,12 +419,24 @@ describe('labels and tags', () => {
     ]);
   });
 
-  it('pairs riser tags with sizes', async () => {
-    const doc = await ok('tags', 'plan.pdf');
+  it('pairs riser tags with sizes only in a frame, and stacked ones with --loose', async () => {
+    // The sample draws its tags with no frame round them: by default an id
+    // and a size stacked one line apart are no tag, and the head says so.
+    const framed = await ok('tags', 'plan.pdf');
+    assert.equal(
+      framed.summary,
+      '0 tags with a size: the sheet marks no identifier with a size beside it, and no label names a riser with a size and a direction',
+    );
+    assert.match(
+      String(framed.left_out),
+      /^5 id and size pairs stacked one line apart left out: .* Run with --loose to count them as tags$/,
+    );
+    const doc = await ok('tags', 'plan.pdf', '--loose');
     assert.equal(
       doc.summary,
       '5 tags with a size, in 2 rows by series, size and frame',
     );
+    assert.equal(doc.left_out, undefined);
     // No outline is drawn round these tags: their frame is none, and no
     // legend line is named for them.
     assert.deepEqual(rowsOf(doc, 'tags'), [
@@ -441,12 +455,19 @@ describe('labels and tags', () => {
         legend: null,
       },
     ]);
-    const full = await ok('tags', 'plan.pdf', '--full');
+    const full = await ok('tags', 'plan.pdf', '--loose', '--full');
     assert.deepEqual(
       rowsOf(full, 'tags').map((r) => r.tags),
       ['G1 G2', 'O1 O2 O3'],
     );
-    const each = await ok('tags', 'plan.pdf', '--each', '--match', 'O|Ø');
+    const each = await ok(
+      'tags',
+      'plan.pdf',
+      '--each',
+      '--loose',
+      '--match',
+      'O|Ø',
+    );
     assert.deepEqual(rowsOf(each, 'tags')[0], {
       tag: 'O1',
       size: 'Ø110',
@@ -1844,7 +1865,7 @@ describe('what real sheets showed', () => {
   });
 
   it('pairs a tag with a size written in font text, and saves every place', async () => {
-    const doc = await ok('tags', 'odd.pdf', '--save', 't.json');
+    const doc = await ok('tags', 'odd.pdf', '--loose', '--save', 't.json');
     assert.deepEqual(rowsOf(doc, 'tags'), [
       { series: 'R', size: '4"', frame: 'none', count: 1, legend: null },
       { series: 'R', size: 'Ø110', frame: 'none', count: 1, legend: null },
@@ -2064,7 +2085,7 @@ describe('sizes written alone', () => {
       ['grey', 'Ø63'],
       ['t', 'unsized'],
     ]);
-    const tags = await ok('tags', 'odd.pdf', '--full');
+    const tags = await ok('tags', 'odd.pdf', '--loose', '--full');
     assert.ok(rowsOf(tags, 'tags').some((r) => r.tags === 'R2'));
     // A size written alone sizes a group named by a code; a fixture's label
     // with its sizes in it sizes nothing.

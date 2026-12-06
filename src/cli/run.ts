@@ -36,6 +36,12 @@ import {
   usageLine,
 } from './table.ts';
 
+const UNITS_FLAG = {
+  type: 'string',
+  value: '<m|ft>',
+  summary: 'Feet, LF, SF; saves stay in metres',
+} as const;
+
 const FILE = [{ name: '<file.pdf>', required: true }];
 const LEVEL_CAPTIONS: FlagSpec = {
   type: 'boolean',
@@ -121,7 +127,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       exclude: {
         ...AREA_FLAGS.exclude,
-        summary: 'Leave this box out, such as a title block or key plan',
+        summary: 'Leave this box out, such as a title block',
       },
       'storey-box': {
         type: 'string',
@@ -160,6 +166,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<pdf[:page]>',
         summary: 'Legend on another sheet',
       },
+      units: UNITS_FLAG,
       page: PAGE_FLAG,
       full: FULL_FLAG,
       save: SAVE_FLAG,
@@ -266,6 +273,11 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'tags',
     args: FILE,
     flags: {
+      loose: {
+        type: 'boolean',
+        summary:
+          'Pair any id with a size stacked beside it, framed or not, as before 0.3.12',
+      },
       match: MATCH,
       source: SOURCE,
       each: EACH,
@@ -477,6 +489,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<on|off>',
         summary:
           'File a colour by labels that name one legend row in its own words, default on',
+      },
+      units: {
+        ...UNITS_FLAG,
+        summary:
+          'Write pipe in linear feet (LF) and areas in square feet, default m; summaries stay in metres',
       },
       force: {
         type: 'boolean',

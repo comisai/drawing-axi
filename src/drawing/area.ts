@@ -1341,21 +1341,33 @@ export function crossesOf(
   return out;
 }
 
-/** An area a label states: `12.50 m²`, `12,5 m2`, `12.50 מ"ר`. */
+/**
+ * An area a label states: `12.50 m²`, `12,5 m2`, `12.50 מ"ר`, or in square
+ * feet as offices that draw in feet write it: `135 SF`, `135 sq ft`,
+ * `135 sq. ft.`, `135 ft²`. SF is read in capitals only, so a word such as
+ * "sf" in a note is not an area.
+ */
 const NUMBER = String.raw`(\d{1,3}(?:,\d{3})+(?:\.\d{1,3})?|\d{1,6}(?:[.,]\d{1,3})?)`;
 const UNIT = String.raw`(?:m²|m2|m\^2|sq\.?\s?m|sqm|מ\s?["״'׳]{1,2}\s?ר)`;
+const FEET_UNIT = String.raw`(?:sq\.?\s?(?:ft|feet)\.?|ft²|ft2|square\s+feet)`;
 const AREA_AFTER = new RegExp(`${NUMBER}\\s*${UNIT}(?![\\p{L}\\d])`, 'iu');
 const AREA_BEFORE = new RegExp(`(?<![\\p{L}\\d])${UNIT}\\s*${NUMBER}`, 'iu');
+const FEET_AFTER = new RegExp(`${NUMBER}\\s*${FEET_UNIT}(?![\\p{L}\\d])`, 'iu');
+const SF_AFTER = new RegExp(`${NUMBER}\\s*SF(?![\\p{L}\\d]|-\\d)`, 'u');
+/** Square feet in a square metre. */
+const SF_PER_M2 = 1 / (0.3048 * 0.3048);
 
 /** The square metres a label states, or null when it states none. */
 export function statedArea(text: string): number | null {
-  const m = AREA_AFTER.exec(text) ?? AREA_BEFORE.exec(text);
+  const metric = AREA_AFTER.exec(text) ?? AREA_BEFORE.exec(text);
+  const feet = metric ? null : (FEET_AFTER.exec(text) ?? SF_AFTER.exec(text));
+  const m = metric ?? feet;
   if (!m) return null;
   let raw = m[1] as string;
   // 1,234.5 has a thousands comma; 12,5 has a decimal comma.
   if (/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(raw)) raw = raw.replace(/,/g, '');
   else raw = raw.replace(',', '.');
-  const value = Number(raw);
+  const value = feet ? Number(raw) / SF_PER_M2 : Number(raw);
   return value > 0 && value < 1e6 ? value : null;
 }
 
