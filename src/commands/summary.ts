@@ -1882,12 +1882,14 @@ export async function summary(input: CommandInput): Promise<string> {
         ? `${systems.length - systemsShown} more, use --save or --full`
         : null,
     sizes:
-      sizes.length && systemsShown >= systems.length
+      sizesShown > 0 && systemsShown >= systems.length
         ? sizes.slice(0, sizesShown)
         : null,
     sizes_more:
       sizes.length > sizesShown && systemsShown >= systems.length
-        ? `${sizes.length - sizesShown} more, use --save or --full`
+        ? sizesShown > 0
+          ? `${sizes.length - sizesShown} more, use --save or --full`
+          : `${plural(sizes.length, 'size row')}, use --save or --full`
         : null,
     unassigned: unassigned.length
       ? unassigned.slice(0, full ? unassigned.length : UNASSIGNED_ROWS)
@@ -2021,9 +2023,10 @@ export async function summary(input: CommandInput): Promise<string> {
   };
   if (full) return output(symbolRows.length, systems.length, roomRows.length);
   // Give up rows of the longer of symbol kinds and rooms, then size rows
-  // past the first three, then systems past the first three, until the whole
-  // record fits and no field is cut. A sheet whose sizes are read has more
-  // size rows; they go before any system does.
+  // past the first three, then systems past the first three, then the size
+  // rows left, until the whole record fits and no field is cut. A sheet
+  // whose sizes are read has more size rows; they go before any system
+  // does, and before a check's detail is cut.
   let symbolsShown = Math.min(symbolRows.length, SYMBOL_ROWS);
   let roomsShown = Math.min(roomRows.length, ROOM_ROWS);
   let systemsShown = systems.length;
@@ -2036,6 +2039,7 @@ export async function summary(input: CommandInput): Promise<string> {
     else if (roomsShown > 0) roomsShown--;
     else if (sizesShown > 3) sizesShown--;
     else if (systemsShown > 3) systemsShown--;
+    else if (sizesShown > 0) sizesShown = 0;
     else break;
   }
   const shownText = output(
