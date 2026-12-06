@@ -1809,6 +1809,7 @@ export async function summary(input: CommandInput): Promise<string> {
     symbolsShown: number,
     systemsShown: number,
     roomsShown: number,
+    sizesShown = sizes.length,
   ): Row => ({
     summary: [
       scale ? `1:${scale.ratio}` : 'no scale',
@@ -1843,7 +1844,14 @@ export async function summary(input: CommandInput): Promise<string> {
       systems.length > systemsShown
         ? `${systems.length - systemsShown} more, use --save or --full`
         : null,
-    sizes: sizes.length && systemsShown >= systems.length ? sizes : null,
+    sizes:
+      sizes.length && systemsShown >= systems.length
+        ? sizes.slice(0, sizesShown)
+        : null,
+    sizes_more:
+      sizes.length > sizesShown && systemsShown >= systems.length
+        ? `${sizes.length - sizesShown} more, use --save or --full`
+        : null,
     unassigned: unassigned.length
       ? unassigned.slice(0, full ? unassigned.length : UNASSIGNED_ROWS)
       : null,
@@ -1950,8 +1958,9 @@ export async function summary(input: CommandInput): Promise<string> {
     systemsShown: number,
     roomsShown: number,
     whole = full,
+    sizesShown = sizes.length,
   ) => {
-    const record = recordOf(symbolsShown, systemsShown, roomsShown);
+    const record = recordOf(symbolsShown, systemsShown, roomsShown, sizesShown);
     if (saved) record.saved = saved;
     // The headline and the unassigned line are read whole or not trusted.
     return recordOutput(record, whole, narrower, help, [
@@ -1960,20 +1969,31 @@ export async function summary(input: CommandInput): Promise<string> {
     ]);
   };
   if (full) return output(symbolRows.length, systems.length, roomRows.length);
-  // Give up rows of the longer of symbol kinds and rooms, then systems past
-  // the first three, until the whole record fits and no field is cut.
+  // Give up rows of the longer of symbol kinds and rooms, then size rows
+  // past the first three, then systems past the first three, until the whole
+  // record fits and no field is cut. A sheet whose sizes are read has more
+  // size rows; they go before any system does.
   let symbolsShown = Math.min(symbolRows.length, SYMBOL_ROWS);
   let roomsShown = Math.min(roomRows.length, ROOM_ROWS);
   let systemsShown = systems.length;
+  let sizesShown = sizes.length;
   const fits = () =>
-    output(symbolsShown, systemsShown, roomsShown, true).length <= OUTPUT_LIMIT;
+    output(symbolsShown, systemsShown, roomsShown, true, sizesShown).length <=
+    OUTPUT_LIMIT;
   while (!fits()) {
     if (symbolsShown > 0 && symbolsShown >= roomsShown) symbolsShown--;
     else if (roomsShown > 0) roomsShown--;
+    else if (sizesShown > 3) sizesShown--;
     else if (systemsShown > 3) systemsShown--;
     else break;
   }
-  const shownText = output(symbolsShown, systemsShown, roomsShown);
+  const shownText = output(
+    symbolsShown,
+    systemsShown,
+    roomsShown,
+    full,
+    sizesShown,
+  );
   return shownText;
 }
 
