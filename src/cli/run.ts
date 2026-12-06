@@ -454,7 +454,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: '<pct>',
         summary:
-          'A colour is filed by its labels only when they lie along this % of its length, default 10; 0 for any',
+          'A colour is filed by its whole list of labels only when they lie along this % of its length, default 10; 0 for any',
       },
       'label-words': {
         type: 'string',

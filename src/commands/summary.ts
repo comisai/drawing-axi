@@ -1361,8 +1361,22 @@ export async function summary(input: CommandInput): Promise<string> {
       .sort((a, b) => b[1] - a[1])
       .map(([label, labels]) => ({ label, labels }));
   };
-  const labelsText = (along: Json[]): string => {
-    const found = along.map((l) => text(l.label));
+  // The labels shown beside a colour: the sizes `measure` paired with its
+  // runs, and the labels `layers --by fill` found along its bands, the first
+  // three. `bill` files a colour by its code when these all give one.
+  const labelsOf = (group: string, selector: string): string => {
+    const found = [
+      ...new Set([
+        ...rows(measureDoc, 'labels')
+          .filter((l) => text(l.group) === group)
+          .map((l) => text(l.label)),
+        ...rows(fillDoc, 'not_in_legend')
+          .filter(
+            (b) => `${text(b.layer) || NO_LAYER}@${text(b.color)}` === selector,
+          )
+          .flatMap((b) => rows(b, 'labels').map((l) => text(l.text))),
+      ]),
+    ].filter(Boolean);
     const more = found.length - LABELS_SHOWN;
     return found.length
       ? `${found.slice(0, LABELS_SHOWN).join('; ')}${more > 0 ? ` and ${more} more` : ''}`
@@ -1418,7 +1432,7 @@ export async function summary(input: CommandInput): Promise<string> {
         length_m: round(num(g.length_m), 2),
         runs: num(g.runs),
         share_pct: shareOf(num(g.length_m)),
-        labels: labelsText(along),
+        labels: labelsOf(text(g.group), selector),
         labels_name: labelsNameOf(selector),
         // A layer row's grey is no legend colour of note.
         ...(sharesColour

@@ -222,17 +222,43 @@ describe('filing by labels', () => {
     );
     // The guard is a default: 0 turns it off.
     assert.equal(evidence([summary(HEBREW, [grey])], 0).filings.length, 1);
-    // A code filing is guarded the same way.
+    // A code found only in the whole list is guarded the same way.
+    const coded = {
+      ...colour(
+        '#808080',
+        [
+          ['W1-Ø40', 3],
+          ['W1-Ø32', 1],
+        ],
+        5000,
+        60,
+      ),
+      labels: 'W1-Ø40',
+    };
+    assert.equal(evidence([summary([], [coded])]).questions[0]?.reason, 'few');
+  });
+
+  it('files a colour whose shown labels give one code, as before, unguarded', () => {
+    // Two pipe labels of one code beside it, along little of a long colour.
     const coded = colour(
       '#808080',
       [
-        ['W1-Ø40', 1],
+        ['W1-Ø40', 3],
         ['W1-Ø32', 1],
+        ['F-2Ø4" UP', 1],
       ],
       5000,
       60,
     );
-    assert.equal(evidence([summary([], [coded])]).questions[0]?.reason, 'few');
+    const found = evidence([summary(LATIN, [coded])]);
+    assert.deepEqual(
+      found.filings.map((f) => [f.key, f.code, f.by, f.of, f.total]),
+      [['#808080', 'W1', 'code', 2, 3]],
+    );
+    assert.deepEqual(found.questions, []);
+    // Shown labels cut short are not settled by the first rule.
+    const cut = { ...coded, labels: 'W1-Ø40; W1-Ø32; Ø20 and 4 more' };
+    assert.equal(evidence([summary(LATIN, [cut])]).questions[0]?.reason, 'few');
   });
 
   it('files nothing by words on a sheet with no legend, or when told not to', () => {

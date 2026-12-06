@@ -1471,15 +1471,17 @@ function alongRow(u: Json): { labels: Map<string, number>; cut: boolean } {
 
 /**
  * Colours the legend leaves out, filed by their own labels for the whole
- * set unless --assign files them. The labels are each row's labels along
- * its runs, pooled over every summary given, so a companion sheet's labels
- * count. A riser tag (UP, DN) does not count.
- * - By code: the pipe labels (a code and a size, such as W1-Ø40) all give
- *   one code, at least two of them, and the list is whole.
- * - By words: two or more labels name one legend row by its distinguishing
- *   words (filing.ts), and none names another.
- * Either way, a size label lies along at least --labelled-share of its
- * length.
+ * set unless --assign files them. A riser tag (UP, DN) does not count.
+ * - By the labels shown: when the labels a summary shows beside the row,
+ *   pooled over every summary given, are not cut short and two or more of
+ *   them are pipe labels (a code and a size, such as W1-Ø40) all giving one
+ *   code, the colour is filed under that code, as before.
+ * - Else by every label along its runs (run_labels), pooled over every
+ *   summary given, so a companion sheet's labels count: by code, when the
+ *   pipe labels all give one code, at least two of them; or by words, when
+ *   two or more labels name one legend row by its distinguishing words
+ *   (filing.ts) and none names another. Either way, a size label lies along
+ *   at least --labelled-share of its length.
  * A row the summary lists as a layer is filed by its layer. What its labels
  * leave unfiled is returned as a question with the evidence. `summary`
  * names these filings in its unassigned note, and `bill` makes them.
@@ -1496,6 +1498,9 @@ export function labelEvidence(
       /** Every label, riser tags too. */
       all: Set<string>;
       cut: boolean;
+      /** The labels shown: their codes, pipe labels, all, and a cut list. */
+      shown: { codes: Set<string>; coded: Set<string>; all: Set<string> };
+      shownCut: boolean;
       length: number;
       labelled: number;
       known: boolean;
@@ -1509,6 +1514,8 @@ export function labelEvidence(
         labels: new Map<string, number>(),
         all: new Set<string>(),
         cut: false,
+        shown: { codes: new Set(), coded: new Set(), all: new Set() },
+        shownCut: false,
         length: 0,
         labelled: 0,
         known: true,
@@ -1517,6 +1524,18 @@ export function labelEvidence(
       e.length += num(u.length_m);
       if (typeof u.labelled_m === 'number') e.labelled += u.labelled_m;
       else e.known = false;
+      const raw = text(u.labels).trim();
+      if (CUT_LIST.test(raw)) e.shownCut = true;
+      for (const label of raw.replace(CUT_LIST, '').split(';')) {
+        const t = label.trim();
+        if (!t || t === '-') continue;
+        e.shown.all.add(t);
+        if (RISER_TAG.test(t)) continue;
+        const m = PIPE_LABEL.exec(t);
+        if (!m) continue;
+        e.shown.codes.add((m[1] as string).toUpperCase());
+        e.shown.coded.add(t);
+      }
       const along = alongRow(u);
       if (along.cut) e.cut = true;
       for (const [t, n] of along.labels) {
@@ -1528,6 +1547,29 @@ export function labelEvidence(
   const filings: LabelFiling[] = [];
   const questions: LabelQuestion[] = [];
   for (const [key, e] of byKey) {
+    // The labels shown all give one code.
+    const [shownCode, otherCode] = [...e.shown.codes];
+    if (
+      !e.shownCut &&
+      shownCode &&
+      otherCode === undefined &&
+      e.shown.coded.size >= 2
+    ) {
+      filings.push({
+        key,
+        code: shownCode,
+        by: 'code',
+        of: e.shown.coded.size,
+        total: e.shown.all.size,
+        shown: [...e.shown.coded],
+        length: e.length,
+        labelledPct:
+          e.known && e.length > 0
+            ? round((e.labelled / e.length) * 100, 1)
+            : null,
+      });
+      continue;
+    }
     if (!e.labels.size) continue;
     const labels = [...e.labels].sort((a, b) => b[1] - a[1]).map(([t]) => t);
     const labelledPct =
