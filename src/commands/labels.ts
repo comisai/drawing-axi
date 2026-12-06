@@ -32,6 +32,7 @@ import {
   str,
   wholeSheet,
 } from './common.ts';
+import { grammarOf } from './measure.ts';
 
 const SOURCES: readonly LabelSource[] = ['shx', 'text', 'note'];
 const REEXPORT = 'Ask for a PDF re-exported with selectable text.';
@@ -142,7 +143,7 @@ export function labels(input: CommandInput): string {
       string,
       { code: string; size: string; slope: string; labels: number }
     >();
-    for (const s of sizeLabels(picked)) {
+    for (const s of sizeLabels(picked, grammarOf(input))) {
       const slope =
         /-\s*(\d+(?:\.\d+)?)\s*%/.exec(s.text)?.[1] ??
         /%\s*(\d+(?:\.\d+)?)\s*-/.exec(s.text)?.[1];

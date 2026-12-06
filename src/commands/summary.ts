@@ -625,6 +625,9 @@ export async function summary(input: CommandInput): Promise<string> {
   const shared: Values = {};
   for (const key of ['page', 'scale', 'pt-per-m'])
     if (input.values[key] !== undefined) shared[key] = input.values[key];
+  // A size written alone sizes a run when it lies on that run and on no
+  // other (basis plain). measure leaves it out unless --plain is given.
+  const sizing: Values = { 'plain-one': true };
   // Each reading command runs on the page already read, and its --save
   // record is kept in memory. A command that cannot answer leaves a gap.
   const gaps: string[] = [];
@@ -906,6 +909,7 @@ export async function summary(input: CommandInput): Promise<string> {
             group: groups,
             bands: hasBands,
             exclude: [...exclude, ...viewBoxes],
+            ...sizing,
           },
           'measure',
         )
@@ -939,7 +943,7 @@ export async function summary(input: CommandInput): Promise<string> {
           : null;
       const doc = await run(
         measure,
-        { group: groups, bands: hasBands, ...own, exclude },
+        { group: groups, bands: hasBands, ...own, exclude, ...sizing },
         `view ${i + 1}`,
       );
       const symbolsDoc = await run(

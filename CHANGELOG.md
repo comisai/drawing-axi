@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Sizes written the way other offices write them are read, and two silent misreadings are gone:
+  - A hyphenated inch size, `1-1/4"`, was read as `1/4"`, and a feet-and-inches dimension, `24'-0"`, as a `0"` pipe. `1-1/4"`, `1¼"` and `1 1/4"` are now one size, `1 1/4"`; a feet-and-inches dimension (`24'-0"`, `3' 6 1/2"`) and `0"` are never a size. A number right after a letter stays the code's: `W1-3/4"` is `3/4"`.
+  - `⌀`, `∅` and `ø` read as `Ø`. `Ø110mm`, `110mmØ` and `110 mm` read as `Ø110`. A figure in mm with no sign counts only at the start of a label or after a code, with two or three digits, so `drawn to scale, 200 mm` and `1200 mm` stay notes.
+  - A system code may follow the size: `4" CW` and `Ø150 SD` are run labels of CW and SD. A status word before the size is not the system: `EX-1" CW` is CW. The words are `EX`, `EXIST`, `E`, `NEW`, `RELOC` and `R` by default; `labels --status <words>` replaces them, `--status none` for none. In `measure` and `summary` a word that names a group (a group called `EX`) is that group's code.
+  - `summary` sizes a run from a size written alone, that no riser tag claims, when the size lies within reach of exactly one measured run. The run's basis is `plain` (also in the saved `runs`), counted in `labelled_m`, and `size_labels` says how many did so. Beside two runs or more such a size is left out. `measure` does this only when `summary` runs it: without `--plain` it still leaves sizes written alone out, and `--plain` still takes them all.
+  - A riser tag pairs a size written alone in these forms too, such as `1-1/4"` or `⌀110`.
+  - `bill` reads a colour's labels `CW-DN 50` as CW pipe: `DN` followed by a nominal size is a size, not a riser going down, and a DN size counts as a pipe label. `DN` alone, and `DN 2"`, are still a riser.
+- Output that changes: `labels --sizes`, `measure`, `tags` and `summary` on sheets that write these forms; `summary` on a sheet with a size written alone on one run (its sizes, `labelled_m`, `runs` basis `plain`, `size_labels`); `bill` on summaries whose unassigned colours carry DN labels; `labels --help` (`--status`). On a sheet that writes none of these forms, every command answers what it did before.
+
 ## 0.3.11
 
 - `labels --count '<text>'`, once a text, counts the labels of exactly that text, one a place, and `bill --counts '<floor>=<counts.json>'` prices them per floor, so a worker no longer counts fixture, box and riser labels in a script, where the count and its pricing varied run to run.

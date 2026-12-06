@@ -38,21 +38,97 @@ export interface SizeLabel {
    * caption, which beside a line may be a fixture's or a riser's.
    */
   bandOnly?: boolean;
+  /**
+   * A size written alone that lies within reach of exactly one run: it
+   * sizes that run, which reports its basis as plain.
+   */
+  plain?: boolean;
 }
 
-const METRIC = /\u00d8\s*(\d{1,4}(?:\.\d+)?)(?!\s*["\d.])/;
-const INCH = /(?:\u00d8\s*)?(\d{1,2}(?:\.\d+)?(?:\s*\d\/\d)?|\d\/\d)\s*"/;
+const METRIC = /Ø\s*(\d{1,4}(?:\.\d+)?)(?!\s*["\d.])(?:\s*mm\b)?/i;
+const INCH = /(?:Ø\s*)?(\d{1,2}(?:\.\d+)?(?:\s*\d\/\d)?|\d\/\d)\s*"/;
 const DN = /\bDN\s*(\d{2,4})\b/i;
 /**
  * Right-to-left text is stored as it is seen, so its signs come after their
- * numbers: "Ø160 -1%" reads "%1- 160Ø".
+ * numbers: "Ø160 -1%" reads "%1- 160Ø". Some offices write the sign after
+ * the number on purpose, with its unit: "110mmØ".
  */
-const METRIC_MIRRORED = /(?<![\d.])(\d{2,4})\s*\u00d8/;
+const METRIC_MIRRORED = /(?<![\d.])(\d{2,4})\s*(?:mm\s*)?Ø/i;
+/**
+ * Millimetres with no diameter sign, as "110 mm" or "SW-100mm": only at the
+ * start of the label, or after a code or status word. A figure in mm inside
+ * a sentence is a note's, as "drawn to scale, 200 mm". Two or three digits
+ * only: a four-digit figure in mm is a dimension, such as a 1200 mm opening.
+ */
+const MILLIMETRES =
+  /^(\s*(?:[A-Z][A-Za-z0-9.]{0,5}\s*-\s*|[A-Z]{1,6}\s+)?)(\d{2,3})\s*mm\b/;
 export const SLOPE = /\d\s*-\s*\d+(?:\.\d+)?\s*%|\d\s*%|%\s*\d+(?:\.\d+)?\s*-/;
 const PREFIX = /^[A-Za-z][A-Za-z0-9.]{0,5}\s*-/;
-/** A size and nothing else: Ø63, 4", Ø2", 3/4", Ø1 1/2", DN100. */
+/**
+ * A size and nothing else: Ø63, 4", Ø2", 3/4", Ø1 1/2", DN100, 110 mm,
+ * 110mmØ. Read on the text as `sizeText` writes it.
+ */
 const ALONE =
-  /^(?:\u00d8\s*\d+(?:[.,]\d+)?|\d+\s*\u00d8|(?:\u00d8\s*)?\d+(?:\/\d+)?(?:\s*\d\/\d)?\s*"(?:\s*\u00d8)?|DN\s*\d+)$/i;
+  /^(?:Ø\s*\d+(?:[.,]\d+)?(?:\s*mm)?|\d+\s*(?:mm\s*)?Ø|(?:Ø\s*)?\d+(?:\/\d+)?(?:\s*\d\/\d)?\s*"(?:\s*Ø)?|DN\s*\d+|\d{2,3}\s*mm)$/i;
+
+/**
+ * Words a label may start with to say what is done to the pipe, not which
+ * system it is: existing, new, relocated. In "EX-1" CW" the system is CW.
+ * The default list is the abbreviations common on US and Australian sheets;
+ * `--status` replaces it where an office writes others.
+ */
+export const STATUS_WORDS: readonly string[] = [
+  'EX',
+  'EXIST',
+  'E',
+  'NEW',
+  'RELOC',
+  'R',
+];
+
+/** How the labels of a sheet are read. */
+export interface SizeGrammar {
+  /** Status words, upper case; see `STATUS_WORDS`. */
+  status?: readonly string[];
+}
+
+/** Fractions written as one character: 1½" is 1 1/2". */
+const VULGAR: Readonly<Record<string, string>> = {
+  '½': '1/2',
+  '¼': '1/4',
+  '¾': '3/4',
+  '⅛': '1/8',
+  '⅜': '3/8',
+  '⅝': '5/8',
+  '⅞': '7/8',
+};
+
+/**
+ * A label's text with its size written one way: every diameter sign
+ * (⌀, ∅, ø) as Ø, 1½" as 1 1/2", and 1-1/4" as 1 1/4". A feet-and-inches
+ * dimension, such as 24'-0" or 3' 6 1/2", is a length and never a pipe
+ * size, so it is blanked out.
+ */
+export function sizeText(text: string): string {
+  return (
+    text
+      .replace(/[⌀∅ø]/g, 'Ø')
+      .replace(
+        /(\d)?\s*([¼-¾⅛-⅞])/g,
+        (_m, whole: string | undefined, f: string) =>
+          `${whole === undefined ? '' : `${whole} `}${VULGAR[f] ?? f}`,
+      )
+      .replace(/\d+\s*['’′]\s*-?\s*\d+(?:[\s-]+\d\/\d+)?\s*"/g, (m) =>
+        ' '.repeat(m.length),
+      )
+      // A whole number and a fraction joined by a hyphen are one size. A
+      // number right after a letter is part of a code, as in W1-3/4".
+      .replace(
+        /(?<![A-Za-z0-9./])(\d{1,2})\s?-\s?(\d\/\d{1,2})(?=\s*")/g,
+        '$1 $2',
+      )
+  );
+}
 
 /**
  * A system code: the letters before the first digit, dots left out. "C.W.2-"
@@ -65,35 +141,106 @@ export function codeOf(text: string): string | null {
   return letters || null;
 }
 
-/** The pipe size a label states, or null. */
-export function sizeOf(text: string): string | null {
-  const t = text.trim();
+/** A size found in a label's text: where it starts and ends. */
+interface SizeMatch {
+  size: string;
+  index: number;
+  end: number;
+}
+
+/** An inch size's value in inches: 1 1/4 is 1.25. */
+function inches(size: string): number {
+  let total = 0;
+  for (const part of size.split(' ')) {
+    const [a, b] = part.split('/').map(Number) as [number, number?];
+    total += b === undefined ? a : a / b;
+  }
+  return total;
+}
+
+/** The size in text already written as `sizeText` writes it. */
+function sizeMatch(t: string): SizeMatch | null {
+  const at = (size: string, m: RegExpExecArray): SizeMatch => ({
+    size,
+    index: m.index,
+    end: m.index + m[0].length,
+  });
   const dn = DN.exec(t);
-  if (dn) return `DN${dn[1]}`;
+  if (dn) return at(`DN${dn[1]}`, dn);
   const inch = INCH.exec(t);
   const metric = METRIC.exec(t);
-  if (inch && (!metric || inch.index <= metric.index))
-    return `${(inch[1] as string).replace(/\s+/g, ' ')}"`;
-  if (metric) return `\u00d8${metric[1]}`;
+  // A size of no inches is a dimension's remainder, never a pipe.
+  const inchSize = inch ? (inch[1] as string).replace(/\s+/g, ' ') : null;
+  if (
+    inch &&
+    inchSize &&
+    inches(inchSize) > 0 &&
+    (!metric || inch.index <= metric.index)
+  )
+    return at(`${inchSize}"`, inch);
+  if (metric) return at(`Ø${metric[1]}`, metric);
   const mirrored = METRIC_MIRRORED.exec(t);
-  if (mirrored) return `\u00d8${mirrored[1]}`;
+  if (mirrored) return at(`Ø${mirrored[1]}`, mirrored);
+  const mm = MILLIMETRES.exec(t);
+  // The size starts at its number, after any code before it.
+  if (mm)
+    return {
+      size: `Ø${mm[2]}`,
+      index: (mm[1] as string).length,
+      end: mm[0].length,
+    };
   return null;
 }
 
-export function sizeLabels(labels: readonly Label[]): SizeLabel[] {
+/** The pipe size a label states, or null. */
+export function sizeOf(text: string): string | null {
+  return sizeMatch(sizeText(text.trim()))?.size ?? null;
+}
+
+/**
+ * A system code written after the size, as in 4" CW or Ø150 SD: a word of
+ * capitals, then the end of the label or a space. A lone X is the "by" of
+ * a duct's 12" X 8", not a system.
+ */
+const CODE_AFTER = /^[\s-]*([A-Z][A-Za-z.]{0,5}\d*)(?=$|[\s,;(])/;
+
+export function sizeLabels(
+  labels: readonly Label[],
+  grammar: SizeGrammar = {},
+): SizeLabel[] {
+  const status = new Set(
+    (grammar.status ?? STATUS_WORDS).map((w) => w.toUpperCase()),
+  );
   const out: SizeLabel[] = [];
   for (const label of labels) {
+    const t = sizeText(label.text.trim());
     // One label that lists several sizes is a legend line, not a pipe's size.
-    if ((label.text.match(/\u00d8/g)?.length ?? 0) > 1) continue;
-    const size = sizeOf(label.text);
-    if (!size) continue;
-    const prefix = PREFIX.exec(label.text.trim());
+    if ((t.match(/Ø/g)?.length ?? 0) > 1) continue;
+    const found = sizeMatch(t);
+    if (!found) continue;
+    const prefix = PREFIX.exec(t);
+    let code = prefix ? codeOf(prefix[0]) : null;
+    let onRun = SLOPE.test(t) || prefix !== null;
+    // Size first, then the system: 4" CW. A status word may come before
+    // the size, as in EX-1" CW, and is not the system.
+    const before = t
+      .slice(0, found.index)
+      .replace(/[\s.-]+$/, '')
+      .toUpperCase();
+    if (before === '' || status.has(before)) {
+      const after = CODE_AFTER.exec(t.slice(found.end));
+      const word = after?.[1];
+      if (word && word !== 'X') {
+        code = codeOf(word);
+        onRun = true;
+      }
+    }
     out.push({
-      size,
+      size: found.size,
       text: label.text.trim(),
-      code: prefix ? codeOf(prefix[0]) : null,
-      alone: ALONE.test(label.text.trim()),
-      onRun: SLOPE.test(label.text) || prefix !== null,
+      code,
+      alone: ALONE.test(t.trim()),
+      onRun,
       x0: label.x0,
       y0: label.y0,
       x1: label.x1,
@@ -120,10 +267,11 @@ export interface GroupedRun extends Run {
 export interface SizedRun extends GroupedRun {
   size: string | null;
   /**
-   * label: a label is written along it; width: a band pipe's own width;
-   * neighbour: taken from touching runs.
+   * label: a label is written along it; plain: a size written alone lies on
+   * it and on no other run; width: a band pipe's own width; neighbour: taken
+   * from touching runs.
    */
-  basis: 'label' | 'width' | 'neighbour' | 'none';
+  basis: 'label' | 'plain' | 'width' | 'neighbour' | 'none';
   /** The label that sized it, as written. Null unless the basis is a label. */
   label: string | null;
 }
@@ -183,6 +331,8 @@ interface Vote {
   score: number;
   /** The best-fitting label of this size, as written. */
   label: string;
+  /** That label is a size written alone; see `SizeLabel.plain`. */
+  plain: boolean;
 }
 
 export function sizeRuns(
@@ -275,13 +425,19 @@ export function sizeRuns(
       if (bestScore < entry.score) {
         entry.score = bestScore;
         entry.label = label.text;
+        entry.plain = label.plain === true;
       }
     } else
-      tally.set(label.size, { count: 1, score: bestScore, label: label.text });
+      tally.set(label.size, {
+        count: 1,
+        score: bestScore,
+        label: label.text,
+        plain: label.plain === true,
+      });
   }
   out.forEach((run, index) => {
     let chosen: string | null = null;
-    let top: Vote = { count: 0, score: Infinity, label: '' };
+    let top: Vote = { count: 0, score: Infinity, label: '', plain: false };
     for (const [size, entry] of votes[index] as Map<string, Vote>) {
       if (
         entry.count > top.count ||
@@ -293,7 +449,7 @@ export function sizeRuns(
     }
     if (chosen) {
       run.size = chosen;
-      run.basis = 'label';
+      run.basis = top.plain ? 'plain' : 'label';
       run.label = top.label;
     }
   });
@@ -459,6 +615,33 @@ export function alongFit(
   return fit(label, (label.x0 + label.x1) / 2, (label.y0 + label.y1) / 2, run, {
     reach,
   });
+}
+
+/**
+ * Whether a size written alone lies within `reach` points of exactly one
+ * run. Beside two runs or more it may be either's, or a fixture's: it is
+ * left out rather than guessed. Pieces of one pipe broken at a fitting are
+ * two runs, so a size alone on either piece is left out there too.
+ */
+export function onOneRun(
+  label: SizeLabel,
+  runs: readonly GroupedRun[],
+  reach: number,
+): boolean {
+  const pad = reach + Math.max(label.x1 - label.x0, label.y1 - label.y0) + 6;
+  let fits = 0;
+  for (const run of runs) {
+    const edge = (run.edge ?? 0) + pad;
+    if (
+      Math.min(run.x0, run.x1) - edge > label.x1 ||
+      Math.max(run.x0, run.x1) + edge < label.x0 ||
+      Math.min(run.y0, run.y1) - edge > label.y1 ||
+      Math.max(run.y0, run.y1) + edge < label.y0
+    )
+      continue;
+    if (alongFit(label, run, reach) < Infinity && ++fits > 1) return false;
+  }
+  return fits === 1;
 }
 
 export interface LeaderOptions {

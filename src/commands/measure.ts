@@ -26,9 +26,12 @@ import {
   followLeaders,
   type GroupedRun,
   nominalSize,
+  onOneRun,
   pipeSize,
   type SizedRun,
+  type SizeGrammar,
   type SizeLabel,
+  STATUS_WORDS,
   sizeFamilies,
   sizeLabels,
   sizeRuns,
@@ -75,6 +78,34 @@ import {
   wholeSheet,
 } from './common.ts';
 import { lengthWarning, scaleLine } from './info.ts';
+
+/**
+ * How a command reads its size labels. --status replaces the words that may
+ * come before a size to say what is done to the pipe (EX, NEW), not which
+ * system it is; `none` leaves no such word. A word that is also the code of
+ * one of `codes`, such as a group named EX, is that system's code instead.
+ */
+export function grammarOf(
+  input: CommandInput,
+  codes: ReadonlyArray<string | null> = [],
+): SizeGrammar {
+  const flag = str(input.values, 'status');
+  let words: string[];
+  if (flag === undefined) words = [...STATUS_WORDS];
+  else if (/^none$/i.test(flag.trim())) words = [];
+  else {
+    words = flag
+      .split(',')
+      .map((w) => w.trim().toUpperCase())
+      .filter(Boolean);
+    if (!words.length || words.some((w) => !/^[A-Z]{1,8}$/.test(w)))
+      throw usage(
+        `--status takes words of letters separated by commas, such as --status ${STATUS_WORDS.join(',')}, or none.`,
+      );
+  }
+  const named = new Set(codes);
+  return { status: words.filter((w) => !named.has(w)) };
+}
 
 export interface Group {
   name: string;
@@ -773,6 +804,13 @@ export function measure(input: CommandInput): string {
       : null;
   const reachMm = positiveNumber(input.values, 'reach', 1.5, 50);
   const plain = input.values.plain === true;
+  // A size written alone that lies on exactly one run sizes it: the label
+  // can be no other run's. Beside two runs or more it is left out.
+  const plainOne = !plain && input.values['plain-one'] === true;
+  const grammar = grammarOf(
+    input,
+    groups.map((g) => codeOf(g.name)),
+  );
   const scale = scaleOf(input.values, sheet);
   const warning = lengthWarning(scale);
   const limit = positiveInt(input.values, 'limit', 40);
@@ -797,16 +835,26 @@ export function measure(input: CommandInput): string {
   // in a caption: a band is pipe, not a fixture.
   const anyBand = found.some((r) => r.width);
   const claimed =
-    plain || anyBand
+    plain || plainOne || anyBand
       ? new Set(findTags(inside).map((t) => t.sizeLabel))
       : new Set<Label>();
   const labels: SizeLabel[] = [];
+  let plainCount = 0;
   for (const label of inside) {
     if (plain && claimed.has(label)) continue;
-    const [size] = sizeLabels([label]);
+    const [size] = sizeLabels([label], grammar);
     if (!size) continue;
     if (size.onRun || (plain && size.alone)) labels.push(size);
-    else if (anyBand && !claimed.has(label) && pipeSize(size.size))
+    else if (
+      plainOne &&
+      size.alone &&
+      !claimed.has(label) &&
+      pipeSize(size.size) &&
+      onOneRun(size, found, paperMm(reachMm))
+    ) {
+      labels.push({ ...size, plain: true });
+      plainCount++;
+    } else if (anyBand && !claimed.has(label) && pipeSize(size.size))
       labels.push({ ...size, bandOnly: true });
   }
   // A group named by the code its labels carry (F, CW, HF) takes only those
@@ -865,10 +913,10 @@ export function measure(input: CommandInput): string {
     sheet.pictureShare >= PICTURE_NOTE
       ? `pictures cover ${percent(sheet.pictureShare)} of the page; pipes drawn in them are not measured`
       : '';
-  const labelsLine = `${placed.count} of ${labels.length} size labels in the area sit on a measured run${byLeader > 0 ? ` (${byLeader} at the end of a leader line)` : ''}${labels.length > placed.count ? '; the others belong to pipe that is not in these groups, or fit no run' : ''}${more > 0 ? `; ${more} more sit${more === 1 ? 's' : ''} within ${wideReach} mm of a run: try --reach ${wideReach} and check sized_by` : ''}`;
+  const labelsLine = `${placed.count} of ${labels.length} size labels in the area sit on a measured run${byLeader > 0 ? ` (${byLeader} at the end of a leader line)` : ''}${plainCount > 0 ? ` (${plainCount} written alone, each within reach of exactly one run: basis plain)` : ''}${labels.length > placed.count ? '; the others belong to pipe that is not in these groups, or fit no run' : ''}${more > 0 ? `; ${more} more sit${more === 1 ? 's' : ''} within ${wideReach} mm of a run: try --reach ${wideReach} and check sized_by` : ''}`;
   const settingsText = settingsLine(
     settings,
-    `; a size label counts within ${reachMm} mm of its run${plain ? ', plain sizes no tag claims included' : ''}${boundCodes.length ? `; labels coded ${boundCodes.join(', ')} go only to the groups of those names` : ''}`,
+    `; a size label counts within ${reachMm} mm of its run${plain ? ', plain sizes no tag claims included' : plainOne ? ', a plain size no tag claims included when it lies on exactly one run' : ''}${boundCodes.length ? `; labels coded ${boundCodes.join(', ')} go only to the groups of those names` : ''}`,
     notes,
     (pt) => pt / scale.ptPerM,
   );
@@ -923,7 +971,8 @@ export function measure(input: CommandInput): string {
       ods: new Map<number, number>(),
     };
     e.length += run.length;
-    if (run.basis === 'label') e.labelled += run.length;
+    if (run.basis === 'label' || run.basis === 'plain')
+      e.labelled += run.length;
     if (run.basis === 'width') e.byWidth += run.length;
     if (run.width) {
       const od = Math.round(odMm(run.width));
@@ -961,7 +1010,7 @@ export function measure(input: CommandInput): string {
   const disagree = new Map<string, { length: number; runs: number }>();
   let agreePt = 0;
   for (const run of bandRuns) {
-    if (run.basis !== 'label' || !run.size) continue;
+    if ((run.basis !== 'label' && run.basis !== 'plain') || !run.size) continue;
     const width = bandSize(run.width as number);
     if (width === null || width === run.size) {
       if (width !== null) agreePt += run.length;
@@ -1022,7 +1071,8 @@ export function measure(input: CommandInput): string {
     { group: number; size: string; label: string; length: number; runs: number }
   >();
   for (const run of sized) {
-    if (run.basis !== 'label' || !run.size || !run.label) continue;
+    if ((run.basis !== 'label' && run.basis !== 'plain') || !run.size) continue;
+    if (!run.label) continue;
     const key = `${run.group}|${run.size}|${run.label}`;
     const e = byLabel.get(key) ?? {
       group: run.group,
@@ -1103,6 +1153,7 @@ export function measure(input: CommandInput): string {
       min_mm: settings.minMm,
       reach_mm: reachMm,
       plain_size_labels: plain,
+      ...(plainOne ? { plain_one: true } : {}),
       bands: input.values.bands === true,
       region: settings.area.region,
       exclude: settings.area.exclude,

@@ -1,0 +1,184 @@
+// How sizes are written by offices that write them differently: inch
+// sizes with a hyphen or a fraction sign, feet-and-inches dimensions that
+// are no size, metric sizes with other diameter signs or a unit, a size
+// written before its system code, and a size written alone on one run.
+// Every label here is invented.
+
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { Label } from '../../src/drawing/model.ts';
+import {
+  type GroupedRun,
+  onOneRun,
+  STATUS_WORDS,
+  sizeLabels,
+  sizeOf,
+  sizeRuns,
+  sizeText,
+} from '../../src/drawing/sizes.ts';
+import { findTags } from '../../src/drawing/tags.ts';
+
+const label = (
+  text: string,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): Label => ({
+  text,
+  raw: text,
+  source: 'text',
+  layer: -1,
+  x0,
+  y0,
+  x1,
+  y1,
+  vertical: y1 - y0 > (x1 - x0) * 1.2,
+});
+const run = (
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  group = 0,
+): GroupedRun => {
+  const length = Math.hypot(x1 - x0, y1 - y0);
+  return { x0, y0, x1, y1, length, parts: 1, drawn: [0, length], group };
+};
+const one = (text: string, status?: readonly string[]) =>
+  sizeLabels(
+    [label(text, 0, 0, 40, 10)],
+    status === undefined ? {} : { status },
+  )[0];
+
+describe('inch sizes', () => {
+  it('reads a whole number and a fraction joined by a hyphen as one size', () => {
+    assert.equal(sizeOf('1-1/4"'), '1 1/4"');
+    assert.equal(sizeOf('2-1/2" CW'), '2 1/2"');
+    assert.equal(sizeOf('HW-1-1/2"'), '1 1/2"');
+    assert.equal(one('1-1/2"')?.alone, true);
+    // A number right after a letter is the code's: W1 then 3/4".
+    assert.equal(sizeOf('W1-3/4"'), '3/4"');
+  });
+
+  it('reads a fraction written as one character', () => {
+    assert.equal(sizeOf('1½"'), '1 1/2"');
+    assert.equal(sizeOf('¾"'), '3/4"');
+    assert.equal(sizeText('2¼"'), '2 1/4"');
+  });
+
+  it('never reads a feet-and-inches dimension as a pipe size', () => {
+    assert.equal(sizeOf(`24'-0"`), null);
+    assert.equal(sizeOf(`3' 6 1/2"`), null);
+    assert.equal(sizeOf(`10'-6"`), null);
+    assert.equal(sizeOf('0"'), null);
+    assert.deepEqual(sizeLabels([label(`12'-0"`, 0, 0, 30, 8)]), []);
+    // The sizes a sheet writes as inches still read.
+    assert.equal(sizeOf('4"'), '4"');
+    assert.equal(sizeOf('1 1/2"'), '1 1/2"');
+  });
+});
+
+describe('metric sizes', () => {
+  it('reads every diameter sign as Ø', () => {
+    assert.equal(sizeOf('⌀110'), 'Ø110');
+    assert.equal(sizeOf('∅63'), 'Ø63');
+    assert.equal(sizeOf('ø50'), 'Ø50');
+    assert.equal(one('⌀110')?.alone, true);
+  });
+
+  it('reads a size with its unit, before or after the sign', () => {
+    assert.equal(sizeOf('110mmØ'), 'Ø110');
+    assert.equal(sizeOf('Ø110mm'), 'Ø110');
+    assert.equal(sizeOf('110 mm'), 'Ø110');
+    assert.equal(sizeOf('DN 100'), 'DN100');
+    for (const t of ['110mmØ', 'Ø110mm', '110 mm', 'DN 100'])
+      assert.equal(one(t)?.alone, true, t);
+    // A four-digit figure in mm is a dimension.
+    assert.equal(sizeOf('1200 mm'), null);
+    assert.equal(sizeOf('1.5 mm'), null);
+  });
+});
+
+describe('a size written before its system code', () => {
+  it('takes the code after the size', () => {
+    for (const [text, code] of [
+      ['4" CW', 'CW'],
+      ['Ø150 SD', 'SD'],
+      ['1-1/4" HW', 'HW'],
+    ] as const) {
+      const s = one(text);
+      assert.equal(s?.code, code, text);
+      assert.equal(s?.onRun, true, text);
+    }
+    // A duct's 12" X 8" names no system.
+    assert.equal(one('12" X 8"')?.code, null);
+  });
+
+  it('skips a status word before the size', () => {
+    assert.ok(STATUS_WORDS.includes('EX'));
+    assert.equal(one('EX-1" CW')?.code, 'CW');
+    assert.equal(one('NEW 2" HW')?.code, 'HW');
+    // With no code after the size, the first word is the code, as before.
+    assert.equal(one('EX-4"')?.code, 'EX');
+    // An office whose EX is a system: --status none.
+    assert.equal(one('EX-1" CW', [])?.code, 'EX');
+    // A code first, then the size, is read as before.
+    assert.equal(one('F-Ø3"')?.code, 'F');
+    assert.equal(one('Ø160-1%')?.code, null);
+  });
+
+  it('pairs a hyphenated size alone with its tag', () => {
+    const tags = findTags([
+      label('R3', 100, 100, 112, 108),
+      label('1-1/4"', 98, 110, 116, 118),
+    ]);
+    assert.deepEqual(
+      tags.map((t) => [t.id, t.size]),
+      [['R3', '1 1/4"']],
+    );
+  });
+});
+
+describe('a size written alone on one run', () => {
+  const lone = sizeLabels([label('1-1/4"', 40, -12, 64, -2)])[0];
+
+  it('sizes the run when it lies on that run alone', () => {
+    assert.ok(lone);
+    const runs = [run(0, 0, 200, 0), run(0, 80, 200, 80, 1)];
+    assert.equal(onOneRun(lone, runs, 4), true);
+    const sized = sizeRuns(runs, [{ ...lone, plain: true }], { reach: 4 });
+    assert.deepEqual(
+      sized.map((r) => [r.size, r.basis]),
+      [
+        ['1 1/4"', 'plain'],
+        [null, 'none'],
+      ],
+    );
+  });
+
+  it('is left out between two runs, and on none', () => {
+    assert.ok(lone);
+    // Another pipe just above the label: the size may be either's.
+    assert.equal(
+      onOneRun(lone, [run(0, 0, 200, 0), run(0, -14, 200, -14, 1)], 4),
+      false,
+    );
+    assert.equal(onOneRun(lone, [run(0, 80, 200, 80)], 4), false);
+    assert.equal(onOneRun(lone, [], 4), false);
+  });
+
+  it('reads nothing on a sheet that writes no size', () => {
+    const labels = sizeLabels([
+      label('KITCHEN', 0, 0, 40, 10),
+      label('NOTE 12', 0, 20, 40, 30),
+      label(`12'-0"`, 0, 40, 40, 50),
+    ]);
+    assert.deepEqual(labels, []);
+    const sized = sizeRuns([run(0, 0, 200, 0)], labels, { reach: 4 });
+    assert.deepEqual(
+      sized.map((r) => [r.size, r.basis]),
+      [[null, 'none']],
+    );
+  });
+});

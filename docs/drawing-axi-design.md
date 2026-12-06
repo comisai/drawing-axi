@@ -211,7 +211,13 @@ Not measured: curved pipe, and the part of a line that ends inside a gap of its 
 
 ### 7.5 Sizes
 
-A size label is one that states `Ø110`, `3"` or `DN100`. A **run label** also carries a slope (`Ø160-1%`) or a system prefix (`F-Ø3"`). A size written alone belongs to a riser tag and is used for runs only with `--plain`.
+A size label is one that states `Ø110`, `3"` or `DN100`. A **run label** also carries a slope (`Ø160-1%`), a system prefix (`F-Ø3"`) or a system code after the size (`4" CW`, `Ø150 SD`). A size written alone belongs to a riser tag and is used for runs only with `--plain`, or by `summary` when it lies on exactly one run (see below).
+
+**How sizes are written.** Offices write one size several ways, and each is read as one size:
+- Inch: `1 1/4"`, `1-1/4"` and `1¼"` are all `1 1/4"`. A number right after a letter is part of a code: `W1-3/4"` is `3/4"` of `W`.
+- A feet-and-inches dimension, such as `24'-0"` or `3' 6 1/2"`, is a length and never a pipe size; nor is `0"`. Before, `24'-0"` was read as a `0"` pipe and `1-1/4"` as `1/4"`.
+- Metric: `⌀`, `∅` and `ø` are read as `Ø`. `Ø110mm`, `110mmØ` and `110 mm` are `Ø110`, the number as written. A figure in mm with no sign counts only at the start of a label or after a code (`SW-100mm`), with two or three digits: `drawn to scale, 200 mm` is a note, and `1200 mm` a dimension. `DN 100` is `DN100`.
+- **Status words.** A label may start with a word that says what is done to the pipe, not which system it is: `EX-1" CW` is cold water, existing. The default words, `EX`, `EXIST`, `E`, `NEW`, `RELOC` and `R`, are the abbreviations common on US and Australian sheets. When a status word comes before the size and a code after it, the code after it is the system; with no code after the size, the first word stays the code, as before. `labels --status` replaces the list (`--status none` for no such words). In `measure` and `summary`, a word that names a group, such as a group called `EX` for exhaust, is that group's code and no status word.
 
 Each label gives its size to one run, the one it fits best among all groups in the command:
 - **In a break.** The line meets the text, and has no ink there: the line was broken for the label.
@@ -231,6 +237,8 @@ Measure every system in one command. Labels then go to the right system's run an
 **Reach.** One office writes its sizes 2 to 3 mm above the pipe, over a slope arrow: 44 of 233 labels were within the default 1.5 mm. `measure` counts how many more a reach twice as wide would place and says so; the default stays, since a wider reach pairs more labels with the wrong pipe where offices write them close.
 
 **Sizes written alone.** A size written alone belongs to a riser tag, except where an office writes pipe sizes that way. `--plain` adds sizes written alone, a size and nothing else, that no tag claims. On one floor sheet it sized 86 of 98 m of grey water.
+
+`summary` adds a size written alone, that no tag claims, when it lies within reach of exactly one measured run: it can be no other pipe's. Such a run's basis is `plain`, and `size_labels` says how many sized a run that way. Beside two runs or more, the size may be either's, or a fixture's, and it is left out rather than guessed. Offices that write sizes alone along their pipes, as many US and Australian offices do, are then sized by `summary` without `--plain`. `measure` does not do this by itself: run it without `--plain` to see a sheet's runs without these sizes, or with `--plain` to take every size written alone.
 
 **Labels apart.** On real sheets many coded labels are not beside their pipe: they sit 5 to 28 mm away, on a leader or in a stack beside a bundle of pipes. Which pipe each one means cannot be read from position alone, so they size nothing. `measure` lists them as `labels_apart` for the group of their code: the size the sheet states for that system, for a person to confirm.
 
