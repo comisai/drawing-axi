@@ -51,7 +51,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     ' unplaced: {label, size: string, code: string | null, x, y: number}[],',
     ' sizes: {group, size: string, length_m: number, labelled_m, width_m?, od_mm?: number | null, runs: number}[],',
     ' labels: {group, size, label: string, labelled_m, runs: number}[], labels_apart: {group, size, label: string, labels: number}[], run_labels: {group, label: string, labels: number}[],',
-    " runs: {group: string, layer?: string, size: string | null, basis: 'label' | 'width' | 'neighbour' | 'none', label: string | null, od_mm?, length_m: number, from: [number, number], to: [number, number]}[]}",
+    " runs: {group: string, layer?: string, size: string | null, basis: 'label' | 'plain' | 'width' | 'neighbour' | 'none', label: string | null, od_mm?, length_m: number, from: [number, number], to: [number, number]}[]}",
     'Keys before one type share it.',
     lengthWarning,
   ],
