@@ -152,6 +152,14 @@ describe('a size written before its system code', () => {
     assert.equal(one('Ø160-1%')?.code, null);
   });
 
+  it('pairs no tag with a piece of a broken label', () => {
+    const tags = findTags([
+      label('12', 100, 100, 112, 108),
+      label('ø6', 98, 110, 110, 118),
+    ]);
+    assert.deepEqual(tags, []);
+  });
+
   it('pairs a hyphenated size alone with its tag', () => {
     const tags = findTags([
       label('R3', 100, 100, 112, 108),

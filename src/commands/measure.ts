@@ -844,7 +844,9 @@ export function measure(input: CommandInput): string {
     if (plain && claimed.has(label)) continue;
     const [size] = sizeLabels([label], grammar);
     if (!size) continue;
-    if (size.onRun || (plain && size.alone)) labels.push(size);
+    // A metric size under 12 mm written alone is a piece of a broken label.
+    if (size.onRun || (plain && size.alone && pipeSize(size.size)))
+      labels.push(size);
     else if (
       plainOne &&
       size.alone &&

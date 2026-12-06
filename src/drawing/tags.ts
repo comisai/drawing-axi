@@ -3,7 +3,7 @@
 // "Ø110"). Pairing the two gives a count of vertical pipes per size.
 
 import type { Label, Sheet } from './model.ts';
-import { sizeOf, sizeText } from './sizes.ts';
+import { pipeSize, sizeOf, sizeText } from './sizes.ts';
 
 export interface Tag {
   id: string;
@@ -29,7 +29,9 @@ export function findTags(labels: readonly Label[]): Tag[] {
     const size = sizeOf(text);
     // A size written alone, with no slope or system prefix, belongs to a tag.
     // Its signs and fractions are read as sizeOf reads them: ⌀110, 1-1/4".
-    if (size && /^\u00d8?\s*[\d./ ]+"?$/.test(sizeText(text)))
+    // A metric size under 12 mm is a piece of a broken label, as measure
+    // reads it, and pairs with no tag.
+    if (size && pipeSize(size) && /^\u00d8?\s*[\d./ ]+"?$/.test(sizeText(text)))
       sizes.push({ label, size });
     else if (ID.test(text)) ids.push(label);
   }
