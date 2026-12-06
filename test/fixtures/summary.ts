@@ -831,3 +831,93 @@ export function oddCentimetresSheet(): Buffer {
   c.text('SCALE 1:100', 1000, 750, 12);
   return buildPdf([{ ...A3, content: c }]);
 }
+
+/** What the layered sheet holds: systems told apart by layer, all in black. */
+export const LAYERED = {
+  water_m: 20,
+  drain_m: 15,
+  gas_m: 10,
+  /** A pipe on a layer no legend line names, drawn in the water's width. */
+  rain_m: 9,
+  rainLayer: 'RAIN-2',
+  /** With `labelledColour`: 10 + 8 m in #cc00cc, labelled W2. */
+  labelled_m: 18,
+  /** Walls, in a thinner width: 2 x (26 + 18) + 8 m. */
+  walls_m: 96,
+};
+
+/**
+ * A 1:100 plan whose systems are told apart by layer, every line in black,
+ * as many offices plot: water (W1, 1.2 pt) and drainage (D1, 1.6 pt) in the
+ * legend, walls on their own layer at 0.5 pt, and a rain pipe on a layer the
+ * legend leaves out, at the water's 1.2 pt. With `wallsAtPipeWidth`, the
+ * walls are drawn at 1.2 pt too, so that width tells no pipe from a wall.
+ */
+export function layeredSheet({
+  wallsAtPipeWidth = false,
+  labelledColour = false,
+} = {}): Buffer {
+  const c = new Content();
+  const ox = 60;
+  const oy = 110;
+  const pt = (x: number, y: number): [number, number] => [
+    ox + x * M100,
+    oy + y * M100,
+  ];
+  c.layer('WALLS').grey(0, wallsAtPipeWidth ? 1.2 : 0.5);
+  c.polyline([pt(0, 0), pt(26, 0), pt(26, 18), pt(0, 18)], 's');
+  c.polyline([pt(10, 0), pt(10, 8)]);
+  c.end();
+  c.layer('W1').grey(0, 1.2);
+  c.polyline([pt(2, 2), pt(2, 12), pt(12, 12)]);
+  c.end();
+  c.layer('D1').grey(0, 1.6);
+  c.polyline([pt(5, 4), pt(5, 14), pt(10, 14)]);
+  c.end();
+  c.layer('G1').grey(0, 1.6);
+  c.polyline([pt(14, 4), pt(24, 4)]);
+  c.end();
+  c.layer(LAYERED.rainLayer).grey(0, 1.2);
+  c.polyline([pt(20, 2), pt(20, 11)]);
+  c.end();
+  if (labelledColour) {
+    // A pipe in a colour the legend leaves out, labelled with one code.
+    c.layer('P').pen(0xcc00cc, 1.2);
+    c.polyline([pt(14, 16), pt(24, 16)]);
+    c.polyline([pt(14, 7), pt(22, 7)]);
+    c.end();
+    c.layer('TEXT').pen(0xcc00cc, 1);
+    c.text('W2-Ø40', ...pt(16, 15.95), 7);
+    c.text('W2-Ø32', ...pt(16, 6.95), 7);
+    c.text('W2 UP', ...pt(19.5, 6.95), 7);
+    c.end();
+  }
+  c.layer('TEXT').grey(0, 1);
+  c.text('STORE', ...pt(3, 16), 9);
+  const lx = 900;
+  c.text('LEGEND', lx, 100, 11);
+  c.end();
+  const rows: Array<[string, number, string]> = [
+    ['W1', 1.2, 'Water'],
+    ['D1', 1.6, 'Drainage'],
+    ['G1', 1.6, 'Gas supply'],
+  ];
+  rows.forEach(([layer, width, text], i) => {
+    const y = 140 + i * 26;
+    c.layer(layer)
+      .grey(0, width)
+      .line(lx, y, lx + 50, y)
+      .end();
+    c.layer('TEXT')
+      .grey(0, 1)
+      .text(text, lx + 60, y + 3, 9)
+      .end();
+  });
+  c.layer('TITLE').grey(0, 1);
+  box(c, 890, 640, 280, 110);
+  c.text('FIRST FLOOR PLUMBING PLAN', 900, 670, 11);
+  c.text('Scale 1:100 at A3', 900, 690, 9);
+  cellBar(c, 900, 600, 5, M100, 5);
+  c.end();
+  return buildPdf([{ ...A3, content: c }]);
+}

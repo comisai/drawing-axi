@@ -125,6 +125,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         ...AREA_FLAGS.exclude,
         summary: 'Leave this box out, such as a title block or key plan',
       },
+      'list-layer': {
+        type: 'string',
+        multiple: true,
+        value: '<layer>',
+        summary: 'List a grey or black layer as unassigned',
+      },
       force: {
         type: 'boolean',
         summary: 'Replace an --out or --xlsx file',
@@ -379,16 +385,16 @@ export const COMMANDS: readonly CommandSpec[] = [
       assign: {
         type: 'string',
         multiple: true,
-        value: "'#rrggbb=<system>'",
+        value: "'<#rrggbb|selector>=<system>'",
         summary:
-          'File a colour under a system; one whose pipe labels all give one code is filed by them',
+          'File an unassigned colour, or a layer as measure --group names it, under a system; one whose pipe labels all give one code is filed by them',
       },
       storeys: {
         type: 'string',
         multiple: true,
         value: "'<floor>=<n>'",
         summary:
-          'A typical floor whose sheets stand for n storeys: its rows stay per storey, and a Summary sheet counts the building. A floor named as a range, such as 6-9, counts each storey unless given',
+          'A typical floor whose sheets stand for n storeys: its rows stay per storey, and a Summary sheet counts the building. A floor named as a range, such as 6-9, counts each storey, and no fewer',
       },
       sheet: {
         type: 'string',
