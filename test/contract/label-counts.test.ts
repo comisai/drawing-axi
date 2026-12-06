@@ -107,7 +107,7 @@ describe('labels --count', () => {
     );
     assert.equal(
       doc.not_found,
-      'GV: no label reads it exactly, so its row is 0',
+      'GV: no label reads it, case, quote marks and final letter forms aside, so its row is 0',
     );
     const file = saved('floor-counts.json');
     assert.equal(file.file, 'floor.pdf');
