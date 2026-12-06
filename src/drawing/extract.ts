@@ -700,6 +700,8 @@ export interface Shown {
   part: number;
   /** 0 for the page's own content, more inside a form. */
   depth: number;
+  /** The form placement whose content holds the bytes; null for the page's own. */
+  where: FormPlacement | null;
   font: Font;
   /** The font's name in the resources the content was read with. */
   fontName: string;
@@ -718,11 +720,34 @@ export interface Shown {
   text: string;
 }
 
+/**
+ * One drawing of a form XObject: the `Do` operator that drew it, in the
+ * content of `parent` (null for the page's own content). A form drawn twice
+ * has two placements, so an edit can tell which copy it changes.
+ */
+export interface FormPlacement {
+  parent: FormPlacement | null;
+  /** The form's name in `resources`, the dictionary the `Do` was read with. */
+  name: string;
+  resources: Dict;
+  /** The form's object, when the resources name it by reference. */
+  ref: Ref | null;
+  form: Stream;
+  /** The resources the form's own content is read with: its own, or inherited. */
+  own: Dict;
+  /** The `Do` operator with its operand: bytes [doStart, doEnd) of the parent's content. */
+  doStart: number;
+  doEnd: number;
+  /** 1 for a form the page draws, more for one inside another form. */
+  depth: number;
+}
+
 export interface Trace {
   /**
    * A path is painted from bytes [start, end) of the content at `depth` (0
    * the page's own); it made strokes [strokeFrom, strokeTo) and fills
-   * [fillFrom, fillTo) of the sheet.
+   * [fillFrom, fillTo) of the sheet. `where` names the form placement whose
+   * content holds the bytes, null for the page's own.
    */
   paint(
     start: number,
@@ -733,6 +758,7 @@ export interface Trace {
     strokeTo: number,
     fillFrom: number,
     fillTo: number,
+    where: FormPlacement | null,
   ): void;
   /** A string was shown as part of `label`. */
   show(label: Label, shown: Shown): void;
@@ -1149,6 +1175,7 @@ export function readSheet(
     start: GState,
     outerLayer: number,
     depth: number,
+    where: FormPlacement | null,
   ): void => {
     const lex = new Lexer(data);
     const stack: GState[] = [];
@@ -1341,6 +1368,7 @@ export function readSheet(
         strokes.length,
         fillFrom,
         fills.length,
+        where,
       );
       pathStart = -1;
       subpaths = [];
@@ -1407,6 +1435,7 @@ export function readSheet(
                   word: showWord,
                   part: showPart,
                   depth,
+                  where,
                   font,
                   fontName: text.fontName,
                   matrix: m,
@@ -1739,12 +1768,27 @@ export function readSheet(
                 : ([...gs.ctm] as Matrix),
           };
           const own = ocLayer(target.dict.get('OC'));
+          const formResources =
+            doc.dict(target.dict.get('Resources')) ?? resources;
           run(
             content,
-            doc.dict(target.dict.get('Resources')) ?? resources,
+            formResources,
             inner,
             own >= 0 ? own : layer,
             depth + 1,
+            trace
+              ? {
+                  parent: where,
+                  name: (a[0] as Name).name,
+                  resources,
+                  ref: named instanceof Ref ? named : null,
+                  form: target,
+                  own: formResources,
+                  doStart: opStart,
+                  doEnd: opEnd,
+                  depth: depth + 1,
+                }
+              : null,
           );
           break;
         }
@@ -1790,7 +1834,7 @@ export function readSheet(
     width: 1,
     dash: SOLID,
   };
-  run(doc.pageContent(page), page.resources, start, -1, 0);
+  run(doc.pageContent(page), page.resources, start, -1, 0, null);
   for (const piece of joinBaselineRuns(textRuns)) {
     const { label, unreadable } = piece;
     if (!unreadable && !label.raw.trim()) continue;

@@ -5,6 +5,7 @@
 
 import {
   baseMatrix,
+  type FormPlacement,
   type Matrix,
   readSheet,
   type Shown,
@@ -31,6 +32,7 @@ import {
   type Obj,
   type PdfString,
   Ref,
+  type Stream,
 } from '../pdf/objects.ts';
 import {
   NewStream,
@@ -63,6 +65,13 @@ import {
   stringsOf,
 } from './content.ts';
 import { type OffsetPoint, offsetTracks } from './curve.ts';
+import {
+  orderEdits,
+  type PlacedEdit,
+  splice,
+  withForms,
+  writeForms,
+} from './forms.ts';
 import type { Op, Pt, Region } from './ops.ts';
 import {
   across,
@@ -95,6 +104,8 @@ export interface Traced {
   end: number[];
   ctm: Matrix[];
   depth: number[];
+  /** The form placement whose content holds each paint; null for the page's own. */
+  where: Array<FormPlacement | null>;
   /** The paint that made each stroke and each fill. */
   strokePaint: Int32Array;
   fillPaint: Int32Array;
@@ -116,6 +127,7 @@ export function readTraced(
   const end: number[] = [];
   const ctm: Matrix[] = [];
   const depth: number[] = [];
+  const where: Array<FormPlacement | null> = [];
   const strokeOf: number[] = [];
   const fillOf: number[] = [];
   const shows = new Map<Label, Shown[]>();
@@ -125,12 +137,13 @@ export function readTraced(
     ...options,
     includeOff: true,
     trace: {
-      paint(s, e, m, d, sf, st, ff, ft) {
+      paint(s, e, m, d, sf, st, ff, ft, w) {
         const index = start.length;
         start.push(s);
         end.push(e);
         ctm.push(m);
         depth.push(d);
+        where.push(w);
         for (let i = sf; i < st; i++) strokeOf[i] = index;
         for (let i = ff; i < ft; i++) fillOf[i] = index;
       },
@@ -182,6 +195,7 @@ export function readTraced(
     end,
     ctm,
     depth,
+    where,
     strokePaint,
     fillPaint,
     shows,
@@ -236,12 +250,7 @@ export interface Done {
   did: string;
 }
 
-interface ByteEdit {
-  start: number;
-  end: number;
-  text: string;
-  op: number;
-}
+type ByteEdit = PlacedEdit;
 
 interface PaintPlan {
   removes: Array<{
@@ -309,10 +318,6 @@ const fail = (op: number, code: 'no_target' | 'not_editable', why: string) =>
   new AxiError(code, `Operation ${op + 1}: ${why}`, { op: op + 1 });
 
 const pt = (x: number, y: number) => `${Math.round(x)},${Math.round(y)}`;
-
-function isSpace(c: number | undefined): boolean {
-  return c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
-}
 
 /**
  * A colour as a stroking (RG) or filling (rg) operator. A colour the sheet
@@ -437,6 +442,18 @@ export function plan(
   const additions: string[] = [];
   const parts = doc.contentParts(page);
   const content = joinParts(parts);
+  // The bytes each paint or string offset counts in: the page's own content,
+  // or the content of the form placement that drew it.
+  const formBytes = new Map<Stream, Uint8Array>();
+  const bytesOf = (where: FormPlacement | null): Uint8Array => {
+    if (!where) return content;
+    let data = formBytes.get(where.form);
+    if (!data) {
+      data = doc.streamBytes(where.form);
+      formBytes.set(where.form, data);
+    }
+    return data;
+  };
   const base = baseMatrix(page).matrix;
   const toUser = invert(base);
   const user = (x: number, y: number) =>
@@ -480,15 +497,8 @@ export function plan(
       grow(p.x0, p.y0, 1);
       grow(p.x1, p.y1, 1);
     }
-    for (const paint of byPaint.keys()) {
-      if (traced.depth[paint] !== 0)
-        throw fail(
-          index,
-          'not_editable',
-          'the ink is drawn inside a reused block (a form); editing it would change every copy.',
-        );
+    for (const paint of byPaint.keys())
       paintPlan(paint).removes.push({ op: index, keys, ...run });
-    }
     expect.removedKeys.push({ op: index, keys });
     return byPaint.size;
   };
@@ -521,12 +531,6 @@ export function plan(
         index,
         'not_editable',
         'the reader did not keep where this label is written.',
-      );
-    if (shows.some((s) => s.depth !== 0))
-      throw fail(
-        index,
-        'not_editable',
-        'the label is inside a reused block (a form); editing it would change every copy.',
       );
     edited.add(label);
     // The text as stored: right-to-left text is kept in visual order.
@@ -567,7 +571,7 @@ export function plan(
       const sj = shows[j] as Shown;
       const sameFont = shows.filter((x) => x.font === sj.font);
       const strings = sameFont.flatMap((x) => {
-        const o = readShowOp(content.subarray(x.start, x.end));
+        const o = readShowOp(bytesOf(x.where).subarray(x.start, x.end));
         return o ? stringsOf(o) : [];
       });
       const e = rest
@@ -584,8 +588,13 @@ export function plan(
         'not_editable',
         `the label's font has no letter "${missing}". Use characters the font already shows on this sheet.`,
       );
-    // Each operator the label is written with, rewritten once.
-    const byOp = new Map<number, Map<number, StringChange>>();
+    // Each operator the label is written with, rewritten once: a label may
+    // join strings from the page and from forms, so operators are told apart
+    // by their content as well as their place in it.
+    const byOp = new Map<
+      FormPlacement | null,
+      Map<number, Map<number, StringChange>>
+    >();
     let grow = 0;
     shows.forEach((sh, j) => {
       if (j < keep) return;
@@ -599,26 +608,35 @@ export function plan(
           : { bytes: null, was: sh.advance, now: 0 };
       grow +=
         (change.now - change.was) * Math.hypot(sh.matrix[0], sh.matrix[1]);
-      const list = byOp.get(sh.start) ?? new Map<number, StringChange>();
+      let inContent = byOp.get(sh.where);
+      if (!inContent) {
+        inContent = new Map();
+        byOp.set(sh.where, inContent);
+      }
+      const list = inContent.get(sh.start) ?? new Map<number, StringChange>();
       list.set(sh.part, change);
-      byOp.set(sh.start, list);
+      inContent.set(sh.start, list);
     });
-    for (const [startAt, changes] of byOp) {
-      const sh = shows.find((x) => x.start === startAt) as Shown;
-      const shownOp = readShowOp(content.subarray(startAt, sh.end));
-      if (!shownOp)
-        throw fail(
-          index,
-          'not_editable',
-          'the operator that writes this label could not be read again.',
-        );
-      edits.push({
-        start: startAt,
-        end: sh.end,
-        text: rewriteShow(shownOp, changes, sh),
-        op: index,
-      });
-    }
+    for (const [where, inContent] of byOp)
+      for (const [startAt, changes] of inContent) {
+        const sh = shows.find(
+          (x) => x.where === where && x.start === startAt,
+        ) as Shown;
+        const shownOp = readShowOp(bytesOf(where).subarray(startAt, sh.end));
+        if (!shownOp)
+          throw fail(
+            index,
+            'not_editable',
+            'the operator that writes this label could not be read again.',
+          );
+        edits.push({
+          start: startAt,
+          end: sh.end,
+          text: rewriteShow(shownOp, changes, sh),
+          op: index,
+          where,
+        });
+      }
     expect.texts.push({ op: index, before: label, value });
     rewritten.set(label, { value, grow });
   };
@@ -1194,15 +1212,8 @@ export function plan(
           grow(f.x0, f.y0, Math.abs(delta) + 1);
           grow(f.x1, f.y1, Math.abs(delta) + 1);
         });
-        for (const paint of touched) {
-          if (traced.depth[paint] !== 0)
-            throw fail(
-              index,
-              'not_editable',
-              'the band is drawn inside a reused block (a form); editing it would change every copy.',
-            );
+        for (const paint of touched)
           paintPlan(paint).moves.push({ op: index, move, split });
-        }
         const span = region ? insideLength(b, region) : b.to - b.from;
         expect.bands.push({
           op: index,
@@ -1434,6 +1445,7 @@ export function plan(
     const start = traced.start[paint] as number;
     const end = traced.end[paint] as number;
     const ctm = traced.ctm[paint] as Matrix;
+    const where = traced.where[paint] ?? null;
     const keys = p.removes.flatMap((r) => [...r.keys]);
     const removeSet = new Set(keys);
     const tests = p.removes.flatMap((r) => (r.test ? [r.test] : []));
@@ -1465,7 +1477,7 @@ export function plan(
     ].filter((f) => f !== null);
     if (splits.length)
       edit.split = (ax, ay, bx, by) => splits.flatMap((f) => f(ax, ay, bx, by));
-    const result = rebuildPath(content.subarray(start, end), ctm, edit);
+    const result = rebuildPath(bytesOf(where).subarray(start, end), ctm, edit);
     const op = p.removes[0]?.op ?? p.moves[0]?.op ?? 0;
     if (!result)
       throw fail(
@@ -1473,7 +1485,7 @@ export function plan(
         'not_editable',
         'a path to change is not a plain drawn path (it clips or holds other operators).',
       );
-    edits.push({ start, end, text: result.text, op });
+    edits.push({ start, end, text: result.text, op, where });
   }
 
   // Comments.
@@ -1609,39 +1621,34 @@ export function plan(
           }
   }
 
-  // Content: byte edits, then the additions after everything else.
-  for (const e of edits)
-    while (e.start < e.end && isSpace(content[e.start])) e.start++;
-  edits.sort((a, b) => a.start - b.start);
-  for (let i = 1; i < edits.length; i++)
-    if ((edits[i] as ByteEdit).start < (edits[i - 1] as ByteEdit).end)
-      throw fail(
-        (edits[i] as ByteEdit).op,
+  // Forms first: each edited form is written where it is or as a copy for
+  // the one drawing edited, which leaves edits to the page's own content.
+  let maxNum = doc.objectNumbers().reduce((m, v) => Math.max(m, v), 0);
+  const { pageEdits, pageNames } = writeForms(
+    doc,
+    edits,
+    changes,
+    () => ++maxNum,
+  );
+  edits.length = 0;
+  edits.push(...pageEdits);
+  if (pageNames.size) {
+    if (page.num < 0)
+      throw new AxiError(
         'not_editable',
-        'two operations change the same piece of the drawing; merge them into one.',
+        'The edit is inside a reused block (a form) drawn more than once, and the page is not an object of its own in this file, so it cannot be pointed at a copy of the block.',
       );
+    pageDict ??= new Map(page.dict);
+    pageDict.set('Resources', withForms(doc, page.resources, pageNames));
+  }
+  // Content: byte edits, then the additions after everything else.
+  orderEdits(content, 0, edits);
   const shared = otherPagesUsing(doc, page, parts);
   if (shared && (edits.length || additions.length))
     throw new AxiError(
       'not_editable',
       'Another page draws the same content stream; editing it would change both pages.',
     );
-  const splice = (
-    data: Uint8Array,
-    offset: number,
-    list: ByteEdit[],
-  ): Uint8Array => {
-    const chunks: Uint8Array[] = [];
-    let at = 0;
-    for (const e of list) {
-      chunks.push(data.subarray(at, e.start - offset));
-      chunks.push(Buffer.from(e.text, 'latin1'));
-      at = e.end - offset;
-    }
-    chunks.push(data.subarray(at));
-    return Buffer.concat(chunks);
-  };
-  let maxNum = doc.objectNumbers().reduce((m, v) => Math.max(m, v), 0);
   let contents: Obj[] | null = null;
   const crosses = edits.some(
     (e) =>
