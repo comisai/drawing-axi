@@ -1000,7 +1000,8 @@ function readRows(input: CommandInput): ExtraRow[] {
 /**
  * --assign '<key>=<system>': an unassigned colour or layer filed under a
  * system. A key of six hex digits, with or without #, is a colour; any
- * other is a layer, or a layer and colour as a summary's selector writes it.
+ * other is a selector as measure --group takes one: a layer, LAYER@#rrggbb,
+ * or a line style row (LAYER@#rrggbb w0.70 solid), or a summary's selector.
  */
 function readAssign(input: CommandInput): Map<string, string> {
   const out = new Map<string, string>();
@@ -1046,13 +1047,26 @@ function filedFor(
   layerRow = false,
 ): { system: string; key: string } | null {
   const sel = selector.trim();
-  const keys = [sel, layerOf(sel), layerRow ? null : hexOf(sel)];
-  for (const key of keys) {
+  const layer = layerOf(sel);
+  const hex = hexOf(sel);
+  const base = layer && hex ? `${layer}@${hex}` : null;
+  for (const key of [sel, base, layer, layerRow ? null : hex]) {
     const system = key ? assign.get(key) : undefined;
     if (key && system) return { system, key };
   }
+  // A line style, as measure --group takes one, files the row of its layer
+  // and colour.
+  if (base)
+    for (const [key, system] of assign)
+      if (styleBase(key) === base) return { system, key };
   return null;
 }
+
+/** The layer and colour of a line style such as LAYER@#rrggbb w0.70 solid. */
+const styleBase = (key: string): string | null =>
+  /^(.{1,80}?@#[0-9a-f]{6})\s+w[\d.]+\s/i
+    .exec(key)?.[1]
+    ?.replace(/#([0-9A-F]{6})/, (m) => m.toLowerCase()) ?? null;
 
 /** filedFor of a summary's unassigned row. */
 const filedRow = (assign: ReadonlyMap<string, string>, u: Json) => {

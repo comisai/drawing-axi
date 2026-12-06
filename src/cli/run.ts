@@ -378,9 +378,9 @@ export const COMMANDS: readonly CommandSpec[] = [
       assign: {
         type: 'string',
         multiple: true,
-        value: "'<#rrggbb|layer>=<system>'",
+        value: "'<#rrggbb|selector>=<system>'",
         summary:
-          'File an unassigned colour or layer under a system; one whose pipe labels all give one code is filed by them',
+          'File an unassigned colour, or a layer as measure --group names it, under a system; one whose pipe labels all give one code is filed by them',
       },
       storeys: {
         type: 'string',

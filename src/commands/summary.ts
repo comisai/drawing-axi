@@ -283,26 +283,23 @@ const excludedOf = (values: Values): Box[] =>
 
 const boxText = (b: Box): string => [b.x0, b.y0, b.x1, b.y1].join(',');
 
-/**
- * The answer's line for the boxes left out, with the measured pipe they
- * removed when it is known, or null for none.
- */
-const excludedLine = (
-  boxes: Box[],
-  metres: { out: number; whole: number } | null = null,
-): string | null =>
+/** The answer's line for the boxes left out, or null for none. */
+const excludedLine = (boxes: Box[]): string | null =>
   boxes.length
-    ? `${plural(boxes.length, 'box', 'boxes')} left out of every length, symbol and area: ${boxes.map(boxText).join('; ')}${
-        metres
-          ? `; they hold ${round(metres.out, 1)} m of the sheet's ${round(metres.whole, 1)} m of measured pipe (${metres.whole > 0 ? Math.round((metres.out / metres.whole) * 100) : 0}%)${
-              metres.whole >= MIN_SYSTEM_M &&
-              metres.whole - metres.out < MIN_SYSTEM_M
-                ? '. The boxes leave out the whole drawing: bill takes counts for its floor, but no metres from --rows. Exclude only a legend, key plan or title area to bill its pipe'
-                : ''
-            }`
-          : ''
-      }`
+    ? `${plural(boxes.length, 'box', 'boxes')} left out of every length, symbol and area: ${boxes.map(boxText).join('; ')}`
     : null;
+
+/** Whether boxes left out all of a sheet's measured pipe. */
+const allOut = (m: { out: number; whole: number }): boolean =>
+  m.whole >= MIN_SYSTEM_M && m.whole - m.out < MIN_SYSTEM_M;
+
+/** The answer's line for the measured pipe the boxes left out. */
+const excludedPipe = (m: { out: number; whole: number }): string =>
+  `${round(m.out, 1)} m of the sheet's ${round(m.whole, 1)} m of measured pipe (${m.whole > 0 ? Math.round((m.out / m.whole) * 100) : 0}%)${
+    allOut(m)
+      ? '. The boxes leave out the whole drawing: bill takes counts for its floor, but no metres from --rows. Exclude only a legend, key plan or title area to bill its pipe'
+      : ''
+  }`;
 
 /** "detail at 1:20" or "second plan at 1:50". */
 const viewName = (view: ViewApart): string =>
@@ -1333,7 +1330,7 @@ export async function summary(input: CommandInput): Promise<string> {
       'is in a system, size or total: it may be walls, furniture or other background lines, or a pipe the legend leaves out';
     unassignedNote = `Not legend evidence: ${unassignedM} m (${unassignedShare}) in ${colours}, listed under unassigned${unread.length ? `, and ${plural(unread.length, 'more colour')} not measured` : ''}. ${
       filings.length
-        ? `${filedText}, unless --assign files it otherwise.${restM > 0 ? ` None of the other ${restM} m ${none}` : ''}`
+        ? `${filedText}, unless --assign files ${filings.length === 1 ? 'it' : 'one'} otherwise.${restM > 0 ? ` None of the other ${restM} m ${none}` : ''}`
         : `None of it ${none}`
     }`;
     if (coloursCheck)
@@ -1834,7 +1831,8 @@ export async function summary(input: CommandInput): Promise<string> {
     scale: scale ? scaleLine(scale) : 'not stated',
     sheet: `${sheetSize(sheet)}${scale ? `, covering ${round(sheet.width / scale.ptPerM, 1)} x ${round(sheet.height / scale.ptPerM, 1)} m` : ''}`,
     legend_box: legendBox ? legendBox.join(',') : null,
-    excluded: excludedLine(excluded, excludedM),
+    excluded: excludedLine(excluded),
+    excluded_pipe: excludedM ? excludedPipe(excludedM) : null,
     totals,
     systems: systems.length ? systems.slice(0, systemsShown) : null,
     systems_more:
@@ -1952,13 +1950,10 @@ export async function summary(input: CommandInput): Promise<string> {
     const record = recordOf(symbolsShown, systemsShown, roomsShown);
     if (saved) record.saved = saved;
     // The headline and the unassigned line are read whole or not trusted.
-    return recordOutput(
-      record,
-      whole,
-      narrower,
-      help,
-      unassigned.length ? ['summary', 'unassigned_note'] : [],
-    );
+    return recordOutput(record, whole, narrower, help, [
+      ...(unassigned.length ? ['summary', 'unassigned_note'] : []),
+      ...(excludedM && allOut(excludedM) ? ['excluded_pipe'] : []),
+    ]);
   };
   if (full) return output(symbolRows.length, systems.length, roomRows.length);
   // Give up rows of the longer of symbol kinds and rooms, then systems past

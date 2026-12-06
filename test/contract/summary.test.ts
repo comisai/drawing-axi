@@ -834,7 +834,11 @@ describe('summary --exclude', () => {
     const out = KEY_PLAN.cold_m + KEY_PLAN.hot_m;
     assert.equal(
       doc.excluded,
-      `1 box left out of every length, symbol and area: ${KEY_PLAN.box}; they hold ${out} m of the sheet's ${93.5 + out} m of measured pipe (7%)`,
+      `1 box left out of every length, symbol and area: ${KEY_PLAN.box}`,
+    );
+    assert.equal(
+      doc.excluded_pipe,
+      `${out} m of the sheet's ${93.5 + out} m of measured pipe (7%)`,
     );
     // The saved summary keeps the box and its metres, under its seal, for
     // bill to show.
@@ -870,7 +874,7 @@ describe('summary --exclude', () => {
     assert.equal(r.code, 0, r.stdout);
     assert.match(
       String(body(r.stdout).excluded),
-      /^2 boxes left out of every length, symbol and area: 880,260,1180,580; 0,0,10,10; they hold 7 m of the sheet's 100\.5 m of measured pipe \(7%\)$/,
+      /^2 boxes left out of every length, symbol and area: 880,260,1180,580; 0,0,10,10$/,
     );
     const drawing = records(
       readWorkbook(readFileSync(join(dir, 'key-plan.xlsx'))),
@@ -903,8 +907,8 @@ describe('summary --exclude', () => {
       );
       assert.equal(r.code, 0, r.stdout);
       assert.match(
-        String(body(r.stdout).excluded),
-        /; they hold ([\d.]+) m of the sheet's \1 m of measured pipe \(100%\)\. The boxes leave out the whole drawing: bill takes counts for its floor, but no metres from --rows\. Exclude only a legend, key plan or title area to bill its pipe$/,
+        String(body(r.stdout).excluded_pipe),
+        /^([\d.]+) m of the sheet's \1 m of measured pipe \(100%\)\. The boxes leave out the whole drawing: bill takes counts for its floor, but no metres from --rows\. Exclude only a legend, key plan or title area to bill its pipe$/,
       );
       const saved = JSON.parse(
         readFileSync(join(dir, 'none-left.json'), 'utf8'),

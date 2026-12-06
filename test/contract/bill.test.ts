@@ -1570,7 +1570,12 @@ describe('bill', () => {
     const unassigned = records(book('lay.xlsx'), 'Unassigned');
     assert.equal(unassigned[0]?.colour, `${LAYERED.rainLayer}@#000000`);
 
-    for (const key of [LAYERED.rainLayer, `${LAYERED.rainLayer}@#000000`]) {
+    // A layer, its selector or its line style, as measure --group takes them.
+    for (const key of [
+      LAYERED.rainLayer,
+      `${LAYERED.rainLayer}@#000000`,
+      `${LAYERED.rainLayer}@#000000 w1.20 solid`,
+    ]) {
       const doc = await ok(
         'bill',
         'F1=layered.json',
