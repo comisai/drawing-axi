@@ -736,6 +736,11 @@ export interface Trace {
   ): void;
   /** A string was shown as part of `label`. */
   show(label: Label, shown: Shown): void;
+  /**
+   * A colour was set: `color` as the sheet keeps it (0xRRGGBB), and the
+   * operands as read, one for grey, three for RGB, four for CMYK.
+   */
+  color?(stroking: boolean, color: number, operands: readonly number[]): void;
 }
 
 /** The file's layers in catalog order, with those off by default marked. */
@@ -1566,8 +1571,12 @@ export function readSheet(
         case 'K':
         case 'SC':
         case 'SCN': {
-          const c = toColor(a.filter((v) => typeof v === 'number'));
-          if (c !== null) gs.stroke = c;
+          const parts = a.filter((v) => typeof v === 'number');
+          const c = toColor(parts);
+          if (c !== null) {
+            gs.stroke = c;
+            trace?.color?.(true, c, parts);
+          }
           break;
         }
         case 'g':
@@ -1575,8 +1584,12 @@ export function readSheet(
         case 'k':
         case 'sc':
         case 'scn': {
-          const c = toColor(a.filter((v) => typeof v === 'number'));
-          if (c !== null) gs.fill = c;
+          const parts = a.filter((v) => typeof v === 'number');
+          const c = toColor(parts);
+          if (c !== null) {
+            gs.fill = c;
+            trace?.color?.(false, c, parts);
+          }
           break;
         }
         case 'BDC': {

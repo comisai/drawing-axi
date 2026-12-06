@@ -19,6 +19,11 @@ export interface Font {
   /** Advance of a code in thousandths of the font size. */
   width: (code: number) => number;
   /**
+   * The file gives no letter widths, so `width` is a guess of half the
+   * font size, as for a standard font named without its widths.
+   */
+  guessed?: boolean;
+  /**
    * The Unicode map and the encoding recovery name different Hebrew letters,
    * so text from this font is not safe to use as a name.
    */
@@ -236,6 +241,7 @@ export function readFont(doc: PdfDocument, dict: Dict): Font {
     toUnicode,
     fallback,
     width: (code) => widths[code - first] || 500,
+    ...(widths.length ? {} : { guessed: true }),
     unreliable: brokenHebrewMap(toUnicode, fallback),
   };
 }
