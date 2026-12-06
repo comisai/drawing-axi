@@ -74,6 +74,9 @@ describe('inch sizes', () => {
     assert.equal(sizeOf(`10'-6"`), null);
     assert.equal(sizeOf('0"'), null);
     assert.deepEqual(sizeLabels([label(`12'-0"`, 0, 0, 30, 8)]), []);
+    // An inch fraction is less than one: 6/4" is no size, nor Ø6 mm.
+    assert.equal(sizeOf('ø6/4"'), null);
+    assert.equal(sizeOf('2/2"'), null);
     // The sizes a sheet writes as inches still read.
     assert.equal(sizeOf('4"'), '4"');
     assert.equal(sizeOf('1 1/2"'), '1 1/2"');

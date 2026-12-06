@@ -45,7 +45,7 @@ export interface SizeLabel {
   plain?: boolean;
 }
 
-const METRIC = /Ø\s*(\d{1,4}(?:\.\d+)?)(?!\s*["\d.])(?:\s*mm\b)?/i;
+const METRIC = /Ø\s*(\d{1,4}(?:\.\d+)?)(?!\s*["\d./])(?:\s*mm\b)?/i;
 const INCH = /(?:Ø\s*)?(\d{1,2}(?:\.\d+)?(?:\s*\d\/\d)?|\d\/\d)\s*"/;
 const DN = /\bDN\s*(\d{2,4})\b/i;
 /**
@@ -176,6 +176,10 @@ function sizeMatch(t: string): SizeMatch | null {
   const metric = METRIC.exec(t);
   // A size of no inches is a dimension's remainder, never a pipe.
   const inchSize = inch ? (inch[1] as string).replace(/\s+/g, ' ') : null;
+  // An inch fraction is less than one, as 1/2 or 3/4 are; 4/2" is no size
+  // the grammar can read, so the label states none rather than a guess.
+  const fraction = inchSize ? /(\d+)\/(\d+)/.exec(inchSize) : null;
+  if (fraction && Number(fraction[1]) >= Number(fraction[2])) return null;
   if (
     inch &&
     inchSize &&
