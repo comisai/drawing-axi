@@ -896,7 +896,7 @@ export function measure(input: CommandInput): string {
     sheet.pictureShare >= PICTURE_NOTE
       ? `pictures cover ${percent(sheet.pictureShare)} of the page; pipes drawn in them are not measured`
       : '';
-  const labelsLine = `${placed.count} of ${labels.length} size labels in the area sit on a measured run${byLeader > 0 ? ` (${byLeader} at the end of a leader line)` : ''}${plainCount > 0 ? ` (${plainCount} written alone, each within reach of exactly one run: basis plain)` : ''}${labels.length > placed.count ? '; the others belong to pipe that is not in these groups, or fit no run' : ''}${more > 0 ? `; ${more} more sit${more === 1 ? 's' : ''} within ${wideReach} mm of a run: try --reach ${wideReach} and check sized_by` : ''}`;
+  const labelsLine = `${placed.count} of ${labels.length} size labels in the area sit on a measured run${byLeader > 0 ? ` (${byLeader} at the end of a leader line)` : ''}${plainCount > 0 ? ` (${plainCount} written alone, each within reach of exactly one run: basis plain${anyBand ? ', or label on a band' : ''})` : ''}${labels.length > placed.count ? '; the others belong to pipe that is not in these groups, or fit no run' : ''}${more > 0 ? `; ${more} more sit${more === 1 ? 's' : ''} within ${wideReach} mm of a run: try --reach ${wideReach} and check sized_by` : ''}`;
   const settingsText = settingsLine(
     settings,
     `; a size label counts within ${reachMm} mm of its run${plain ? ', plain sizes no tag claims included' : plainCount > 0 ? ', a plain size no tag claims included when it lies on exactly one run' : ''}${boundCodes.length ? `; labels coded ${boundCodes.join(', ')} go only to the groups of those names` : ''}`,

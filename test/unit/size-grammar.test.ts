@@ -192,6 +192,16 @@ describe('a size written alone on one run', () => {
     );
   });
 
+  it('is the label of a pipe drawn as a band, as before', () => {
+    assert.ok(lone);
+    const band = { ...run(0, 0, 200, 0), width: 4 };
+    const sized = sizeRuns([band], [{ ...lone, plain: true }], { reach: 4 });
+    assert.deepEqual(
+      sized.map((r) => [r.size, r.basis]),
+      [['1 1/4"', 'label']],
+    );
+  });
+
   it('never outvotes a run label on the same run', () => {
     const runs = [run(0, 0, 200, 0)];
     const coded = sizeLabels([label('CW-Ø110', 120, -12, 150, -2)]);

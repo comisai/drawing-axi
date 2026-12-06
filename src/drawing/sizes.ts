@@ -468,7 +468,9 @@ export function sizeRuns(
     }
     if (chosen) {
       run.size = chosen;
-      run.basis = top.plain ? 'plain' : 'label';
+      // A size alone on a pipe drawn as a band is that band's label, as it
+      // always was; on a line it is basis plain.
+      run.basis = top.plain && !run.width ? 'plain' : 'label';
       run.label = top.label;
     }
   });
