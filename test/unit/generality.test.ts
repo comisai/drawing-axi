@@ -276,13 +276,31 @@ describe('a wide line plotted as its outline is one line', () => {
     assert.equal(segmentsOf(thick, { bandOutlines: true }).length, 16);
     const wide = [stroke([0, 0, 60, 0, 60, 20, 0, 20, 0, 0])];
     assert.equal(segmentsOf(wide, { bandOutlines: true }).length, 16);
-    // A narrow box crossed by both diagonals is a symbol: a shaft or a void.
+    // A short box crossed by both diagonals is a symbol: a shaft or a void.
     const crossed = [
-      stroke([0, 0, 60, 0, 60, 4, 0, 4, 0, 0]),
-      stroke([0, 0, 60, 4]),
-      stroke([0, 4, 60, 0]),
+      stroke([0, 0, 20, 0, 20, 4, 0, 4, 0, 0]),
+      stroke([0, 0, 20, 4]),
+      stroke([0, 4, 20, 0]),
     ];
     assert.equal(segmentsOf(crossed, { bandOutlines: true }).length, 24);
+    // A long band with a narrower line drawn along its middle is still a
+    // line: the narrow piece is no mark, and is read as its own centre.
+    const overdrawn = [
+      stroke([0, 0, 200, 0, 200, 4, 0, 4, 0, 0]),
+      stroke([0, 0, 200, 4]),
+      stroke([90, 1, 90, 3, 96, 3, 96, 1, 90, 1]),
+    ];
+    const centres: number[] = [];
+    segmentsOf(overdrawn, { bandOutlines: true, centres });
+    assert.deepEqual(
+      [
+        centres.length,
+        ...[centres[0], centres[2]].sort((x, y) => (x ?? 0) - (y ?? 0)),
+        centres[1],
+        centres[3],
+      ],
+      [8, 0, 200, 2, 2],
+    );
     // A narrow box with an arrow drawn inside it is a symbol too.
     const marked = [
       stroke([0, 0, 40, 0, 40, 8, 0, 8, 0, 0]),

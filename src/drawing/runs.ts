@@ -113,6 +113,13 @@ const OUTLINE_PARALLEL = 0.035;
  * long), as a plotter cuts each piece of a polyline.
  */
 const OUTLINE_END = 3;
+/**
+ * A box crossed both ways or holding a mark is a symbol, such as a shaft or
+ * a grille, when it is at most this many times as long as it is wide. A
+ * line's outline runs on far longer, and a narrower line drawn over it, or
+ * one crossing it, is not a mark.
+ */
+const OUTLINE_SYMBOL = 6;
 
 /**
  * Some programs plot a wide polyline, such as a thick water main, as the
@@ -325,10 +332,12 @@ function outlineCentres(
             between(d0x, d0y, d1x, d1y, OUTLINE_CORNER * 2),
           )
           .filter((d) => d >= 0);
-        if (diagonals.length > 1) continue;
-        // A line's outline is empty inside: a box holding another piece of
-        // its style, an arrow or a mark, is a symbol.
+        const compact = length <= width * OUTLINE_SYMBOL;
+        if (compact && diagonals.length > 1) continue;
+        // A line's outline is empty inside: a short box holding another
+        // piece of its style, an arrow or a mark, is a symbol.
         if (
+          compact &&
           holds(
             px,
             py,
