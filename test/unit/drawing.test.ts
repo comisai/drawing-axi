@@ -467,10 +467,11 @@ describe('scale', () => {
     const bundle = sheetScale(band(true, false));
     assert.equal(bundle.basis, 'label');
     assert.equal(bundle.bar, undefined);
-    // Without the pipes, the cells are a bar.
+    // Without the pipes and without numbers at its ends, the cells are
+    // ruling, not a bar: a bar's ends are numbered.
     const clean = sheetScale(band(false, false));
-    assert.equal(clean.basis, 'bar');
-    assert.equal(clean.bar?.metres, 5);
+    assert.equal(clean.basis, 'label');
+    assert.equal(clean.bar, undefined);
     // A printed 0 or a unit at an end keeps a bar even when pipes cross it.
     const labelled = sheetScale(band(true, true));
     assert.equal(labelled.basis, 'bar');

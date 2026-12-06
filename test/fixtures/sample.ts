@@ -200,6 +200,9 @@ export function samplePages(): PageSpec[] {
         825.4,
       );
   c.end();
+  // Its ends are numbered, as a bar's are: 0 and 10.
+  label('0', bx, 810, 6, 8);
+  label('10', bx + m(10), 810, 10, 8);
   label('1 : 100', 1340, 806, 40);
   label('ebwwn', 1290, 806, 30);
 
