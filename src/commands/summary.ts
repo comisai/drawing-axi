@@ -2470,9 +2470,21 @@ export async function summary(input: CommandInput): Promise<string> {
       areaDoc && rows({ w: areaDoc.warnings }, 'w').length
         ? areaDoc.warnings
         : null,
+    // The main view check points at outside_view, which is printed whole, so
+    // the room it takes is known and no other field gives way to it.
     checks: checks
       .filter((c) => !bare || c.check !== 'main view')
-      .map(({ next: _n, ...c }) => c),
+      .map(({ next: _n, ...c }) =>
+        c.check === 'main view'
+          ? {
+              ...c,
+              detail: `${round(
+                outside.reduce((t, p) => t + p.m, 0),
+                1,
+              )} m: see outside_view`,
+            }
+          : c,
+      ),
     not_read: gaps.length ? gaps : null,
     picture: shown
       ? text(shown.wrote) || resolvePath(input.io, outFlag as string)

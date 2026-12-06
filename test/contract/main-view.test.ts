@@ -99,6 +99,12 @@ describe('summary: pipe outside the main view', () => {
     );
     const check = rowsOf(doc, 'checks').find((c) => c.check === 'main view');
     assert.equal(check?.result, 'look');
+    // The check points at the line, which is printed whole.
+    assert.match(String(check?.detail), /^\d+(\.\d)? m: see outside_view$/);
+    const savedCheck = (
+      saved.checks as Array<{ check: string; detail: string }>
+    ).find((c) => c.check === 'main view');
+    assert.equal(savedCheck?.detail, saved.outside_note);
   });
 
   it('lists a key plan in a title strip along the bottom', async () => {
