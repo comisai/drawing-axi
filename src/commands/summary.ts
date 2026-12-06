@@ -32,6 +32,7 @@ import {
 } from '../output/views.ts';
 import type { Cell, Table } from '../output/xlsx.ts';
 import { area, wallBandRows } from './area.ts';
+import { labelFilings, rowKey } from './bill.ts';
 import {
   type Box,
   bandsOf,
@@ -97,6 +98,100 @@ const rows = (doc: Json | null, key: string): Json[] =>
   Array.isArray(doc?.[key]) ? (doc[key] as Json[]) : [];
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 const num = (v: unknown): number => (typeof v === 'number' ? v : 0);
+
+/**
+ * A grey or black layer is a pipe the legend leaves out when at least this
+ * share of its runs is drawn in a pipe width.
+ */
+const PIPE_WIDTH_SHARE = 0.5;
+
+/**
+ * The grey and black layers of the sheet's own that no legend line names
+ * and that are drawn as its pipes are: mostly in a pipe width. A pipe width
+ * is the width a legend system is mostly drawn in, where the legend's
+ * systems hold more of its ink than the grey and black layers in no system,
+ * so a sheet that draws walls and pipes alike lists none. Each layer --list-layer
+ * names is listed whatever its width; `missing` holds the places of those
+ * with no such runs.
+ */
+async function pipeLayers(
+  grey: readonly Json[],
+  systems: ReadonlyMap<string, { inLegend: boolean }>,
+  named: readonly string[],
+  styles: () => Promise<Json | null>,
+): Promise<{
+  listed: Array<{ selector: string; layer: string; run_m: number }>;
+  missing: number[];
+}> {
+  const missing = named.flatMap((n, i) =>
+    grey.some((r) => text(r.layer) === n) ? [] : [i + 1],
+  );
+  const forced = new Set(named);
+  let widths = new Set<string>();
+  const ofSelector = new Map<string, Map<string, number>>();
+  if (grey.some((r) => !forced.has(text(r.layer)))) {
+    for (const r of rows(await styles(), 'layers')) {
+      const m = /^(.*@#[0-9a-f]{6}) (w[\d.]+) /i.exec(text(r.layer));
+      if (!m) continue;
+      const selector = m[1] as string;
+      const byWidth = ofSelector.get(selector) ?? new Map<string, number>();
+      ofSelector.set(selector, byWidth);
+      byWidth.set(
+        m[2] as string,
+        (byWidth.get(m[2] as string) ?? 0) + num(r.run_m),
+      );
+    }
+    const legendInk = new Map<string, number>();
+    const otherInk = new Map<string, number>();
+    const main = new Set<string>();
+    const greySelectors = new Set(
+      grey.map((r) => `${text(r.layer)}@${text(r.color)}`),
+    );
+    for (const [selector, byWidth] of ofSelector) {
+      const inLegend = systems.get(selector)?.inLegend === true;
+      // Ink set against the legend's: the grey and black layers in no system.
+      if (inLegend || greySelectors.has(selector))
+        for (const [w, m] of byWidth) {
+          const ink = inLegend ? legendInk : otherInk;
+          ink.set(w, (ink.get(w) ?? 0) + m);
+        }
+      const total = [...byWidth.values()].reduce((a, m) => a + m, 0);
+      const top = [...byWidth].sort((a, b) => b[1] - a[1])[0];
+      if (inLegend && top && total >= MIN_SYSTEM_M) main.add(top[0]);
+    }
+    widths = new Set(
+      [...main].filter((w) => (legendInk.get(w) ?? 0) > (otherInk.get(w) ?? 0)),
+    );
+  }
+  const listed = grey.flatMap((r) => {
+    const layer = text(r.layer);
+    const selector = `${layer}@${text(r.color)}`;
+    const byWidth = ofSelector.get(selector);
+    const total = byWidth
+      ? [...byWidth.values()].reduce((a, m) => a + m, 0)
+      : 0;
+    const inPipe = byWidth
+      ? [...byWidth].reduce((a, [w, m]) => a + (widths.has(w) ? m : 0), 0)
+      : 0;
+    return forced.has(layer) ||
+      (total > 0 && inPipe >= PIPE_WIDTH_SHARE * total)
+      ? [{ selector, layer, run_m: num(r.run_m) }]
+      : [];
+  });
+  return { listed, missing };
+}
+
+/** "2 colours" or "2 colours and 1 layer": rows with `layer` set are layers. */
+function unlistedText(list: readonly Row[]): string {
+  const layers = list.filter(
+    (u) => u.layer === true || (typeof u.layer === 'string' && u.layer !== '-'),
+  ).length;
+  const colours = list.length - layers;
+  if (!layers) return plural(colours, 'colour');
+  return colours
+    ? `${plural(colours, 'colour')} and ${plural(layers, 'layer')}`
+    : plural(layers, 'layer');
+}
 
 /** "0.5 x 0.35 m" as the larger side, in metres. */
 function sizeMetres(size: string): number {
@@ -205,6 +300,18 @@ const excludedLine = (boxes: Box[]): string | null =>
   boxes.length
     ? `${plural(boxes.length, 'box', 'boxes')} left out of every length, symbol and area: ${boxes.map(boxText).join('; ')}`
     : null;
+
+/** Whether boxes left out all of a sheet's measured pipe. */
+const allOut = (m: { out: number; whole: number }): boolean =>
+  m.whole >= MIN_SYSTEM_M && m.whole - m.out < MIN_SYSTEM_M;
+
+/** The answer's line for the measured pipe the boxes left out. */
+const excludedPipe = (m: { out: number; whole: number }): string =>
+  `${round(m.out, 1)} m of the sheet's ${round(m.whole, 1)} m of measured pipe (${m.whole > 0 ? Math.round((m.out / m.whole) * 100) : 0}%)${
+    allOut(m)
+      ? '. The boxes leave out the whole drawing: bill takes counts for its floor, but no metres from --rows. Exclude only a legend, key plan or title area to bill its pipe'
+      : ''
+  }`;
 
 /** "detail at 1:20" or "second plan at 1:50". */
 const viewName = (view: ViewApart): string =>
@@ -823,7 +930,10 @@ export async function summary(input: CommandInput): Promise<string> {
   const runM = new Map<string, number>();
   for (const r of rows(layerDoc, 'layers'))
     runM.set(`${text(r.layer)}@${text(r.color)}`, num(r.run_m));
-  const bySelector = new Map<string, { names: string[]; inLegend: boolean }>();
+  const bySelector = new Map<
+    string,
+    { names: string[]; inLegend: boolean; layer?: string }
+  >();
   for (const r of legendRows) {
     const selector = `${text(r.layer)}@${text(r.color)}`;
     const had = bySelector.get(selector);
@@ -831,6 +941,7 @@ export async function summary(input: CommandInput): Promise<string> {
     else bySelector.set(selector, { names: [text(r.text)], inLegend: true });
   }
   const unlisted: Row[] = [];
+  const greyLayers: Json[] = [];
   // A band pipe in a colour a swatch legend names is that system, on
   // whatever layer it lies, as `measure --bands` and `layers --by fill` read it.
   const swatchName = (selector: string): string | null => {
@@ -859,7 +970,13 @@ export async function summary(input: CommandInput): Promise<string> {
     const g8 = (value >> 8) & 255;
     const b8 = value & 255;
     // Greys and black are walls, grids and text; pale tints are background.
-    if (Math.max(r8, g8, b8) - Math.min(r8, g8, b8) <= 6) continue;
+    // A grey or black layer of the sheet's own may still be a pipe the
+    // legend leaves out: it is weighed below.
+    if (Math.max(r8, g8, b8) - Math.min(r8, g8, b8) <= 6) {
+      if (text(r.layer) !== NO_LAYER && Math.min(r8, g8, b8) < 0xd8)
+        greyLayers.push(r);
+      continue;
+    }
     if (Math.min(r8, g8, b8) >= 0xd8) continue;
     const swatch = swatchName(selector);
     if (swatch) {
@@ -874,6 +991,31 @@ export async function summary(input: CommandInput): Promise<string> {
     bySelector.set(selector, { names: [color], inLegend: false });
     unlisted.push({ colour: selector, run_m: num(r.run_m) });
   }
+  // Grey and black layers no legend line names, listed under unassigned by
+  // their layer: each drawn mostly in a pipe width, and each --list-layer
+  // names.
+  const layerRows = await pipeLayers(
+    greyLayers,
+    bySelector,
+    list(input.values, 'list-layer'),
+    () =>
+      run(
+        layers,
+        { split: true, own: true, by: 'style', exclude: excludeFlags },
+        'styles',
+      ),
+  );
+  for (const { selector, layer, run_m } of layerRows.listed) {
+    bySelector.set(selector, { names: [layer], inLegend: false, layer });
+    unlisted.push({ colour: selector, run_m, layer: true });
+  }
+  if (layerRows.missing.length)
+    checks.push({
+      check: 'listed layers',
+      result: 'look',
+      detail: `--list-layer ${layerRows.missing.join(', ')} ${layerRows.missing.length === 1 ? 'names a layer' : 'name layers'} with no grey or black runs of ${MIN_SYSTEM_M} m or more outside a legend system on this sheet`,
+      next: 'Run `drawing-axi layers <file.pdf> --own --split` for the layers this sheet draws',
+    });
   // One measure takes so many groups: every legend line first, then the
   // other colours with the longest runs. The rest are named, not dropped.
   const ranked = [...bySelector].sort(
@@ -915,11 +1057,21 @@ export async function summary(input: CommandInput): Promise<string> {
     checks.push(coloursCheck);
   }
   const groups: string[] = [];
-  const named = new Map<string, { selector: string; inLegend: string }>();
-  for (const [selector, { names, inLegend }] of ranked.slice(0, MAX_GROUPS)) {
+  const named = new Map<
+    string,
+    { selector: string; inLegend: string; layer?: string }
+  >();
+  for (const [selector, { names, inLegend, layer }] of ranked.slice(
+    0,
+    MAX_GROUPS,
+  )) {
     const system = groupName(names.join(' / '), taken);
     groups.push(`${system}=${selector}`);
-    named.set(system, { selector, inLegend: inLegend ? 'yes' : 'no' });
+    named.set(system, {
+      selector,
+      inLegend: inLegend ? 'yes' : 'no',
+      ...(layer ? { layer } : {}),
+    });
     if (names.length > 1)
       checks.push({
         check: 'one colour, one system',
@@ -960,6 +1112,38 @@ export async function summary(input: CommandInput): Promise<string> {
           'measure',
         )
       : null;
+  // What the boxes left out: the same groups measured without them, saved
+  // for bill. Boxes that leave none of the sheet's measured pipe are said:
+  // bill then takes no metres for its floor from --rows, so a summary that
+  // measures nothing cannot stand for a sheet whose pipe was boxed out.
+  const groupsM = (doc: Json | null): number =>
+    rows(doc, 'groups').reduce((t, g) => t + num(g.length_m), 0);
+  let excludedM: { out: number; whole: number } | null = null;
+  if (excluded.length && scale) {
+    const wholeBands = bandsOf(sheet.strokes).length > 0;
+    const whole =
+      groups.length || wholeBands
+        ? await run(
+            measure,
+            {
+              group: groups,
+              bands: wholeBands,
+              exclude: [
+                ...(legendBox ? [legendBox.join(',')] : []),
+                ...viewBoxes,
+              ],
+            },
+            'whole measure',
+          )
+        : null;
+    const wholeM = groupsM(whole);
+    const keptM = groupsM(measureDoc);
+    if (whole)
+      excludedM = {
+        out: round(Math.max(0, wholeM - keptM), 2),
+        whole: round(wholeM, 2),
+      };
+  }
   // Each view at its own scale: its lengths, symbols and floor. A second
   // plan's figures are added to the sheet's; a detail's are not.
   const secondPlanNote = () =>
@@ -1125,9 +1309,15 @@ export async function summary(input: CommandInput): Promise<string> {
           .map((r) => captionName(text(r.text))),
       ),
     ].join(' / ');
-  const sharesColour = apartGroups.some((g) =>
-    legendColour(selectorOf(text(g.group))),
+  const sharesColour = apartGroups.some(
+    (g) =>
+      !named.get(text(g.group))?.layer &&
+      legendColour(selectorOf(text(g.group))),
   );
+  // A layer listed for its own runs says so, and bill files it by layer.
+  const layerOfGroup = (group: string): string | undefined =>
+    named.get(group)?.layer;
+  const byLayer = apartGroups.some((g) => layerOfGroup(text(g.group)));
   const unassigned: Row[] = apartGroups
     .map((g) => {
       const selector = selectorOf(text(g.group));
@@ -1138,9 +1328,14 @@ export async function summary(input: CommandInput): Promise<string> {
         share_pct: shareOf(num(g.length_m)),
         labels: labelsOf(text(g.group), selector),
         labels_name: labelsNameOf(selector),
+        // A layer row's grey is no legend colour of note.
         ...(sharesColour
-          ? { legend_colour_of: legendColour(selector) || '-' }
+          ? {
+              legend_colour_of:
+                (!layerOfGroup(text(g.group)) && legendColour(selector)) || '-',
+            }
           : {}),
+        ...(byLayer ? { layer: layerOfGroup(text(g.group)) ?? '-' } : {}),
         legend: false,
         ...warning,
       };
@@ -1164,8 +1359,30 @@ export async function summary(input: CommandInput): Promise<string> {
       unread.reduce((t, [selector]) => t + (runM.get(selector) ?? 0), 0),
       1,
     );
-    const colours = `${plural(unassigned.length, 'colour')} the legend does not name`;
-    unassignedNote = `Not legend evidence: ${unassignedM} m (${unassignedShare}) in ${colours}, listed under unassigned${unread.length ? `, and ${plural(unread.length, 'more colour')} not measured` : ''}. None of it is in a system, size or total: it may be walls, furniture or other background lines, or a pipe the legend leaves out`;
+    const colours = `${unlistedText(unassigned)} the legend does not name`;
+    // What bill files by the colour's own pipe labels, by bill's own rule;
+    // the rest is in no system.
+    const filings = labelFilings([{ unassigned } as Json], new Map());
+    const filed = new Set(filings.map((f) => f.key));
+    const restM = round(
+      unassigned
+        .filter((u) => !filed.has(rowKey(u as Json)))
+        .reduce((t, u) => t + num(u.length_m), 0),
+      1,
+    );
+    const filedText = filings
+      .map(
+        (f) =>
+          `bill files ${f.key} as ${f.code} by ${f.of} of ${plural(f.total, 'label')}`,
+      )
+      .join('; ');
+    const none =
+      'is in a system, size or total: it may be walls, furniture or other background lines, or a pipe the legend leaves out';
+    unassignedNote = `Not legend evidence: ${unassignedM} m (${unassignedShare}) in ${colours}, listed under unassigned${unread.length ? `, and ${plural(unread.length, 'more colour')} not measured` : ''}. ${
+      filings.length
+        ? `${filedText}, unless --assign files ${filings.length === 1 ? 'it' : 'one'} otherwise.${restM > 0 ? ` None of the other ${restM} m ${none}` : ''}`
+        : `None of it ${none}`
+    }`;
     if (coloursCheck)
       coloursCheck.detail = `Unassigned, not legend evidence and in no total: ${unassignedM} m measured in ${colours}${unread.length ? `; ${plural(unread.length, 'colour')} not measured hold${unread.length === 1 ? 's' : ''} ${unreadM} m of runs` : ''}. ${coloursCheck.detail}`;
   }
@@ -1215,7 +1432,7 @@ export async function summary(input: CommandInput): Promise<string> {
     checks.push({
       check: 'legend',
       result: 'fail',
-      detail: `${plural(unlisted.length, 'colour')} carry runs the legend does not name: ${unlisted.map((u) => `${u.colour} ${u.run_m} m`).join(', ')}`,
+      detail: `${unlistedText(unlisted)} ${unlisted.length === 1 && unlisted[0]?.layer ? 'carries' : 'carry'} runs the legend does not name: ${unlisted.map((u) => `${u.colour} ${u.run_m} m`).join(', ')}`,
       next: 'Run `drawing-axi layers <file.pdf> --by fill` or `drawing-axi labels <file.pdf> --each` to name each colour from its labels',
     });
   else
@@ -1692,7 +1909,7 @@ export async function summary(input: CommandInput): Promise<string> {
           ? 'no legend system measured'
           : 'no systems measured',
       unassigned.length
-        ? `${plural(unassigned.length, 'colour')} not in the legend, ${unassignedM} m unassigned (${unassignedShare}), in no total`
+        ? `${unlistedText(unassigned)} not in the legend, ${unassignedM} m unassigned (${unassignedShare}), in no total`
         : null,
       ...viewRows
         .filter((_, i) => apart[i]?.detail)
@@ -1710,6 +1927,7 @@ export async function summary(input: CommandInput): Promise<string> {
     sheet: `${sheetSize(sheet)}${scale ? `, covering ${round(sheet.width / scale.ptPerM, 1)} x ${round(sheet.height / scale.ptPerM, 1)} m` : ''}`,
     legend_box: legendBox ? legendBox.join(',') : null,
     excluded: excludedLine(excluded),
+    excluded_pipe: excludedM ? excludedPipe(excludedM) : null,
     totals,
     systems: systems.length ? systems.slice(0, systemsShown) : null,
     systems_more:
@@ -1778,6 +1996,7 @@ export async function summary(input: CommandInput): Promise<string> {
       ...(excluded.length
         ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
         : {}),
+      ...(excludedM ? { excluded_m: excludedM.out } : {}),
       legend: legendRows,
       totals,
       systems: systems.map((r) => ({ ...r, legend: true })),
@@ -1845,15 +2064,19 @@ export async function summary(input: CommandInput): Promise<string> {
   ) => {
     const record = recordOf(symbolsShown, systemsShown, roomsShown);
     if (saved) record.saved = saved;
-    // The headline and the unassigned line are read whole or not trusted;
-    // so are the storeys and tag series bill asks the owner about, printed
-    // on top of the bound so that no row shown before gives way to them.
+    // The headline, the unassigned and the excluded pipe lines are read
+    // whole or not trusted; so are the storeys and tag series bill asks the
+    // owner about, printed on top of the bound so that no row shown before
+    // gives way to them.
     return recordOutput(
       record,
       whole,
       narrower,
       help,
-      unassigned.length ? ['summary', 'unassigned_note'] : [],
+      [
+        ...(unassigned.length ? ['summary', 'unassigned_note'] : []),
+        ...(excludedM ? ['excluded_pipe'] : []),
+      ],
       READ_OVER,
     );
   };
@@ -1997,6 +2220,7 @@ function workbookTables(t: {
           ...('legend_colour_of' in (t.unassigned[0] as Row)
             ? ['legend_colour_of']
             : []),
+          ...('layer' in (t.unassigned[0] as Row) ? ['layer'] : []),
           'legend',
           ...warningColumn,
         ],

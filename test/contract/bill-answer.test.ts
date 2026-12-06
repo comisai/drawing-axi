@@ -307,6 +307,25 @@ describe('bill answer', () => {
     );
   });
 
+  it('asks about no colour or layer --assign files, by colour or by layer', async () => {
+    await ok(
+      'bill',
+      '3-5=typical.json',
+      '--assign',
+      '#aa0000=Rain',
+      '--assign',
+      'PIPES-X=Waste',
+      '--ask-over',
+      '0',
+      '--xlsx',
+      'filed.xlsx',
+    );
+    const asked = answerIn('filed.xlsx').must_ask as string[];
+    assert.ok(!asked.includes('#aa0000'), asked.join('; '));
+    assert.ok(!asked.includes('PIPES-X@#0000aa'), asked.join('; '));
+    assert.ok(asked.includes('#00aa00'), asked.join('; '));
+  });
+
   it('writes the answer in Hebrew with --lang he', async () => {
     const doc = await ok(
       'bill',

@@ -150,8 +150,13 @@ export interface AnswerInput {
   floors: ReadonlyArray<{ floor: string; metres: number; times: number }>;
   /** Each summary with the floor bill put it on. */
   sheets: ReadonlyArray<{ floor: string; file: string; doc: Json }>;
-  /** Colours filed with --assign or by their labels. */
-  filed: ReadonlyMap<string, string>;
+  /**
+   * Whether bill files a summary's unassigned row under a system, by
+   * --assign or by its labels: the bill's own rule.
+   */
+  filed: (row: Json) => boolean;
+  /** The key a row is filed by: its layer for a layer row, else its colour. */
+  keyOf: (row: Json) => string;
   askOver: number;
   /** The titles of the sheets --sheet added. */
   added: readonly string[];
@@ -197,9 +202,10 @@ export function answerOf(a: AnswerInput): Answer {
   for (const s of a.sheets)
     for (const u of rows(s.doc, 'unassigned')) {
       const selector = text(u.selector);
-      const hex = hexOf(selector);
-      if (!selector || (hex && a.filed.has(hex))) continue;
-      const code = codeOf(selector);
+      if (!selector || a.filed(u)) continue;
+      // A layer row is asked about by its layer, the key --assign takes.
+      const layer = text(u.layer);
+      const code = layer && layer !== '-' ? a.keyOf(u) : codeOf(selector);
       const e = byCode.get(code) ?? fresh();
       byCode.set(code, e);
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
