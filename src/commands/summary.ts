@@ -6,6 +6,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
+import { LEGEND_CONFIDENCE } from '../drawing/legend.ts';
 import { isPale, type Label, type Sheet } from '../drawing/model.ts';
 import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
@@ -814,6 +815,11 @@ export async function summary(input: CommandInput): Promise<string> {
   // legend is still read wherever it lies.
   const excluded = excludedOf(input.values);
   const excludeFlags = excluded.map(boxText);
+  // The box round the legend, when the caller points at it: its rows are
+  // read as drawn, as `legend --region` reads them, and need no score.
+  const legendFlag = str(input.values, 'legend');
+  const legendGiven =
+    legendFlag === undefined ? null : boxText(parseBox(legendFlag, 'legend'));
   // A box to read storeys in, such as a level list the defaults miss.
   const storeyFlag = str(input.values, 'storey-box');
   const storeyBox =
@@ -953,10 +959,19 @@ export async function summary(input: CommandInput): Promise<string> {
   const viewBoxes = apart.map((v) => boxFlag(v.box));
   if (scale) checks.push(...scaleChecks(scale, coverM, told ? apart : null));
 
-  // The legend, and every colour that carries runs.
-  const legendDoc = await run(legend, {}, 'legend');
-  const legendRows = rows(legendDoc, 'legend');
-  const legendBox = boxOf(legendDoc?.box);
+  // The legend, and every colour that carries runs. A legend found over the
+  // whole sheet that its score does not confirm makes no system: its lines
+  // are listed as candidates, and their colours are measured as unassigned.
+  const legendDoc = await run(
+    legend,
+    legendGiven ? { region: legendGiven } : {},
+    'legend',
+  );
+  const doubtful = legendDoc?.confirmed === false;
+  const foundRows = rows(legendDoc, 'legend');
+  const legendRows = doubtful ? [] : foundRows;
+  const candidateRows = doubtful ? foundRows : [];
+  const legendBox = doubtful ? null : boxOf(legendDoc?.box);
   // Layers of referenced files, whose names hold a bar, are the background
   // drawn by others: walls, furniture and their marks.
   const layerDoc = await run(
@@ -988,9 +1003,18 @@ export async function summary(input: CommandInput): Promise<string> {
   }
   const unlisted: Row[] = [];
   const greyLayers: Json[] = [];
+  // A candidate's colour is measured even in grey or black, and is listed
+  // as unassigned: whoever reads the summary sees what the doubtful legend
+  // would have made a system.
+  for (const r of candidateRows) {
+    const selector = `${text(r.layer)}@${text(r.color)}`;
+    if (!bySelector.has(selector))
+      bySelector.set(selector, { names: [text(r.color)], inLegend: false });
+  }
   // A band pipe in a colour a swatch legend names is that system, on
   // whatever layer it lies, as `measure --bands` and `layers --by fill` read it.
   const swatchName = (selector: string): string | null => {
+    if (doubtful) return null;
     const bands = rows(fillDoc, 'layers').filter(
       (r) =>
         text(r.layer).startsWith(`${selector} `) &&
@@ -1133,7 +1157,9 @@ export async function summary(input: CommandInput): Promise<string> {
   // the legend.
   const isAssigned = (group: string): boolean => {
     const own = named.get(group);
-    return own ? own.inLegend === 'yes' : !group.endsWith(NOT_IN_LEGEND);
+    return own
+      ? own.inLegend === 'yes'
+      : !doubtful && !group.endsWith(NOT_IN_LEGEND);
   };
   const assigned = (list: Json[]): Json[] =>
     list.filter((g) => isAssigned(text(g.group)));
@@ -1468,7 +1494,17 @@ export async function summary(input: CommandInput): Promise<string> {
   const lostLetters = sheet.labels.some(
     (l) => l.unreliable && l.source === 'shx',
   );
-  if (!legendRows.length)
+  const doubts = (
+    Array.isArray(legendDoc?.doubts) ? legendDoc.doubts : []
+  ) as string[];
+  if (doubtful)
+    checks.push({
+      check: 'legend',
+      result: 'fail',
+      detail: `legend not confirmed: ${plural(candidateRows.length, 'line')} beside short lines score ${num(legendDoc?.confidence)}, under ${LEGEND_CONFIDENCE}${doubts.length ? ` (${doubts.join('; ')})` : ''}. They may be notes, tags, furniture or plan lines. They are listed under legend_candidates, their colours under unassigned, and no colour is taken for a system`,
+      next: 'Run `drawing-axi render <file.pdf> --region <legend_candidates box> --out legend.png`; if the picture shows the legend, run `drawing-axi summary <file.pdf> --legend <x0,y0,x1,y1>` with the box round it',
+    });
+  else if (!legendRows.length)
     checks.push({
       check: 'legend',
       result: 'unchecked',
@@ -1965,11 +2001,13 @@ export async function summary(input: CommandInput): Promise<string> {
   ): Row => ({
     summary: [
       scale ? `1:${scale.ratio}` : 'no scale',
-      systems.length && (total > 0 || !unassigned.length)
-        ? `${plural(systems.length, unassigned.length ? 'legend system' : 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}${secondPlans}`
-        : unassigned.length
-          ? 'no legend system measured'
-          : 'no systems measured',
+      doubtful
+        ? `legend not confirmed (${plural(candidateRows.length, 'candidate line')}): no system measured`
+        : systems.length && (total > 0 || !unassigned.length)
+          ? `${plural(systems.length, unassigned.length ? 'legend system' : 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}${secondPlans}`
+          : unassigned.length
+            ? 'no legend system measured'
+            : 'no systems measured',
       unassigned.length
         ? `${unlistedText(unassigned)} not in the legend, ${unassignedM} m unassigned (${unassignedShare}), in no total`
         : null,
@@ -1988,6 +2026,13 @@ export async function summary(input: CommandInput): Promise<string> {
     scale: scale ? scaleLine(scale) : 'not stated',
     sheet: `${sheetSize(sheet)}${scale ? `, covering ${round(sheet.width / scale.ptPerM, 1)} x ${round(sheet.height / scale.ptPerM, 1)} m` : ''}`,
     legend_box: legendBox ? legendBox.join(',') : null,
+    ...(legendGiven ? { legend_given: legendGiven } : {}),
+    ...(doubtful
+      ? {
+          legend_candidates: candidateRows,
+          legend_candidates_box: text(legendDoc?.box) || null,
+        }
+      : {}),
     excluded: excludedLine(excluded),
     excluded_pipe: excludedM ? excludedPipe(excludedM) : null,
     totals,
@@ -2064,6 +2109,14 @@ export async function summary(input: CommandInput): Promise<string> {
           }
         : null,
       legend_box: legendBox,
+      ...(legendGiven ? { legend_given: legendGiven } : {}),
+      ...(doubtful
+        ? {
+            legend_confirmed: false,
+            legend_candidates: candidateRows,
+            legend_candidates_box: boxOf(legendDoc?.box),
+          }
+        : {}),
       ...(excluded.length
         ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
         : {}),

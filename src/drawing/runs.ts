@@ -542,7 +542,7 @@ export function dropShadows(runs: readonly Run[]): {
 }
 
 /** How far apart, in points, the two edges of one pipe may lie. */
-const EDGE_SEPARATION = 8;
+export const EDGE_SEPARATION = 8;
 
 /**
  * Two edges of one pipe, and not a third line beside them. A pair of parallel
