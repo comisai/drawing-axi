@@ -49,6 +49,17 @@ import { layers } from './layers.ts';
 import { MAX_GROUPS, measure } from './measure.ts';
 import { stampedWorkbook } from './stamp.ts';
 import { renderCommand, symbols } from './symbols.ts';
+import {
+  type LegendSheet,
+  legendFromError,
+  legendFromFlag,
+  matchLegendSheet,
+  type NamedSystem,
+  picksOverlap,
+  readLegendSheet,
+  systemFlags,
+  type Unmatched,
+} from './systems.ts';
 
 type Json = Record<string, unknown>;
 type Result = 'pass' | 'fail' | 'look' | 'unchecked';
@@ -618,7 +629,47 @@ export async function summary(input: CommandInput): Promise<string> {
   // legend is still read wherever it lies.
   const excluded = excludedOf(input.values);
   const excludeFlags = excluded.map(boxText);
+  // A legend on another sheet is read first, so the plan read after it stays
+  // the sheet in memory for every command below.
+  const legendFrom = legendFromFlag(input);
+  let legendSheet: LegendSheet | null = null;
+  if (legendFrom)
+    try {
+      legendSheet = readLegendSheet(input, legendFrom);
+    } catch (error) {
+      legendFromError(error, legendFrom.file);
+    }
   const { sheet, name } = openSheet(input);
+  // Systems the caller names: by --system, and the rows of the legend on
+  // another sheet that match a plan layer. A --system wins where both take
+  // one line.
+  const flagged = systemFlags(input, sheet);
+  const fromSheet = legendSheet ? matchLegendSheet(legendSheet, sheet) : null;
+  const overlapsFlag = (picks: NamedSystem['picks']) =>
+    picks.some((a) =>
+      flagged.some((f) => f.picks.some((b) => picksOverlap(a, b))),
+    );
+  const fromSheetKept = (fromSheet?.systems ?? []).filter(
+    (s) => !overlapsFlag(s.picks),
+  );
+  const fromSheetTaken = (fromSheet?.systems ?? []).filter((s) =>
+    overlapsFlag(s.picks),
+  );
+  const namedSystems: NamedSystem[] = [...flagged, ...fromSheetKept];
+  const anyNamed = namedSystems.length > 0 || legendSheet !== null;
+  // A layer and colour the caller's systems take, as a pick.
+  const colourPick = (layer: string, color: string) => ({
+    layer:
+      layer === NO_LAYER ? -1 : sheet.layers.findIndex((l) => l.name === layer),
+    name: layer,
+    color: Number.parseInt(color.slice(1), 16),
+    width: null,
+    dash: null,
+  });
+  const takenByNamed = (layer: string, color: string): boolean =>
+    namedSystems.some((n) =>
+      n.picks.some((b) => picksOverlap(colourPick(layer, color), b)),
+    );
   const file = input.positionals[0] as string;
   const kept = new Map<string, unknown>();
   const io = { ...input.io, kept };
@@ -773,9 +824,29 @@ export async function summary(input: CommandInput): Promise<string> {
   const runM = new Map<string, number>();
   for (const r of rows(layerDoc, 'layers'))
     runM.set(`${text(r.layer)}@${text(r.color)}`, num(r.run_m));
-  const bySelector = new Map<string, { names: string[]; inLegend: boolean }>();
+  const bySelector = new Map<
+    string,
+    { names: string[]; inLegend: boolean; basis?: NamedSystem['basis'] }
+  >();
+  for (const n of namedSystems) {
+    const had = bySelector.get(n.spec);
+    if (had) had.names.push(n.name);
+    else
+      bySelector.set(n.spec, {
+        names: [n.name],
+        inLegend: true,
+        basis: n.basis,
+      });
+  }
+  // A legend line of this sheet whose line a named system takes is left to
+  // that system.
+  const legendTaken: string[] = [];
   for (const r of legendRows) {
     const selector = `${text(r.layer)}@${text(r.color)}`;
+    if (anyNamed && takenByNamed(text(r.layer), text(r.color))) {
+      legendTaken.push(`${captionName(text(r.text))} (${selector})`);
+      continue;
+    }
     const had = bySelector.get(selector);
     if (had) had.names.push(text(r.text));
     else bySelector.set(selector, { names: [text(r.text)], inLegend: true });
@@ -804,6 +875,7 @@ export async function summary(input: CommandInput): Promise<string> {
     const color = text(r.color);
     const selector = `${text(r.layer)}@${color}`;
     if (bySelector.has(selector) || num(r.run_m) < MIN_SYSTEM_M) continue;
+    if (anyNamed && takenByNamed(text(r.layer), color)) continue;
     const value = Number.parseInt(color.slice(1), 16);
     const r8 = (value >> 16) & 255;
     const g8 = (value >> 8) & 255;
@@ -865,11 +937,25 @@ export async function summary(input: CommandInput): Promise<string> {
     checks.push(coloursCheck);
   }
   const groups: string[] = [];
-  const named = new Map<string, { selector: string; inLegend: string }>();
-  for (const [selector, { names, inLegend }] of ranked.slice(0, MAX_GROUPS)) {
-    const system = groupName(names.join(' / '), taken);
+  const named = new Map<
+    string,
+    { selector: string; inLegend: string; basis?: NamedSystem['basis'] }
+  >();
+  for (const [selector, { names, inLegend, basis }] of ranked.slice(
+    0,
+    MAX_GROUPS,
+  )) {
+    // A --system keeps the caller's own name.
+    const own = names[0] as string;
+    const keepOwn = basis === 'flag' && names.length === 1 && !taken.has(own);
+    if (keepOwn) taken.add(own);
+    const system = keepOwn ? own : groupName(names.join(' / '), taken);
     groups.push(`${system}=${selector}`);
-    named.set(system, { selector, inLegend: inLegend ? 'yes' : 'no' });
+    named.set(system, {
+      selector,
+      inLegend: inLegend ? 'yes' : 'no',
+      ...(basis ? { basis } : {}),
+    });
     if (names.length > 1)
       checks.push({
         check: 'one colour, one system',
@@ -1020,11 +1106,16 @@ export async function summary(input: CommandInput): Promise<string> {
     const style = group.slice(0, -NOT_IN_LEGEND.length).trim();
     return style.includes('@') ? style : `${NO_LAYER}@${style}`;
   };
+  // With systems the caller named, each row says what names it: the
+  // sheet's legend, a --system flag or the legend on another sheet.
+  const basisOf = (group: string): string =>
+    named.get(group)?.basis ?? 'legend';
   const systems: Row[] = assigned(allGroups).map((g) => ({
     system: text(g.group),
     length_m: round(num(g.length_m), 2),
     runs: num(g.runs),
-    in_legend: 'yes',
+    in_legend: basisOf(text(g.group)) === 'legend' ? 'yes' : 'no',
+    ...(anyNamed ? { basis: basisOf(text(g.group)) } : {}),
     selector: selectorOf(text(g.group)),
     ...warning,
   }));
@@ -1114,7 +1205,7 @@ export async function summary(input: CommandInput): Promise<string> {
       unread.reduce((t, [selector]) => t + (runM.get(selector) ?? 0), 0),
       1,
     );
-    const colours = `${plural(unassigned.length, 'colour')} the legend does not name`;
+    const colours = `${plural(unassigned.length, 'colour')} ${anyNamed ? 'no legend line or named system takes' : 'the legend does not name'}`;
     unassignedNote = `Not legend evidence: ${unassignedM} m (${unassignedShare}) in ${colours}, listed under unassigned${unread.length ? `, and ${plural(unread.length, 'more colour')} not measured` : ''}. None of it is in a system, size or total: it may be walls, furniture or other background lines, or a pipe the legend leaves out`;
     if (coloursCheck)
       coloursCheck.detail = `Unassigned, not legend evidence and in no total: ${unassignedM} m measured in ${colours}${unread.length ? `; ${plural(unread.length, 'colour')} not measured hold${unread.length === 1 ? 's' : ''} ${unreadM} m of runs` : ''}. ${coloursCheck.detail}`;
@@ -1136,9 +1227,74 @@ export async function summary(input: CommandInput): Promise<string> {
       }))
     : [];
 
+  // What the caller's systems rest on, and what they leave out.
+  function namedChecks(): Check[] {
+    const out: Check[] = [];
+    const flags = systems.filter((r) => r.basis === 'flag');
+    const fromRows = systems.filter((r) => r.basis === 'legend-from');
+    const short = systems.filter(
+      (r) => r.basis !== 'legend' && num(r.length_m) < MIN_SYSTEM_M,
+    );
+    const parts = [
+      flags.length ? `${plural(flags.length, 'system')} named by --system` : '',
+      legendSheet
+        ? `${plural(fromRows.length, 'system')} from ${plural(legendSheet.rows.length, 'legend row')} of ${legendSheet.file} page ${legendSheet.page}, matched to plan layers by name or style`
+        : '',
+    ].filter(Boolean);
+    const unmatched: Unmatched[] = fromSheet?.unmatched ?? [];
+    const open = [
+      legendSheet && !legendSheet.rows.length
+        ? `no legend row found on ${legendSheet.file} page ${legendSheet.page}: no caption there has a sample line beside it`
+        : '',
+      unmatched.length
+        ? `${plural(unmatched.length, 'legend row')} of the other sheet ${unmatched.length === 1 ? 'matches no plan line and makes' : 'match no plan line and make'} no system: ${unmatched
+            .slice(0, 3)
+            .map((u) => `${u.caption} (${u.why})`)
+            .join(
+              '; ',
+            )}${unmatched.length > 3 ? `; and ${unmatched.length - 3} more, listed in --save` : ''}`
+        : '',
+      legendSheet?.aside
+        ? `${plural(legendSheet.aside, 'caption')} on the other side of ${legendSheet.aside === 1 ? 'its sample' : 'their samples'} from the legend's other rows, such as a note beside it, set aside`
+        : '',
+      fromSheetTaken.length
+        ? `${plural(fromSheetTaken.length, 'legend-sheet row')} left to a --system that takes the same line: ${fromSheetTaken.map((s) => s.name).join(', ')}`
+        : '',
+      legendTaken.length
+        ? `${plural(legendTaken.length, 'legend line')} of this sheet left to a named system that takes the same line: ${legendTaken.slice(0, 3).join(', ')}${legendTaken.length > 3 ? ` and ${legendTaken.length - 3} more` : ''}`
+        : '',
+    ].filter(Boolean);
+    // A legend sheet that names nothing on the plan, with no --system
+    // beside it, leaves the sheet with no system at all.
+    const nothing = legendSheet && !fromRows.length && !flags.length;
+    out.push({
+      check: 'named systems',
+      result: nothing ? 'fail' : open.length ? 'look' : 'pass',
+      detail: `${parts.join('; ') || 'no system named'}${open.length ? `. ${open.join('. ')}` : ''}`,
+      ...(open.length
+        ? {
+            next: 'Run `drawing-axi layers <file.pdf> --split --by style` to find the plan line of each row left out, then `summary --system <name>=<selector>` for it',
+          }
+        : {}),
+    });
+    if (short.length)
+      out.push({
+        check: 'named systems measured',
+        result: 'fail',
+        detail: `${plural(short.length, 'named system')} measure under ${MIN_SYSTEM_M} m: ${short
+          .slice(0, 3)
+          .map((r) => `${text(r.system)} (${text(r.selector)})`)
+          .join(
+            ', ',
+          )}${short.length > 3 ? ` and ${short.length - 3} more` : ''}. The selector may name the wrong layer, colour or style`,
+        next: 'Run `drawing-axi layers <file.pdf> --split --by style` and `drawing-axi render <file.pdf> --layer <layer> --out <file.png>` to see what each layer draws',
+      });
+    return out;
+  }
   const empty = systems.filter(
     (sys) => sys.in_legend === 'yes' && num(sys.length_m) < MIN_SYSTEM_M,
   );
+  if (anyNamed) checks.push(...namedChecks());
   if (empty.length)
     checks.push({
       check: 'legend systems measured',
@@ -1156,10 +1312,12 @@ export async function summary(input: CommandInput): Promise<string> {
       check: 'legend',
       result: 'unchecked',
       // A filled-swatch legend can name colours with no legend line found.
-      detail: systems.length
-        ? 'no legend line found: only the colours a filled-swatch legend names are systems'
-        : 'no legend line found: no colour is taken for a system',
-      next: 'Run `drawing-axi labels <file.pdf> --match <legend word> --each`, then `drawing-axi legend <file.pdf> --region <box>`',
+      detail: anyNamed
+        ? `no legend line found on this sheet: the systems are the ${plural(systems.filter((r) => r.basis !== 'legend').length, 'system')} named by --system or --legend-from`
+        : systems.length
+          ? 'no legend line found: only the colours a filled-swatch legend names are systems'
+          : 'no legend line found: no colour is taken for a system',
+      next: 'Run `drawing-axi labels <file.pdf> --match <legend word> --each`, then `drawing-axi legend <file.pdf> --region <box>`; for a legend on another sheet, `drawing-axi summary <file.pdf> --legend-from <legend.pdf>:<page>` or `--system <name>=<layer>`',
     });
   else if (unlisted.length)
     checks.push({
@@ -1592,12 +1750,14 @@ export async function summary(input: CommandInput): Promise<string> {
     summary: [
       scale ? `1:${scale.ratio}` : 'no scale',
       systems.length && (total > 0 || !unassigned.length)
-        ? `${plural(systems.length, unassigned.length ? 'legend system' : 'system')} ${round(total, 1)} m${warning.scale_warning ? ' (provisional)' : ''}${secondPlans}`
+        ? `${plural(systems.length, anyNamed ? 'system' : unassigned.length ? 'legend system' : 'system')} ${round(total, 1)} m${anyNamed ? ` (${systems.filter((r) => r.basis !== 'legend').length} named by --system or --legend-from)` : ''}${warning.scale_warning ? ' (provisional)' : ''}${secondPlans}`
         : unassigned.length
-          ? 'no legend system measured'
+          ? anyNamed
+            ? 'no named or legend system measured'
+            : 'no legend system measured'
           : 'no systems measured',
       unassigned.length
-        ? `${plural(unassigned.length, 'colour')} not in the legend, ${unassignedM} m unassigned (${unassignedShare}), in no total`
+        ? `${plural(unassigned.length, 'colour')} ${anyNamed ? 'in no system' : 'not in the legend'}, ${unassignedM} m unassigned (${unassignedShare}), in no total`
         : null,
       ...viewRows
         .filter((_, i) => apart[i]?.detail)
@@ -1614,6 +1774,9 @@ export async function summary(input: CommandInput): Promise<string> {
     scale: scale ? scaleLine(scale) : 'not stated',
     sheet: `${sheetSize(sheet)}${scale ? `, covering ${round(sheet.width / scale.ptPerM, 1)} x ${round(sheet.height / scale.ptPerM, 1)} m` : ''}`,
     legend_box: legendBox ? legendBox.join(',') : null,
+    legend_from: legendSheet
+      ? `${legendSheet.file} page ${legendSheet.page}: ${plural(legendSheet.rows.length, 'legend row')}, ${fromSheet?.systems.length ?? 0} matched to the plan`
+      : null,
     excluded: excludedLine(excluded),
     totals,
     systems: systems.length ? systems.slice(0, systemsShown) : null,
@@ -1676,8 +1839,33 @@ export async function summary(input: CommandInput): Promise<string> {
         ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
         : {}),
       legend: legendRows,
+      ...(anyNamed
+        ? {
+            named_systems: {
+              flags: flagged.map((f) => ({ system: f.name, selector: f.spec })),
+              legend_from: legendSheet
+                ? {
+                    file: legendSheet.file,
+                    page: legendSheet.page,
+                    rows: legendSheet.rows,
+                    matched: (fromSheet?.systems ?? []).map((m) => ({
+                      system: m.name,
+                      selector: m.spec,
+                      left_to_flag: fromSheetTaken.includes(m),
+                    })),
+                    unmatched: fromSheet?.unmatched ?? [],
+                    set_aside: legendSheet.aside,
+                  }
+                : null,
+              legend_lines_left_to_named: legendTaken,
+            },
+          }
+        : {}),
       totals,
-      systems: systems.map((r) => ({ ...r, legend: true })),
+      systems: systems.map((r) => ({
+        ...r,
+        legend: (r.basis ?? 'legend') === 'legend',
+      })),
       sizes: sizeRows,
       ...(unassignedNote ? { unassigned_note: unassignedNote } : {}),
       unassigned,
@@ -1796,6 +1984,7 @@ function workbookTables(t: {
           'length_m',
           'runs',
           'in_legend',
+          ...('basis' in (t.systems[0] as Row) ? ['basis'] : []),
           'selector',
           ...warningColumn,
         ],

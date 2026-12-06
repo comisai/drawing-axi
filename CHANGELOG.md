@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `summary --system '<name>=<selector>'`, repeatable, names a system by layer or line style when the legend is on another sheet or does not name it, so a set whose legend is on a symbols sheet, or a sheet with none, gets totals without a script. The selector is `measure --group`'s: layers joined by `+`, each `LAYER`, `LAYER@#rrggbb` or a `layers --by style` row. Each such system is measured and totalled as a legend system is, and its row says `basis: flag`. A layer the plan does not have is refused (`code: unknown_layer`), and a flag with no name (`code: usage`).
+- `summary --legend-from <legend.pdf[:page]>` reads the legend on another sheet and matches each row to the plan: by its sample's layer name, the layer in every colour unless the legend draws it in several, rows on one layer told apart by dash and then width; or, on no layer of that name, by a coloured sample's colour and dash on exactly one plan layer. A grey or black sample never matches by style alone, a caption on the other side of its sample from the legend's other rows is set aside as a note, and a row's sample is the line with the most level length along it, so a code lettered in strokes on the line is not taken for it. Rows that match nothing are listed with the reason and make no system; matched ones say `basis: legend-from`.
+  - Named systems add to the sheet's own legend. A legend line of the sheet, or an unassigned colour, whose line a named system takes is left to that system; a legend-sheet row whose line a `--system` takes is left to the flag.
+  - The new `named systems` check says what the systems rest on and what was left out (`pass`, `look`, or `fail` when a legend sheet names nothing on the plan); `named systems measured` fails for one under 1 m. The answer adds `legend_from`; `--save` adds `named_systems`.
+  - Nothing names a system from a layer name unless one of these flags asks.
+- `summary`'s `legend` check, when no legend line is found, names the routes for a legend on another sheet in its `next`: `drawing-axi summary <file.pdf> --legend-from <legend.pdf>:<page>` or `--system <name>=<layer>`.
+- Output that changes: `summary` with `--system` or `--legend-from` (new): the systems, a `basis` column, the headline, the unassigned wording (`in no system`), the checks, `legend_from`, the workbook's `basis` column and the saved `named_systems`; the `next` of the `legend` check on a sheet with no legend line; and `summary --help`, whose saved-JSON notes are shorter to make room. Without the new flags, every other figure and line is as before.
+
 ## 0.3.11
 
 - `labels --count '<text>'`, once a text, counts the labels of exactly that text, one a place, and `bill --counts '<floor>=<counts.json>'` prices them per floor, so a worker no longer counts fixture, box and riser labels in a script, where the count and its pricing varied run to run.
