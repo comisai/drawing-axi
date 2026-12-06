@@ -607,6 +607,9 @@ const sizeToken = (text: string): RegExpExecArray | null => {
 const trimSeparators = (t: string): string =>
   t.replace(/^[\s\-\u2010-\u2015_:,]+|[\s\-\u2010-\u2015_:,]+$/gu, '');
 
+/** A number beside a diameter mark or an inch mark. */
+const SIZE_PIECE = /\d\s*[\u00d8"]|\u00d8\s*\d/;
+
 /** A label this close to another of the same text, in points (1 mm), is one drawn twice. */
 const SAME_RISER = 72 / 25.4;
 
@@ -618,29 +621,43 @@ const SAME_RISER = 72 / 25.4;
 export function findRisers(
   labels: readonly Label[],
   words: readonly string[] = RISER_WORDS,
+  unclear: Label[] = [],
 ): Riser[] {
   if (!words.length) return [];
-  const escaped = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const dir = new RegExp(
-    `(?<![\\p{L}\\p{N}])(?:${escaped.join('|')})(?:\\s*/\\s*(?:${escaped.join('|')}))?(?![\\p{L}\\p{N}])`,
-    'iu',
-  );
+  // A word stands alone when no letter of its own script, nor a digit, is
+  // glued to it: UP glued to a Hebrew word is still UP.
+  const one = words
+    .map((w) => {
+      const edge = /^[\x20-\x7e]+$/.test(w) ? '[A-Za-z0-9]' : '[\\p{L}\\p{N}]';
+      const e = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return `(?<!${edge})${e}(?!${edge})`;
+    })
+    .join('|');
+  const dir = new RegExp(`(?:${one})(?:\\s*/\\s*(?:${one}))?`, 'iu');
   const out: Riser[] = [];
   for (const l of labels) {
     if (l.unreliable) continue;
     const text = l.text.trim();
     const size = sizeOf(text);
     if (!size) continue;
-    const d = dir.exec(text);
-    if (!d) continue;
-    // The series: what is written before the size, or after it when the
-    // size comes first, less the direction and the separators.
+    // The direction is a word outside the size, so the DN of a size such
+    // as DN 75 is no direction. The series is what is written before the
+    // size, or after it when the size comes first, less the direction and
+    // the separators.
     const token = sizeToken(text);
     if (!token) continue;
-    const before = trimSeparators(text.slice(0, token.index));
-    const after = trimSeparators(
-      text.slice(token.index + token[0].length).replace(dir, ' '),
-    );
+    const head = text.slice(0, token.index);
+    const tail = text.slice(token.index + token[0].length);
+    const d = dir.exec(head) ?? dir.exec(tail);
+    if (!d) continue;
+    // A second size piece, such as 1/2" 1\u00d8 where right-to-left
+    // reordering split \u00d81 1/2", leaves the size unclear: never guess it.
+    if (SIZE_PIECE.test(head) || SIZE_PIECE.test(tail)) {
+      unclear.push(l);
+      continue;
+    }
+    const before = trimSeparators(head.replace(dir, ' '));
+    const after = trimSeparators(tail.replace(dir, ' '));
     const series = before || after;
     if (!series) continue;
     const x = (l.x0 + l.x1) / 2;

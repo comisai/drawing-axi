@@ -616,7 +616,12 @@ export function tags(input: CommandInput): string {
   const { picked, area } = pickLabels(input, sheet.labels, true);
   const frames = tagFrames(sheet);
   const found = findTags(picked, frames);
-  const risers = findRisers(picked, words);
+  const unclear: Label[] = [];
+  const risers = findRisers(picked, words, unclear);
+  const firstUnclear = unclear[0];
+  const unclearLine = firstUnclear
+    ? `${plural(unclear.length, 'label')} with a direction word and two size pieces, as right-to-left text can split one size, not counted as risers, first at ${Math.round((firstUnclear.x0 + firstUnclear.x1) / 2)},${Math.round((firstUnclear.y0 + firstUnclear.y1) / 2)}: render that place and read the size, never guess it`
+    : null;
   // The legend's frame samples are read from the whole sheet: the legend may
   // lie outside the region asked for.
   const samples = frameSamples(
@@ -700,7 +705,13 @@ export function tags(input: CommandInput): string {
       summary: rows.length
         ? `${countLine(shown.length, rows.length, 'tag')} with a size${risers.length ? `, ${plural(risers.length, 'riser label')} among them` : ''}`
         : '0 tags with a size',
-      head: { file: name, ...fontTextStatus, ...heights, saved },
+      head: {
+        file: name,
+        ...fontTextStatus,
+        ...heights,
+        risers_unclear: unclearLine,
+        saved,
+      },
       rows: shown,
       columns: ['tag', 'size', 'frame', 'x', 'y'],
       full,
@@ -825,6 +836,7 @@ export function tags(input: CommandInput): string {
         ? `no legend sample of a ${noLegend.join(', ')} frame of that size beside a caption: read the legend for what these tags are, never guess`
         : null,
       risers: words.length ? null : 'not counted: --risers none',
+      risers_unclear: unclearLine,
       saved,
     },
     rows: shown,

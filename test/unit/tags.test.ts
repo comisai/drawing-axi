@@ -118,8 +118,27 @@ describe('findRisers', () => {
       label('UP', 200, 0),
       // A word that only holds the direction word is not one.
       label('SP-2 \u00d84" SUPPLY', 300, 0),
+      // The DN of a nominal size is no direction.
+      label('Floor Trap DN 75', 400, 0),
     ]);
     assert.equal(risers.length, 1);
+  });
+
+  it('reads a direction word glued to a word of another script, and sets aside a size split in two', () => {
+    const unclear: Label[] = [];
+    const risers = findRisers(
+      [
+        label('\u05d0\u05d1\u05d2UP/DN 2"\u00d8', 0, 0),
+        label('\u05d0\u05d1\u05d2UP/DN 1/2" 1\u00d8', 100, 0),
+      ],
+      undefined,
+      unclear,
+    );
+    assert.deepEqual(
+      risers.map((r) => [r.series, r.size, r.direction]),
+      [['\u05d0\u05d1\u05d2', '2"', 'UP/DN']],
+    );
+    assert.equal(unclear.length, 1);
   });
 
   it('takes an office its own direction words, and none', () => {

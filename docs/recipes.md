@@ -97,7 +97,7 @@ These rules hold on any CAD plot; the numbers are defaults, chosen on real sheet
 | A letter alone or a number with a sub-number is an identifier only in a frame shared with its size | always | bare, such text is a grid line, a view or a note as often as a tag | none: a bare one is not counted |
 | A frame's geometry | circle when 12 or more points lie within 8% of one radius; corners where the outline turns 30° or more; `turned` when no side is within 10° of the sheet's axes, to 5° | geometry, not meaning: a square on its corner and one square to the sheet are drawn apart on purpose | none |
 | A legend sample | an empty outline of the same geometry, from half to three times the frame's size, a caption on its row within eight sample widths, in a column of two or more samples | a legend draws its samples one under another, captions on one side; a lone outline beside a word on the plan is no legend | read the legend with `labels --match` |
-| Riser words | `UP`, `DN`, `DOWN`, alone or as `UP/DN` | the words most plots write | `--risers 'RISE|DROP'`, or `--risers none` |
+| Riser words | `UP`, `DN`, `DOWN`, alone or as `UP/DN`, outside the size (`DN 75` is a size); a label with two size pieces is set aside in `risers_unclear` | the words most plots write; right-to-left text can split a size, and a split size is never guessed | `--risers 'RISE|DROP'`, or `--risers none` |
 | `labels --count` leaves the legend box out | the box `legend` finds, 10 points round it; a caption counts | a sample beside its caption is no fixture | `--keep-legend` |
 
 ## How many of this fixture, per floor?
