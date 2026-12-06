@@ -224,7 +224,8 @@ export function readLegendSheet(
     rows,
     aside: entries.length - kept.length + lineless,
     // A caption that lost letters names no row: say where those rows are.
-    unread: unreadRows(sheet, labels, areaOf({}), entries),
+    // Bilingual rows are named by their whole line, as `legend` names them.
+    unread: unreadRows(sheet, labels, areaOf({}), entries, false),
   };
 }
 
