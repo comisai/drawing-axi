@@ -15,7 +15,7 @@
 // line apart, as before.
 
 import type { Label, Sheet } from './model.ts';
-import { sizeOf } from './sizes.ts';
+import { pipeSize, sizeOf, sizeText } from './sizes.ts';
 
 export interface Tag {
   id: string;
@@ -95,7 +95,10 @@ export function findTags(
     const text = label.text.trim();
     const size = sizeOf(text);
     // A size written alone, with no slope or system prefix, belongs to a tag.
-    if (size && /^\u00d8?\s*[\d./ ]+"?$/.test(text))
+    // Its signs and fractions are read as sizeOf reads them: ⌀110, 1-1/4".
+    // A metric size under 12 mm is a piece of a broken label, as measure
+    // reads it, and pairs with no tag.
+    if (size && pipeSize(size) && /^\u00d8?\s*[\d./ ]+"?$/.test(sizeText(text)))
       sizes.push({ label, size });
     else if (ID.test(text)) ids.push(label);
     else if (frames && FRAMED_ID.test(text)) {
