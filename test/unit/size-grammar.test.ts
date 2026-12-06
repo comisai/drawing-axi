@@ -112,8 +112,26 @@ describe('a size written before its system code', () => {
       assert.equal(s?.code, code, text);
       assert.equal(s?.onRun, true, text);
     }
-    // A duct's 12" X 8" names no system.
+    // A duct's 12" X 8" names no system, nor does a count.
     assert.equal(one('12" X 8"')?.code, null);
+    assert.equal(one('Ø2"X3')?.code, null);
+    // A code may be followed by a bracket, a comma or a slope.
+    assert.equal(one('6" RW (1/8" / 12")')?.code, 'RW');
+    assert.equal(one('1/2" CW, TYP')?.code, 'CW');
+    assert.equal(one('Ø100 SD 1%')?.code, 'SD');
+  });
+
+  it('reads a word followed by more words as a note, not a system', () => {
+    for (const text of ['Ø75 THROUGH WALL', '1" DRAIN VALVE BELOW']) {
+      const s = one(text);
+      assert.equal(s?.code, null, text);
+      assert.equal(s?.onRun, false, text);
+    }
+  });
+
+  it('never reads a width by a height in mm as a size', () => {
+    assert.equal(sizeOf('600mm W x 900mm H OPENING'), null);
+    assert.equal(sizeOf('400 x 300 mm'), null);
   });
 
   it('skips a status word before the size', () => {

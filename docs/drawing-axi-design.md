@@ -211,11 +211,11 @@ Not measured: curved pipe, and the part of a line that ends inside a gap of its 
 
 ### 7.5 Sizes
 
-A size label is one that states `Ø110`, `3"` or `DN100`. A **run label** also carries a slope (`Ø160-1%`), a system prefix (`F-Ø3"`) or a system code after the size (`4" CW`, `Ø150 SD`). A size written alone belongs to a riser tag and is used for runs only with `--plain`, or by `summary` when it lies on exactly one run (see below).
+A size label is one that states `Ø110`, `3"` or `DN100`. A **run label** also carries a slope (`Ø160-1%`), a system prefix (`F-Ø3"`) or a system code after the size (`4" CW`, `Ø150 SD`). A code after the size ends the label, or is followed by a comma, a bracket or a slope (`6" RW (1/8" / 12")`); a word followed by more words starts a note (`Ø75 THROUGH WALL`) and names no system, so that label stays a size with no code. A size written alone belongs to a riser tag and is used for runs only with `--plain`, or by `summary` when it lies on exactly one run (see below).
 
 **How sizes are written.** Offices write one size several ways, and each is read as one size:
 - Inch: `1 1/4"`, `1-1/4"` and `1¼"` are all `1 1/4"`. A number right after a letter is part of a code: `W1-3/4"` is `3/4"` of `W`.
-- A feet-and-inches dimension, such as `24'-0"` or `3' 6 1/2"`, is a length and never a pipe size; nor is `0"`. Before, `24'-0"` was read as a `0"` pipe and `1-1/4"` as `1/4"`.
+- A feet-and-inches dimension, such as `24'-0"` or `3' 6 1/2"`, is a length and never a pipe size; nor is `0"`, nor a width by a height in mm such as `600mm W x 900mm H`, which sizes an opening or a duct. Before, `24'-0"` was read as a `0"` pipe and `1-1/4"` as `1/4"`.
 - Metric: `⌀`, `∅` and `ø` are read as `Ø`. `Ø110mm`, `110mmØ` and `110 mm` are `Ø110`, the number as written. A figure in mm with no sign counts only at the start of a label or after a code (`SW-100mm`), with two or three digits: `drawn to scale, 200 mm` is a note, and `1200 mm` a dimension. `DN 100` is `DN100`.
 - **Status words.** A label may start with a word that says what is done to the pipe, not which system it is: `EX-1" CW` is cold water, existing. The default words, `EX`, `EXIST`, `E`, `NEW`, `RELOC` and `R`, are the abbreviations common on US and Australian sheets. When a status word comes before the size and a code after it, the code after it is the system; with no code after the size, the first word stays the code, as before. `labels --status` replaces the list (`--status none` for no such words). In `measure` and `summary`, a word that names a group, such as a group called `EX` for exhaust, is that group's code and no status word.
 

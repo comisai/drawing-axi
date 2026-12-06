@@ -107,7 +107,8 @@ const VULGAR: Readonly<Record<string, string>> = {
  * A label's text with its size written one way: every diameter sign
  * (⌀, ∅, ø) as Ø, 1½" as 1 1/2", and 1-1/4" as 1 1/4". A feet-and-inches
  * dimension, such as 24'-0" or 3' 6 1/2", is a length and never a pipe
- * size, so it is blanked out.
+ * size, so it is blanked out; so is a width by a height in mm, such as
+ * 720mm W x 1550mm H, which sizes an opening or a duct.
  */
 export function sizeText(text: string): string {
   return (
@@ -120,6 +121,10 @@ export function sizeText(text: string): string {
       )
       .replace(/\d+\s*['’′]\s*-?\s*\d+(?:[\s-]+\d\/\d+)?\s*"/g, (m) =>
         ' '.repeat(m.length),
+      )
+      .replace(
+        /\d+\s*mm\s*(?:[A-Z]\s*)?[x×]\s*\d+(?:\s*mm)?(?:\s*[A-Z]\b)?/gi,
+        (m) => ' '.repeat(m.length),
       )
       // A whole number and a fraction joined by a hyphen are one size. A
       // number right after a letter is part of a code, as in W1-3/4".
@@ -199,10 +204,15 @@ export function sizeOf(text: string): string | null {
 
 /**
  * A system code written after the size, as in 4" CW or Ø150 SD: a word of
- * capitals, then the end of the label or a space. A lone X is the "by" of
- * a duct's 12" X 8", not a system.
+ * capitals that ends the label, or is followed by a comma, a semicolon, a
+ * bracket or a slope, as in 3" ST (1/8" / 12") or 2" SAN, TYP. A word
+ * followed by more words is the start of a note, as in 110mmØ TO
+ * PENETRATE or 1" TEST VALVE, and names no system; such a label is read as
+ * a size with no code, as before. An X, alone or with a number, is the "by"
+ * of 12" X 8" or a count, as in Ø3"X2.
  */
-const CODE_AFTER = /^[\s-]*([A-Z][A-Za-z.]{0,5}\d*)(?=$|[\s,;(])/;
+const CODE_AFTER =
+  /^[\s-]*([A-Z][A-Za-z.]{0,5}\d*)(?=\s*(?:$|[,;(@]|\d+(?:\.\d+)?\s*%))/;
 
 export function sizeLabels(
   labels: readonly Label[],
@@ -228,9 +238,8 @@ export function sizeLabels(
       .replace(/[\s.-]+$/, '')
       .toUpperCase();
     if (before === '' || status.has(before)) {
-      const after = CODE_AFTER.exec(t.slice(found.end));
-      const word = after?.[1];
-      if (word && word !== 'X') {
+      const word = CODE_AFTER.exec(t.slice(found.end))?.[1];
+      if (word && !/^X\d*$/i.test(word)) {
         code = codeOf(word);
         onRun = true;
       }
