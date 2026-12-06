@@ -1465,15 +1465,22 @@ export async function summary(input: CommandInput): Promise<string> {
         )}${empty.length > 3 ? ` and ${empty.length - 3} more` : ''}. The pipes may be on other layers or drawn as filled bands`,
       next: 'Run `drawing-axi layers <file.pdf> --own --limit 40`, `layers --split --match <layer>` and `layers --by fill` to find where each system is drawn',
     });
+  const lostLetters = sheet.labels.some(
+    (l) => l.unreliable && l.source === 'shx',
+  );
   if (!legendRows.length)
     checks.push({
       check: 'legend',
       result: 'unchecked',
       // A filled-swatch legend can name colours with no legend line found.
-      detail: systems.length
-        ? 'no legend line found: only the colours a filled-swatch legend names are systems'
-        : 'no legend line found: no colour is taken for a system',
-      next: 'Run `drawing-axi labels <file.pdf> --match <legend word> --each`, then `drawing-axi legend <file.pdf> --region <box>`',
+      detail: `${
+        systems.length
+          ? 'no legend line found: only the colours a filled-swatch legend names are systems'
+          : 'no legend line found: no colour is taken for a system'
+      }${lostLetters ? '. Stroke-font text lost letters on this sheet, and a caption marked unreliable names no system' : ''}`,
+      next: lostLetters
+        ? 'Run `drawing-axi legend <file.pdf>`: its unread line gives the layer of each row whose caption is unreliable; read the name on `drawing-axi render`, then `drawing-axi measure <file.pdf> --group <name>=<layer>`'
+        : 'Run `drawing-axi labels <file.pdf> --match <legend word> --each`, then `drawing-axi legend <file.pdf> --region <box>`',
     });
   else if (unlisted.length)
     checks.push({
@@ -1575,7 +1582,11 @@ export async function summary(input: CommandInput): Promise<string> {
     { by: 'style', exclude: [...viewBoxes, ...excludeFlags] },
     'symbols',
   );
-  const labels = sheet.labels.filter((l) => l.source !== 'note');
+  // A caption from an unreliable label is a wrong or partial word: no kind
+  // is named from it.
+  const labels = sheet.labels.filter(
+    (l) => l.source !== 'note' && !l.unreliable,
+  );
   const ptPerM = scale?.ptPerM ?? null;
   const captionOf = (x: number, y: number, sizePt: number): Label | null => {
     if (legendBox) {
