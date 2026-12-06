@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import {
   assignByLabels,
+  labelFilings,
   parseCsv,
   storeysFromNames,
 } from '../../src/commands/bill.ts';
@@ -18,6 +19,7 @@ import { blankSheet, knockoutSheet } from '../fixtures/knockout.ts';
 import { buildingSheet, generalPlan } from '../fixtures/overlap.ts';
 import { buildPdf, Content, type PageSpec } from '../fixtures/pdf.ts';
 import { samplePages } from '../fixtures/sample.ts';
+import { LAYERED, layeredSheet } from '../fixtures/summary.ts';
 import { readWorkbook, records, type Workbook } from '../fixtures/xlsx.ts';
 import {
   body,
@@ -336,6 +338,7 @@ before(() => {
   save('l3-left-out.json', {
     ...L2_FLOOR,
     file: 'l3-floor.pdf',
+    excluded_m: 4,
     excluded: [
       [0, 1380, 250, 2550],
       [2000, 1500, 2380, 1684],
@@ -650,6 +653,10 @@ describe('bill', () => {
     const coverage = records(book('left-out.xlsx'), 'Coverage');
     assert.equal(coverage[0]?.left_out, null);
     assert.equal(coverage[1]?.left_out, '0,1380,250,2550; 2000,1500,2380,1684');
+    // The metres the boxes held, and their share of the sheet's 18 + 4 m.
+    assert.equal(coverage[1]?.left_out_m, 4);
+    assert.equal(coverage[1]?.left_out_pct, 18);
+    assert.equal(coverage[0]?.left_out_m, null);
     // No summary left a box out: no column for it.
     await ok('bill', 'L2=l2-floor.json', '--xlsx', 'none-left-out.xlsx');
     assert.ok(
@@ -677,7 +684,7 @@ describe('bill', () => {
       join(dir, 'extra.csv'),
       '﻿floor,description,size,unit,quantity,basis,remarks,to,detail\r\n' +
         'L2,Floor drain,,each,7,counted symbols,"from symbols, ""FD""",,\r\n' +
-        'L2,Riser,Ø110,m,6.5,computed from levels,2 x 3.25 m,,\r\n' +
+        'L2,Riser,Ø110,m,6.5,"vertical, from levels",2 x 3.25 m,,\r\n' +
         'L1,,,,,,,gaps,Sprinkler pipe over 3.5 m per head\r\n',
     );
     const doc = await ok(
@@ -849,9 +856,9 @@ describe('bill', () => {
   it('counts a typical floor for its storeys on a Summary of formulas', async () => {
     writeFileSync(
       join(dir, 'typical.csv'),
-      'floor,description,size,unit,quantity\n' +
-        'L2,Floor drain,,each,7\n' +
-        'L2,Riser,Ø110,m,6.5\n' +
+      'floor,description,size,unit,quantity,basis\n' +
+        'L2,Floor drain,,each,7,\n' +
+        'L2,Riser,Ø110,m,6.5,vertical\n' +
         'L1,Floor drain,,each,3\n',
     );
     const args = [
@@ -1257,7 +1264,7 @@ describe('bill', () => {
     const doc = await ok(...args, '--xlsx', 'ranges.xlsx');
     assert.equal(
       doc.storeys_from_floor_names,
-      "6-9=4, Level 10–12=3; the Summary sheet counts each floor that often. Give --storeys '<floor>=1' where a range names one storey.",
+      '6-9=4, Level 10–12=3; the Summary sheet counts each floor that often. A sheet that stands for one storey is named by that storey, not by a range.',
     );
     const floors = rowsOf(doc, 'floors');
     assert.deepEqual(
@@ -1272,22 +1279,39 @@ describe('bill', () => {
     assert.equal(doc.building_total_m, Math.round((4 * l1 + 3 * l2) * 10) / 10);
     assert.ok(book('ranges.xlsx').names.includes('Summary'));
 
-    // --storeys sets a range floor's count; the others still count by name.
+    // --storeys may raise a range floor's count; the others still count by
+    // name.
     const set = await ok(
       ...args,
       '--storeys',
-      '6-9=1',
+      '6-9=6',
       '--xlsx',
       'ranges-set.xlsx',
     );
     assert.equal(
       set.storeys_from_floor_names,
-      "Level 10–12=3; the Summary sheet counts each floor that often. Give --storeys '<floor>=1' where a range names one storey.",
+      'Level 10–12=3; the Summary sheet counts each floor that often. A sheet that stands for one storey is named by that storey, not by a range.',
     );
     assert.deepEqual(
       rowsOf(set, 'floors').map((f) => f.storeys),
-      [1, 3],
+      [6, 3],
     );
+
+    // It may not lower it: a sheet that stands for one storey is named by it.
+    for (const lower of ['6-9=1', '6-9=3']) {
+      const refused = await run(
+        ...args,
+        '--storeys',
+        lower,
+        '--xlsx',
+        'ranges-lower.xlsx',
+      );
+      assert.equal(refused.code, 2);
+      assert.match(
+        String(body(refused.stdout).message),
+        /^6-9 names 4 storeys, and --storeys gives it [13]\. If the sheet stands for one storey, name that storey as the floor\.$/,
+      );
+    }
 
     // Floors that do not name a range keep one storey and no Summary sheet.
     const plainDoc = await ok('bill', ...L1, '--xlsx', 'no-ranges.xlsx');
@@ -1440,6 +1464,194 @@ describe('bill', () => {
     const given = new Map([['#00aa00', 'Cold water']]);
     assert.deepEqual(assignByLabels([doc('W1-Ø40; W1-Ø32')], given), []);
     assert.equal(given.get('#00aa00'), 'Cold water');
+  });
+
+  it('refuses metres in --rows for a floor its summaries measure, unless vertical or stated', async () => {
+    const rowsFile = (floor: string, basis: string) => {
+      writeFileSync(
+        join(dir, 'metres.csv'),
+        'floor,description,size,unit,quantity,basis\n' +
+          `${floor},Floor drain,,each,4,counted\n` +
+          `${floor},Cold water,Ø25,m,12.5,${basis}\n`,
+      );
+      return run(
+        'bill',
+        ...L1,
+        '--overlap',
+        'l1-overlap.json',
+        '--rows',
+        'metres.csv',
+        '--xlsx',
+        'metres.xlsx',
+        '--force',
+      );
+    };
+    // Measured by hand, on a floor the summaries measure: refused, also when
+    // the floor is written with another dash or spacing.
+    for (const [floor, basis] of [
+      ['L2', 'measured'],
+      ['L2', ''],
+      [' l2 ', 'from my own measure'],
+    ]) {
+      const r = await rowsFile(floor as string, basis as string);
+      assert.equal(r.code, 2, r.stdout);
+      assert.equal(
+        body(r.stdout).message,
+        'Row 3 of the --rows file gives metres for floor L2, which its summaries measure. Lengths come from the summaries. bill files a colour by its pipe labels; --assign files another colour or a layer. A riser or stack height takes basis vertical, and a length written on the sheet basis stated.',
+      );
+    }
+    // A riser height or a length the sheet writes is the caller's to give.
+    for (const basis of ['vertical', 'stated: 12.5 m on the section', 'אנכי']) {
+      const r = await rowsFile('L2', basis);
+      assert.equal(r.code, 0, r.stdout);
+    }
+    // A summary whose boxes left out all of its sheet's pipe still measures
+    // its floor: counts pass, metres do not.
+    save('l2-boxed-out.json', {
+      ...L2_FLOOR,
+      file: 'l2-boxed.pdf',
+      totals: { assigned: 0, unassigned: 0, unassigned_share_pct: 0 },
+      systems: [],
+      sizes: [],
+      excluded: [[0, 0, 2000, 2000]],
+      excluded_m: 18,
+    });
+    writeFileSync(
+      join(dir, 'boxed.csv'),
+      'floor,description,size,unit,quantity,basis\n' +
+        'L2,Floor drain,,each,4,counted\n' +
+        'L2,Cold water,Ø25,m,12.5,measured\n',
+    );
+    const boxed = await run(
+      'bill',
+      'L2=l2-boxed-out.json',
+      '--rows',
+      'boxed.csv',
+      '--xlsx',
+      'boxed.xlsx',
+    );
+    assert.equal(boxed.code, 2, boxed.stdout);
+    assert.match(
+      String(body(boxed.stdout).message),
+      /^Row 3 of the --rows file gives metres for floor L2, which its summaries measure\./,
+    );
+    writeFileSync(
+      join(dir, 'boxed.csv'),
+      'floor,description,size,unit,quantity,basis\nL2,Floor drain,,each,4,counted\n',
+    );
+    const counts = await ok(
+      'bill',
+      'L2=l2-boxed-out.json',
+      '--rows',
+      'boxed.csv',
+      '--xlsx',
+      'boxed.xlsx',
+    );
+    assert.equal(counts.set_total_m, 0);
+    assert.equal(records(book('boxed.xlsx'), 'Coverage')[0]?.left_out_pct, 100);
+
+    // A floor no summary measures takes metres as before.
+    const other = await rowsFile('Roof', 'measured');
+    assert.equal(other.code, 0, other.stdout);
+    assert.equal(
+      rowsOf(body(other.stdout), 'floors').find((f) => f.floor === 'Roof')
+        ?.length_m,
+      12.5,
+    );
+  });
+
+  it('files a layer the summary lists by name, and refuses an --assign that files nothing', async () => {
+    writeFileSync(join(dir, 'layered.pdf'), layeredSheet());
+    await ok('summary', 'layered.pdf', '--save', 'layered.json');
+    const plain = await ok('bill', 'F1=layered.json', '--xlsx', 'lay.xlsx');
+    const sum = LAYERED.water_m + LAYERED.drain_m + LAYERED.gas_m;
+    assert.equal(plain.set_total_m, sum);
+    assert.equal(rowsOf(plain, 'floors')[0]?.unassigned_m, LAYERED.rain_m);
+    const unassigned = records(book('lay.xlsx'), 'Unassigned');
+    assert.equal(unassigned[0]?.colour, `${LAYERED.rainLayer}@#000000`);
+
+    // A layer, its selector or its line style, as measure --group takes them.
+    for (const key of [
+      LAYERED.rainLayer,
+      `${LAYERED.rainLayer}@#000000`,
+      `${LAYERED.rainLayer}@#000000 w1.20 solid`,
+    ]) {
+      const doc = await ok(
+        'bill',
+        'F1=layered.json',
+        '--assign',
+        `${key}=Rain`,
+        '--xlsx',
+        'lay-filed.xlsx',
+        '--force',
+      );
+      assert.equal(doc.set_total_m, sum + LAYERED.rain_m);
+      assert.equal(rowsOf(doc, 'floors')[0]?.unassigned_m, 0);
+      const rain = records(book('lay-filed.xlsx'), 'Bill').find(
+        (r) => r.description === 'Rain',
+      );
+      assert.equal(rain?.quantity, LAYERED.rain_m);
+      assert.equal(rain?.remarks, `layer ${key}, not in the legend`);
+      assert.equal(
+        rowsOf(doc, 'checks').find((c) => c.check === 'bill total')?.result,
+        'pass',
+      );
+    }
+    // The layer row's grey is the background's: a colour does not file it,
+    // and an --assign that files nothing is refused.
+    for (const key of ['#000000', 'NO-SUCH-LAYER']) {
+      const r = await run(
+        'bill',
+        'F1=layered.json',
+        '--assign',
+        `${key}=Rain`,
+        '--xlsx',
+        'lay-none.xlsx',
+      );
+      assert.equal(r.code, 2, r.stdout);
+      assert.match(
+        String(body(r.stdout).message),
+        /^--assign 1 names a (colour|layer) that no summary given lists under unassigned\./,
+      );
+    }
+  });
+
+  it('files the colour the summary note names by its labels', async () => {
+    writeFileSync(
+      join(dir, 'labelled.pdf'),
+      layeredSheet({ labelledColour: true }),
+    );
+    const saved = await ok('summary', 'labelled.pdf', '--save', 'lab.json');
+    assert.match(String(saved.unassigned_note), /bill files #cc00cc as W2 /);
+    const doc = await ok('bill', 'F1=lab.json', '--xlsx', 'lab.xlsx');
+    assert.match(String(doc.assigned_by_labels), /^#cc00cc=W2 \(/);
+    assert.equal(rowsOf(doc, 'floors')[0]?.unassigned_m, LAYERED.rain_m);
+  });
+
+  it("says how many of a row's labels name the code it files under", () => {
+    const doc = (labels: string, extra: object = {}) => ({
+      unassigned: [{ selector: 'P@#00aa00', labels, ...extra }],
+    });
+    assert.deepEqual(
+      labelFilings([doc('Kitchen; W1-Ø40; W1-Ø32; W1 UP')], new Map()),
+      [
+        {
+          key: '#00aa00',
+          code: 'W1',
+          of: 2,
+          total: 4,
+          shown: ['W1-Ø40', 'W1-Ø32'],
+        },
+      ],
+    );
+    // A layer row is filed by its layer, not by its grey.
+    assert.equal(
+      labelFilings(
+        [doc('W1-Ø40; W1-Ø32', { selector: 'PIPES@#000000', layer: 'PIPES' })],
+        new Map(),
+      )[0]?.key,
+      'PIPES',
+    );
   });
 
   it('takes the summaries a sheet saves, and matches their totals', async () => {
