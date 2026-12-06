@@ -197,6 +197,43 @@ describe('a wide line plotted as its outline is one line', () => {
     assert.deepEqual(lengths(runs), [120]);
   });
 
+  it('reads an outline mitred where the line bends, and one a plotter rounded', () => {
+    // An L of a band 2 points wide: each leg's outline is cut on the
+    // diagonal at the bend, so neither is a rectangle; each is split into
+    // its two triangles.
+    const leg = (pts: number[]) => {
+      const [a, b, c, d] = [0, 2, 4, 6].map((i) => pts.slice(i, i + 2));
+      return [
+        stroke([
+          ...(a as number[]),
+          ...(b as number[]),
+          ...(c as number[]),
+          ...(a as number[]),
+        ]),
+        stroke([
+          ...(a as number[]),
+          ...(c as number[]),
+          ...(d as number[]),
+          ...(a as number[]),
+        ]),
+      ];
+    };
+    const ell = [
+      // Along x from 0 to the bend at 100, then up along y to 160.
+      ...leg([0, -1, 101, -1, 99, 1, 0, 1]),
+      ...leg([101, -1, 101, 160, 99, 160, 99, 1]),
+    ];
+    const centres: number[] = [];
+    const runs = buildRuns(segmentsOf(ell, { bandOutlines: true, centres }), {
+      gap: 1,
+    });
+    assert.equal(centres.length, 8);
+    assert.deepEqual(lengths(runs), [160, 100]);
+    // A side leaning a grid step at one end, as a 600 dpi plot rounds it.
+    const leaning = [stroke([0, -1, 100, -1, 100, 1, 0, 1.12, 0, -1])];
+    assert.equal(segmentsOf(leaning, { bandOutlines: true }).length, 4);
+  });
+
   it('keeps a thick-lined box, a wide box and plain lines as they are', () => {
     const thick = [stroke([0, 0, 60, 0, 60, 4, 0, 4, 0, 0], 0, 2)];
     assert.equal(segmentsOf(thick, { bandOutlines: true }).length, 16);
@@ -273,6 +310,30 @@ describe('a style learns its join gap from its own dash pattern', () => {
         y += x ? 20 + b : 0;
       }
     assert.equal(dashPeriodGap(segmentsOf(ragged), gap), null);
+  });
+
+  it('learns nothing from a few repeats on each line, as rows of doors', () => {
+    // Four doors a row, each marked by a piece 21 mm long, walls 11 mm
+    // between: breaks and pieces agree, but no line repeats them for long.
+    const doors: Stroke[] = [];
+    for (const x of [0, 100, 200, 300])
+      doors.push(...dashed(x, 4 * 32 * MM, 21 * MM, 11 * MM));
+    assert.equal(dashPeriodGap(segmentsOf(doors), gap), null);
+  });
+
+  it('learns nothing from a riser diagram, broken at each floor', () => {
+    // Two risers, each stopping at every floor 50 points apart where it
+    // turns into a branch: the breaks and spans repeat, but every end meets
+    // a piece of the same style, so no dash is seen.
+    const floors: Stroke[] = [];
+    for (const x of [0, 200])
+      for (let k = 0; k < 8; k++) {
+        const y = k * (50 + 11 * MM);
+        floors.push(stroke([x, y, x, y + 50]));
+        floors.push(stroke([x, y + 50, x + 40, y + 50]));
+        floors.push(stroke([x - 40, y, x, y]));
+      }
+    assert.equal(dashPeriodGap(segmentsOf(floors), gap), null);
   });
 
   it('learns nothing from like breaks between spans of many lengths', () => {

@@ -98,10 +98,21 @@ const OUTLINE_BAND_LEAST = 0.15;
 const OUTLINE_HAIRLINE = 0.25;
 /** Corners of one outline meet within this, in points. */
 const OUTLINE_CORNER = 0.05;
-/** A corner may sit this share of the width off a true rectangle's. */
+/** The two long sides lie this share of the width apart at each end alike... */
 const OUTLINE_SKEW = 0.1;
-/** Sides of one outline are square to each other within this sine (about 2°). */
-const OUTLINE_SQUARE = 0.035;
+/**
+ * ...or this close, in points: a plotter puts each corner on its own grid
+ * (0.12 points at 600 dots an inch), so two ends may differ by two steps.
+ */
+const OUTLINE_GRID = 0.25;
+/** The two long sides are parallel within this sine (about 2°). */
+const OUTLINE_PARALLEL = 0.035;
+/**
+ * An end of an outline is at most this many widths long: square across the
+ * band, or mitred where the line bends (a bend of 90° mitres it 1.4 widths
+ * long), as a plotter cuts each piece of a polyline.
+ */
+const OUTLINE_END = 3;
 
 /**
  * Some programs plot a wide polyline, such as a thick water main, as the
@@ -110,8 +121,9 @@ const OUTLINE_SQUARE = 0.035;
  * sides would be one run each after `collapseEdgePairs`, and the diagonal a
  * run of its own along the pipe, counted twice. Each such outline, at most
  * `OUTLINE_BAND_MOST` wide and at least as long as it is wide, becomes the
- * one segment along its middle; its diagonals go with it. Any other piece
- * stays as it was.
+ * one segment along its middle; its diagonals go with it. Its ends are square
+ * across the band, or mitred where the polyline bends. Any other piece stays
+ * as it was.
  */
 function outlineCentres(
   segs: number[],
@@ -132,17 +144,19 @@ function outlineCentres(
       if (list) list.push(i * 2 + e);
       else at.set(k, [i * 2 + e]);
     }
-  // 1: a short side, which the next outline along may share; 2: a long
-  // side or a diagonal, of one outline only.
+  // 1: an end, which the next outline along may share; 2: a long side or a
+  // diagonal, of one outline only.
   const used = new Uint8Array(n);
   const x = (i: number, e: number) => segs[i * 4 + e * 2] as number;
   const y = (i: number, e: number) => segs[i * 4 + e * 2 + 1] as number;
   const hairline = (i: number, width: number) =>
     (widths[i] as number) <= width * OUTLINE_HAIRLINE;
+  /** Each segment with an end at (ax, ay), as index * 2 + that end. */
+  const from = (ax: number, ay: number) => at.get(key(ax, ay)) ?? [];
   /**
    * The segment from end (ax, ay) to an end within `slack` of (bx, by), as
-   * index * 2 + the end at (ax, ay), or -1. A short side already taken is
-   * found only with `shared`.
+   * index * 2 + the end at (ax, ay), or -1. An end already taken is found
+   * only with `shared`.
    */
   const between = (
     ax: number,
@@ -152,7 +166,7 @@ function outlineCentres(
     slack = OUTLINE_CORNER * 2,
     shared = false,
   ): number => {
-    for (const packed of at.get(key(ax, ay)) ?? []) {
+    for (const packed of from(ax, ay)) {
       const i = packed >> 1;
       const e = packed & 1;
       if (used[i] === 2 || (used[i] === 1 && !shared)) continue;
@@ -162,59 +176,75 @@ function outlineCentres(
     return -1;
   };
   const centres: number[] = [];
+  // Each segment is tried as an end PQ: from P a long side PS, from Q a long
+  // side QR parallel to it and a band's width off it at both ends, and RS
+  // the other end.
   for (let s = 0; s < n; s++) {
     if (used[s] === 2) continue;
     const px = x(s, 0);
     const py = y(s, 0);
     const qx = x(s, 1);
     const qy = y(s, 1);
-    const width = Math.hypot(qx - px, qy - py);
-    if (width > OUTLINE_BAND_MOST || width < OUTLINE_BAND_LEAST) continue;
-    if (!hairline(s, width)) continue;
-    const ux = (qx - px) / width;
-    const uy = (qy - py) / width;
-    // A side from P square to PQ, at least as long as PQ; the side from Q
-    // beside it, as long and the same way; and the side joining their ends.
-    for (const packed of at.get(key(px, py)) ?? []) {
-      const a = packed >> 1;
+    const end = Math.hypot(qx - px, qy - py);
+    if (end < OUTLINE_BAND_LEAST) continue;
+    let found = false;
+    for (const pa of from(px, py)) {
+      const a = pa >> 1;
       if (a === s || used[a]) continue;
-      const sx = x(a, 1 - (packed & 1));
-      const sy = y(a, 1 - (packed & 1));
+      const sx = x(a, 1 - (pa & 1));
+      const sy = y(a, 1 - (pa & 1));
       const length = Math.hypot(sx - px, sy - py);
-      if (length < width || !hairline(a, width)) continue;
-      if (Math.abs(ux * (sx - px) + uy * (sy - py)) > OUTLINE_SQUARE * length)
-        continue;
-      // A plotter rounds each corner on its own: the far corner may sit a
-      // tenth of the width from where a true rectangle puts it.
-      const pb = between(
-        qx,
-        qy,
-        qx + (sx - px),
-        qy + (sy - py),
-        Math.max(OUTLINE_CORNER * 2, width * OUTLINE_SKEW),
-      );
-      const b = pb >> 1;
-      if (pb < 0 || b === a || b === s || !hairline(b, width)) continue;
-      const rx = x(b, 1 - (pb & 1));
-      const ry = y(b, 1 - (pb & 1));
-      const pc = between(rx, ry, sx, sy, OUTLINE_CORNER * 2, true);
-      const c = pc >> 1;
-      if (pc < 0 || c === a || c === b || c === s || !hairline(c, width))
-        continue;
-      used[s] = Math.max(used[s] as number, 1);
-      used[c] = Math.max(used[c] as number, 1);
-      used[a] = 2;
-      used[b] = 2;
-      // The diagonals that split it into triangles.
-      for (const [d0x, d0y, d1x, d1y] of [
-        [px, py, rx, ry],
-        [qx, qy, sx, sy],
-      ] as const) {
-        const d = between(d0x, d0y, d1x, d1y, OUTLINE_CORNER * 2);
-        if (d >= 0) used[d >> 1] = 2;
+      if (!(length > 0)) continue;
+      const ux = (sx - px) / length;
+      const uy = (sy - py) / length;
+      // Q's distance off the line PS is the band's width.
+      const width = Math.abs(ux * (qy - py) - uy * (qx - px));
+      if (width > OUTLINE_BAND_MOST || width < OUTLINE_BAND_LEAST) continue;
+      if (length < width || end > width * OUTLINE_END) continue;
+      if (!hairline(s, width) || !hairline(a, width)) continue;
+      for (const qb of from(qx, qy)) {
+        const b = qb >> 1;
+        if (b === s || b === a || used[b] || !hairline(b, width)) continue;
+        const rx = x(b, 1 - (qb & 1));
+        const ry = y(b, 1 - (qb & 1));
+        const side = Math.hypot(rx - qx, ry - qy);
+        if (side < width) continue;
+        // Parallel to PS, on Q's side of it, as far off it at R as at Q.
+        if (Math.abs(ux * (ry - qy) - uy * (rx - qx)) > OUTLINE_PARALLEL * side)
+          continue;
+        const off = ux * (ry - py) - uy * (rx - px);
+        const offQ = ux * (qy - py) - uy * (qx - px);
+        if (Math.abs(off - offQ) > Math.max(OUTLINE_GRID, width * OUTLINE_SKEW))
+          continue;
+        // The two sides run the same way, and the far end is short too.
+        if (ux * (rx - qx) + uy * (ry - qy) <= 0) continue;
+        if (Math.hypot(sx - rx, sy - ry) > width * OUTLINE_END) continue;
+        const pc = between(rx, ry, sx, sy, OUTLINE_CORNER * 2, true);
+        const c = pc >> 1;
+        if (pc < 0 || c === a || c === b || c === s || !hairline(c, width))
+          continue;
+        used[s] = Math.max(used[s] as number, 1);
+        used[c] = Math.max(used[c] as number, 1);
+        used[a] = 2;
+        used[b] = 2;
+        // The diagonals that split it into triangles.
+        for (const [d0x, d0y, d1x, d1y] of [
+          [px, py, rx, ry],
+          [qx, qy, sx, sy],
+        ] as const) {
+          const d = between(d0x, d0y, d1x, d1y, OUTLINE_CORNER * 2);
+          if (d >= 0) used[d >> 1] = 2;
+        }
+        centres.push(
+          (px + qx) / 2,
+          (py + qy) / 2,
+          (sx + rx) / 2,
+          (sy + ry) / 2,
+        );
+        found = true;
+        break;
       }
-      centres.push((px + qx) / 2, (py + qy) / 2, (sx + rx) / 2, (sy + ry) / 2);
-      break;
+      if (found) break;
     }
   }
   read.push(...centres);
@@ -240,6 +270,11 @@ const PERIOD_BREAKS = 8;
 /** ...on at least this many lines, each repeating it at least this often... */
 const PERIOD_LINES = 2;
 const PERIOD_REPEAT = 3;
+/**
+ * ...and one line at least repeats it this often: a linetype runs all along
+ * a line, where a row of doors, desks or fittings repeats a few times.
+ */
+const PERIOD_RUN = 6;
 /** ...and the pattern's break is at least this share of all breaks seen. */
 const PERIOD_SHARE = 0.6;
 /**
@@ -280,27 +315,40 @@ function mostAgreed(values: number[]): { value: number; count: number } {
  * the dot too small to keep or drawn in another style) all along each line,
  * and offices set it as they like, some wider than the default gap. Pieces
  * are joined on one line at up to `PERIOD_GAP_MOST` times `gap`, and the
- * breaks between them read. When most breaks agree within 15%, at least two
- * lines repeat that break three times or more, and most dashes between such
- * breaks agree in length too, the break is the gap, with 15% to spare. A
- * fitting drawn in each of a row of risers breaks each one once, and columns
- * on a grid break a wall at spans of their own: neither is a pattern. A gap
+ * breaks between them read. When most breaks agree within 15%, at least
+ * eight of them end in the open (a dash's end meets no other piece of its
+ * style), at least two lines repeat such a break three times or more and
+ * one of them six times or more, and
+ * most dashes between breaks agree in length too, the break is the gap, with
+ * 15% to spare. A fitting drawn in each of a row of risers breaks each one
+ * once, a riser diagram stops each pipe at every floor where it turns, and
+ * columns on a grid break a wall at spans of their own: none is a pattern. A gap
  * is only ever widened: the default also bridges the breaks at fittings and
  * letters, which no pattern shows.
  */
 export function dashPeriodGap(segs: Float64Array, gap: number): number | null {
   const probe = buildRuns(segs, { gap: gap * PERIOD_GAP_MOST });
+  const touches = pieceIndex(segs);
   const breaks: number[] = [];
-  /** Each line's breaks wider than the gap: where each starts and ends. */
-  const lines: Array<Array<{ from: number; to: number }>> = [];
+  /**
+   * Each line's breaks wider than the gap: where each starts and ends, and
+   * whether both its ends are free.
+   */
+  const lines: Array<Array<{ from: number; to: number; free: boolean }>> = [];
   for (const run of probe) {
     const d = run.drawn;
-    const own: Array<{ from: number; to: number }> = [];
+    const ux = (run.x1 - run.x0) / run.length;
+    const uy = (run.y1 - run.y0) / run.length;
+    // A dash ends in the open. A line that ends where another piece of the
+    // style meets it turns there, or stops at a fitting: no dash.
+    const free = (t: number) =>
+      !touches(run.x0 + ux * t, run.y0 + uy * t, ux, uy);
+    const own: Array<{ from: number; to: number; free: boolean }> = [];
     // A break the gap already joins tells nothing.
     for (let i = 2; i < d.length; i += 2) {
       const from = d[i - 1] as number;
       const to = d[i] as number;
-      if (to - from > gap) own.push({ from, to });
+      if (to - from > gap) own.push({ from, to, free: free(from) && free(to) });
     }
     if (!own.length) continue;
     lines.push(own);
@@ -313,10 +361,18 @@ export function dashPeriodGap(segs: Float64Array, gap: number): number | null {
     return null;
   const agrees = (b: { from: number; to: number }) =>
     Math.abs(b.to - b.from - best) <= best * PERIOD_AGREE;
+  // The pattern is seen in breaks with both ends free: a line broken only
+  // where it turns or meets a fitting, as each floor of a riser diagram is,
+  // shows no dash however regular.
+  const freeAgree = (b: { from: number; to: number; free: boolean }) =>
+    b.free && agrees(b);
+  if (lines.flat().filter(freeAgree).length < PERIOD_BREAKS) return null;
   const repeating = lines.filter(
-    (own) => own.filter(agrees).length >= PERIOD_REPEAT,
+    (own) => own.filter(freeAgree).length >= PERIOD_REPEAT,
   );
   if (repeating.length < PERIOD_LINES) return null;
+  if (!repeating.some((own) => own.filter(freeAgree).length >= PERIOD_RUN))
+    return null;
   // The dashes between one break of the pattern and the next.
   const dashes: number[] = [];
   for (const own of repeating) {
@@ -340,6 +396,65 @@ export function dashPeriodGap(segs: Float64Array, gap: number): number | null {
   const learned = widest * PERIOD_SLACK;
   if (learned <= gap || widest > gap * PERIOD_GAP_MOST) return null;
   return Math.min(learned, gap * PERIOD_GAP_MOST);
+}
+
+/** A piece meets a line's end when it passes this close to it, in points. */
+const PERIOD_TOUCH = 1;
+/** Pieces this close to a line's own direction, as a sine, lie along it. */
+const PERIOD_ALONG = 0.1;
+
+/**
+ * Whether a piece across a line, not along it, passes within
+ * `PERIOD_TOUCH` of a point on it: the line turns there, branches, or meets
+ * a fitting drawn in its style.
+ */
+function pieceIndex(
+  segs: Float64Array,
+): (x: number, y: number, ux: number, uy: number) => boolean {
+  const cell = 20;
+  const grid = new Map<string, number[]>();
+  const n = segs.length / 4;
+  for (let i = 0; i < n; i++) {
+    const ax = segs[i * 4] as number;
+    const ay = segs[i * 4 + 1] as number;
+    const bx = segs[i * 4 + 2] as number;
+    const by = segs[i * 4 + 3] as number;
+    for (
+      let gx = Math.floor((Math.min(ax, bx) - PERIOD_TOUCH) / cell);
+      gx <= Math.floor((Math.max(ax, bx) + PERIOD_TOUCH) / cell);
+      gx++
+    )
+      for (
+        let gy = Math.floor((Math.min(ay, by) - PERIOD_TOUCH) / cell);
+        gy <= Math.floor((Math.max(ay, by) + PERIOD_TOUCH) / cell);
+        gy++
+      ) {
+        const k = `${gx},${gy}`;
+        const list = grid.get(k);
+        if (list) list.push(i);
+        else grid.set(k, [i]);
+      }
+  }
+  return (x, y, ux, uy) => {
+    for (const i of grid.get(
+      `${Math.floor(x / cell)},${Math.floor(y / cell)}`,
+    ) ?? []) {
+      const ax = segs[i * 4] as number;
+      const ay = segs[i * 4 + 1] as number;
+      const dx = (segs[i * 4 + 2] as number) - ax;
+      const dy = (segs[i * 4 + 3] as number) - ay;
+      const len = Math.hypot(dx, dy);
+      if (len > 0 && Math.abs(ux * dy - uy * dx) <= PERIOD_ALONG * len)
+        continue;
+      const t =
+        len > 0
+          ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len ** 2))
+          : 0;
+      if (Math.hypot(ax + dx * t - x, ay + dy * t - y) <= PERIOD_TOUCH)
+        return true;
+    }
+    return false;
+  };
 }
 
 export function buildRuns(segs: Float64Array, options: RunOptions): Run[] {
