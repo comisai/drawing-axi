@@ -2,6 +2,9 @@
 
 ## 0.3.12
 
+- `bill` nets each floor's sheets on that floor's general sheet. The `coverage` check fails, naming the sheet, for a detail an overlap nets on a general sheet billed under another floor: `<sheet> (B1) is netted on <general> (B2). Net every sheet of B1 in one overlap with B1's general sheet.` Its `Coverage` role is `detail, on another floor` (`פרט, בקומה אחרת`). It fails as well for the general sheet of a second overlap of one floor, which is never laid on the floor's general sheet (role `general, not netted`, `כללי, לא קוזז`): `<sheet> (B1) is the general sheet of another overlap than <general>, B1's general sheet: pipe drawn on both may be counted twice. …`. A floor's general sheet is the first general sheet of its overlaps that no overlap of the floor nets as a detail. A sheet that is a detail of its floor's overlap takes the `detail` role on `Coverage` even when it is the general sheet of a further overlap. The bill is still written and its figures do not change.
+- Output that changes: `bill`'s `coverage` check, its `help` line, the `Coverage` sheet's `role` and `check` and the `Gaps` coverage rows, for a sheet netted on another floor's general sheet, a floor with two general sheets, or a sheet that is both a detail and a general sheet. Every other answer is as before.
+
 - Sizes written the way other offices write them are read, and two silent misreadings are gone:
   - A hyphenated inch size, `1-1/4"`, was read as `1/4"`, and a feet-and-inches dimension, `24'-0"`, as a `0"` pipe. `1-1/4"`, `1¼"` and `1 1/4"` are now one size, `1 1/4"`; a feet-and-inches dimension (`24'-0"`, `3' 6 1/2"`) and `0"` are never a size. A number right after a letter stays the code's: `W1-3/4"` is `3/4"`.
   - `⌀`, `∅` and `ø` read as `Ø`. `Ø110mm`, `110mmØ` and `110 mm` read as `Ø110`. A figure in mm with no sign counts only at the start of a label or after a code, with two or three digits, so `drawn to scale, 200 mm` and `1200 mm` stay notes.
