@@ -99,6 +99,12 @@ export interface Traced {
   strokePaint: Int32Array;
   fillPaint: Int32Array;
   shows: Map<Label, Shown[]>;
+  /**
+   * Each colour on the sheet (0xRRGGBB) as the drawing writes it: the
+   * operands and the stroking operator, such as "0 0.58 0.24 RG". New ink in
+   * that colour is written the same way, not through 8 bits.
+   */
+  colors: Map<number, string>;
 }
 
 export function readTraced(
@@ -113,6 +119,8 @@ export function readTraced(
   const strokeOf: number[] = [];
   const fillOf: number[] = [];
   const shows = new Map<Label, Shown[]>();
+  // How often each exact way of writing a colour is used.
+  const ways = new Map<number, Map<string, number>>();
   const sheet = readSheet(doc, pageIndex, {
     ...options,
     includeOff: true,
@@ -131,8 +139,34 @@ export function readTraced(
         if (list) list.push(shown);
         else shows.set(label, [shown]);
       },
+      color(_stroking, color, operands) {
+        // Operands outside 0 to 1 belong to another colour space (Lab, an
+        // index): written as device colour they would mean something else.
+        if (operands.some((v) => !(v >= 0 && v <= 1))) return;
+        const word =
+          operands.length === 1 ? 'G' : operands.length === 3 ? 'RG' : 'K';
+        const way = `${operands.map(exactNumber).join(' ')} ${word}`;
+        let seen = ways.get(color);
+        if (!seen) {
+          seen = new Map();
+          ways.set(color, seen);
+        }
+        seen.set(way, (seen.get(way) ?? 0) + 1);
+      },
     },
   });
+  // A colour written two ways that read the same takes the commoner one.
+  const colors = new Map<number, string>();
+  for (const [color, seen] of ways) {
+    let best = '';
+    let most = 0;
+    for (const [way, count] of seen)
+      if (count > most) {
+        best = way;
+        most = count;
+      }
+    colors.set(color, best);
+  }
   // Lines read from filled bands come from no painted stroke: -1.
   const strokePaint = new Int32Array(sheet.strokes.length).fill(-1);
   strokeOf.forEach((p, i) => {
@@ -142,7 +176,26 @@ export function readTraced(
   fillOf.forEach((p, i) => {
     fillPaint[i] = p;
   });
-  return { sheet, start, end, ctm, depth, strokePaint, fillPaint, shows };
+  return {
+    sheet,
+    start,
+    end,
+    ctm,
+    depth,
+    strokePaint,
+    fillPaint,
+    shows,
+    colors,
+  };
+}
+
+/**
+ * A colour operand as the drawing writes it. Twelve digits drop only what
+ * reading the decimal added (0.24 reads as 0.24000000000000002).
+ */
+function exactNumber(v: number): string {
+  const s = String(Number(v.toPrecision(12)));
+  return /e/i.test(s) ? numberText(v) : s;
 }
 
 // ---- planning --------------------------------------------------------------
@@ -230,6 +283,8 @@ interface Expect {
   added: Array<{ op: number; color: number; first: Pt }>;
   annots: Set<number>;
   annotsBefore: number;
+  /** Highlight comments added, by object number. */
+  highlights: Array<{ op: number; num: number }>;
   /** Labels that came from removed comments. */
   goneLabels: Set<Label>;
 }
@@ -259,11 +314,24 @@ function isSpace(c: number | undefined): boolean {
   return c === 32 || c === 10 || c === 13 || c === 9 || c === 12 || c === 0;
 }
 
-/** A colour as RG operands. */
-function rgb(color: number): string {
-  return [(color >> 16) & 255, (color >> 8) & 255, color & 255]
-    .map((v) => numberText(Math.round((v / 255) * 1000) / 1000))
-    .join(' ');
+/**
+ * A colour as a stroking (RG) or filling (rg) operator. A colour the sheet
+ * already uses is written with the operands the drawing gives it, so a copy
+ * reads back exactly; any other goes through its 8-bit value.
+ */
+export function paintColor(
+  colors: ReadonlyMap<number, string>,
+  color: number,
+  stroking: boolean,
+): string {
+  const way =
+    colors.get(color) ??
+    `${[(color >> 16) & 255, (color >> 8) & 255, color & 255]
+      .map((v) => numberText(Math.round((v / 255) * 1000) / 1000))
+      .join(' ')} RG`;
+  if (stroking) return way;
+  const at = way.lastIndexOf(' ');
+  return `${way.slice(0, at)} ${way.slice(at + 1).toLowerCase()}`;
 }
 
 function invert(m: Matrix): Matrix {
@@ -345,6 +413,7 @@ export function plan(
     added: [],
     annots: new Set(),
     annotsBefore: 0,
+    highlights: [],
     goneLabels: new Set(),
   };
   const edited = new Set<Label>();
@@ -376,6 +445,21 @@ export function plan(
   const removeAnnots: Array<{
     op: number;
     test: Op & { op: 'remove_annotations' };
+    /** Part of a delete_markup: finding no comment is no failure. */
+    markup?: boolean;
+  }> = [];
+  /** A rewritten label's new text, and how much longer it is on the sheet. */
+  const rewritten = new Map<Label, { value: string; grow: number }>();
+  const highlights: Array<{
+    op: number;
+    test: Op & { op: 'highlight_text' };
+  }> = [];
+  /** What each delete_markup took from the content, reported with its comments. */
+  const markups: Array<{
+    op: number;
+    color: number;
+    pieces: number;
+    labels: number;
   }> = [];
 
   const removePieces = (
@@ -409,6 +493,136 @@ export function plan(
     return byPaint.size;
   };
 
+  /**
+   * Write one label again reading `value`, in its own font and place. An
+   * empty value removes it. `where` names the label in a refusal.
+   */
+  const rewriteLabel = (
+    index: number,
+    label: Label,
+    value: string,
+    where: string,
+  ): void => {
+    if (label.source !== 'text')
+      throw fail(
+        index,
+        'not_editable',
+        `the label at ${where} is ${label.source === 'shx' ? 'stroke-font text: its letters are drawn lines, and the text is only a comment' : 'a comment someone added, not drawing text'}; only text in a real font can be rewritten.`,
+      );
+    if (edited.has(label))
+      throw fail(
+        index,
+        'not_editable',
+        'an earlier operation already changes this label.',
+      );
+    const shows = traced.shows.get(label);
+    if (!shows?.length)
+      throw fail(
+        index,
+        'not_editable',
+        'the reader did not keep where this label is written.',
+      );
+    if (shows.some((s) => s.depth !== 0))
+      throw fail(
+        index,
+        'not_editable',
+        'the label is inside a reused block (a form); editing it would change every copy.',
+      );
+    edited.add(label);
+    // The text as stored: right-to-left text is kept in visual order.
+    const raw = visualToLogical(value);
+    if (visualToLogical(raw) !== value)
+      throw fail(
+        index,
+        'not_editable',
+        'the new text mixes directions in a way that cannot be stored exactly.',
+      );
+    // The label's strings sit in order along the baseline. Those that
+    // already start the new text stay; the rest of it goes into the
+    // next one, and any after that are emptied.
+    let rest = raw;
+    let keep = 0;
+    for (; keep < shows.length; keep++) {
+      const t = (shows[keep] as Shown).text;
+      const r = rest.startsWith(t)
+        ? rest
+        : rest.startsWith(` ${t}`)
+          ? rest.slice(1)
+          : null;
+      if (r === null || !t) break;
+      rest = r.slice(t.length);
+    }
+    if (keep === shows.length) {
+      if (!rest.trim()) {
+        edited.delete(label);
+        return;
+      }
+      keep--;
+      rest = (shows[keep] as Shown).text + rest;
+    } else rest = rest.replace(/^ /, '');
+    let target = -1;
+    let encoded: Uint8Array | null = null;
+    let missing = '';
+    for (let j = keep; j < shows.length && target < 0; j++) {
+      const sj = shows[j] as Shown;
+      const sameFont = shows.filter((x) => x.font === sj.font);
+      const strings = sameFont.flatMap((x) => {
+        const o = readShowOp(content.subarray(x.start, x.end));
+        return o ? stringsOf(o) : [];
+      });
+      const e = rest
+        ? encodeText(sj.font, rest, codesIn(sj.font, strings))
+        : new Uint8Array();
+      if (e instanceof Uint8Array) {
+        target = j;
+        encoded = e;
+      } else missing ||= e.missing;
+    }
+    if (target < 0 || !encoded)
+      throw fail(
+        index,
+        'not_editable',
+        `the label's font has no letter "${missing}". Use characters the font already shows on this sheet.`,
+      );
+    // Each operator the label is written with, rewritten once.
+    const byOp = new Map<number, Map<number, StringChange>>();
+    let grow = 0;
+    shows.forEach((sh, j) => {
+      if (j < keep) return;
+      const change: StringChange =
+        j === target
+          ? {
+              bytes: encoded?.length ? encoded : null,
+              was: sh.advance,
+              now: advanceOf(sh.font, encoded as Uint8Array, sh),
+            }
+          : { bytes: null, was: sh.advance, now: 0 };
+      grow +=
+        (change.now - change.was) * Math.hypot(sh.matrix[0], sh.matrix[1]);
+      const list = byOp.get(sh.start) ?? new Map<number, StringChange>();
+      list.set(sh.part, change);
+      byOp.set(sh.start, list);
+    });
+    for (const [startAt, changes] of byOp) {
+      const sh = shows.find((x) => x.start === startAt) as Shown;
+      const shownOp = readShowOp(content.subarray(startAt, sh.end));
+      if (!shownOp)
+        throw fail(
+          index,
+          'not_editable',
+          'the operator that writes this label could not be read again.',
+        );
+      edits.push({
+        start: startAt,
+        end: sh.end,
+        text: rewriteShow(shownOp, changes, sh),
+        op: index,
+      });
+    }
+    expect.texts.push({ op: index, before: label, value });
+    rewritten.set(label, { value, grow });
+  };
+
   const applyOne = (index: number, op: Op): void => {
     switch (op.op) {
       case 'set_text': {
@@ -430,127 +644,13 @@ export function plan(
             'no_target',
             `${found.length} different labels are at ${pt(...op.at)}; add "text" with the one to change.`,
           );
-        for (const label of found) {
-          if (label.source !== 'text')
-            throw fail(
-              index,
-              'not_editable',
-              `the label at ${pt(...op.at)} is ${label.source === 'shx' ? 'stroke-font text: its letters are drawn lines, and the text is only a comment' : 'a comment someone added, not drawing text'}; only text in a real font can be rewritten.`,
-            );
-          if (edited.has(label))
-            throw fail(
-              index,
-              'not_editable',
-              'an earlier operation already changes this label.',
-            );
-          const shows = traced.shows.get(label);
-          if (!shows?.length)
-            throw fail(
-              index,
-              'not_editable',
-              'the reader did not keep where this label is written.',
-            );
-          if (shows.some((s) => s.depth !== 0))
-            throw fail(
-              index,
-              'not_editable',
-              'the label is inside a reused block (a form); editing it would change every copy.',
-            );
-          edited.add(label);
-          // The text as stored: right-to-left text is kept in visual order.
-          const raw = visualToLogical(op.value);
-          if (visualToLogical(raw) !== op.value)
-            throw fail(
-              index,
-              'not_editable',
-              'the new text mixes directions in a way that cannot be stored exactly.',
-            );
-          // The label's strings sit in order along the baseline. Those that
-          // already start the new text stay; the rest of it goes into the
-          // next one, and any after that are emptied.
-          let rest = raw;
-          let keep = 0;
-          for (; keep < shows.length; keep++) {
-            const t = (shows[keep] as Shown).text;
-            const r = rest.startsWith(t)
-              ? rest
-              : rest.startsWith(` ${t}`)
-                ? rest.slice(1)
-                : null;
-            if (r === null || !t) break;
-            rest = r.slice(t.length);
-          }
-          if (keep === shows.length) {
-            if (!rest.trim()) {
-              edited.delete(label);
-              continue;
-            }
-            keep--;
-            rest = (shows[keep] as Shown).text + rest;
-          } else rest = rest.replace(/^ /, '');
-          let target = -1;
-          let encoded: Uint8Array | null = null;
-          let missing = '';
-          for (let j = keep; j < shows.length && target < 0; j++) {
-            const sj = shows[j] as Shown;
-            const sameFont = shows.filter((x) => x.font === sj.font);
-            const strings = sameFont.flatMap((x) => {
-              const o = readShowOp(content.subarray(x.start, x.end));
-              return o ? stringsOf(o) : [];
-            });
-            const e = rest
-              ? encodeText(sj.font, rest, codesIn(sj.font, strings))
-              : new Uint8Array();
-            if (e instanceof Uint8Array) {
-              target = j;
-              encoded = e;
-            } else missing ||= e.missing;
-          }
-          if (target < 0 || !encoded)
-            throw fail(
-              index,
-              'not_editable',
-              `the label's font has no letter "${missing}". Use characters the font already shows on this sheet.`,
-            );
-          // Each operator the label is written with, rewritten once.
-          const byOp = new Map<number, Map<number, StringChange>>();
-          shows.forEach((sh, j) => {
-            if (j < keep) return;
-            const change: StringChange =
-              j === target
-                ? {
-                    bytes: encoded,
-                    was: sh.advance,
-                    now: advanceOf(sh.font, encoded as Uint8Array, sh),
-                  }
-                : { bytes: null, was: sh.advance, now: 0 };
-            const list = byOp.get(sh.start) ?? new Map<number, StringChange>();
-            list.set(sh.part, change);
-            byOp.set(sh.start, list);
-          });
-          for (const [startAt, changes] of byOp) {
-            const sh = shows.find((x) => x.start === startAt) as Shown;
-            const shownOp = readShowOp(content.subarray(startAt, sh.end));
-            if (!shownOp)
-              throw fail(
-                index,
-                'not_editable',
-                'the operator that writes this label could not be read again.',
-              );
-            edits.push({
-              start: startAt,
-              end: sh.end,
-              text: rewriteShow(shownOp, changes, sh),
-              op: index,
-            });
-          }
-          expect.texts.push({ op: index, before: label, value: op.value });
-        }
+        for (const label of found)
+          rewriteLabel(index, label, op.value, pt(...op.at));
         const l = found[0] as Label;
         done.push({
           op: index,
           kind: op.op,
-          did: `"${l.text.trim()}" to "${op.value}" at ${pt((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)}${found.length > 1 ? ` (${found.length} copies drawn on top of each other)` : ''}`,
+          did: `"${l.text.trim()}" ${op.value ? `to "${op.value}"` : 'removed'} at ${pt((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)}${found.length > 1 ? ` (${found.length} copies drawn on top of each other)` : ''}`,
         });
         break;
       }
@@ -633,7 +733,7 @@ export function plan(
             'BT',
             `${serialize(new Name(s0.fontName))} ${numberText(s0.size)} Tf`,
             `${numberText(s0.scale * 100)} Tz ${numberText(s0.charSpace)} Tc ${numberText(s0.wordSpace)} Tw 0 Tr`,
-            `${rgb(s0.fill)} rg`,
+            paintColor(traced.colors, s0.fill, false),
             `${tm.map(numberText).join(' ')} Tm`,
             `<${Buffer.from(encoded).toString('hex')}> Tj`,
             'ET',
@@ -1122,7 +1222,7 @@ export function plan(
         const style = polylineOf(sheet, op, index);
         const parts: string[] = [
           'q',
-          `${rgb(style.color)} RG`,
+          paintColor(traced.colors, style.color, true),
           `${numberText(style.width / unit)} w`,
           '1 J 1 j',
           style.dash.length
@@ -1197,7 +1297,7 @@ export function plan(
           dir = arrowDir(source);
         }
         const placed = placeArrow(source, tip, dir);
-        additions.push(drawArrow(placed, user, unit));
+        additions.push(drawArrow(placed, user, unit, traced.colors));
         addColors.add(placed.color);
         expect.added.push({
           op: index,
@@ -1220,7 +1320,7 @@ export function plan(
       case 'add_cloud': {
         const parts: string[] = [
           'q',
-          `${rgb(op.color)} RG`,
+          paintColor(traced.colors, op.color, true),
           `${numberText(op.width / unit)} w`,
           '1 J 1 j',
           '[] 0 d',
@@ -1254,6 +1354,46 @@ export function plan(
       case 'remove_annotations':
         removeAnnots.push({ op: index, test: op });
         break;
+      case 'highlight_text':
+        // After every operation, so a label rewritten later is sized right.
+        highlights.push({ op: index, test: op });
+        break;
+      case 'delete_markup': {
+        const { region, color } = op;
+        const pieces = piecesInRegion(sheet, region, { color });
+        if (pieces.length) {
+          const kept = outsidePoint(region, pieces, sheet);
+          if (kept) expect.outside.push({ op: index, ...kept });
+          removePieces(index, pieces, {
+            test: (ax, ay, bx, by) =>
+              inRegion(region, (ax + bx) / 2, (ay + by) / 2),
+            split: (ax, ay, bx, by) => crossings(region, ax, ay, bx, by),
+          });
+        }
+        // Text in a real font, every string of it in the colour, its middle
+        // inside the region. A label an earlier operation rewrites stays.
+        const labels = sheet.labels.filter((l) => {
+          if (l.source !== 'text' || edited.has(l)) return false;
+          if (!inRegion(region, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2))
+            return false;
+          const shows = traced.shows.get(l);
+          return !!shows?.length && shows.every((sh) => sh.fill === color);
+        });
+        for (const l of labels)
+          rewriteLabel(index, l, '', pt((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2));
+        markups.push({
+          op: index,
+          color,
+          pieces: pieces.length,
+          labels: labels.length,
+        });
+        removeAnnots.push({
+          op: index,
+          test: { op: 'remove_annotations', color, region },
+          markup: true,
+        });
+        break;
+      }
       case 'reroute': {
         const like: Pt = op.like ??
           op.at ?? [
@@ -1411,7 +1551,8 @@ export function plan(
       )
         removed.add(entry.num);
     }
-    for (const { op, test } of removeAnnots) {
+    for (const { op, test, markup } of removeAnnots) {
+      if (markup) continue;
       const n = counts.get(op) ?? 0;
       if (!n)
         throw fail(
@@ -1429,13 +1570,34 @@ export function plan(
     const last = done.findLast((d) => d.kind === 'remove_annotations');
     if (last && popups)
       last.did += `, and their ${popups} pop-up note${popups === 1 ? '' : 's'}`;
+    for (const m of markups) {
+      const comments = counts.get(m.op) ?? 0;
+      if (!m.pieces && !m.labels && !comments)
+        throw fail(
+          m.op,
+          'no_target',
+          `nothing in ${colorHex(m.color)} lies in the region: no stroked ink, no text in a real font and no comment. \`drawing-axi layers <file.pdf> --split\` prints the colours with ink.`,
+        );
+      const what = [
+        m.pieces ? `${m.pieces} piece${m.pieces === 1 ? '' : 's'} of ink` : '',
+        m.labels ? `${m.labels} label${m.labels === 1 ? '' : 's'}` : '',
+        comments ? `${comments} comment${comments === 1 ? '' : 's'}` : '',
+      ].filter(Boolean);
+      done.push({
+        op: m.op,
+        kind: 'delete_markup',
+        did: `deleted the ${colorHex(m.color)} markup in the region: ${what.join(', ')}`,
+      });
+    }
     expect.annots = removed;
-    pageDict = new Map(page.dict);
-    const left = annots.filter(
-      (e) => !(e instanceof Ref && removed.has(e.num)),
-    );
-    if (left.length) pageDict.set('Annots', left);
-    else pageDict.delete('Annots');
+    if (removed.size) {
+      pageDict = new Map(page.dict);
+      const left = annots.filter(
+        (e) => !(e instanceof Ref && removed.has(e.num)),
+      );
+      if (left.length) pageDict.set('Annots', left);
+      else pageDict.delete('Annots');
+    }
     // Labels read from the removed comments.
     for (const l of sheet.labels)
       if (l.source !== 'text')
@@ -1523,6 +1685,146 @@ export function plan(
     pageDict ??= new Map(page.dict);
     pageDict.set('Contents', contents);
   }
+  // Highlight comments, each over its label as this edit leaves it.
+  const added: Ref[] = [];
+  for (const { op: index, test } of highlights) {
+    const { found, near } = labelsAt(sheet, test.at, undefined);
+    const named = found.filter(
+      (l) =>
+        test.text === undefined ||
+        l.text.trim() === test.text ||
+        rewritten.get(l)?.value.trim() === test.text,
+    );
+    const label = named[0];
+    if (!label) {
+      const hint = near
+        ? ` The nearest label is "${near.text}" at ${pt((near.x0 + near.x1) / 2, (near.y0 + near.y1) / 2)}.`
+        : '';
+      throw fail(
+        index,
+        'no_target',
+        `no label${test.text === undefined ? '' : ` reading "${test.text}"`} within 1.5 points of ${pt(...test.at)}.${hint}`,
+      );
+    }
+    const now = rewritten.get(label);
+    if (now && !now.value.trim())
+      throw fail(
+        index,
+        'not_editable',
+        'another operation removes this label, so there is nothing to highlight.',
+      );
+    let { x0, y0, x1, y1 } = label;
+    // A rewritten label runs on, or stops short, along its baseline.
+    const first = traced.shows.get(label)?.[0];
+    if (first) {
+      const m = first.matrix;
+      const stretch = Math.hypot(m[0], m[1]) || 1;
+      const ux = m[0] / stretch;
+      const uy = m[1] / stretch;
+      let by = now?.grow ?? 0;
+      // A font the file gives no widths for is read at half the font size a
+      // letter, and its letters are often wider: cover a wide letter each.
+      if (first.font.guessed) {
+        const length = (x1 - x0) * Math.abs(ux) + (y1 - y0) * Math.abs(uy);
+        const letters = [...(now ? now.value : label.text).trim()].length;
+        const wide = letters * 0.72 * first.size * first.scale * stretch;
+        by = Math.max(by, wide - length);
+      }
+      if (ux >= 0) x1 += ux * by;
+      else x0 += ux * by;
+      if (uy >= 0) y1 += uy * by;
+      else y0 += uy * by;
+    }
+    const pad = 1;
+    const corners: Pt[] = [
+      [x0 - pad, y0 - pad],
+      [x1 + pad, y0 - pad],
+      [x0 - pad, y1 + pad],
+      [x1 + pad, y1 + pad],
+    ];
+    const quad = corners.flatMap(([x, y]) => [
+      toUser[0] * x + toUser[2] * y + toUser[4],
+      toUser[1] * x + toUser[3] * y + toUser[5],
+    ]);
+    const xs = quad.filter((_, i) => i % 2 === 0);
+    const ys = quad.filter((_, i) => i % 2 === 1);
+    const rect = [
+      Math.min(...xs),
+      Math.min(...ys),
+      Math.max(...xs),
+      Math.max(...ys),
+    ];
+    const rgbOf = [16, 8, 0].map(
+      (sh) => Math.round((((test.color >> sh) & 255) / 255) * 1000) / 1000,
+    );
+    // Its look, so every viewer shows it the same: the colour multiplied
+    // over the page, which leaves the letters readable.
+    const look = ++maxNum;
+    changes.set(
+      look,
+      new NewStream(
+        new Map<string, Obj>([
+          ['Type', new Name('XObject')],
+          ['Subtype', new Name('Form')],
+          ['BBox', rect],
+          [
+            'Resources',
+            new Map<string, Obj>([
+              [
+                'ExtGState',
+                new Map<string, Obj>([
+                  ['M', new Map<string, Obj>([['BM', new Name('Multiply')]])],
+                ]),
+              ],
+            ]),
+          ],
+        ]),
+        Buffer.from(
+          `/M gs ${rgbOf.map(numberText).join(' ')} rg ${quad
+            .slice(0, 2)
+            .map(numberText)
+            .join(' ')} m ${quad.slice(2, 4).map(numberText).join(' ')} l ${quad
+            .slice(6, 8)
+            .map(numberText)
+            .join(
+              ' ',
+            )} l ${quad.slice(4, 6).map(numberText).join(' ')} l h f\n`,
+          'latin1',
+        ),
+      ),
+    );
+    const num = ++maxNum;
+    changes.set(
+      num,
+      new Map<string, Obj>([
+        ['Type', new Name('Annot')],
+        ['Subtype', new Name('Highlight')],
+        ['Rect', rect],
+        ['QuadPoints', quad],
+        ['C', rgbOf],
+        ['F', 4],
+        ['AP', new Map<string, Obj>([['N', new Ref(look, 0)]])],
+      ]),
+    );
+    added.push(new Ref(num, 0));
+    expect.highlights.push({ op: index, num });
+    for (const [x, y] of corners) grow(x, y);
+    const shown = now ? now.value : label.text.trim();
+    done.push({
+      op: index,
+      kind: 'highlight_text',
+      did: `highlighted "${shown}" at ${pt((label.x0 + label.x1) / 2, (label.y0 + label.y1) / 2)} in ${colorHex(test.color)}`,
+    });
+  }
+  if (added.length) {
+    const list = pageDict
+      ? pageDict.has('Annots')
+        ? doc.array(pageDict.get('Annots'))
+        : []
+      : annots;
+    pageDict ??= new Map(page.dict);
+    pageDict.set('Annots', [...list, ...added]);
+  }
   if (pageDict) {
     if (page.num < 0)
       throw new AxiError(
@@ -1597,11 +1899,12 @@ function drawArrow(
   arrow: Arrow,
   user: (x: number, y: number) => string,
   unit: number,
+  colors: ReadonlyMap<number, string>,
 ): string {
   const parts = [
     'q',
-    `${rgb(arrow.color)} RG`,
-    ...(arrow.filled ? [`${rgb(arrow.color)} rg`] : []),
+    paintColor(colors, arrow.color, true),
+    ...(arrow.filled ? [paintColor(colors, arrow.color, false)] : []),
     `${numberText(Math.max(arrow.stroke, 0) / unit)} w`,
     '1 J 1 j',
     arrow.dash.length
@@ -2179,6 +2482,8 @@ export function verify(
       `${movedLabels} labels that no operation names changed or moved`,
     );
   for (const t of p.expect.texts) {
+    // A removed label leaves nothing: any of it still drawn is a stray below.
+    if (!t.value) continue;
     const b = t.before;
     const ok = take(
       t.value,
@@ -2329,8 +2634,17 @@ export function verify(
       );
   }
   const annotsAfter = doc.array(doc.pages()[pageIndex]?.dict.get('Annots'));
-  if (annotsAfter.length !== p.expect.annotsBefore - p.expect.annots.size)
+  if (
+    annotsAfter.length !==
+    p.expect.annotsBefore - p.expect.annots.size + p.expect.highlights.length
+  )
     problems.push('the comment count is not what the operations leave');
+  for (const h of p.expect.highlights) {
+    const entry = annotsAfter.find((e) => e instanceof Ref && e.num === h.num);
+    const kind = entry ? doc.dict(entry)?.get('Subtype') : null;
+    if (!(kind instanceof Name && kind.name === 'Highlight'))
+      problems.push(`operation ${h.op + 1}: the highlight is not on the page`);
+  }
   for (const e of annotsAfter)
     if (e instanceof Ref && p.expect.annots.has(e.num))
       problems.push('a removed comment is still listed');
