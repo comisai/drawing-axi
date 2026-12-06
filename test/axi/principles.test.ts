@@ -242,7 +242,8 @@ describe('AXI principles', () => {
         String(help.usage),
         new RegExp(`^drawing-axi ${command.name}`),
       );
-      assert.ok(r.stdout.length < 2600, `${command.name}: ${r.stdout.length}`);
+      // summary's saved JSON is the longest, with storeys and tag series.
+      assert.ok(r.stdout.length < 3200, `${command.name}: ${r.stdout.length}`);
       assert.deepEqual(
         body((await run('help', command.name)).stdout),
         help,
