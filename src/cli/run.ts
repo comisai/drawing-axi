@@ -37,6 +37,10 @@ import {
 } from './table.ts';
 
 const FILE = [{ name: '<file.pdf>', required: true }];
+const LEVEL_CAPTIONS: FlagSpec = {
+  type: 'boolean',
+  summary: 'Name legend rows only from captions level with their samples',
+};
 const GAP: FlagSpec = {
   type: 'string',
   value: '<mm>',
@@ -211,6 +215,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     args: FILE,
     flags: {
       source: SOURCE,
+      'level-captions': LEVEL_CAPTIONS,
       ...AREA_FLAGS,
       page: PAGE_FLAG,
       limit: { ...LIMIT_FLAG, summary: 'Rows to show, default 40' },

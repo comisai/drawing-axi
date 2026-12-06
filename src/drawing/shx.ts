@@ -314,9 +314,23 @@ export function decodeLabels(labels: Label[]): void {
     l.text = s.trim();
   });
   // A DOS Hebrew label that lost letters is a partial word: mark it, so no
-  // legend row or count is named from it. When the sheet shows the loss, any
-  // of its DOS Hebrew labels may have lost one, with or without a space left.
+  // legend row or count is named from it. When the sheet shows the loss, a
+  // label lost letters where its stored text holds a space (`heldGap`).
   const lost = sheetLostLetters(dosLabels.map((l) => l.raw));
   for (const l of dosLabels)
-    if (lost || loneLetter(l.text)) l.unreliable = true;
+    if ((lost && heldGap(l.raw)) || loneLetter(l.text)) l.unreliable = true;
+}
+
+/**
+ * Whether a DOS Hebrew label's stored text has a place where a letter may
+ * have fallen. The writer that loses letters writes a space for each one it
+ * cannot convert, at the ends of the label too (the space is what the sheet
+ * rule finds the loss by), so a label stored with no space between or round
+ * its letters lost none, even on a sheet that shows the loss: a word such as
+ * `יחידה` stored whole is whole. A label with a space may have lost a letter
+ * there, or the space may part two words: the stored text cannot tell them
+ * apart, so it stays marked, and its stored text is kept in `labels`.
+ */
+function heldGap(raw: string): boolean {
+  return /\s/.test(raw);
 }

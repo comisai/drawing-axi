@@ -1235,13 +1235,14 @@ export function unreadRows(
   picked: Label[],
   area: ReturnType<typeof pickLabels>['area'],
   entries: LegendEntry[],
+  levelCaptions: boolean,
 ): string | null {
   const doubtful = picked.filter((l) => l.unreliable);
   if (!doubtful.length) return null;
   const trusted = picked.map((l) =>
     l.unreliable ? { ...l, unreliable: false } : l,
   );
-  const extra = legendOf(sheet, trusted, area).filter(
+  const extra = legendOf(sheet, trusted, area, true, levelCaptions).filter(
     (e) =>
       !entries.some((k) => k.x === e.x && k.y === e.y) &&
       doubtful.some(
@@ -1263,23 +1264,42 @@ export function unreadRows(
   return `${plural(extra.length, 'row')} whose caption is marked unreliable, not named: ${places}. Read each name on \`drawing-axi render <file.pdf> --region <x0,y0,x1,y1>\`, then measure its layer with --group <name>=<layer>`;
 }
 
+/**
+ * Rows whose caption is marked unreliable, named by the whole line under or
+ * over it instead: their layer, the caption's place and where the name was
+ * read.
+ */
+function namedByLine(sheet: Sheet, entries: LegendEntry[]): string | null {
+  const named = entries.filter((e) => e.line);
+  if (!named.length) return null;
+  const places = named
+    .map((e) => {
+      const [x0, y0, x1, y1] = e.line as [number, number, number, number];
+      return `${sheet.layers[e.layer]?.name ?? NO_LAYER} at ${Math.round(e.x)},${Math.round(e.y)} from the line at ${Math.round((x0 + x1) / 2)},${Math.round((y0 + y1) / 2)}`;
+    })
+    .join('; ');
+  return `${plural(named.length, 'row')} whose caption is marked unreliable, named by the whole line the legend writes under or over each: ${places}. \`drawing-axi legend <file.pdf> --level-captions\` leaves them unnamed`;
+}
+
 export function legend(input: CommandInput): string {
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 40);
   const full = input.values.full === true;
   const fontTextStatus = fontStatus(sheet);
   const { picked, area } = pickLabels(input, sheet.labels);
-  const tested = legendOf(sheet, picked, area);
+  const levelCaptions = input.values['level-captions'] === true;
+  const tested = legendOf(sheet, picked, area, true, levelCaptions);
   // Over the whole sheet, when no row passes the tests of a legend's, the
   // rows they passed over are listed as a legend not confirmed, with the
   // tests they fail: they are no key, and whoever reads the answer sees
   // what is set aside rather than nothing.
   const passedOver =
     !tested.length && wholeSheet(area)
-      ? legendOf(sheet, picked, area, false)
+      ? legendOf(sheet, picked, area, false, levelCaptions)
       : [];
   const entries = tested.length ? tested : passedOver;
-  const unread = unreadRows(sheet, picked, area, tested);
+  const unread = unreadRows(sheet, picked, area, tested, levelCaptions);
+  const byLine = namedByLine(sheet, entries);
   const rows: Row[] = entries.map((e) => ({
     text: e.text,
     layer: sheet.layers[e.layer]?.name ?? NO_LAYER,
@@ -1313,6 +1333,7 @@ export function legend(input: CommandInput): string {
     box,
     ...verdict,
     ...(unread ? { unread } : {}),
+    ...(byLine ? { named_by_line: byLine } : {}),
     legend: rows,
   });
   const shown = full ? rows : rows.slice(0, limit);
@@ -1331,6 +1352,7 @@ export function legend(input: CommandInput): string {
       box,
       ...(doubtful ? { confirmed: 'no' } : {}),
       ...(unread ? { unread } : {}),
+      ...(byLine ? { named_by_line: byLine } : {}),
       saved,
     },
     rows: shown,
