@@ -1576,6 +1576,11 @@ export async function summary(input: CommandInput): Promise<string> {
       result: 'pass',
       detail: `every colour with runs is one of the ${plural(legendRows.length, 'legend line')}`,
     });
+  // Rows named by the line under an unreliable caption say so.
+  const byLine = legendDoc?.named_by_line;
+  const legendCheck = checks.find((c) => c.check === 'legend');
+  if (typeof byLine === 'string' && legendCheck && legendRows.length)
+    legendCheck.detail += `. ${byLine}`;
   const notInLegend = rows(fillDoc, 'not_in_legend');
   if (notInLegend.length)
     checks.push({
