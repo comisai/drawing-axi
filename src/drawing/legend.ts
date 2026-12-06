@@ -7,7 +7,7 @@
 // and the boxes are reported in the sheet's own coordinates.
 
 import { type Fill, isGrey, type Label, type Stroke } from './model.ts';
-import { buildRuns, segmentsOf } from './runs.ts';
+import { buildRuns, EDGE_SEPARATION, segmentsOf } from './runs.ts';
 
 export interface LegendEntry {
   text: string;
@@ -23,6 +23,10 @@ export interface LegendEntry {
   y1: number;
   /** The sample is a filled swatch, not a line. */
   swatch: boolean;
+  /** The box round the caption alone: x0, y0, x1, y1. */
+  caption?: [number, number, number, number];
+  /** The box round the sample alone. */
+  sample?: [number, number, number, number];
 }
 
 export interface LegendOptions {
@@ -37,6 +41,20 @@ export interface LegendOptions {
   aligned: boolean;
   /** A filled swatch is at most this tall, in points. */
   maxSwatch?: number;
+  /**
+   * Over the whole sheet only: a layer drawn by others, such as one brought
+   * in from a referenced file, holds no sample. Its walls, furniture and
+   * notes beside a short line are the background, not a key to the systems.
+   */
+  background?: (layer: number) => boolean;
+  /**
+   * Over the whole sheet only: a sample line stands free. Other ink of its
+   * layer this close to either end, in points, makes it a piece of the plan
+   * (a wall, a ceiling grid, a leader) and not a sample.
+   */
+  freeEnd?: number;
+  /** Over the whole sheet only: a caption of more words than this is a note. */
+  maxWords?: number;
 }
 
 /** Samples whose ends lie this close, in points, and which touch, are one. */
@@ -216,6 +234,249 @@ function captionBetween(
   });
 }
 
+/**
+ * A numbered or lettered note, such as `3. ...`, `B) ...` or `א. ...`: the
+ * way general notes are written, and not a legend caption.
+ */
+const NUMBERED_NOTE = /^\s*(?:\d+|[A-Zא-ת])[.)]\s/u;
+
+/** The words of a caption: runs that hold two letters or more. */
+export function captionWords(text: string): number {
+  let words = 0;
+  for (const token of text.split(/\s+/))
+    if ((token.match(/\p{L}/gu)?.length ?? 0) >= 2) words++;
+  return words;
+}
+
+/** Lines this close, in text heights, between one and the next are a paragraph. */
+const LINE_PITCH = 1.8;
+
+/** A paragraph of notes holds at least this many lines. */
+const PARAGRAPH_LINES = 3;
+
+/** A line of prose holds more than this many words, on average. */
+const PROSE_WORDS = 3;
+
+/**
+ * Whether a caption is one line of a paragraph of notes: it sits in a block
+ * of three or more lines of its height, one under the next at a line's
+ * pitch and lined up on one edge; at most one of them has a sample beside
+ * it; and the lines read as prose, more than three words each on average.
+ * A legend's captions are short names, and a legend whose rows lie close
+ * among rows of symbols is no paragraph; nor is a caption on two lines.
+ */
+function paragraphLine(
+  label: Label,
+  linesNear: (label: Label) => Iterable<Label>,
+  sampled: ReadonlySet<Label>,
+): boolean {
+  const h = label.y1 - label.y0;
+  if (!(h > 0)) return false;
+  const near = (a: Label, b: Label): boolean => {
+    if (b.vertical || b === a) return false;
+    const hb = b.y1 - b.y0;
+    if (Math.abs(hb - h) > h * 0.3) return false;
+    if (Math.abs(b.x0 - a.x0) > h && Math.abs(b.x1 - a.x1) > h) return false;
+    const gap = b.y0 >= a.y0 ? b.y0 - a.y1 : a.y0 - b.y1;
+    return gap >= -h * 0.2 && gap <= h * (LINE_PITCH - 1);
+  };
+  const block = new Set<Label>([label]);
+  const queue = [label];
+  while (queue.length && block.size < 64) {
+    const at = queue.pop() as Label;
+    for (const other of linesNear(at)) {
+      if (block.has(other) || !near(at, other)) continue;
+      block.add(other);
+      queue.push(other);
+    }
+  }
+  if (block.size < PARAGRAPH_LINES) return false;
+  let withSample = 0;
+  let words = 0;
+  for (const line of block) {
+    if (sampled.has(line)) withSample++;
+    words += captionWords(line.text);
+  }
+  return withSample <= 1 && words > PROSE_WORDS * block.size;
+}
+
+/** Distance from a point to the segment from a to b. */
+function toSegment(
+  x: number,
+  y: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const d2 = dx * dx + dy * dy;
+  const t =
+    d2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / d2)) : 0;
+  return Math.hypot(x - (ax + t * dx), y - (ay + t * dy));
+}
+
+/**
+ * A test of whether a sample line stands free: no other ink of its layer
+ * comes within `reach` of either end. A legend's sample is drawn on its own
+ * beside its caption; a wall, a line of a ceiling grid, a furniture outline
+ * or a note's leader meets other lines of its layer at its ends. Ink that
+ * stays within the sample's own span and an edge pair's width across it,
+ * such as the caps of a sample drawn as two edges, is the sample itself.
+ * Lettering is no ink here. On a sheet that keeps no layers, a colour is
+ * the layer.
+ */
+function freeStandingTest(
+  strokes: readonly Stroke[],
+  reach: number,
+  layered: boolean,
+  lettering: (x: number, y: number) => boolean,
+): (sample: Sample) => boolean {
+  const cell = 32;
+  const byLayer = new Map<string, Map<number, number[]>>();
+  const segs = new Map<string, Float64Array>();
+  const keyOf = (layer: number, color: number) =>
+    layered ? `${layer}` : `${layer}|${color}`;
+  const grouped = new Map<string, Stroke[]>();
+  for (const stroke of strokes) {
+    const key = keyOf(stroke.layer, stroke.color);
+    const list = grouped.get(key);
+    if (list) list.push(stroke);
+    else grouped.set(key, [stroke]);
+  }
+  const indexOf = (key: string) => {
+    const had = byLayer.get(key);
+    if (had) return had;
+    const s = segmentsOf(grouped.get(key) ?? []);
+    const grid = new Map<number, number[]>();
+    for (let i = 0; i + 3 < s.length; i += 4) {
+      const ax = s[i] as number;
+      const ay = s[i + 1] as number;
+      const bx = s[i + 2] as number;
+      const by = s[i + 3] as number;
+      // A long segment is listed in every cell its box covers, up to a bound.
+      const gx0 = Math.floor(Math.min(ax, bx) / cell);
+      const gx1 = Math.floor(Math.max(ax, bx) / cell);
+      const gy0 = Math.floor(Math.min(ay, by) / cell);
+      const gy1 = Math.floor(Math.max(ay, by) / cell);
+      if ((gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 4096) continue;
+      for (let gx = gx0; gx <= gx1; gx++)
+        for (let gy = gy0; gy <= gy1; gy++) {
+          const k = gx * 100_003 + gy;
+          const list = grid.get(k);
+          if (list) list.push(i);
+          else grid.set(k, [i]);
+        }
+    }
+    byLayer.set(key, grid);
+    segs.set(key, s);
+    return grid;
+  };
+  return (sample) => {
+    const key = keyOf(sample.layer, sample.color);
+    const grid = indexOf(key);
+    const s = segs.get(key) as Float64Array;
+    const y = sample.y;
+    const own = (x: number, yy: number) =>
+      x >= sample.x0 - reach &&
+      x <= sample.x1 + reach &&
+      Math.abs(yy - y) <= EDGE_SEPARATION;
+    for (const x of [sample.x0, sample.x1]) {
+      const seen = new Set<number>();
+      for (
+        let gx = Math.floor((x - reach) / cell);
+        gx <= Math.floor((x + reach) / cell);
+        gx++
+      )
+        for (
+          let gy = Math.floor((y - reach) / cell);
+          gy <= Math.floor((y + reach) / cell);
+          gy++
+        )
+          for (const i of grid.get(gx * 100_003 + gy) ?? []) {
+            if (seen.has(i)) continue;
+            seen.add(i);
+            const ax = s[i] as number;
+            const ay = s[i + 1] as number;
+            const bx = s[i + 2] as number;
+            const by = s[i + 3] as number;
+            if (own(ax, ay) && own(bx, by)) continue;
+            if (toSegment(x, y, ax, ay, bx, by) > reach) continue;
+            if (lettering((ax + bx) / 2, (ay + by) / 2)) continue;
+            return false;
+          }
+    }
+    return true;
+  };
+}
+
+/** Whether a caption reads as a note: numbered, or over `maxWords` words. */
+export function readsAsNote(text: string, maxWords: number): boolean {
+  const trimmed = text.trim();
+  return NUMBERED_NOTE.test(trimmed) || captionWords(trimmed) > maxWords;
+}
+
+/** Whether a caption is written as a note, when the options test for it. */
+function noteCaption(label: Label, options: LegendOptions): boolean {
+  return (
+    options.maxWords !== undefined && readsAsNote(label.text, options.maxWords)
+  );
+}
+
+/**
+ * The rows found over the whole sheet that read as a legend's: the sample
+ * stands free and the caption is no note. A note's leader, a wall or a
+ * ceiling grid beside a line of text is no row.
+ */
+function plainRows(
+  pairs: Array<{ label: Label; sample: Sample }>,
+  strokes: readonly Stroke[],
+  options: LegendOptions,
+  layered: boolean,
+  lettering: (x: number, y: number) => boolean,
+): Array<{ label: Label; sample: Sample }> {
+  let rows = pairs;
+  if (options.freeEnd !== undefined && rows.length) {
+    const free = freeStandingTest(strokes, options.freeEnd, layered, lettering);
+    const verdict = new Map<Sample, boolean>();
+    rows = rows.filter(({ sample }) => {
+      if (sample.swatch) return true;
+      let ok = verdict.get(sample);
+      if (ok === undefined) {
+        ok = free(sample);
+        verdict.set(sample, ok);
+      }
+      return ok;
+    });
+  }
+  if (options.maxWords === undefined || !rows.length) return rows;
+  return rows.filter(({ label }) => !noteCaption(label, options));
+}
+
+/**
+ * The lines of text above and below a label, by bands of the sheet: what
+ * `paragraphLine` looks through.
+ */
+function linesIndex(
+  labels: readonly Label[],
+): (label: Label) => Iterable<Label> {
+  const band = 32;
+  const byBand = new Map<number, Label[]>();
+  for (const label of labels) {
+    if (label.vertical) continue;
+    const k = Math.floor((label.y0 + label.y1) / 2 / band);
+    const list = byBand.get(k);
+    if (list) list.push(label);
+    else byBand.set(k, [label]);
+  }
+  return function* (label: Label): Iterable<Label> {
+    const k = Math.floor((label.y0 + label.y1) / 2 / band);
+    const reach = Math.ceil(((label.y1 - label.y0) * 3) / band);
+    for (let dk = -reach; dk <= reach; dk++) yield* byBand.get(k + dk) ?? [];
+  };
+}
+
 /** How many letters a caption contributes to the direction of the rows. */
 function letterWeight(text: string): number {
   let letters = 0;
@@ -289,6 +550,14 @@ function unturn(entries: LegendEntry[]): LegendEntry[] {
     const x1 = entry.x1;
     entry.x1 = entry.y1;
     entry.y1 = x1;
+    if (entry.caption) {
+      const [a, b, c, d] = entry.caption;
+      entry.caption = [b, a, d, c];
+    }
+    if (entry.sample) {
+      const [a, b, c, d] = entry.sample;
+      entry.sample = [b, a, d, c];
+    }
   }
   entries.sort((a, b) => a.y - b.y || a.x - b.x);
   return entries;
@@ -405,25 +674,26 @@ function searchLegend(
       }
     }
   }
+  const inLabel = (x: number, y: number): boolean =>
+    !!boxes
+      .get(Math.floor(x / cell) * 100_003 + Math.floor(y / cell))
+      ?.some(
+        (l) => x >= l.x0 - 1 && x <= l.x1 + 1 && y >= l.y0 - 1 && y <= l.y1 + 1,
+      );
   const isLettering = (list: Stroke[]): boolean => {
     let inside = 0;
     for (const stroke of list) {
       const p = stroke.pts;
       const x = ((p[0] as number) + (p[p.length - 2] as number)) / 2;
       const y = ((p[1] as number) + (p[p.length - 1] as number)) / 2;
-      const near = boxes.get(
-        Math.floor(x / cell) * 100_003 + Math.floor(y / cell),
-      );
-      if (
-        near?.some(
-          (l) =>
-            x >= l.x0 - 1 && x <= l.x1 + 1 && y >= l.y0 - 1 && y <= l.y1 + 1,
-        )
-      )
-        inside++;
+      if (inLabel(x, y)) inside++;
     }
     return inside > list.length * 0.25;
   };
+  // Over the whole sheet, the background drawn by others holds no sample.
+  // Inside a box the caller drew round the legend, every layer counts.
+  const background = (layer: number): boolean =>
+    options.aligned && !!options.background?.(layer);
   const rows = new Map<number, Sample[]>();
   const add = (sample: Sample) => {
     const k = Math.floor(sample.y / cell);
@@ -438,6 +708,7 @@ function searchLegend(
   for (const list of buckets.values()) {
     const first = list[0] as Stroke;
     if (!layered && isGrey(first.color)) continue;
+    if (background(first.layer)) continue;
     if (isLettering(list)) continue;
     for (const run of buildRuns(segmentsOf(list), { gap: options.gap })) {
       if (Math.abs(run.y1 - run.y0) > 1) continue;
@@ -460,6 +731,7 @@ function searchLegend(
   const maxSwatch = options.maxSwatch ?? 0;
   for (const fill of fills) {
     if (isGrey(fill.color)) continue;
+    if (background(fill.layer)) continue;
     const length = fill.x1 - fill.x0;
     if (length < options.minSample || length > options.maxSample) continue;
     if (fill.y1 - fill.y0 > maxSwatch) continue;
@@ -475,7 +747,7 @@ function searchLegend(
       picture: fill.picture === true,
     });
   }
-  const pairs: Array<{ label: Label; sample: Sample }> = [];
+  let pairs: Array<{ label: Label; sample: Sample }> = [];
   for (const label of labels) {
     // A broken font map spells the wrong letters. Do not name a row from it.
     if (label.unreliable) continue;
@@ -504,6 +776,8 @@ function searchLegend(
       }
     }
   }
+  if (options.aligned)
+    pairs = plainRows(pairs, strokes, options, layered, inLabel);
   let kept = pairs;
   if (options.aligned) {
     // A legend's samples are one length and start in one column, to a point
@@ -635,6 +909,7 @@ function searchLegend(
     const ranked = [...columns].sort(
       (a, b) => b.kinds.size - a.kinds.size || b.labels.size - a.labels.size,
     );
+    let linesNear: ((label: Label) => Iterable<Label>) | undefined;
     const rowsOf = (column: Column): Pair[] | null => {
       // Two filled swatches of different colours are a legend. A line sample
       // needs a third row, so two ruled lines of a notes table are not one.
@@ -750,9 +1025,9 @@ function searchLegend(
       // cover the column, and take the colour through the middle. A column of
       // swatches takes no such line.
       const keptLabels = new Set(kept.map((pair) => pair.label));
-      const pieces = layered
-        ? strokes
-        : strokes.filter((s) => !isGrey(s.color));
+      const pieces = strokes.filter(
+        (s) => (layered || !isGrey(s.color)) && !background(s.layer),
+      );
       for (const label of column.swatch ? [] : labels) {
         if (label.unreliable || keptLabels.has(label) || label.vertical)
           continue;
@@ -760,10 +1035,19 @@ function searchLegend(
           continue;
         if (label.y1 < top - 60 || label.y0 > bottom + 60) continue;
         if (!aligned(label)) continue;
+        if (noteCaption(label, options)) continue;
         const sample = compositeSample(label, pieces, column);
         if (sample) kept.push({ label, sample });
       }
       kept = kept.filter(({ label }) => !planNote(label, labels, kept));
+      // A line of a paragraph of notes is no caption. Every row is known by
+      // now, those whose sample is drawn in pieces too.
+      if (options.maxWords !== undefined) {
+        linesNear ??= linesIndex(labels);
+        const near = linesNear;
+        const sampled = new Set(kept.map(({ label }) => label));
+        kept = kept.filter(({ label }) => !paragraphLine(label, near, sampled));
+      }
       // What is left must still be a legend by the same test as the column.
       const keptKinds = new Set(
         kept.map(({ sample }) => `${sample.layer}|${sample.color}`),
@@ -800,8 +1084,199 @@ function searchLegend(
       x1: Math.max(label.x1, sample.x1),
       y1: Math.max(label.y1, sample.y1),
       swatch: sample.swatch,
+      caption: [label.x0, label.y0, label.x1, label.y1],
+      sample: [sample.x0, sample.y0, sample.x1, sample.y1],
     });
   }
   entries.sort((a, b) => a.y - b.y || a.x - b.x);
   return entries;
+}
+
+/** What a legend row found over the whole sheet holds for it. */
+export interface RowEvidence {
+  /** Its caption names a system, by a word or a code. */
+  named: boolean;
+  /** Its sample's style is drawn on the plan too, outside the legend. */
+  onPlan: boolean;
+  /** No row with another caption has its style. */
+  own: boolean;
+}
+
+export interface LegendConfidence {
+  /** From 0 to 1: the mean of the rows' evidence. */
+  score: number;
+  confirmed: boolean;
+  rows: RowEvidence[];
+  /** What counts against the legend, in short phrases. */
+  doubts: string[];
+}
+
+/**
+ * A legend found over the whole sheet is confirmed at this score. A row
+ * scores 1 when its caption names a system and its style is on the plan;
+ * 0.75 when it names a system this sheet does not draw, as a project's
+ * legend lists every system and a sheet draws some; 0.5 when it names none
+ * but its style is on the plan and is its own (no other caption has it,
+ * and it has no other style); and 0 otherwise. Half means the rows are, on
+ * the whole, a key: a legend in any language passes when each row has its
+ * own style on the plan, while tags, notes and furniture names beside
+ * lines of one style do not.
+ */
+export const LEGEND_CONFIDENCE = 0.5;
+
+/** What a row that names a system the sheet does not draw scores. */
+const NAMED_OFF_PLAN = 0.75;
+
+/**
+ * How sure the legend found over the whole sheet is: whether its captions
+ * name systems, whether its styles are drawn on the plan outside its box,
+ * and whether each caption has a style of its own. `minInk` is how much ink
+ * of a style, in points, outside the box shows it on the plan.
+ */
+export function legendConfidence(
+  entries: readonly LegendEntry[],
+  strokes: readonly Stroke[],
+  fills: readonly Fill[],
+  minInk: number,
+): LegendConfidence {
+  if (!entries.length)
+    return { score: 0, confirmed: false, rows: [], doubts: [] };
+  const bx0 = Math.min(...entries.map((e) => e.x0));
+  const by0 = Math.min(...entries.map((e) => e.y0));
+  const bx1 = Math.max(...entries.map((e) => e.x1));
+  const by1 = Math.max(...entries.map((e) => e.y1));
+  const outside = (x: number, y: number) =>
+    x < bx0 || x > bx1 || y < by0 || y > by1;
+  // Ink outside the box, by layer and colour, and by colour alone.
+  const byStyle = new Map<string, number>();
+  const byColour = new Map<number, number>();
+  const add = (layer: number, color: number, length: number) => {
+    const key = `${layer}|${color}`;
+    byStyle.set(key, (byStyle.get(key) ?? 0) + length);
+    byColour.set(color, (byColour.get(color) ?? 0) + length);
+  };
+  for (const stroke of strokes) {
+    const p = stroke.pts;
+    for (let i = 0; i + 3 < p.length; i += 2) {
+      const ax = p[i] as number;
+      const ay = p[i + 1] as number;
+      const bx = p[i + 2] as number;
+      const by = p[i + 3] as number;
+      if (!outside((ax + bx) / 2, (ay + by) / 2)) continue;
+      add(stroke.layer, stroke.color, Math.hypot(bx - ax, by - ay));
+    }
+  }
+  for (const fill of fills)
+    if (outside((fill.x0 + fill.x1) / 2, (fill.y0 + fill.y1) / 2))
+      add(
+        fill.layer,
+        fill.color,
+        Math.max(fill.x1 - fill.x0, fill.y1 - fill.y0),
+      );
+  // One row of the legend may be written as several captions of one style:
+  // a caption on two lines, or a material written beside the name on the
+  // same line. They are one row, and the row names a system when one of
+  // its captions does.
+  const groups = rowGroups(entries);
+  const styleGroups = new Map<string, Set<number>>();
+  entries.forEach((e, i) => {
+    const key = `${e.layer}|${e.color}`;
+    const set = styleGroups.get(key) ?? new Set<number>();
+    set.add(groups[i] as number);
+    styleGroups.set(key, set);
+  });
+  // A caption read beside samples of two styles in two places is no row of
+  // its own either: it is a note among lines of the plan. A legend gives
+  // each caption one sample; a filled band and its outline over the same
+  // span are one sample.
+  const spansOfCaption = new Map<string, Array<[number, number]>>();
+  for (const e of entries) {
+    const at = `${e.text}|${Math.round(e.x)},${Math.round(e.y)}`;
+    const spans = spansOfCaption.get(at) ?? [];
+    const [sx0, , sx1] = e.sample ?? [e.x0, e.y0, e.x1, e.y1];
+    if (
+      !spans.some(
+        ([a, b]) =>
+          Math.abs(a - sx0) <= SAME_SPAN && Math.abs(b - sx1) <= SAME_SPAN,
+      )
+    )
+      spans.push([sx0, sx1]);
+    spansOfCaption.set(at, spans);
+  }
+  const ambiguous = new Set<number>();
+  entries.forEach((e, i) => {
+    const at = `${e.text}|${Math.round(e.x)},${Math.round(e.y)}`;
+    if ((spansOfCaption.get(at)?.length ?? 0) > 1)
+      ambiguous.add(groups[i] as number);
+  });
+  const namedGroup = new Set<number>();
+  entries.forEach((e, i) => {
+    if (SYSTEM_WORD.test(e.text) || SYSTEM_CODE.test(e.text.trim()))
+      namedGroup.add(groups[i] as number);
+  });
+  const evidence = new Map<number, RowEvidence>();
+  entries.forEach((e, i) => {
+    const g = groups[i] as number;
+    if (evidence.has(g)) return;
+    const key = `${e.layer}|${e.color}`;
+    const ink = e.swatch
+      ? (byColour.get(e.color) ?? 0)
+      : (byStyle.get(key) ?? 0);
+    evidence.set(g, {
+      named: namedGroup.has(g),
+      onPlan: ink >= minInk,
+      own: (styleGroups.get(key)?.size ?? 0) <= 1 && !ambiguous.has(g),
+    });
+  });
+  const rows: RowEvidence[] = [...evidence.values()];
+  const points = rows.map((r): number =>
+    r.named ? (r.onPlan ? 1 : NAMED_OFF_PLAN) : r.onPlan && r.own ? 0.5 : 0,
+  );
+  const score =
+    Math.round((points.reduce((t, v) => t + v, 0) / rows.length) * 100) / 100;
+  const doubts: string[] = [];
+  const n = rows.length;
+  if (n < entries.length) doubts.push(`${entries.length} lines in ${n} rows`);
+  const named = rows.filter((r) => r.named).length;
+  const off = rows.filter((r) => !r.onPlan).length;
+  const shared = rows.filter((r) => !r.own).length;
+  if (named * 2 < n) doubts.push(`${named} of ${n} rows name a system`);
+  if (off) doubts.push(`${off} of ${n} styles are not drawn on the plan`);
+  if (shared * 2 > n)
+    doubts.push(`${shared} of ${n} rows share a style with another`);
+  return { score, confirmed: score >= LEGEND_CONFIDENCE, rows, doubts };
+}
+
+/**
+ * Which row each entry belongs to: entries of one style whose captions lie
+ * on one line, or one just under the other and lined up on an edge, are one
+ * row. The numbers are the index of each row's first entry.
+ */
+function rowGroups(entries: readonly LegendEntry[]): number[] {
+  const parent = entries.map((_, i) => i);
+  const find = (i: number): number => {
+    let r = i;
+    while (parent[r] !== r) r = parent[r] as number;
+    parent[i] = r;
+    return r;
+  };
+  const boxOf = (e: LegendEntry) =>
+    e.caption ?? ([e.x, e.y, e.x, e.y] as [number, number, number, number]);
+  for (let i = 0; i < entries.length; i++)
+    for (let j = i + 1; j < entries.length; j++) {
+      const a = entries[i] as LegendEntry;
+      const b = entries[j] as LegendEntry;
+      if (a.layer !== b.layer || a.color !== b.color) continue;
+      const [ax0, ay0, ax1, ay1] = boxOf(a);
+      const [bx0, by0, bx1, by1] = boxOf(b);
+      const h = Math.max(ay1 - ay0, by1 - by0, 1);
+      const oneLine = Math.abs((ay0 + ay1) / 2 - (by0 + by1) / 2) <= h / 2;
+      const gap = by0 >= ay0 ? by0 - ay1 : ay0 - by1;
+      const underneath =
+        gap >= -h * 0.2 &&
+        gap <= h * (LINE_PITCH - 1) &&
+        (Math.abs(ax0 - bx0) <= h || Math.abs(ax1 - bx1) <= h);
+      if (oneLine || underneath) parent[find(j)] = find(i);
+    }
+  return entries.map((_, i) => find(i));
 }

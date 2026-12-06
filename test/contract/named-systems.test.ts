@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
+import { tagsSheet } from '../fixtures/doubtful-legend.ts';
 import {
   COLOURED,
   colourKey,
@@ -35,6 +36,7 @@ before(() => {
   writeFileSync(join(dir, 'none.pdf'), keylessSheet());
   writeFileSync(join(dir, 'lost.pdf'), lostLetterKey());
   writeFileSync(join(dir, 'plumbing.pdf'), plumbingSheet());
+  writeFileSync(join(dir, 'tags.pdf'), tagsSheet());
 });
 
 describe('summary without --system or --legend-from', () => {
@@ -147,6 +149,24 @@ describe('summary --system', () => {
     const bare = await run('summary', 'plan.pdf', '--system', '=P-SUP');
     assert.equal(bare.code, 2);
     assert.match(bare.stdout, /--system takes <name>=<layer>/);
+  });
+
+  it('stands beside a legend not confirmed, whose colour it takes', async () => {
+    const r = await run('summary', 'tags.pdf', '--system', 'SUPPLY=M-DUCT');
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.equal(systemOf(doc, 'SUPPLY')?.basis, 'flag');
+    assert.match(
+      String(doc.summary),
+      /^1:50; 1 system [\d.]+ m \(1 named by --system or --legend-from\)/,
+    );
+    // The candidate's colour is the named system's, not unassigned too.
+    assert.ok(
+      rowsOf(doc, 'unassigned').every(
+        (u) => !String(u.selector).startsWith('M-DUCT@'),
+      ),
+    );
+    assert.equal(checkOf(doc, 'legend')?.result, 'fail');
   });
 
   it('carries into bill as any system does', async () => {
