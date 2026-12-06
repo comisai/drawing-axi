@@ -101,6 +101,12 @@ function round2(n: number): number {
 export function plumbingSheet({
   singleSample = false,
   keyPlan = false,
+  extra,
+}: {
+  singleSample?: boolean;
+  keyPlan?: boolean;
+  /** More to draw on the sheet, such as a level list or tags. */
+  extra?: (c: Content) => void;
 } = {}): Buffer {
   const c = new Content();
   const ox = 60;
@@ -208,6 +214,7 @@ export function plumbingSheet({
     c.grey(0, 1);
     c.text('KEY PLAN', 920, 520, 9);
   }
+  extra?.(c);
   return buildPdf([{ ...A3, content: c }]);
 }
 

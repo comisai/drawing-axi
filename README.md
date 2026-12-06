@@ -80,6 +80,8 @@ drawing-axi bill ... --storeys '6-9=4' --sheet 'Risks=risks.csv'
                                           a building Summary counting a typical floor for its storeys,
                                           and any other sheet the owner asks for, from a CSV
 drawing-axi bill ... --rooms              a Rooms sheet: each named room per floor and for the building
+drawing-axi bill ... --ask-over 5        the answer: totals, and a question on each colour, tag series and
+                                          storey left open, also kept in the workbook under its stamp
 drawing-axi bill --check bill.xlsx        pass if a workbook still holds the cells bill or summary --xlsx wrote,
                                           else which sheet is missing, added or changed
 drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area, with their fills and the page's pictures
@@ -135,6 +137,15 @@ Takeoffs use the layers visible in the default PDF view. For an archived revisio
 `--exclude <x0,y0,x1,y1>`, repeatable, leaves a box out of every length, symbol and floor area `summary` reads, as `measure --exclude` does: a run counts where its middle lies outside every box. Use it for a key plan, title block or legend drawn on the pipe layers or in their colours, with the box read off `--out` or `render --grid`. The legend is still read wherever it lies, with its samples. A view at another scale whose middle lies in a box is not read. The answer's `excluded` line names the boxes, and `excluded_pipe` says how much of the sheet's measured pipe they hold (`8 m of the sheet's 120 m of measured pipe (7%)`), measured again without them. When they leave less than 1 m, it says the boxes leave out the whole drawing: `bill` then takes counts for the floor but no metres from `--rows`. The saved summary keeps the boxes as `excluded` and the metres as `excluded_m` under its seal, and the workbook's `Drawing` sheet lists them as `left out`. Run `summary --exclude` again rather than editing the saved JSON, which `bill` would refuse.
 
 A legend `legend` does not confirm makes no system. The headline reads `legend not confirmed (N candidate lines): no system measured`, the rows are listed under `legend_candidates` with their box, every colour is under `unassigned`, no box is left out for them, and the `legend` check fails with the score and the doubts. `--legend <x0,y0,x1,y1>` reads the legend in that box, every row as drawn, as `legend --region` does, and makes the systems from it: give it the box round the legend after a look with `render`, when the legend found is not confirmed or none is found. The saved summary adds `legend_given`, and for a legend not confirmed `legend_confirmed: false`, `legend_candidates` and `legend_candidates_box`.
+
+`summary` also names the storeys the sheet writes, so a bill can say which have no sheet. The `storeys` line gives them as ranges, such as `00-04, B1-B5, 5 Roof: 11 storeys at 20,650,46,720 (a level list, by its storey words); no elevation written beside them`, and `--save` keeps each as `storeys: {storey, id, at, elevation}` with `storey_groups: {box, how, storeys}`. They are read from every label on the page, also in a box `--exclude` leaves out, since a level list often stands in the title column. Two routes find them, in any layout:
+
+- A storey label with an elevation beside it: on its line, either side, within 20 text heights (a table, a level list), or stacked within 2.5 text heights above or below it (a section). A label with a storey word, such as `Floor 3` or `קומה 3`, needs nothing more. A label that is only a number, or a number with a prefix such as `B2`, counts only among at least 3 such pairs of one prefix whose elevations run with the number as storeys do: up, or down for a below-ground prefix (`B1` over `B2`). A dimension or a tag beside a spot level on a plan does not.
+- A level list with no elevations: a column of at least 6 storey labels, each at most 3 text heights below the one before, whose plain numbers run one way without repeats, with a storey word (`9 Roof`) or a below-ground prefix (`B2`) among them. A revision table or a schedule's item numbers carry neither, so they are no list.
+
+The defaults, each a reading of how drawings are commonly written rather than of one office: a storey label is a number of up to 3 digits, with an optional prefix of up to 2 letters (`B2`, `L05`: `L` and `F` are dropped from its `id`, a minus reads as `B`), an optional suffix letter (`12A`) and an optional word before or after it; an elevation is a number with 2 or 3 decimals, signed, bracketed or after `EL`, `LEVEL` or `מפלס`; the storey words are English and Hebrew (`floor`, `level`, `storey`, `roof`, `tech`, `ground`, `basement`, `parking`, `mezzanine`, `קומה`, `מפלס`, `גג`, `טכני`, `קרקע`, `מרתף`, `חניון`, and a few more). `--storey-word <word>`, repeatable, adds a word, such as another language's. `--storey-box <x0,y0,x1,y1>` reads only that box, where a column of 3 storey labels needs no storey word: for a list the defaults miss. A sheet that names no storeys says nothing of them; a `--storey-box` with none in it says so.
+
+The `tags_not_in_legend` line lists each tag series, as `tags` finds them on the plan outside the legend box and the boxes left out, that no label in or within 60 points of the legend box writes, such as `V: 2 tags (V1, V2) Ø110`. A legend writes a series when one of its labels holds the series' letters as a word or before a number (`V`, `V1`, `V-1`); a series with no letters of its own (numbers, numbers with a sub-number such as `3-1`, or a letter alone, as `tags` reads them in a frame), when it holds an identifier of that kind alone, as a sample tag. Such a series is named by its first tag. On a sheet with no legend box the line is `tags_unchecked`: no series is checked against a legend. The line names at most 6 series. These lines are printed whole on top of the answer's bound, so no system, symbol kind or room shown without them gives way. `--save` keeps every series as `tag_series: {series, code, count, ids, sizes, legend}`, `legend` being `true`, `false` or `null` when no legend was read.
 
 ```sh
 drawing-axi summary plumbing.pdf --out plumbing.png --save plumbing.json
@@ -260,6 +271,34 @@ detail: every cell of its 4 sheets holds what `drawing-axi bill` wrote; formatti
 ```
 
 Formatting is not in the stamp: a workbook whose widths or fonts were changed, or that another tool such as openpyxl saved again, passes. A changed value or formula, a sheet deleted, added, renamed or moved, or a workbook with no stamp fails with exit 1 and `code: not_bill`. The message and the fields `differs`, `missing`, `added`, `changed` and `reordered` say what differs, and `written_by` names the command whose workbook it was; the message ends with the route to change it, such as `run bill again with --rows, --sheet, --assign, --storeys or a summary saved with --exclude, and keep the workbook it writes unchanged`.
+
+#### The answer
+
+`bill` ends its output with an `answer` table, in the `--lang` language, that the worker gives the owner in its own words. It is never cut, and is printed on top of the output's 4,000-character bound, so the lines before it are cut and left out as they would be without it. The workbook keeps the same answer under its stamp, so a hand-in can check the answer given against it. Each row has a `kind`, `total`, `ask` or `note`, a `code` and its `text`:
+
+- `total`: each floor's bill metres, per storey and times its storeys, then the building's total, a typical floor counted for its storeys.
+- `ask`: each colour or layer in no system and no total that holds over `--ask-over` percent of a floor's bill metres on some floor, with its metres on each floor and up to three labels read beside it, asking the owner which system it is or whether it is not pipe. Its code is the colour, `#rrggbb`, or `layer@#rrggbb` for a colour on a layer of its own. The colours under the bar are summed in one `note`, with their metres per floor. `--ask-over` defaults to 5: a colour of 5% of a floor's bill moves the floor's total by more than a takeoff's usual tolerance. It was tuned on one office's drawings, and a bill whose owner wants every colour asked about can give `--ask-over 0`.
+- `ask`: each tag series a summary lists in `tag_series` that no sheet of the set has in its legend, with its tags and floors. Its code is the series' letters, or its first tag for a series of numbers.
+- `ask`: the storeys the summaries' `storeys` name that no floor of the bill covers, as ranges, asking for their sheets. A floor covers the storeys its name holds: each number in it, and every storey of a range such as `3-7`, `L6-L9` or `B1-B3`. A `note` says when no sheet has a level list, or when a floor's name holds no storey number, so the list is not matched to it.
+
+At most 20 asks of one kind are listed, then a `note` with how many more. The workbook keeps the answer as the custom document property `drawing-axi-answer`, JSON. Excel keeps a property's value to 255 characters, so a longer answer is written as `parts <n>`, with the parts in `drawing-axi-answer-1` to `drawing-axi-answer-<n>`, joined in that order. When the answer is there, the `drawing-axi-bill` stamp is the hash of the cells and then it, so `bill --check` fails a workbook whose answer was changed, added or removed (`answer: changed`). A passing check prints the answer's `building_total_m` and `must_ask`. The JSON (`schema: 1`):
+
+| Key | Holds |
+| --- | --- |
+| `schema`, `lang` | `1`; `en` or `he` |
+| `floors` | `{floor, total_m, storeys, building_m}` for each floor: its bill metres per storey, its storeys, and the two multiplied |
+| `set_total_m`, `building_total_m` | the floors' totals added, per storey and with their storeys |
+| `ask_over_pct` | the `--ask-over` share used |
+| `unassigned` | `{code, floors: {floor, m, share_pct}[], labels}` for each colour or layer asked about; `share_pct` is of the floor's bill metres, `null` when the floor has none |
+| `unassigned_rest` | `{codes, m}` for those under the bar, or `null` |
+| `tag_series` | `{code, series, count, ids, sizes, floors}` for each series asked about |
+| `tag_series_unchecked` | the codes of series found on sheets with no legend read |
+| `storeys` | `{sheets, listed, unnamed, ranges}`: the sheets with a level list, how many storeys it names, the ids no floor covers and their ranges; `null` when no sheet has one |
+| `sheets_added` | the titles `--sheet` added, in order |
+| `must_ask` | every code an `ask` row names: colours and layers, tag series, and each storey range |
+| `lines` | the rows, `{kind, code, text}` |
+
+A reader should refuse a `schema` it does not know.
 
 ### A takeoff, step by step
 

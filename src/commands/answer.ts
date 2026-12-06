@@ -1,0 +1,420 @@
+// bill's answer: what the worker tells the owner, in the owner's language,
+// from the figures bill wrote. It is printed as the `answer` table and kept
+// in the workbook as the custom property `drawing-axi-answer` (JSON), which
+// the workbook's stamp covers, so a hand-in can check the answer given
+// against it. It holds:
+// - each floor's total and the building's, a typical floor counted for its
+//   storeys;
+// - each colour or layer in no system and no total that holds over
+//   --ask-over percent (default 5) of a floor's bill metres, with its
+//   metres per floor and the labels beside it: a question for the owner;
+// - each tag series a summary found that no legend label of the set
+//   writes: a question;
+// - the floors a level list names that no floor of the bill covers: a
+//   question, asking for their sheets;
+// - the titles of the sheets --sheet added.
+// The share is a default, not a rule of drawing: over 5% of a floor's bill,
+// a colour left out moves the floor's total by more than a takeoff's usual
+// tolerance; smaller colours are summed in one line, still with metres.
+
+import type { Values } from '../cli/table.ts';
+import { type Storey, storeyRanges, storeysOfKey } from '../drawing/storeys.ts';
+import { usage } from '../errors.ts';
+import type { Row } from '../output/views.ts';
+import { NO_LAYER, round, str } from './common.ts';
+
+type Json = Record<string, unknown>;
+type Lang = 'en' | 'he';
+
+/** The property's schema version; a reader refuses one it does not know. */
+export const ANSWER_SCHEMA = 1;
+/** The default share of a floor's bill metres over which a colour is asked. */
+export const ASK_OVER = 5;
+/** At most this many lines of one kind; the rest are counted in one more. */
+const MAX_LINES = 20;
+/** Labels named beside a colour. */
+const LABELS_NAMED = 3;
+/** Identifiers named of a tag series. */
+const IDS_NAMED = 5;
+
+const rows = (doc: unknown, key: string): Json[] =>
+  doc && typeof doc === 'object' && Array.isArray((doc as Json)[key])
+    ? ((doc as Json)[key] as Json[]).filter(
+        (r): r is Json => !!r && typeof r === 'object',
+      )
+    : [];
+const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+const num = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) ? v : 0;
+const hexOf = (s: string): string | null =>
+  /#[0-9a-f]{6}\b/i.exec(s)?.[0].toLowerCase() ?? null;
+const r1 = (n: number) => round(n, 1);
+
+/** --ask-over <pct>: a number from 0 to 100, default 5. */
+export function askOverOf(values: Values): number {
+  const raw = str(values, 'ask-over');
+  if (raw === undefined) return ASK_OVER;
+  const n = Number(raw);
+  if (!/^\d+(\.\d+)?$/.test(raw.trim()) || n > 100)
+    throw usage(
+      '--ask-over takes a percentage from 0 to 100: the answer asks about an unassigned colour or layer over that share of a floor’s bill metres, default 5.',
+    );
+  return n;
+}
+
+/**
+ * What the answer names an unassigned row by: its colour when it is on no
+ * layer, else its layer and colour, as the summary's selector gives them.
+ */
+export function codeOf(selector: string): string {
+  // A selector is layer@#rrggbb, then the line style after a space; the
+  // layer's own name may hold spaces, as (no layer) does.
+  const at = selector.lastIndexOf('@#');
+  const head =
+    at < 0
+      ? (selector.split(' ')[0] ?? selector)
+      : `${selector.slice(0, at)}@${selector.slice(at + 1).split(' ')[0]}`;
+  const hex = hexOf(head);
+  return head.startsWith(`${NO_LAYER}@`) && hex ? hex : head;
+}
+
+/**
+ * A floor named with a word of its own, such as `Ground` or `קומה 1`, is
+ * written as it is; a number or range, such as `3-7`, after the word floor.
+ */
+const worded = (f: string) => /\p{L}{2,}/u.test(f);
+
+const WORDS = {
+  en: {
+    floor: (f: string, m: number, n: number) =>
+      n > 1
+        ? `${worded(f) ? f : `Floor ${f}`}: ${m} m per storey, ${n} storeys: ${r1(m * n)} m`
+        : `${worded(f) ? f : `Floor ${f}`}: ${m} m`,
+    building: (m: number, typical: boolean) =>
+      `The building: ${m} m of pipe in the bill${typical ? ', each typical floor counted for its storeys' : ''}`,
+    metres: (f: string, m: number) => `${m} m on ${f}`,
+    colour: (code: string, where: string, labels: string[]) =>
+      `${code} is in no system and no total: ${where}; ${labels.length ? `labels beside it: ${labels.join(', ')}` : 'no label beside it'}. Ask the owner which system it is, or whether it is not pipe.`,
+    rest: (n: number, where: string, pct: number) =>
+      `${n} more ${n === 1 ? 'colour holds' : 'colours hold'} ${where}, each under ${pct}% of its floor's bill: on the Unassigned sheet, in no total.`,
+    more: (n: number, what: string) =>
+      `${n} more ${what}: see the workbook's Unassigned sheet and the summaries.`,
+    tags: (series: string, n: number, ids: string, floors: string) =>
+      `Tag series ${series} (${n} ${n === 1 ? 'tag' : 'tags'}: ${ids}) on ${floors} is in no legend. Ask the owner what it marks.`,
+    kinds: {
+      '#': 'of numbers',
+      '#-#': 'of numbers with a sub-number',
+      letter: 'of single letters',
+    } as Record<string, string>,
+    unchecked: (list: string) =>
+      `Tag series ${list} are on sheets whose legend was not read: not checked against one.`,
+    floors: (ranges: string, sheets: string) =>
+      `The level list on ${sheets} names floors ${ranges}, and no sheet was given for them. Ask the owner for their sheets, or whether they hold none of this work.`,
+    noLevel: (floors: string) =>
+      `${floors}: the floor's name holds no level number, so the level list is not matched to it; the floors listed may include it.`,
+    noList:
+      'No sheet has a level list, so the floors no sheet was given for are not named.',
+    colours: 'colours',
+    series: 'tag series',
+  },
+  he: {
+    floor: (f: string, m: number, n: number) =>
+      n > 1
+        ? `${worded(f) ? f : `קומה ${f}`}: ${m} מ' לקומה, ${n} קומות: ${r1(m * n)} מ'`
+        : `${worded(f) ? f : `קומה ${f}`}: ${m} מ'`,
+    building: (m: number, typical: boolean) =>
+      `הבניין: ${m} מ' צנרת בכתב הכמויות${typical ? ', כל קומה טיפוסית נספרת כמספר הקומות שהיא מייצגת' : ''}`,
+    metres: (f: string, m: number) =>
+      `${m} מ' ${worded(f) ? `ב-${f}` : `בקומה ${f}`}`,
+    colour: (code: string, where: string, labels: string[]) =>
+      `${code} אינו משויך לאף מערכת ואינו בשום סיכום: ${where}; ${labels.length ? `תוויות לידו: ${labels.join(', ')}` : 'אין תווית לידו'}. לשאול את הבעלים לאיזו מערכת הוא שייך, או אם אינו צנרת.`,
+    rest: (n: number, where: string, pct: number) =>
+      `${n === 1 ? 'צבע נוסף' : `עוד ${n} צבעים`}: ${where}, כל אחד פחות מ-${pct}% מכתב הכמויות של קומתו: בגיליון לא משויך, מחוץ לכל סיכום.`,
+    more: (n: number, what: string) =>
+      `עוד ${n} ${what}: ראו בגיליון לא משויך ובסיכומי הגיליונות.`,
+    tags: (series: string, n: number, ids: string, floors: string) =>
+      `סדרת התגים ${series} (${n} תגים: ${ids}) בגיליונות של ${floors} אינה בשום מקרא. לשאול את הבעלים מה היא מסמנת.`,
+    kinds: {
+      '#': 'של מספרים',
+      '#-#': 'של מספרים עם תת-מספר',
+      letter: 'של אותיות בודדות',
+    } as Record<string, string>,
+    unchecked: (list: string) =>
+      `סדרות התגים ${list} נמצאו בגיליונות שהמקרא שלהם לא נקרא: לא נבדקו מולו.`,
+    floors: (ranges: string, sheets: string) =>
+      `רשימת המפלסים ב-${sheets} מונה את הקומות ${ranges}, ולא ניתן להן גיליון. לבקש מהבעלים את הגיליונות שלהן, או לברר שאין בהן עבודה זו.`,
+    noLevel: (floors: string) =>
+      `${floors}: בשם הקומה אין מספר מפלס, ולכן רשימת המפלסים לא הותאמה לה; ייתכן שהיא בין הקומות שנמנו.`,
+    noList:
+      'אין בגיליונות רשימת מפלסים, ולכן הקומות שלא ניתן להן גיליון אינן מפורטות.',
+    colours: 'צבעים',
+    series: 'סדרות תגים',
+  },
+} as const;
+
+export interface AnswerInput {
+  lang: Lang;
+  /** Each floor in bill order: its bill metres per storey and its storeys. */
+  floors: ReadonlyArray<{ floor: string; metres: number; times: number }>;
+  /** Each summary with the floor bill put it on. */
+  sheets: ReadonlyArray<{ floor: string; file: string; doc: Json }>;
+  /**
+   * Whether bill files a summary's unassigned row under a system, by
+   * --assign or by its labels: the bill's own rule.
+   */
+  filed: (row: Json) => boolean;
+  /** The key a row is filed by: its layer for a layer row, else its colour. */
+  keyOf: (row: Json) => string;
+  askOver: number;
+  /** The titles of the sheets --sheet added. */
+  added: readonly string[];
+}
+
+export interface Answer {
+  rows: Row[];
+  /** The property's value. */
+  json: string;
+  buildingM: number;
+  mustAsk: string[];
+}
+
+/** bill's answer, from the figures it wrote and the summaries it read. */
+export function answerOf(a: AnswerInput): Answer {
+  const w = WORDS[a.lang];
+  const lines: Row[] = [];
+  const line = (
+    kind: 'total' | 'ask' | 'note',
+    code: string | null,
+    t: string,
+  ) => lines.push({ kind, code, text: t });
+  const mustAsk: string[] = [];
+
+  // Totals.
+  const metresOf = new Map(a.floors.map((f) => [f.floor, f.metres] as const));
+  for (const f of a.floors)
+    line('total', f.floor, w.floor(f.floor, f.metres, f.times));
+  const buildingM = r1(a.floors.reduce((t, f) => t + f.metres * f.times, 0));
+  const typical = a.floors.some((f) => f.times > 1);
+  line('total', null, w.building(buildingM, typical));
+  const setM = r1(a.floors.reduce((t, f) => t + f.metres, 0));
+
+  // Colours and layers in no system, per floor.
+  const byCode = new Map<
+    string,
+    { floors: Map<string, number>; labels: string[] }
+  >();
+  const fresh = (): { floors: Map<string, number>; labels: string[] } => ({
+    floors: new Map(),
+    labels: [],
+  });
+  for (const s of a.sheets)
+    for (const u of rows(s.doc, 'unassigned')) {
+      const selector = text(u.selector);
+      if (!selector || a.filed(u)) continue;
+      // A layer row is asked about by its layer, the key --assign takes.
+      const layer = text(u.layer);
+      const code = layer && layer !== '-' ? a.keyOf(u) : codeOf(selector);
+      const e = byCode.get(code) ?? fresh();
+      byCode.set(code, e);
+      e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
+      for (const l of text(u.labels)
+        .replace(/ and \d+ more$/, '')
+        .split(';')) {
+        const t = l.trim();
+        if (t && t !== '-' && !e.labels.includes(t)) e.labels.push(t);
+      }
+    }
+  const shareOf = (floor: string, m: number) => {
+    const bill = metresOf.get(floor) ?? 0;
+    return bill > 0 ? (m / bill) * 100 : m > 0 ? Number.POSITIVE_INFINITY : 0;
+  };
+  const coloursAll = [...byCode]
+    .map(([code, e]) => ({
+      code,
+      floors: [...e.floors].filter(([, m]) => m > 0),
+      labels: e.labels.slice(0, LABELS_NAMED),
+      total: [...e.floors.values()].reduce((t, m) => t + m, 0),
+    }))
+    .filter((c) => c.floors.length)
+    .sort((x, y) => y.total - x.total);
+  const asked = coloursAll.filter((c) =>
+    c.floors.some(([f, m]) => shareOf(f, m) > a.askOver),
+  );
+  const rest = coloursAll.filter((c) => !asked.includes(c));
+  const where = (floors: Array<[string, number]>) =>
+    floors.map(([f, m]) => w.metres(f, r1(m))).join(', ');
+  for (const c of asked.slice(0, MAX_LINES)) {
+    line('ask', c.code, w.colour(c.code, where(c.floors), c.labels));
+    mustAsk.push(c.code);
+  }
+  if (asked.length > MAX_LINES)
+    line('note', null, w.more(asked.length - MAX_LINES, w.colours));
+  if (rest.length) {
+    const sum = new Map<string, number>();
+    for (const c of rest)
+      for (const [f, m] of c.floors) sum.set(f, (sum.get(f) ?? 0) + m);
+    line('note', null, w.rest(rest.length, where([...sum]), a.askOver));
+  }
+
+  // Tag series no legend of the set writes.
+  const written = new Set<string>();
+  const series = new Map<
+    string,
+    {
+      code: string;
+      count: number;
+      ids: string[];
+      sizes: string[];
+      floors: string[];
+      unwritten: boolean;
+    }
+  >();
+  for (const s of a.sheets)
+    for (const t of rows(s.doc, 'tag_series')) {
+      const key = text(t.series);
+      if (!key) continue;
+      if (t.legend === true) {
+        written.add(key);
+        continue;
+      }
+      const e = series.get(key) ?? {
+        code: text(t.code) || key,
+        count: 0,
+        ids: [],
+        sizes: [],
+        floors: [],
+        unwritten: false,
+      };
+      series.set(key, e);
+      e.count += num(t.count);
+      if (t.legend === false) e.unwritten = true;
+      for (const id of Array.isArray(t.ids) ? t.ids : [])
+        if (typeof id === 'string' && !e.ids.includes(id)) e.ids.push(id);
+      for (const z of Array.isArray(t.sizes) ? t.sizes : [])
+        if (typeof z === 'string' && !e.sizes.includes(z)) e.sizes.push(z);
+      if (!e.floors.includes(s.floor)) e.floors.push(s.floor);
+    }
+  const order = (ids: string[]) =>
+    [...ids].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+  const tagsAsked = [...series]
+    .filter(([k, e]) => e.unwritten && !written.has(k))
+    .sort((x, y) => y[1].count - x[1].count);
+  for (const [k, e] of tagsAsked.slice(0, MAX_LINES)) {
+    const ids = order(e.ids);
+    line(
+      'ask',
+      e.code,
+      w.tags(
+        w.kinds[k] ?? k,
+        e.count,
+        `${ids.slice(0, IDS_NAMED).join(', ')}${ids.length > IDS_NAMED ? '…' : ''}`,
+        e.floors.join(', '),
+      ),
+    );
+    mustAsk.push(e.code);
+  }
+  if (tagsAsked.length > MAX_LINES)
+    line('note', null, w.more(tagsAsked.length - MAX_LINES, w.series));
+  const unchecked = [...series].filter(
+    ([k, e]) => !e.unwritten && !written.has(k),
+  );
+  if (unchecked.length)
+    line(
+      'note',
+      null,
+      w.unchecked(unchecked.map(([, e]) => e.code).join(', ')),
+    );
+
+  // Floors a level list names that no floor of the bill covers.
+  const listed: Storey[] = [];
+  const listSheets: string[] = [];
+  for (const s of a.sheets) {
+    const here = rows(s.doc, 'storeys');
+    if (here.length && !listSheets.includes(s.file)) listSheets.push(s.file);
+    for (const l of here) {
+      const id = text(l.id);
+      if (!id || listed.some((o) => o.id === id)) continue;
+      listed.push({
+        label: text(l.storey) || id,
+        id,
+        elevation: typeof l.elevation === 'number' ? l.elevation : null,
+        x: 0,
+        y: 0,
+      });
+    }
+  }
+  let unnamed: { ids: string[]; ranges: string[] } | null = null;
+  if (listed.length) {
+    const covered = new Set<string>();
+    const blind: string[] = [];
+    for (const f of a.floors) {
+      const ids = storeysOfKey(f.floor);
+      if (!ids.size) blind.push(f.floor);
+      for (const id of ids) covered.add(id);
+    }
+    const left = listed.filter((l) => !covered.has(l.id));
+    const ranges = storeyRanges(left);
+    unnamed = { ids: left.map((l) => l.id), ranges };
+    if (left.length) {
+      line(
+        'ask',
+        ranges.join(', '),
+        w.floors(ranges.join(', '), listSheets.join(', ')),
+      );
+      mustAsk.push(...ranges);
+    }
+    if (blind.length) line('note', null, w.noLevel(blind.join(', ')));
+  } else line('note', null, w.noList);
+
+  const json = JSON.stringify({
+    schema: ANSWER_SCHEMA,
+    lang: a.lang,
+    floors: a.floors.map((f) => ({
+      floor: f.floor,
+      total_m: f.metres,
+      storeys: f.times,
+      building_m: r1(f.metres * f.times),
+    })),
+    set_total_m: setM,
+    building_total_m: buildingM,
+    ask_over_pct: a.askOver,
+    unassigned: asked.map((c) => ({
+      code: c.code,
+      floors: c.floors.map(([floor, m]) => ({
+        floor,
+        m: r1(m),
+        share_pct: Number.isFinite(shareOf(floor, m))
+          ? r1(shareOf(floor, m))
+          : null,
+      })),
+      labels: c.labels,
+    })),
+    unassigned_rest: rest.length
+      ? {
+          codes: rest.map((c) => c.code),
+          m: r1(rest.reduce((t, c) => t + c.total, 0)),
+        }
+      : null,
+    tag_series: tagsAsked.map(([series, e]) => ({
+      code: e.code,
+      series,
+      count: e.count,
+      ids: order(e.ids),
+      sizes: e.sizes,
+      floors: e.floors,
+    })),
+    tag_series_unchecked: unchecked.map(([, e]) => e.code),
+    storeys: listed.length
+      ? {
+          sheets: listSheets,
+          listed: listed.length,
+          unnamed: unnamed?.ids ?? [],
+          ranges: unnamed?.ranges ?? [],
+        }
+      : null,
+    sheets_added: [...a.added],
+    must_ask: mustAsk,
+    lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
+  });
+  return { rows: lines, json, buildingM, mustAsk };
+}
