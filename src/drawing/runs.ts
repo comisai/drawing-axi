@@ -242,66 +242,101 @@ const PERIOD_LINES = 2;
 const PERIOD_REPEAT = 3;
 /** ...and the pattern's break is at least this share of all breaks seen. */
 const PERIOD_SHARE = 0.6;
+/**
+ * The dashes between the pattern's breaks repeat one length too, this share
+ * of them at least: a linetype's dash is one length, the spans of a wall
+ * between columns on a grid, or of a run between fittings, are not.
+ */
+const PERIOD_DASHES = 0.5;
 /** The gap learned is the pattern's break with this much to spare. */
 const PERIOD_SLACK = 1.15;
+
+/** The value most others agree with, within `PERIOD_AGREE`, and how many do. */
+function mostAgreed(values: number[]): { value: number; count: number } {
+  const sorted = [...values].sort((a, b) => a - b);
+  let value = 0;
+  let count = 0;
+  for (let i = 0, j = 0; i < sorted.length; i++) {
+    const v = sorted[i] as number;
+    while ((sorted[j] as number) < v * (1 - PERIOD_AGREE)) j++;
+    let k = i;
+    while (
+      k + 1 < sorted.length &&
+      (sorted[k + 1] as number) <= v * (1 + PERIOD_AGREE)
+    )
+      k++;
+    if (k - j + 1 > count) {
+      count = k - j + 1;
+      value = v;
+    }
+  }
+  return { value, count };
+}
 
 /**
  * The join gap a style's own dash pattern asks for, in points, or null when
  * its pieces show no repeating pattern wider than `gap`. A linetype plotted
- * as separate dashes repeats one break (dash, gap, dot, gap: the dot too
- * small to keep or drawn in another style) all along each line, and offices
- * set it as they like, some wider than the default gap. Pieces are joined on one line at up
- * to `PERIOD_GAP_MOST` times `gap`, and the breaks between them read. When
- * most breaks agree within 15%, and at least two lines repeat that break
- * three times or more, it is the gap, with 15% to spare. A fitting drawn in
- * each of a row of risers breaks each one once: one break a line is no
- * pattern. A gap is only ever widened: the default also bridges the breaks
- * at fittings and letters, which no pattern shows.
+ * as separate dashes repeats one dash and one break (dash, gap, dot, gap:
+ * the dot too small to keep or drawn in another style) all along each line,
+ * and offices set it as they like, some wider than the default gap. Pieces
+ * are joined on one line at up to `PERIOD_GAP_MOST` times `gap`, and the
+ * breaks between them read. When most breaks agree within 15%, at least two
+ * lines repeat that break three times or more, and most dashes between such
+ * breaks agree in length too, the break is the gap, with 15% to spare. A
+ * fitting drawn in each of a row of risers breaks each one once, and columns
+ * on a grid break a wall at spans of their own: neither is a pattern. A gap
+ * is only ever widened: the default also bridges the breaks at fittings and
+ * letters, which no pattern shows.
  */
 export function dashPeriodGap(segs: Float64Array, gap: number): number | null {
   const probe = buildRuns(segs, { gap: gap * PERIOD_GAP_MOST });
   const breaks: number[] = [];
-  const lines: number[][] = [];
+  /** Each line's breaks wider than the gap: where each starts and ends. */
+  const lines: Array<Array<{ from: number; to: number }>> = [];
   for (const run of probe) {
     const d = run.drawn;
-    const own: number[] = [];
+    const own: Array<{ from: number; to: number }> = [];
     // A break the gap already joins tells nothing.
     for (let i = 2; i < d.length; i += 2) {
-      const brk = (d[i] as number) - (d[i - 1] as number);
-      if (brk > gap) own.push(brk);
+      const from = d[i - 1] as number;
+      const to = d[i] as number;
+      if (to - from > gap) own.push({ from, to });
     }
     if (!own.length) continue;
     lines.push(own);
-    breaks.push(...own);
+    for (const b of own) breaks.push(b.to - b.from);
   }
   if (breaks.length < PERIOD_BREAKS) return null;
-  breaks.sort((a, b) => a - b);
   // The break most others agree with.
-  let best = 0;
-  let bestCount = 0;
-  for (let i = 0, j = 0; i < breaks.length; i++) {
-    const b = breaks[i] as number;
-    while ((breaks[j] as number) < b * (1 - PERIOD_AGREE)) j++;
-    let k = i;
-    while (
-      k + 1 < breaks.length &&
-      (breaks[k + 1] as number) <= b * (1 + PERIOD_AGREE)
-    )
-      k++;
-    if (k - j + 1 > bestCount) {
-      bestCount = k - j + 1;
-      best = b;
-    }
-  }
+  const { value: best, count: bestCount } = mostAgreed(breaks);
   if (bestCount < PERIOD_BREAKS || bestCount < breaks.length * PERIOD_SHARE)
     return null;
-  const agrees = (b: number) => Math.abs(b - best) <= best * PERIOD_AGREE;
+  const agrees = (b: { from: number; to: number }) =>
+    Math.abs(b.to - b.from - best) <= best * PERIOD_AGREE;
   const repeating = lines.filter(
     (own) => own.filter(agrees).length >= PERIOD_REPEAT,
   );
   if (repeating.length < PERIOD_LINES) return null;
+  // The dashes between one break of the pattern and the next.
+  const dashes: number[] = [];
+  for (const own of repeating) {
+    const kept = own.filter(agrees);
+    for (let i = 1; i < kept.length; i++)
+      dashes.push(
+        (kept[i] as { from: number }).from - (kept[i - 1] as { to: number }).to,
+      );
+  }
+  // Eight breaks on two lines leave six dashes between them, at least.
+  const agreed = mostAgreed(dashes).count;
+  if (
+    agreed < dashes.length * PERIOD_DASHES ||
+    agreed < PERIOD_BREAKS - PERIOD_LINES
+  )
+    return null;
   // The widest break of the pattern, so every break of it is joined.
-  const widest = Math.max(...breaks.filter(agrees));
+  const widest = Math.max(
+    ...breaks.filter((b) => Math.abs(b - best) <= best * PERIOD_AGREE),
+  );
   const learned = widest * PERIOD_SLACK;
   if (learned <= gap || widest > gap * PERIOD_GAP_MOST) return null;
   return Math.min(learned, gap * PERIOD_GAP_MOST);

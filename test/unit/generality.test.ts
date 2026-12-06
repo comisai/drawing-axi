@@ -274,6 +274,21 @@ describe('a style learns its join gap from its own dash pattern', () => {
       }
     assert.equal(dashPeriodGap(segmentsOf(ragged), gap), null);
   });
+
+  it('learns nothing from like breaks between spans of many lengths', () => {
+    // A line broken 10 mm wherever a column stands on its grid: the breaks
+    // agree, the spans between them do not, so it is no linetype.
+    const spans = [40, 95, 22, 160, 61, 130, 33];
+    const columns: Stroke[] = [];
+    for (const x of [0, 100]) {
+      let y = 0;
+      for (const s of spans) {
+        columns.push(stroke([x, y, x, y + s]));
+        y += s + 10 * MM;
+      }
+    }
+    assert.equal(dashPeriodGap(segmentsOf(columns), gap), null);
+  });
 });
 
 describe('a slope is not a scale', () => {
