@@ -7,6 +7,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
 import { LEGEND_CONFIDENCE } from '../drawing/legend.ts';
+import { mainView, outsideParts } from '../drawing/mainview.ts';
 import { isPale, type Label, type Sheet } from '../drawing/model.ts';
 import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
@@ -85,6 +86,12 @@ const MIN_SYSTEM_M = 1;
 const LEGEND_MARGIN = 60;
 /** A symbol and a legend sample are one kind within this share of size. */
 const SIZE_SHARE = 0.3;
+/**
+ * The main view holds the plan: when more than this share of the measured
+ * pipe lies outside the view read from the frame's lines, those lines are not
+ * the frame, and nothing is said to lie outside.
+ */
+const OUTSIDE_SHARE = 0.5;
 /** At most this many symbol kinds are shown; --save keeps them all. */
 const SYMBOL_ROWS = 10;
 /** At most this many colours left out of measure are named one by one. */
@@ -360,6 +367,35 @@ const excludedPipe = (m: { out: number; whole: number }): string =>
       ? '. The boxes leave out the whole drawing: bill takes counts for its floor, but no metres from --rows. Exclude only a legend, key plan or title area to bill its pipe'
       : ''
   }`;
+
+/** Pipe measured outside the main view, in one part of the sheet. */
+interface Outside {
+  side: string;
+  box: string;
+  m: number;
+  groups: Array<{ group: string; m: number }>;
+}
+
+/** The answer's line for pipe outside the main view. */
+const outsideLine = (parts: Outside[], view: string): string =>
+  `${round(
+    parts.reduce((t, p) => t + p.m, 0),
+    1,
+  )} m of measured pipe lies outside the main view (${view}): ${parts
+    .map(
+      (p) =>
+        `${p.m} m in the ${p.side} part, box ${p.box} (${p.groups
+          .slice(0, 3)
+          .map((g) => `${g.group} ${g.m} m`)
+          .join(
+            '; ',
+          )}${p.groups.length > 3 ? `; ${p.groups.length - 3} more` : ''})`,
+    )
+    .join('; ')}. A key plan or title area? Exclude it with --exclude ${parts
+    .map((p) => p.box)
+    .join(
+      ' --exclude ',
+    )}, or confirm it is drawing with --drawing ${parts.map((p) => p.box).join(' --drawing ')}`;
 
 /** "detail at 1:20" or "second plan at 1:50". */
 const viewName = (view: ViewApart): string =>
@@ -838,6 +874,14 @@ export async function summary(input: CommandInput): Promise<string> {
   const legendFlag = str(input.values, 'legend');
   const legendGiven =
     legendFlag === undefined ? null : boxText(parseBox(legendFlag, 'legend'));
+  // The main view as the caller gives it, and boxes outside it the caller
+  // confirms are drawing: their pipe is not listed as outside.
+  const viewFlag = str(input.values, 'main-view');
+  const viewGiven =
+    viewFlag === undefined ? null : parseBox(viewFlag, 'main-view');
+  const confirmed = list(input.values, 'drawing').map((d) =>
+    parseBox(d, 'drawing'),
+  );
   // A box to read storeys in, such as a level list the defaults miss.
   const storeyFlag = str(input.values, 'storey-box');
   const storeyBox =
@@ -1238,6 +1282,74 @@ export async function summary(input: CommandInput): Promise<string> {
         whole: round(wholeM, 2),
       };
   }
+  // Pipe outside the main view: measured runs whose middle lies in the
+  // title strip or the margin, such as a key plan's colours. They stay in
+  // every total; the caller excludes their box or confirms it is drawing.
+  const measuredRuns = rows(measureDoc, 'runs').flatMap((r) => {
+    const from = r.from as number[] | undefined;
+    const to = r.to as number[] | undefined;
+    return from && to
+      ? [
+          [from[0] ?? 0, from[1] ?? 0, to[0] ?? 0, to[1] ?? 0] as [
+            number,
+            number,
+            number,
+            number,
+          ],
+        ]
+      : [];
+  });
+  const view = viewGiven
+    ? { box: viewGiven, basis: 'given' as const }
+    : mainView(sheet, measuredRuns);
+  const viewText = view
+    ? `${boxFlag(view.box)}, ${view.basis === 'given' ? 'given with --main-view' : view.basis === 'frame' ? "inside the drawing's frame" : "inside the drawing's frame, clear of its title strip"}`
+    : '';
+  let outside: Outside[] = [];
+  if (view) {
+    const parts = outsideParts(sheet, view.box).map((p) => ({
+      ...p,
+      m: 0,
+      groups: new Map<string, number>(),
+    }));
+    let allM = 0;
+    for (const r of rows(measureDoc, 'runs')) {
+      const from = r.from as number[] | undefined;
+      const to = r.to as number[] | undefined;
+      const m = num(r.length_m);
+      allM += m;
+      if (!from || !to) continue;
+      const x = ((from[0] ?? 0) + (to[0] ?? 0)) / 2;
+      const y = ((from[1] ?? 0) + (to[1] ?? 0)) / 2;
+      if (inBox(view.box, x, y) || confirmed.some((b) => inBox(b, x, y)))
+        continue;
+      const part = parts.find((p) => inBox(p.box, x, y));
+      if (!part) continue;
+      part.m += m;
+      const g = text(r.group);
+      part.groups.set(g, (part.groups.get(g) ?? 0) + m);
+    }
+    const outM = parts.reduce((t, p) => t + p.m, 0);
+    if (outM <= allM * OUTSIDE_SHARE)
+      outside = parts
+        .filter((p) => p.m >= MIN_SYSTEM_M)
+        .map((p) => ({
+          side: p.side,
+          box: boxFlag(p.box),
+          m: round(p.m, 1),
+          groups: [...p.groups]
+            .sort((a, b) => b[1] - a[1])
+            .map(([group, gm]) => ({ group, m: round(gm, 1) })),
+        }));
+  }
+  const outsideText = outside.length ? outsideLine(outside, viewText) : null;
+  if (outsideText)
+    checks.push({
+      check: 'main view',
+      result: 'look',
+      detail: outsideText,
+      next: 'Run `drawing-axi summary <file.pdf> --exclude <box> --save <sheet>.json` to leave a key plan or title area out, or --drawing <box> to keep it as drawing',
+    });
   // Each view at its own scale: its lengths, symbols and floor. A second
   // plan's figures are added to the sheet's; a detail's are not.
   const secondPlanNote = () =>
@@ -2086,6 +2198,12 @@ export async function summary(input: CommandInput): Promise<string> {
       ...viewRows
         .filter((_, i) => apart[i]?.detail)
         .map((r) => `${text(r.view).split(',')[0]} ${num(r.length_m)} m apart`),
+      outside.length
+        ? `${round(
+            outside.reduce((t, p) => t + p.m, 0),
+            1,
+          )} m outside the main view (a key plan or title area?)`
+        : null,
       plural(kindList.length, 'symbol kind'),
       spaces.length ? plural(spaces.length, 'room') : null,
       `checks: ${passed} pass, ${open} open`,
@@ -2093,6 +2211,7 @@ export async function summary(input: CommandInput): Promise<string> {
       .filter(Boolean)
       .join('; '),
     unassigned_note: unassignedNote,
+    outside_view: outsideText,
     file: name,
     page: `${sheet.page} of ${sheet.pages}`,
     scale: scale ? scaleLine(scale) : 'not stated',
@@ -2193,6 +2312,28 @@ export async function summary(input: CommandInput): Promise<string> {
         ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
         : {}),
       ...(excludedM ? { excluded_m: excludedM.out } : {}),
+      main_view: view
+        ? {
+            box: [view.box.x0, view.box.y0, view.box.x1, view.box.y1].map((v) =>
+              round(v, 1),
+            ),
+            basis: view.basis,
+          }
+        : null,
+      ...(confirmed.length
+        ? { drawing: confirmed.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
+        : {}),
+      ...(outside.length
+        ? {
+            outside_view: outside.map((p) => ({
+              side: p.side,
+              box: p.box.split(',').map(Number),
+              length_m: p.m,
+              groups: p.groups.map((g) => ({ group: g.group, length_m: g.m })),
+            })),
+            outside_note: outsideText,
+          }
+        : {}),
       legend: legendRows,
       totals,
       systems: systems.map((r) => ({ ...r, legend: true })),
@@ -2285,8 +2426,10 @@ export async function summary(input: CommandInput): Promise<string> {
       narrower,
       help,
       [
-        ...(unassigned.length ? ['summary', 'unassigned_note'] : []),
+        ...(unassigned.length || outside.length ? ['summary'] : []),
+        ...(unassigned.length ? ['unassigned_note'] : []),
         ...(excludedM ? ['excluded_pipe'] : []),
+        ...(outside.length ? ['outside_view'] : []),
       ],
       READ_OVER,
     );

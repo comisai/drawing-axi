@@ -126,6 +126,7 @@ const WORDS = {
       'check',
     ],
     excludedColumns: ['left_out', 'left_out_m', 'left_out_pct'],
+    outsideColumns: ['outside_main_view'],
     labelColumns: ['by_labels_m', 'by_labels'],
     byLabel: (key: string, m: number, system: string, words: boolean) =>
       `${key} ${m} m as ${system} (${words ? 'labels name its legend row' : 'labels give its code'})`,
@@ -299,6 +300,7 @@ const WORDS = {
       'בדיקה',
     ],
     excludedColumns: ['אזורים שהושמטו', "הושמט (מ')", 'הושמט (%)'],
+    outsideColumns: ['מחוץ לתצוגה הראשית'],
     labelColumns: ["שויך לפי תוויות (מ')", 'שויך לפי תוויות'],
     byLabel: (key: string, m: number, system: string, words: boolean) =>
       `${key} ${m} מ' כ-${system} (${words ? 'התוויות נוקבות בשורת המקרא שלו' : 'התוויות נותנות את הקוד שלו'})`,
@@ -529,6 +531,17 @@ const excludedText = (doc: Json): string =>
     )
     .map((b) => b.join(','))
     .join('; ');
+
+/** Sheets named one by one in the `main view` check; Coverage holds all. */
+const OUTSIDE_SHOWN = 4;
+
+/**
+ * A summary's line for pipe measured outside the sheet's main view, in the
+ * title strip or the margin, such as a key plan: empty when none lies there,
+ * or once its box is excluded or confirmed as drawing.
+ */
+const outsideText = (doc: Json): string =>
+  typeof doc.outside_note === 'string' ? doc.outside_note : '';
 
 /**
  * The measured pipe a summary's --exclude boxes left out, and its share of
@@ -2465,6 +2478,9 @@ export async function bill(input: CommandInput): Promise<string> {
   // Coverage: every sheet, its own length, and how it was netted. A sheet
   // summarised with --exclude names the boxes it left out.
   const leftOut = sheets.some((s) => excludedText(s.doc));
+  // A sheet with pipe outside its main view repeats its summary's line until
+  // the box is excluded or confirmed as drawing.
+  const outsideShown = sheets.some((s) => outsideText(s.doc));
   // Metres a colour's own labels filed, apart from the legend's, per colour.
   const byLabelOf = new Map(labelled.filings.map((f) => [f.key, f] as const));
   const byLabelsShown = byLabelOf.size > 0;
@@ -2596,6 +2612,7 @@ export async function bill(input: CommandInput): Promise<string> {
         check,
         ...(byLabelsShown ? labelCells(s) : []),
         ...(leftOut ? [excludedText(s.doc) || null, ...excludedShare(s)] : []),
+        ...(outsideShown ? [outsideText(s.doc) || null] : []),
       ]);
     }
   }
@@ -2810,6 +2827,7 @@ export async function bill(input: CommandInput): Promise<string> {
         ...w.coverageColumns,
         ...(byLabelsShown ? w.labelColumns : []),
         ...(leftOut ? w.excludedColumns : []),
+        ...(outsideShown ? w.outsideColumns : []),
       ],
       rows: coverage,
       rtl,
@@ -2940,6 +2958,26 @@ export async function bill(input: CommandInput): Promise<string> {
           : 'no summary names a room: the sheets show no room that walls close and a label names. Run `drawing-axi area <file.pdf>` to see the rooms it reads',
     });
   }
+  const outsideSheets = sheets.filter((s) => outsideText(s.doc));
+  if (outsideSheets.length)
+    checks.push({
+      check: 'main view',
+      result: 'look',
+      detail: `${plural(outsideSheets.length, 'sheet')} measure pipe outside the main view, in the title strip or the margin, and it is in every total: ${outsideSheets
+        .slice(0, OUTSIDE_SHOWN)
+        .map((s) => {
+          const parts = rows(s.doc, 'outside_view');
+          return `${nameOf(s)} ${parts
+            .map(
+              (p) =>
+                `${round(num(p.length_m), 1)} m at ${Array.isArray(p.box) ? p.box.join(',') : ''}`,
+            )
+            .join(', ')}`;
+        })
+        .join(
+          '; ',
+        )}${outsideSheets.length > OUTSIDE_SHOWN ? `; and ${outsideSheets.length - OUTSIDE_SHOWN} more` : ''}. A key plan or title area? Exclude it with --exclude <box> in that sheet's summary, or confirm it is drawing with --drawing <box>; see Coverage`,
+    });
   if (unassignedAll > 0)
     checks.push({
       check: 'unassigned',

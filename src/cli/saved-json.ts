@@ -69,7 +69,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'P is [x, y][]. Keys before a type share it. scale, region, exclude: as in measure. net_m2: gross less voids; outline_m2: with attached spaces; with_m2: a recess closed. spaces: named rooms; centre_m2 to wall centres (one band thickness).',
   ],
   summary: [
-    `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, excluded?: [x0, y0, x1, y1][], excluded_m?: number, legend, legend_candidates?: {text, layer, color, at: string}[],`,
+    `{file: string, page: number, scale: {${scale}, text: string} | null, legend_box: [x0, y0, x1, y1] | null, excluded?: [x0, y0, x1, y1][], excluded_m?: number, main_view: {box: [x0, y0, x1, y1], basis: 'frame' | 'title strip' | 'given'} | null, drawing?: [x0, y0, x1, y1][], outside_view?: {side: string, box: [x0, y0, x1, y1], length_m: number, groups: {group: string, length_m: number}[]}[], outside_note?: string, legend, legend_candidates?: {text, layer, color, at: string}[],`,
     " totals: {assigned, unassigned, unassigned_share_pct} | null, systems: {system, selector: string, length_m, runs: number, in_legend: 'yes', legend: true}[], sizes, runs: as in measure, runs with scale?, note?,",
     ' unassigned: {selector: string, length_m, share_pct: number, labels, legend_colour_of?, layer?: string, legend: false, labelled_m: number, run_labels: {label: string, labels: number}[]}[], unassigned_note?,',
     ' views: {view, systems, symbols, box, caption: string, length_m: number, area_m2: number | string}[],',
