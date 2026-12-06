@@ -14,6 +14,7 @@ import {
   LAYERED,
   layeredKey,
   layeredPlan,
+  lostLetterKey,
 } from '../fixtures/named-systems.ts';
 import { PLUMBING, plumbingSheet } from '../fixtures/summary.ts';
 import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
@@ -32,6 +33,7 @@ before(() => {
   writeFileSync(join(dir, 'cplan.pdf'), colourPlan());
   writeFileSync(join(dir, 'ckey.pdf'), colourKey());
   writeFileSync(join(dir, 'none.pdf'), keylessSheet());
+  writeFileSync(join(dir, 'lost.pdf'), lostLetterKey());
   writeFileSync(join(dir, 'plumbing.pdf'), plumbingSheet());
 });
 
@@ -252,6 +254,29 @@ describe('summary --legend-from', () => {
       String(check?.detail),
       /no legend row found on none\.pdf page 1/,
     );
+  });
+
+  it('names no row from a caption that lost letters, and says where those rows are', async () => {
+    const r = await run(
+      'summary',
+      'plan.pdf',
+      '--legend-from',
+      'lost.pdf',
+      '--save',
+      'lost.json',
+    );
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.equal(doc.systems, undefined);
+    const check = checkOf(doc, 'named systems');
+    assert.equal(check?.result, 'fail');
+    assert.match(
+      String(check?.detail),
+      /lost\.pdf page 1: 3 rows whose caption is marked unreliable, not named: P-SUP at \d+,120; P-DRN at \d+,144; P-GAS at \d+,168/,
+    );
+    assert.doesNotMatch(String(check?.detail), /no legend row found/);
+    const saved = JSON.parse(readFileSync(join(dir, 'lost.json'), 'utf8'));
+    assert.match(saved.named_systems.legend_from.unread, /^3 rows/);
   });
 
   it('refuses a missing file or page, naming the flag', async () => {

@@ -28,6 +28,7 @@ import {
   str,
   takes,
 } from './common.ts';
+import { unreadRows } from './labels.ts';
 
 /** A system the caller named, by flag or through a legend on another sheet. */
 export interface NamedSystem {
@@ -100,6 +101,8 @@ export interface LegendSheet {
   rows: LegendSheetRow[];
   /** Rows read with the caption on the other side of its sample from most. */
   aside: number;
+  /** Rows whose caption is marked unreliable, as `legend` names them, or null. */
+  unread: string | null;
 }
 
 /**
@@ -220,6 +223,8 @@ export function readLegendSheet(
     page: sheet.page,
     rows,
     aside: entries.length - kept.length + lineless,
+    // A caption that lost letters names no row: say where those rows are.
+    unread: unreadRows(sheet, labels, areaOf({}), entries),
   };
 }
 
