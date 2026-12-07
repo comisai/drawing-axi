@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   captionBeside,
+  gapCrossings,
   KEY_ROWS,
   keyColumns,
   likeSample,
@@ -228,5 +229,24 @@ describe('sampleOf', () => {
       placedText({ name: 'Head', placed: 3, others: 0, othersAt: null }),
       'Head: placed: 3',
     );
+  });
+});
+
+describe('gapCrossings', () => {
+  it('counts each stroke that crosses a gap once, not one along it or outside it', () => {
+    const gaps = [
+      { x0: 10, x1: 40, y: 100 },
+      { x0: 10, x1: 40, y: 200 },
+    ];
+    const strokes = [
+      // A wall face down through both gaps.
+      { pts: [20, 50, 20, 250] },
+      // A hatch stroke through the first, as a zigzag meeting it twice.
+      { pts: [25, 95, 30, 105, 35, 95] },
+      // Along the second gap's line, and past its end.
+      { pts: [0, 200, 60, 200] },
+      { pts: [50, 150, 50, 250] },
+    ];
+    assert.deepEqual(gapCrossings(strokes, gaps), [2, 1]);
   });
 });

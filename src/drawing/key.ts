@@ -13,7 +13,10 @@
 //   their tags, not a key; nor are tags written at odd offsets beside plan
 //   symbols. A sample stands alone on its line: no other symbol within
 //   ALONE sample sizes beside it, as letters of unread stroke text stand in
-//   a row. A key the rule misses is given as a box (`summary --key`,
+//   a row. The gap between a sample and its caption is clear: at most
+//   GAP_LINES strokes cross it [default: a key table draws one cell line
+//   there; a tag written across a wall or shaft from the symbol it names
+//   is crossed by the wall's faces and hatch]. A key the rule misses is given as a box (`summary --key`,
 //   `symbols --key`);
 // - a placed symbol is a sample's when it has the sample's shape and size,
 //   within SAMPLE_SIZE_SHARE, in the sample's line style, or else in its
@@ -35,6 +38,8 @@ export const KEY_GAP = 6;
 export const CAPTION_LINE = 2;
 /** A sample has no other symbol on its line within this many of its sizes. */
 export const ALONE = 2;
+/** At most this many strokes cross the gap between a sample and its caption. */
+export const GAP_LINES = 1;
 /** A caption has at least this many letters. */
 const CAPTION_LETTERS = 3;
 /** A caption starts within this many sample sizes of the sample, or 40 pt. */
@@ -121,6 +126,60 @@ export function standsAlone(
     if (Math.hypot(dx, o.y - y) > sizePt / 4) return false;
   }
   return true;
+}
+
+/** The gap on one line, from x0 to x1 at y, between a sample and its caption. */
+export interface Gap {
+  x0: number;
+  x1: number;
+  y: number;
+}
+
+/**
+ * How many strokes cross each gap: polylines with a piece that meets the
+ * gap's line strictly between its ends, not along it. A stroke counts once
+ * per gap. One pass over the strokes, the gaps sorted by line.
+ */
+export function gapCrossings(
+  strokes: ReadonlyArray<{ pts: readonly number[] }>,
+  gaps: readonly Gap[],
+): number[] {
+  const order = gaps
+    .map((_, i) => i)
+    .sort((a, b) => (gaps[a] as Gap).y - (gaps[b] as Gap).y);
+  const ys = order.map((i) => (gaps[i] as Gap).y);
+  const counts = gaps.map(() => 0);
+  const lowest = (y: number) => {
+    let lo = 0;
+    let hi = ys.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if ((ys[mid] as number) < y) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  for (const s of strokes) {
+    const hit = new Set<number>();
+    const p = s.pts;
+    for (let k = 0; k + 3 < p.length; k += 2) {
+      const ax = p[k] as number;
+      const ay = p[k + 1] as number;
+      const bx = p[k + 2] as number;
+      const by = p[k + 3] as number;
+      if (Math.abs(by - ay) < 0.5) continue;
+      const y0 = Math.min(ay, by);
+      const y1 = Math.max(ay, by);
+      for (let j = lowest(y0); j < ys.length && (ys[j] as number) <= y1; j++) {
+        const g = order[j] as number;
+        const gap = gaps[g] as Gap;
+        const x = ax + ((bx - ax) * (gap.y - ay)) / (by - ay);
+        if (x > gap.x0 && x < gap.x1) hit.add(g);
+      }
+    }
+    for (const g of hit) counts[g] = (counts[g] ?? 0) + 1;
+  }
+  return counts;
 }
 
 /**

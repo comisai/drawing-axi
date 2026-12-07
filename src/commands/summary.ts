@@ -9,6 +9,8 @@ import type { CommandInput, Values } from '../cli/table.ts';
 import { isFill } from '../drawing/hatch.ts';
 import {
   captionBeside,
+  GAP_LINES,
+  gapCrossings,
   type KeyItem,
   keyColumns,
   likeSample,
@@ -2212,6 +2214,19 @@ export async function summary(input: CommandInput): Promise<string> {
           },
         });
     }
+    // A caption reads beside its sample across a clear gap (GAP_LINES).
+    const crossings = gapCrossings(
+      sheet.strokes,
+      found.map((f) => {
+        const half = f.item.sizePt / 2;
+        const right = f.caption.x0 >= f.item.x;
+        return right
+          ? { x0: f.item.x + half + 1, x1: f.caption.x0 - 1, y: f.item.y }
+          : { x0: f.caption.x1 + 1, x1: f.item.x - half - 1, y: f.item.y };
+      }),
+    );
+    const clear = found.filter((_, i) => (crossings[i] ?? 0) <= GAP_LINES);
+    found.splice(0, found.length, ...clear);
     for (const column of keyColumns(found.map((f) => f.item))) {
       const members = column.map((i) => found[i] as (typeof found)[number]);
       for (const m of members) for (const p of m.ps) keyed.set(p, m.caption);

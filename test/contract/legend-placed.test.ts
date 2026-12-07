@@ -26,6 +26,8 @@ before(() => {
   writeFileSync(join(dir, 'right.pdf'), keySheet('right'));
   writeFileSync(join(dir, 'left.pdf'), keySheet('left'));
   writeFileSync(join(dir, 'none.pdf'), keySheet());
+  writeFileSync(join(dir, 'table.pdf'), keySheet('table'));
+  writeFileSync(join(dir, 'shaft.pdf'), keySheet('shaft'));
   writeFileSync(join(dir, 'plumbing.pdf'), plumbingSheet());
 });
 
@@ -72,6 +74,18 @@ describe('summary legend_placed', () => {
       });
       assert.equal(saved.symbol_key[0].how, 'column');
     });
+
+  it('finds a key drawn as a table, a cell line between samples and captions', async () => {
+    const doc = await ok('summary', 'table.pdf');
+    for (const re of KEY_PLACED) assert.match(String(doc.legend_placed), re);
+  });
+
+  it('finds no key where a wall stands between symbols and their tags', async () => {
+    const doc = await ok('summary', 'shaft.pdf', '--save', 'shaft.json');
+    assert.equal(doc.legend_placed, undefined);
+    const saved = JSON.parse(readFileSync(join(dir, 'shaft.json'), 'utf8'));
+    assert.equal(saved.symbol_key, undefined);
+  });
 
   it('counts the samples of a line legend that draws a symbol', async () => {
     const doc = await ok('summary', 'plumbing.pdf');

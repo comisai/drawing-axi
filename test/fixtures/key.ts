@@ -48,11 +48,13 @@ function circle(
 /**
  * A plan with walls, a cold water run and the legend for it in a right
  * title strip, and, with `key`, a symbol key in the field: samples at one x
- * with their captions on the `key` side. The plan places KEY.placed of each
+ * with their captions on the `key` side; `table` puts a cell line between
+ * samples and captions, as a key table draws; `shaft` puts a hatched wall
+ * there, as tags written across a shaft from risers in it. The plan places KEY.placed of each
  * sample's kind and KEY.redSquares red squares. Without `key` the sheet has
  * no samples at all.
  */
-export function keySheet(key?: 'right' | 'left'): Buffer {
+export function keySheet(key?: 'right' | 'left' | 'table' | 'shaft'): Buffer {
   const c = new Content();
   // Frame and title strip.
   c.grey(0, 0.5);
@@ -142,14 +144,23 @@ export function keySheet(key?: 'right' | 'left'): Buffer {
       's',
     );
     c.text('SYMBOLS', 60, 60, 9);
-    const sx = key === 'right' ? 80 : 280;
+    const sx = key === 'left' ? 280 : 80;
     c.pen(0x000000, 0.5);
     circle(c, sx, 90, r, 'b');
     circle(c, sx, 120, r, 'S');
     c.square(sx, 150, 2 * r);
     c.grey(0, 1);
+    if (key === 'table') c.line(91, 75, 91, 165);
+    if (key === 'shaft') {
+      c.line(96, 70, 96, 170);
+      c.line(106, 70, 106, 170);
+      for (let y = 70; y < 170; y += 4) c.line(96, y + 4, 106, y);
+    }
+    const cx = { right: sx + 16, left: 215, table: sx + 16, shaft: sx + 36 }[
+      key
+    ];
     KEY.captions.forEach((t, i) => {
-      c.text(t, key === 'right' ? sx + 16 : 215, 93 + i * 30, 8);
+      c.text(t, cx, 93 + i * 30, 8);
     });
   }
   return buildPdf([{ ...A3, content: c }]);
