@@ -793,6 +793,53 @@ describe('bill: a colour labelled on one run is asked about, not filed', () => {
       ['W1'],
     );
   });
+
+  it('asks about a colour whose one labelled run names a system, whatever its share', () => {
+    // `layers --by fill` read the colour's one label as naming a system: the
+    // name a worker would file it by.
+    const named = (labelsName: string, runs?: number[][]): Json => ({
+      selector: '(no layer)@#654321',
+      length_m: 12,
+      labels: 'W1-Ø100',
+      labels_name: labelsName,
+      labelled_m: 1,
+      run_labels: [{ label: 'W1-Ø100', labels: 1 }],
+      ...(runs ? { label_runs: runs } : {}),
+    });
+    const ask = (u: Json, rules?: Parameters<typeof labelEvidence>[2]) =>
+      labelEvidence([{ systems: [], unassigned: [u] }], new Map(), rules)
+        .questions.filter((q) => q.reason === 'run')
+        .map((q) => [q.reason, q.rows]);
+    for (const name of ['Rising main, 1 of 1 label', 'קו עולה, 1 of 1 label'])
+      assert.deepEqual(ask(named(name, [[0]])), [
+        ['run', [name.slice(0, name.indexOf(','))]],
+      ]);
+    // A summary saved before label_runs: its count of labels stands in.
+    assert.deepEqual(ask(named('Rising main, 1 of 1 label')), [
+      ['run', ['Rising main']],
+    ]);
+    // On two runs, or with --min-label-runs 1, no one-run question.
+    assert.deepEqual(
+      ask({
+        ...named('Rising main, 2 of 2 labels', [[0], [1]]),
+        run_labels: [
+          { label: 'W1-Ø100', labels: 1 },
+          { label: 'W1-Ø80', labels: 1 },
+        ],
+      }),
+      [],
+    );
+    assert.deepEqual(
+      ask(named('Rising main, 1 of 1 label', [[0]]), {
+        labelledShare: 10,
+        words: true,
+        labelRuns: 1,
+      }),
+      [],
+    );
+    // A colour no labels name asks nothing by name.
+    assert.deepEqual(ask(named('-', [[0]])), []);
+  });
 });
 
 describe('bill: pipe per head on each floor with heads and pipe', () => {

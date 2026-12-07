@@ -1721,6 +1721,11 @@ export function labelEvidence(
       known: boolean;
       /** The labels of each labelled run, or null when a summary saved none. */
       runs: string[][] | null;
+      /**
+       * The system `layers --by fill` read the colour's labels to name
+       * (`labels_name`), and how many labels named it.
+       */
+      named: { system: string; labels: number } | null;
     }
   >();
   for (const doc of docs)
@@ -1737,8 +1742,12 @@ export function labelEvidence(
         labelled: 0,
         known: true,
         runs: [],
+        named: null,
       };
       byKey.set(key, e);
+      const nm = /^(.+), (\d+) of \d+ labels?$/.exec(text(u.labels_name));
+      if (nm && !e.named)
+        e.named = { system: nm[1] as string, labels: Number(nm[2]) };
       e.length += num(u.length_m);
       if (typeof u.labelled_m === 'number') e.labelled += u.labelled_m;
       else e.known = false;
@@ -1817,6 +1826,24 @@ export function labelEvidence(
           e.known && e.length > 0
             ? round((e.labelled / e.length) * 100, 1)
             : null,
+      });
+      continue;
+    }
+    // A colour whose labels name a system, as `layers --by fill` read them,
+    // on fewer runs than the rule: whoever reads that name is asked to file
+    // it, so the owner is asked instead.
+    if (
+      e.named &&
+      minRuns > 1 &&
+      (e.runs ? runsOf(labelsAll) : e.named.labels) < minRuns
+    ) {
+      questions.push({
+        key,
+        reason: 'run',
+        rows: [e.named.system],
+        labels: labelsAll.length ? labelsAll : [...e.shown.all],
+        length: e.length,
+        labelledPct: pctAll,
       });
       continue;
     }
