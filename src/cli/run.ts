@@ -173,6 +173,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<system>',
         summary: 'A system the boxes may empty',
       },
+      'part-mm': {
+        type: 'string',
+        value: '<mm>',
+        summary:
+          'A box this wide both ways on paper is a part of the plan, and may empty a system, default 50',
+      },
       force: {
         type: 'boolean',
         summary: 'Replace an --out or --xlsx file',
