@@ -166,7 +166,6 @@ describe('symbols --kinds-out', () => {
     assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
     for (const bad of [
       [...args, 'kinds.jpg'],
-      ['symbols', 'kinds.pdf', '--by', 'style', '--key', KINDS.key],
       [...args, 'k.png', '--key', '1,2,3'],
       [...args, 'k.png', '--key', '0,0,0,10'],
     ]) {
@@ -174,5 +173,19 @@ describe('symbols --kinds-out', () => {
       assert.equal(r.code, 2, bad.join(' '));
       assert.equal(body(r.stdout).code, 'usage');
     }
+    // --key alone lists the key's samples, each with the number placed.
+    const keyed = await ok(
+      'symbols',
+      'kinds.pdf',
+      '--by',
+      'style',
+      '--key',
+      KINDS.key,
+    );
+    assert.match(
+      String(keyed.key_placed),
+      /^PENDENT HEAD \(filled circle [^)]+\): placed: \d+; SIDEWALL HEAD \(.+\): placed: \d+; VALVE \(square [^)]+\): placed: 8$/,
+    );
+    assert.equal(keyed.kinds_sheet, undefined);
   });
 });
