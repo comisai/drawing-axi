@@ -25,7 +25,12 @@ import {
   storeysOf,
   storeyWords,
 } from '../drawing/storeys.ts';
-import { findTags, tagFrames, tagSeriesOf } from '../drawing/tags.ts';
+import {
+  findRisers,
+  findTags,
+  tagFrames,
+  tagSeriesOf,
+} from '../drawing/tags.ts';
 import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
 import { feetDoc, feetTables, unitsOf } from '../output/units.ts';
@@ -62,7 +67,7 @@ import {
   str,
 } from './common.ts';
 import { lengthWarning, scaleLine } from './info.ts';
-import { countText, legend } from './labels.ts';
+import { countText, legend, riserWords } from './labels.ts';
 import { layers } from './layers.ts';
 import { MAX_GROUPS, measure } from './measure.ts';
 import { stampedWorkbook } from './stamp.ts';
@@ -1464,6 +1469,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const planGroups: Json[] = [];
   const planSizes: Json[] = [];
   const planLabels: Json[] = [];
+  const planLabelSets: Json[] = [];
   const planRuns: Json[] = [];
   const planPlaces: Json[] = [];
   const planAreas: Json[] = [];
@@ -1498,6 +1504,7 @@ export async function summary(input: CommandInput): Promise<string> {
         planGroups.push(...measured);
         planSizes.push(...rows(doc, 'sizes'));
         planLabels.push(...rows(doc, 'run_labels'));
+        planLabelSets.push(...rows(doc, 'run_label_sets'));
         // A run from a second plan says which scale measured it.
         for (const run of rows(doc, 'runs'))
           planRuns.push({
@@ -1633,6 +1640,21 @@ export async function summary(input: CommandInput): Promise<string> {
         .reduce((t, z) => t + num(z.along_m), 0),
       2,
     );
+  // Each labelled run of a colour, on the plan and a second plan, as the
+  // places in its run_labels of the labels it carries: bill counts the runs
+  // a colour's labels lie on (--min-label-runs).
+  const labelRunsOf = (group: string, along: Json[]): number[][] => {
+    const at = new Map(along.map((l, i) => [text(l.label), i] as const));
+    return [...rows(measureDoc, 'run_label_sets'), ...planLabelSets]
+      .filter((r) => text(r.group) === group)
+      .map((r) =>
+        (Array.isArray(r.labels) ? r.labels : [])
+          .map((l) => at.get(text(l)))
+          .filter((i): i is number => i !== undefined)
+          .sort((a, b) => a - b),
+      )
+      .filter((set) => set.length);
+  };
   // Kept for the saved copy: bill files a colour by them.
   const evidence = new Map<Row, Json>();
   // The system a band colour's own labels name, as `layers --by fill` gives
@@ -1690,6 +1712,7 @@ export async function summary(input: CommandInput): Promise<string> {
       evidence.set(row, {
         labelled_m: labelledOf(text(g.group)),
         run_labels: along,
+        label_runs: labelRunsOf(text(g.group), along),
       });
       return row;
     })
@@ -2272,6 +2295,17 @@ export async function summary(input: CommandInput): Promise<string> {
       ? `; ${list.length - SERIES_SHOWN} more series, --save holds them all`
       : '');
   const unwritten = series.filter((t) => t.legend === false);
+  // Risers written as one label (a series, a size and a direction word, as
+  // `tags` reads them), outside the legend and the boxes left out: bill
+  // names those no --counts save counts.
+  const risers = findRisers(
+    labels.filter(
+      (l) =>
+        !inLegend(l, 0) &&
+        !excluded.some((b) => inBox(b, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)),
+    ),
+    riserWords(input),
+  );
 
   const shown = await picture({ labels: true, grid: true });
   const passed = checks.filter((c) => c.result === 'pass').length;
@@ -2595,6 +2629,13 @@ export async function summary(input: CommandInput): Promise<string> {
         storeys: g.storeys.length,
       })),
       tag_series: series,
+      risers: risers.map((r) => ({
+        series: r.series,
+        size: r.size,
+        direction: r.direction,
+        text: r.text,
+        at: [round(r.x, 1), round(r.y, 1)],
+      })),
       rooms: spaces.map((s, i) => ({ ...s, symbols: roomRows[i]?.symbols })),
       room_names: roomLabels(sheet, spaces, [
         ...excluded,

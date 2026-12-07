@@ -31,8 +31,9 @@ const ok = async (...args: string[]) => {
 };
 const save = (file: string, data: object) =>
   writeFileSync(join(dir, file), JSON.stringify(seal(data)));
+/** Coverage's sheet rows: its last row writes the filing rules. */
 const coverageOf = (file: string, title = 'Coverage') =>
-  records(readWorkbook(readFileSync(join(dir, file))), title);
+  records(readWorkbook(readFileSync(join(dir, file))), title).slice(0, -1);
 const coverageCheck = (doc: Record<string, unknown>) =>
   rowsOf(doc, 'checks').find((c) => c.check === 'coverage');
 

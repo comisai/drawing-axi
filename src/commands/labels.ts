@@ -380,6 +380,7 @@ export function labels(input: CommandInput): string {
       }));
     const saved = save(input.io, str(input.values, 'save'), {
       file: name,
+      page: sheet.page,
       ...fontTextStatus,
       labels: rows,
     });
@@ -424,6 +425,7 @@ export function labels(input: CommandInput): string {
     );
   const saved = save(input.io, str(input.values, 'save'), {
     file: name,
+    page: sheet.page,
     ...fontTextStatus,
     labels: rows,
   });
@@ -932,7 +934,7 @@ const TAGGED =
   'tags: an identifier with a pipe size written under or over it, by series, size and the shape of the closed outline (frame) round both; a letter alone or a number with a sub-number counts only inside a frame it shares with its size. risers: one label holding a series, a pipe size and a direction word, by series and size; one drawn twice at a place counted once';
 
 /** The direction words a riser label holds, from --risers, or none. */
-function riserWords(input: CommandInput): string[] {
+export function riserWords(input: CommandInput): string[] {
   const flag = str(input.values, 'risers');
   if (flag === undefined) return [...RISER_WORDS];
   if (flag === 'none') return [];

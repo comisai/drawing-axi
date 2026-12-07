@@ -203,9 +203,17 @@ describe('bill --rooms', () => {
     assert.equal(doc.rooms, undefined);
   });
 
-  it('writes no Rooms sheet without --rooms', async () => {
+  it('writes the Rooms sheet without --rooms, and none with --no-rooms', async () => {
     const doc = await ok('bill', '3-7=flat.json', '--xlsx', 'plain.xlsx');
-    assert.doesNotMatch(String(doc.workbook_sheets), /Rooms/);
-    assert.equal(doc.rooms, undefined);
+    assert.match(String(doc.workbook_sheets), /Rooms/);
+    const none = await ok(
+      'bill',
+      '3-7=flat.json',
+      '--no-rooms',
+      '--xlsx',
+      'plain-none.xlsx',
+    );
+    assert.doesNotMatch(String(none.workbook_sheets), /Rooms/);
+    assert.equal(none.rooms, undefined);
   });
 });

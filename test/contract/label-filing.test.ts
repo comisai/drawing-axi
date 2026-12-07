@@ -130,7 +130,7 @@ describe('filing a colour by the legend’s words', () => {
     const coverage = records(
       readWorkbook(readFileSync(join(dir, 'pooled.xlsx'))),
       'Coverage',
-    );
+    ).filter((r) => r.floor !== 'filing rules');
     assert.deepEqual(
       coverage.map((r) => [r.sheet_m, r.by_labels_m, r.by_labels]),
       [

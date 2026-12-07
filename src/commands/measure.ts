@@ -1192,10 +1192,14 @@ export function measure(input: CommandInput): string {
   );
   const along = new Map<string, { group: number; label: string; n: number }>();
   const alongPt = new Map<number, number>();
+  // The labels on each labelled run, once each: how many runs carry a
+  // label, which bill files a colour by (--min-label-runs).
+  const labelledRuns: Array<{ group: number; labels: string[] }> = [];
   for (const [i, run] of evidence.entries()) {
     const all = [...(sized[i]?.placed ?? []), ...(run.placed ?? [])];
     if (!all.length) continue;
     alongPt.set(run.group, (alongPt.get(run.group) ?? 0) + run.length);
+    labelledRuns.push({ group: run.group, labels: [...new Set(all)] });
     for (const label of all) {
       const key = `${run.group}|${label}`;
       const e = along.get(key);
@@ -1267,6 +1271,10 @@ export function measure(input: CommandInput): string {
     labels: labelRows,
     labels_apart: apartRows,
     run_labels: alongRows,
+    run_label_sets: labelledRuns.map((r) => ({
+      group: (groups[r.group] as Group).name,
+      labels: r.labels,
+    })),
     runs: sized.map((r: SizedRun & { layer?: string }) => ({
       group: (groups[r.group] as Group).name,
       layer: r.layer,
