@@ -120,6 +120,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<file.png|file.svg>',
         summary: 'Also draw the sheet with labels and a grid',
       },
+      risers: {
+        type: 'string',
+        value: '<words>',
+        summary:
+          'Riser direction words, as tags takes them; default UP|DN|DOWN',
+      },
       xlsx: {
         type: 'string',
         value: '<file.xlsx>',
@@ -464,7 +470,11 @@ export const COMMANDS: readonly CommandSpec[] = [
       rooms: {
         type: 'boolean',
         summary:
-          'A Rooms sheet: each room name the summaries read, with its count per floor and for the building by storeys; names that read as codes are left out',
+          'A Rooms sheet: each room name the summaries read, per floor and for the building; written whenever a summary names a room',
+      },
+      'no-rooms': {
+        type: 'boolean',
+        summary: 'Leave the Rooms sheet out',
       },
       'room-names': {
         type: 'string',
@@ -494,6 +504,41 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<on|off>',
         summary:
           'File a colour by labels that name one legend row in its own words, default on',
+      },
+      'min-label-runs': {
+        type: 'string',
+        value: '<n>',
+        summary: 'File a colour by its labels only on n of its runs, default 2',
+      },
+      labels: {
+        type: 'string',
+        multiple: true,
+        value: "'[<floor>=]<labels.json>'",
+        summary:
+          "A sheet's labels --save: Coverage lists each label kind no row files",
+      },
+      'not-quantity': {
+        type: 'string',
+        multiple: true,
+        value: "'<text>=<reason>'",
+        summary: 'A --labels kind that is no quantity, and why',
+      },
+      'kind-labels': {
+        type: 'string',
+        value: '<n>',
+        summary:
+          'A text written n times on a sheet is a kind to file, default 2',
+      },
+      heads: {
+        type: 'string',
+        value: "'<word>|<word>'",
+        summary:
+          'Words of a head row, for pipe per head; default head and Hebrew head words',
+      },
+      'head-range': {
+        type: 'string',
+        value: '<min>-<max>',
+        summary: 'Pipe metres per head; outside is a gap, default 2-5',
       },
       units: {
         ...UNITS_FLAG,

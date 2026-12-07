@@ -15,7 +15,16 @@
 //   writes: a question;
 // - the floors a level list names that no floor of the bill covers: a
 //   question, asking for their sheets;
-// - the titles of the sheets --sheet added.
+// - the titles of the sheets --sheet added;
+// - each colour whose labels lie on fewer runs than --min-label-runs: always
+//   a question, whatever its share ("one labelled run: include in <system>?");
+// - the label kinds on the sheets (bill --labels) no row files, and those
+//   marked not a quantity, with the reason;
+// - the riser labels and tags no --counts save counts, per floor;
+// - the filing rules bill used, with a line when one is away from its
+//   default;
+// - in the property only: near spellings no --counts save counted, and the
+//   pipe per head on each floor with heads.
 // The share is a default, not a rule of drawing: over 5% of a floor's bill,
 // a colour left out moves the floor's total by more than a takeoff's usual
 // tolerance; smaller colours are summed in one line, still with metres.
@@ -120,7 +129,18 @@ const WORDS = {
         `They name ${rows.join('; ')}, but labels lie along only ${pct}% of its length, under the ${min}% bill files a colour by.`,
       cut: () =>
         'A summary saved by an older drawing-axi lists only its first labels: save the summaries again to read them all.',
+      run: (rows: string[], runs: number) =>
+        `One labelled run: its labels lie on fewer than ${runs} of its runs. Include it in ${rows.join('; ')}?`,
     },
+    notFiled: (n: number, list: string) =>
+      `Not filed: ${n} label ${n === 1 ? 'kind' : 'kinds'} on the sheets ${n === 1 ? 'is' : 'are'} in no row of the bill, no size, system or room: ${list}. Each is a quantity to add, or not a quantity.`,
+    notQuantity: (list: string) => `Not counted as quantities: ${list}.`,
+    risers: (list: string) =>
+      `Riser labels (tags and one-label risers) counted by no tag count, so not in the bill: ${list}.`,
+    riserFloor: (floor: string, n: number) =>
+      `${worded(floor) ? floor : `floor ${floor}`} ${n}`,
+    filing: (changed: string) =>
+      `bill filed colours by their labels with rules away from the defaults: ${changed}. Say which run a picture showed filed wrongly, and why.`,
     moreLabels: (n: number) => `and ${n} more`,
     more: (n: number, what: string) =>
       `${n} more ${what}: see the workbook's Unassigned sheet and the summaries.`,
@@ -172,7 +192,18 @@ const WORDS = {
         `הן נוקבות ב-${rows.join('; ')}, אך תוויות נמצאות לאורך ${pct}% בלבד מאורכו, פחות מ-${min}% שלפיהם כתב הכמויות משייך צבע.`,
       cut: () =>
         'סיכום שנשמר בגרסה ישנה של drawing-axi מונה רק את תוויותיו הראשונות: לשמור את הסיכומים מחדש כדי לקרוא את כולן.',
+      run: (rows: string[], runs: number) =>
+        `קו מתויג אחד: התוויות שלו נמצאות על פחות מ-${runs} מהקווים שלו. לכלול אותו ב-${rows.join('; ')}?`,
     },
+    notFiled: (n: number, list: string) =>
+      `לא שויך: ${n} סוגי תוויות בגיליונות אינם באף שורה של כתב הכמויות, ואינם קוטר, מערכת או חדר: ${list}. כל אחד הוא כמות להוסיף, או אינו כמות.`,
+    notQuantity: (list: string) => `לא נספרו ככמויות: ${list}.`,
+    risers: (list: string) =>
+      `תוויות זקפים (תגים וזקפים בתווית אחת) שאף ספירת תגים לא ספרה, ולכן אינן בכתב הכמויות: ${list}.`,
+    riserFloor: (floor: string, n: number) =>
+      `${worded(floor) ? floor : `קומה ${floor}`} ${n}`,
+    filing: (changed: string) =>
+      `כתב הכמויות שייך צבעים לפי התוויות שלהם בכללים שונים מברירת המחדל: ${changed}. לציין איזה קו הראתה תמונה שמשויך שלא כראוי, ומדוע.`,
     moreLabels: (n: number) => `ועוד ${n}`,
     rest: (n: number, where: string, pct: number) =>
       `${n === 1 ? 'צבע נוסף' : `עוד ${n} צבעים`}: ${where}, כל אחד פחות מ-${pct}% מכתב הכמויות של קומתו: בגיליון לא משויך, מחוץ לכל סיכום.`,
@@ -217,13 +248,50 @@ export interface AnswerInput {
    */
   questions?: ReadonlyArray<{
     key: string;
-    reason: 'none' | 'two' | 'one' | 'few' | 'cut';
+    reason: 'none' | 'two' | 'one' | 'few' | 'cut' | 'run';
     rows: string[];
     labels: string[];
     labelledPct: number | null;
   }>;
   /** --labelled-share, percent. */
   labelledShare?: number;
+  /** --min-label-runs. */
+  labelRuns?: number;
+  /** Label kinds on the sheets no row files (bill --labels). */
+  notFiled?: ReadonlyArray<{
+    floor: string;
+    sheet: string;
+    text: string;
+    labels: number;
+  }>;
+  /** Label kinds marked not a quantity, with the reason. */
+  notQuantity?: ReadonlyArray<{ text: string; reason: string }>;
+  /** Riser labels and tags no --counts save counts, per floor. */
+  risers?: ReadonlyArray<{ floor: string; labels: number }>;
+  /** Near spellings a --counts save did not count, per floor. */
+  near?: ReadonlyArray<{
+    floor: string;
+    text: string;
+    near: string;
+    labels: number;
+  }>;
+  /** Pipe metres per head on each floor with heads and pipe. */
+  perHead?: ReadonlyArray<{
+    floor: string;
+    heads: number;
+    m: number;
+    m_per_head: number;
+    in_range: boolean;
+  }>;
+  headRange?: readonly [number, number];
+  /** The filing rules bill used, each with its default. */
+  filingRules?: ReadonlyArray<{
+    rule: string;
+    value: string;
+    default: string;
+    changed: boolean;
+    text: string;
+  }>;
   askOver: number;
   /** The titles of the sheets --sheet added. */
   added: readonly string[];
@@ -301,8 +369,12 @@ export function answerOf(a: AnswerInput): Answer {
     }))
     .filter((c) => c.floors.length)
     .sort((x, y) => y.total - x.total);
-  const asked = coloursAll.filter((c) =>
-    c.floors.some(([f, m]) => shareOf(f, m) > a.askOver),
+  // A colour labelled on too few runs is asked about whatever its share:
+  // its labels name a system, and only the owner can say it is that one.
+  const asked = coloursAll.filter(
+    (c) =>
+      c.question?.reason === 'run' ||
+      c.floors.some(([f, m]) => shareOf(f, m) > a.askOver),
   );
   const rest = coloursAll.filter((c) => !asked.includes(c));
   const where = (floors: Array<[string, number]>) =>
@@ -316,7 +388,9 @@ export function answerOf(a: AnswerInput): Answer {
     const why =
       q.reason === 'few'
         ? w.why.few(q.rows, q.labelledPct, a.labelledShare ?? 0)
-        : w.why[q.reason](q.rows);
+        : q.reason === 'run'
+          ? w.why.run(q.rows, a.labelRuns ?? 2)
+          : w.why[q.reason](q.rows);
     return w.evidence(c.code, where(c.floors), labels, why, ask);
   };
   for (const c of asked.slice(0, MAX_LINES)) {
@@ -456,6 +530,51 @@ export function answerOf(a: AnswerInput): Answer {
     if (blind.length) line('note', null, w.noLevel(blind.join(', ')));
   } else line('note', null, w.noList);
 
+  // Label kinds no row files, and those marked not a quantity.
+  const notFiled = a.notFiled ?? [];
+  if (notFiled.length) {
+    const kinds = [...new Set(notFiled.map((k) => k.text))];
+    const shown = kinds
+      .slice(0, MAX_LINES)
+      .map(
+        (t) =>
+          `${t} (${notFiled.filter((k) => k.text === t).reduce((n, k) => n + k.labels, 0)})`,
+      )
+      .join(', ');
+    line(
+      'note',
+      'not filed',
+      w.notFiled(
+        kinds.length,
+        `${shown}${kinds.length > MAX_LINES ? `, ${w.moreLabels(kinds.length - MAX_LINES)}` : ''}`,
+      ),
+    );
+  }
+  const notQuantity = a.notQuantity ?? [];
+  if (notQuantity.length)
+    line(
+      'note',
+      'not a quantity',
+      w.notQuantity(
+        notQuantity.map((k) => `${k.text} (${k.reason})`).join('; '),
+      ),
+    );
+  // One line for every floor, so a tall building's floors do not push the
+  // answer down.
+  if (a.risers?.length)
+    line(
+      'note',
+      'riser labels',
+      w.risers(a.risers.map((r) => w.riserFloor(r.floor, r.labels)).join(', ')),
+    );
+  const changed = (a.filingRules ?? []).filter((r) => r.changed);
+  if (changed.length)
+    line(
+      'note',
+      'filing rules',
+      w.filing(changed.map((r) => r.text).join('; ')),
+    );
+
   const floorsJson = (floors: Array<[string, number]>) =>
     floors.map(([floor, m]) => ({
       floor,
@@ -525,6 +644,31 @@ export function answerOf(a: AnswerInput): Answer {
         }
       : null,
     sheets_added: [...a.added],
+    ...(a.filingRules
+      ? {
+          filing_rules: {
+            rules: a.filingRules.map((r) => ({
+              rule: r.rule,
+              value: r.value,
+              default: r.default,
+              changed: r.changed,
+            })),
+            changed: changed.map((r) => r.rule),
+          },
+        }
+      : {}),
+    ...(a.notFiled ? { not_filed: notFiled } : {}),
+    ...(notQuantity.length ? { not_quantity: notQuantity } : {}),
+    ...(a.risers?.length ? { risers_uncounted: a.risers } : {}),
+    ...(a.near?.length ? { near_uncounted: a.near } : {}),
+    ...(a.perHead?.length
+      ? {
+          per_head: {
+            range_m: a.headRange ?? null,
+            floors: a.perHead,
+          },
+        }
+      : {}),
     must_ask: mustAsk,
     lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
   });
