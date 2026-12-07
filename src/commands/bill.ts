@@ -3436,7 +3436,7 @@ export async function bill(input: CommandInput): Promise<string> {
     checks.push({
       check: 'riser labels',
       result: 'look',
-      detail: `${risersUncounted.map((r) => `${r.floor}: ${r.labels}`).join(', ')} riser labels (tags and one-label risers) counted by no --counts save: run \`drawing-axi tags <file.pdf> --save <tags.json>\` and pass it with --counts; see Gaps`,
+      detail: `riser labels (tags and one-label risers) counted by no --counts save, ${risersUncounted.map((r) => `${r.floor}: ${r.labels}`).join(', ')}: run \`drawing-axi tags <file.pdf> --save <tags.json>\` and pass it with --counts; see Gaps`,
     });
   if (nearUncounted.length)
     checks.push({
