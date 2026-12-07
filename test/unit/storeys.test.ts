@@ -10,6 +10,7 @@ import {
   storeyRanges,
   storeysOf,
   storeysOfKey,
+  storeyUses,
   storeyWords,
 } from '../../src/drawing/storeys.ts';
 import { seriesOf, type Tag, tagSeriesOf } from '../../src/drawing/tags.ts';
@@ -246,6 +247,101 @@ describe('storeysOf', () => {
       storeysOf(plain, storeyWords(), [0, 90, 60, 130])[0]?.how,
       'box given',
     );
+  });
+});
+
+describe('storey uses', () => {
+  /** The level list of the first test, a storey every 5 points from y 100. */
+  const LIST = [
+    '9 Roof',
+    '08',
+    '07',
+    '06',
+    '05',
+    '04',
+    '03',
+    '02',
+    '01',
+    '00',
+    'B1',
+  ];
+  const uses = (labels: Label[], box?: [number, number, number, number]) => {
+    const groups = storeysOf(labels, storeyWords(), box ?? null);
+    return {
+      line: storeyUses(groups),
+      each: groups.flatMap((g) => g.storeys.map((s) => [s.id, s.use ?? null])),
+    };
+  };
+
+  it('reads the word written beside each entry, and joins a run of one use', () => {
+    const labels = [
+      ...column(LIST, 30, 100),
+      ...['LOFTS', 'LOFTS', 'LOFTS', 'LOFTS'].map((t, i) =>
+        label(t, 45, 105 + i * 5),
+      ),
+      ...['OFFICES', 'OFFICES', 'OFFICES', 'OFFICES'].map((t, i) =>
+        label(t, 45, 125 + i * 5),
+      ),
+      label('RETAIL', 45, 145),
+      label('STORAGE', 45, 150),
+    ];
+    const got = uses(labels);
+    assert.equal(
+      got.line,
+      '05-08: LOFTS; 01-04: OFFICES; 00: RETAIL; B1: STORAGE',
+    );
+    assert.deepEqual(got.each[0], ['9', null]);
+    assert.deepEqual(got.each[1], ['8', 'LOFTS']);
+  });
+
+  it('reads a use on the left of a list written right to left, and one under its entry', () => {
+    // A Hebrew list: each use stands left of its storey; the lowest storey's
+    // use is written under it instead.
+    const labels = [
+      ...column(['גג 7', '06', '05', '04', '03', '02', '01'], 300, 100, 8),
+      ...['מלונאות', 'מלונאות', 'מלונאות']
+        .map((t) => label(t, 270, 0))
+        .map((l, i) => ({ ...l, y0: 106.5 + i * 8, y1: 109.5 + i * 8 })),
+      { ...label('אולם כניסה', 300, 0), y0: 151.2, y1: 154.2 },
+    ];
+    // Each use ends 4 points left of its storey label.
+    for (const l of labels.slice(7, 10)) {
+      const w = l.x1 - l.x0;
+      l.x1 = 296;
+      l.x0 = 296 - w;
+    }
+    const got = uses(labels);
+    assert.equal(got.line, '04-06: מלונאות; 01: אולם כניסה');
+  });
+
+  it('reads a use written after the elevation of a table row', () => {
+    const labels = [
+      ...column(['12', '11', '10', '09', '08', '07'], 30, 100),
+      ...['+36.00', '+33.00', '+30.00', '+27.00', '+24.00', '+21.00'].map(
+        (t, i) => label(t, 45, 100 + i * 5),
+      ),
+      ...['HOTEL', 'HOTEL', 'HOTEL'].map((t, i) => label(t, 70, 100 + i * 5)),
+    ];
+    const got = uses(labels);
+    assert.equal(got.line, '10-12: HOTEL');
+  });
+
+  it('reads nothing on a list with no use, nor a word far along its line', () => {
+    const plain = column(LIST, 30, 100);
+    assert.equal(uses(plain).line, null);
+    assert.ok(uses(plain).each.every(([, u]) => u === null));
+    // A title block's word on the line of entry 05, 60 text heights off.
+    const far = [...plain, label('PROJECT TITLE', 210, 120)];
+    assert.equal(uses(far).line, null);
+  });
+
+  it('reads any word on an entry line inside a --storey-box', () => {
+    const labels = [
+      ...column(['03', '02', '01'], 30, 100),
+      label('STUDIOS', 150, 100),
+    ];
+    assert.equal(uses(labels, [0, 90, 220, 115]).line, '03: STUDIOS');
+    assert.equal(uses(labels, [0, 90, 100, 115]).line, null);
   });
 });
 
