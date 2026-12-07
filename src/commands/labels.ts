@@ -248,6 +248,10 @@ function pickLabels(
 
 export function labels(input: CommandInput): string {
   if (list(input.values, 'count').length) return countLabels(input);
+  if (input.values['same-item'] === true)
+    throw usage(
+      "--same-item confirms a --count variant as the same item; give it with --count '<text>|<variant>'.",
+    );
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
@@ -584,16 +588,22 @@ const NEAR_MIN = 4;
 export function speller(texts: readonly string[][], fold: boolean) {
   const key = fold ? foldText : countText;
   const owner = new Map<string, number>();
+  // Which of its text's variants a compared text is: the first it equals.
+  const variantAt = new Map<string, number>();
   texts.forEach((variants, i) => {
-    for (const v of variants) {
+    variants.forEach((v, j) => {
       const k = key(v);
-      if (k && !owner.has(k)) owner.set(k, i);
-    }
+      if (k && !owner.has(k)) {
+        owner.set(k, i);
+        variantAt.set(k, j);
+      }
+    });
   });
   const bare = [...owner]
     .map(([k, i]) => ({ i, k: withoutDigits(k).toLowerCase() }))
     .filter((b) => /\p{L}/u.test(b.k));
   const owns = (text: string): number | undefined => owner.get(key(text));
+  const variant = (text: string): number => variantAt.get(key(text)) ?? 0;
   const near = (text: string): number | undefined => {
     const k = withoutDigits(key(text)).toLowerCase();
     if (!k) return undefined;
@@ -602,7 +612,55 @@ export function speller(texts: readonly string[][], fold: boolean) {
         return b.i;
     return undefined;
   };
-  return { key, owner, owns, near };
+  return { key, owner, owns, variant, near };
+}
+
+/**
+ * A text's words, as --count compares a variant with its text: the pieces
+ * between spaces and slashes, folded as --count folds a label and in lower
+ * case, with everything but letters and digits left out (F.D. is fd). A
+ * piece is a word when it holds a letter and two characters or more: a
+ * number alone is a size or a place, and a letter alone a code.
+ */
+export function countWords(text: string): string[] {
+  return foldText(text)
+    .toLowerCase()
+    .split(/[\s/]+/u)
+    .map((w) => w.replace(/[^\p{L}\p{N}]+/gu, ''))
+    .filter((w) => /\p{L}/u.test(w) && [...w].length >= 2);
+}
+
+/** A word's letters, digits left out, and its digits in turn. */
+const lettersOf = (w: string): string => w.replace(/\p{N}+/gu, '');
+const digitsOf = (w: string): string => w.replace(/[^\p{N}]+/gu, '');
+
+/**
+ * Two words are one when equal, or when both have four letters or more,
+ * the same digits and one letter between them: a misspelling, never a
+ * different number (XB3 and XB4 stay two words).
+ */
+const sameWord = (a: string, b: string): boolean =>
+  a === b ||
+  ([...lettersOf(a)].length >= NEAR_MIN &&
+    [...lettersOf(b)].length >= NEAR_MIN &&
+    digitsOf(a) === digitsOf(b) &&
+    oneEdit(a, b));
+
+/**
+ * Whether a --count variant reads as another spelling of its text: the two
+ * are equal with case, spaces and every mark but letters and digits left
+ * out (FD and F.D., R1 and R-1, C and c), or they share a word. An
+ * abbreviation or a name in another language shares none, and needs
+ * --same-item when it is found on the sheet.
+ */
+export function sharesWord(text: string, variant: string): boolean {
+  const bare = (s: string) =>
+    foldText(s)
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, '');
+  if (bare(text) !== '' && bare(text) === bare(variant)) return true;
+  const theirs = countWords(variant);
+  return countWords(text).some((a) => theirs.some((b) => sameWord(a, b)));
 }
 
 /** What a --count row counts, in the answer and the saved JSON. */
@@ -686,6 +744,10 @@ function countLabels(input: CommandInput): string {
     );
     // Each spelling counted for a text, and the labels one edit from one.
     const spellings = wanted.map(() => new Map<string, number>());
+    // The places each variant asked was read at, by the label first there.
+    const byVariant = wanted.map((w) =>
+      w.variants.map(() => [] as Array<[number, number]>),
+    );
     const near = new Map<
       string,
       { i: number; text: string; places: Array<[number, number]> }
@@ -726,13 +788,47 @@ function countLabels(input: CommandInput): string {
         continue;
       }
       here.push({ x, y, size });
+      byVariant[i]?.[spell.variant(l.text)]?.push([round(x, 1), round(y, 1)]);
       const spelt = spellings[i] as Map<string, number>;
       const t = countText(l.text);
       spelt.set(t, (spelt.get(t) ?? 0) + 1);
     }
-    return { places, spellings, near, legendOut, twice };
+    return { places, spellings, byVariant, near, legendOut, twice };
   };
-  const { places, spellings, near, legendOut, twice } = placesOf(picked);
+  const { places, spellings, byVariant, near, legendOut, twice } =
+    placesOf(picked);
+  // Each variant of a text given with |, with its own count and places. A
+  // variant that shares no word with its text and is read at places of its
+  // own may be another item: refused unless --same-item says it is not.
+  const sameItem = input.values['same-item'] === true;
+  const variantRows = wanted.flatMap((w, i) =>
+    w.variants.length < 2
+      ? []
+      : w.variants.map((v, j) => {
+          const at = byVariant[i]?.[j] ?? [];
+          return {
+            text: w.text,
+            variant: v,
+            count: at.length,
+            shares_word: j === 0 || sharesWord(w.text, v),
+            places: at,
+          };
+        }),
+  );
+  const unlike = variantRows.filter((r) => !r.shares_word && r.count > 0);
+  const firstCount = (text: string): number =>
+    variantRows.find((r) => r.text === text)?.count ?? 0;
+  if (unlike.length && !sameItem)
+    throw usage(
+      `${unlike
+        .map(
+          (r) =>
+            `'${r.variant}' shares no word with '${r.text}' (${plural(firstCount(r.text), 'place')}) and has its own ${plural(r.count, 'place')}`,
+        )
+        .join(
+          '; ',
+        )}: if it is a different item, count it with its own --count; if it is the same item written differently, such as an abbreviation or its name in another language, pass --same-item.`,
+    );
   // With --region, the same texts on the rest of the sheet.
   const outside = area.region
     ? placesOf(
@@ -744,7 +840,7 @@ function countLabels(input: CommandInput): string {
       ).places.map((p, i) => p.length - (places[i]?.length ?? 0))
     : null;
   // A text whose labels are spelt otherwise than asked lists every spelling.
-  const variantRows: Row[] = wanted.flatMap((w, i) => {
+  const spellingRows: Row[] = wanted.flatMap((w, i) => {
     const spelt = [...(spellings[i] ?? new Map<string, number>())];
     if (!spelt.some(([t]) => !w.variants.includes(t))) return [];
     return spelt
@@ -823,6 +919,7 @@ function countLabels(input: CommandInput): string {
         source: str(input.values, 'source') ?? 'all',
         spelling: fold ? 'folded' : 'exact',
         keep_legend: keepLegend,
+        same_item: sameItem,
       },
       legend_box: found ? found.box : null,
       counts: counts.map((c) => ({
@@ -840,7 +937,18 @@ function countLabels(input: CommandInput): string {
           ? { outside_region: outside[c.index] ?? 0 }
           : {}),
       })),
-      ...(variantRows.length ? { spellings: variantRows } : {}),
+      ...(spellingRows.length ? { spellings: spellingRows } : {}),
+      ...(variantRows.length
+        ? {
+            by_variant: variantRows.map((r) => ({
+              text: r.text,
+              variant: r.variant,
+              count: r.count,
+              shares_word: r.shares_word,
+              places: r.places,
+            })),
+          }
+        : {}),
       ...(nearRows.length ? { near: nearRows } : {}),
     }),
   );
@@ -849,7 +957,7 @@ function countLabels(input: CommandInput): string {
   const sized = counts
     .filter((c) => c.size)
     .reduce((a, c) => a + c.places.length, 0);
-  const otherwise = variantRows
+  const otherwise = spellingRows
     .filter((r) => {
       const w = wanted.find((x) => x.text === r.text);
       return !w?.variants.includes(String(r.spelling));
@@ -892,8 +1000,15 @@ function countLabels(input: CommandInput): string {
         ? `${plural(otherwise, 'label')} spelt otherwise than asked, in case, quote marks or a final letter form, ${otherwise === 1 ? 'is' : 'are'} counted: variants lists every spelling with its count. Add --exact to count only the texts as written`
         : null,
       variants_more:
+        !full && spellingRows.length > NOTE_ROWS
+          ? `${spellingRows.length - NOTE_ROWS} more spellings, use --save or --full`
+          : null,
+      same_item: unlike.length
+        ? `${unlike.map((r) => `'${r.variant}' (${plural(r.count, 'place')}) shares no word with '${r.text}'`).join('; ')}: counted with it, as --same-item confirms`
+        : null,
+      by_variant_more:
         !full && variantRows.length > NOTE_ROWS
-          ? `${variantRows.length - NOTE_ROWS} more spellings, use --save or --full`
+          ? `${variantRows.length - NOTE_ROWS} more variants, use --save or --full`
           : null,
       near_more:
         !full && nearRows.length > NOTE_ROWS
@@ -906,13 +1021,28 @@ function countLabels(input: CommandInput): string {
     tables: [
       {
         key: 'variants',
-        rows: cap(variantRows),
+        rows: cap(spellingRows),
         columns: ['text', 'spelling', 'count'],
       },
       {
         key: 'near',
         rows: cap(nearRows),
         columns: ['text', 'near', 'count', 'at'],
+      },
+      {
+        key: 'by_variant',
+        rows: cap(
+          variantRows.map((r) => ({
+            text: r.text,
+            variant: r.variant,
+            count: r.count,
+            shares_word: r.shares_word ? 'yes' : 'no',
+            at: r.places[0]
+              ? `${Math.round(r.places[0][0])},${Math.round(r.places[0][1])}`
+              : '-',
+          })),
+        ),
+        columns: ['text', 'variant', 'count', 'shares_word', 'at'],
       },
     ],
     full,
