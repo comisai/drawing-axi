@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The 1568 px limit on a PNG preview's side now states its reason, which holds for any vision model rather than one provider's: a preview that size reaches the model as drawn. It is under the 2000 px side some agent harnesses scale every image to, and within the smallest tile budgets of current vision models (2,500 tiles of 32 px and 4,784 tiles of 28 px; a 1568 px square covers 2,401 and 3,136). A new unit test holds the limit to those bounds, and the PNG contract test checks a square preview and every preview's size against them.
+  - Generality: the bounds name no provider or model; they are the smallest of the published limits, so a preview is read the same way on every route.
+  - Output that changes: none. Previews keep the same pixels; the README states the reason.
+
 ## 0.3.14
 
 - `edit` changes a label, ink or a pipe inside a reused block (a form XObject) instead of refusing it with `the label is inside a reused block (a form)`. It counts the block's drawings over the whole file: the `Do` operators that name it on every page and inside other blocks, and the comments whose look draws it. A block drawn once, that no other object names, is edited where it is. A block drawn more than once is copied for the one drawing being edited: the copy takes the change, and only that drawing's `Do` is pointed at it through a new name added to the resources its content is read with (`/N1` becomes `/N1_e1`); every other drawing keeps the original. A block inside a block is copied level by level, from the first level drawn more than once down, and each parent's `Do` is pointed at its child's copy. `set_text`, `delete_run`, `delete_markup`, `restyle_run` and `reroute` all follow this rule. The re-read checks every other drawing as it checks the rest of the sheet. The edit is still refused where no copy can be made: when the page shares its content stream with another page (`Another page draws the same content stream`), or when the page is not an object of its own and must name a copy. `add_text` still copies only a label whose font the page's own resources name.

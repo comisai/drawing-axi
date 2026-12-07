@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
+import { withinImageBounds } from '../../src/drawing/png.ts';
 import { buildPdf, Content } from '../fixtures/pdf.ts';
 import { EXPECT, PLAN, REVIEW_NOTE } from '../fixtures/sample.ts';
 import {
@@ -1322,6 +1323,7 @@ describe('symbols and render', () => {
     for (const [file, region, width, height] of [
       ['wide.PNG', '50,150,700,650', 1568, 1206],
       ['tall.png', '50,150,550,800', 1206, 1568],
+      ['square.png', '50,150,550,650', 1568, 1568],
       ['small.png', '50,150,700,650', 130, 100],
     ] as const) {
       const args = [
@@ -1344,6 +1346,7 @@ describe('symbols and render', () => {
       assert.equal(png.toString('ascii', 12, 16), 'IHDR');
       assert.equal(png.readUInt32BE(16), width);
       assert.equal(png.readUInt32BE(20), height);
+      assert.ok(withinImageBounds(width, height), `${width} x ${height} px`);
       assert.equal(doc.picture, `${width} x ${height} px, ${png.length} bytes`);
       assert.match(
         String(doc.shows),
