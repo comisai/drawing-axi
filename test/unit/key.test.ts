@@ -86,6 +86,15 @@ describe('keyColumns', () => {
       keyColumns([item(50, 100, 'disc'), item(50, 120, 'ring')]),
       [],
     );
+    // Leader arrowheads beside callout notes: one shape at two sizes.
+    assert.deepEqual(
+      keyColumns([
+        item(50, 100, 'triangle|0.2 x 0.08 m'),
+        item(50, 120, 'triangle|0.13 x 0.05 m'),
+        item(50, 140, 'triangle|0.2 x 0.08 m'),
+      ]),
+      [],
+    );
     assert.equal(KEY_ROWS, 3);
     assert.deepEqual(
       keyColumns([

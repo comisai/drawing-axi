@@ -7,10 +7,10 @@
 // - a key stands apart from the legend as a column: at least KEY_ROWS
 //   captioned samples one under the other, their middles within a sample's
 //   size across, each row at most KEY_GAP sample sizes below the one above,
-//   of at least KEY_KINDS kinds, each caption a different text, the
+//   of at least KEY_KINDS shapes, each caption a different text, the
 //   captions lined up on one edge within CAPTION_LINE text heights
-//   [default]. A column of one kind is a series of placed symbols with
-//   their tags, not a key; nor are tags written at odd offsets beside plan
+//   [default]. A column of one shape is a series of placed symbols with
+//   their tags, or leader arrowheads beside notes, not a key; nor are tags written at odd offsets beside plan
 //   symbols. A sample stands alone on its line: no other symbol within
 //   ALONE sample sizes beside it, as letters of unread stroke text stand in
 //   a row. The gap between a sample and its caption is clear: at most
@@ -30,7 +30,7 @@ import type { Label } from './model.ts';
 export const SAMPLE_SIZE_SHARE = 0.3;
 /** A key column holds at least this many captioned samples. */
 export const KEY_ROWS = 3;
-/** And at least this many kinds of shape and size. */
+/** And at least this many shapes. */
 export const KEY_KINDS = 2;
 /** Each row of a column is at most this many sample sizes below the last. */
 export const KEY_GAP = 6;
@@ -103,7 +103,7 @@ export interface KeyItem {
   x: number;
   y: number;
   sizePt: number;
-  /** Shape and size: two samples of one kind count once toward KEY_KINDS. */
+  /** Shape and size, `shape|size`: one shape counts once toward KEY_KINDS. */
   kind: string;
   /** The caption: a key's captions line up on one end, and differ. */
   caption?: { x0: number; x1: number; text: string; height: number };
@@ -182,6 +182,13 @@ export function gapCrossings(
   return counts;
 }
 
+/** The shapes of a kind, `shape|size` joined by `+`, without their sizes. */
+const shapesOf = (kind: string): string =>
+  kind
+    .split('+')
+    .map((k) => k.split('|')[0])
+    .join('+');
+
 /**
  * The columns of captioned samples that make a key, as indexes into
  * `items`: each column at least KEY_ROWS rows of at least KEY_KINDS kinds.
@@ -222,7 +229,8 @@ export function keyColumns(items: readonly KeyItem[]): number[][] {
   return columns.filter(
     (col) =>
       col.length >= KEY_ROWS &&
-      new Set(col.map((i) => (items[i] as KeyItem).kind)).size >= KEY_KINDS &&
+      new Set(col.map((i) => shapesOf((items[i] as KeyItem).kind))).size >=
+        KEY_KINDS &&
       new Set(
         col.map((i) => (items[i] as KeyItem).caption?.text.trim() ?? String(i)),
       ).size === col.length,
