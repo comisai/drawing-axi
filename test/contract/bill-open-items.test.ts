@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { labelEvidence } from '../../src/commands/bill.ts';
+import { HEAD_WORDS, isHeadRow } from '../../src/commands/checks.ts';
 import { seal } from '../../src/commands/common.ts';
 import {
   WORDED,
@@ -832,6 +833,28 @@ describe('bill: pipe per head on each floor with heads and pipe', () => {
       rowsOf(doc, 'floors').map((f) => f.length_m),
       [20, 20, 20],
     );
+  });
+
+  it('reads a head row by a whole word, not equipment named after heads', () => {
+    for (const d of [
+      'Pendent head',
+      'Upright heads, K5.6',
+      'ראש מתז פנדנט',
+      'וראש מתז',
+      'מתז',
+      'ראשים',
+    ])
+      assert.ok(isHeadRow(d, HEAD_WORDS), d);
+    for (const d of [
+      'Sprinkler station',
+      'Sprinkler valve',
+      'Headroom clearance',
+      'תחנת מתזים קומתית',
+      'נקודת ניקוז מתזים',
+      'צינור ראשי',
+    ])
+      assert.ok(!isHeadRow(d, HEAD_WORDS), d);
+    assert.ok(isHeadRow('Pendent sprinkler', ['sprinkler']));
   });
 
   it('takes --head-range and --heads, and writes nothing for a set with no heads', async () => {

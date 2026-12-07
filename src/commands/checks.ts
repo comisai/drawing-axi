@@ -224,11 +224,20 @@ export function risersOf(doc: Json): { tags: number; labels: string[] } {
 }
 
 /**
- * Words naming a sprinkler head in a counted row or a --rows row, as a word
- * or the start of one, any case: a default for English and Hebrew offices.
- * `bill --heads` gives an office's own words.
+ * Words naming a sprinkler head in a counted row or a --rows row, each as a
+ * whole word: a default for English and Hebrew offices. A word that also
+ * names other equipment is left out: "sprinkler" (a sprinkler station or
+ * valve), the Hebrew plural for sprinklers (a sprinkler station), and the
+ * Hebrew construct for heads, which also reads "main". `bill --heads` gives
+ * an office's own words, such as `--heads 'sprinkler'` where a head row reads
+ * "Pendent sprinkler".
  */
-export const HEAD_WORDS = ['head', 'sprinkler', 'ראש', 'מתז', 'ספרינקלר'];
+export const HEAD_WORDS = [
+  'head',
+  '\u05E8\u05D0\u05E9',
+  '\u05E8\u05D0\u05E9\u05D9\u05DD',
+  '\u05DE\u05EA\u05D6',
+];
 /**
  * Pipe metres per head on a floor outside this range, in metres, is named
  * in Gaps to check: a takeoff of a sprinkler floor usually lies within it.
@@ -269,18 +278,25 @@ export function headRangeOf(input: CommandInput): [number, number] {
   return [lo, hi];
 }
 
-/** Whether a row's description names a head by one of the words. */
+/**
+ * Whether a row's description names a head by one of the words, as a whole
+ * word, any case. A word in Latin letters may take a plural s; a word in
+ * another script may follow a one-letter prefix (Hebrew writes "and", "the"
+ * or "of" as a letter before the word).
+ */
 export function isHeadRow(
   description: string,
   words: readonly string[],
 ): boolean {
   const d = description.normalize('NFKC');
   return words.some((w) => {
-    const e = w.normalize('NFKC').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    // A word in Latin letters starts a word; in another script, a prefix
-    // letter may stand before it.
-    const edge = /^[\x20-\x7e]+$/.test(w) ? '(?<![A-Za-z])' : '';
-    return new RegExp(`${edge}${e}`, 'iu').test(d);
+    const n = w.normalize('NFKC');
+    const e = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const latin = /^[\x20-\x7e]+$/.test(n);
+    const re = latin
+      ? `(?<![\\p{L}\\p{N}])${e}s?(?![\\p{L}\\p{N}])`
+      : `(?<![\\p{L}\\p{N}])\\p{L}?${e}(?![\\p{L}\\p{N}])`;
+    return new RegExp(re, 'iu').test(d);
   });
 }
 

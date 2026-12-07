@@ -533,7 +533,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: "'<word>|<word>'",
         summary:
-          'Words of a head row, for pipe per head; default head|sprinkler',
+          'Words of a head row, for pipe per head; default head and Hebrew head words',
       },
       'head-range': {
         type: 'string',
