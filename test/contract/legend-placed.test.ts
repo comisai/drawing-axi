@@ -33,7 +33,7 @@ before(() => {
 const KEY_PLACED = [
   /Type A head \(filled circle 0\.4 x 0\.4 m\): placed: 5(;|$)/,
   /Type B head \(circle 0\.4 x 0\.4 m\): placed: 3(;|$)/,
-  /Valve box \(square 0\.4 x 0\.4 m\): placed: 0, searched in the drawing area; 2 of its shape and size in another layer or colour, first at \d+,\d+/,
+  /Valve box \(square 0\.4 x 0\.4 m\): placed: 0, searched in the drawing area \(2 like it in another layer or colour, first at \d+,\d+: look first\)/,
 ];
 
 describe('summary legend_placed', () => {

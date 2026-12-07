@@ -232,12 +232,30 @@ export interface PlacedLine {
   othersAt: string | null;
 }
 
+/**
+ * The placed line's parts: each sample's, at most `shown` of them, the
+ * placed first; the rest are counted, for --save.
+ */
+export function placedLines(
+  lines: readonly PlacedLine[],
+  shown: number,
+): string[] {
+  const order = [
+    ...lines.filter((p) => p.placed > 0),
+    ...lines.filter((p) => p.placed === 0),
+  ];
+  const parts = order.slice(0, shown).map(placedText);
+  if (order.length > shown)
+    parts.push(`${order.length - shown} more samples, in --save`);
+  return parts;
+}
+
 /** One sample's part of a placed line. */
 export function placedText(p: PlacedLine): string {
   if (p.placed > 0) return `${p.name}: placed: ${p.placed}`;
   return `${p.name}: placed: 0, searched in the drawing area${
     p.others
-      ? `; ${p.others} of its shape and size in another layer or colour${p.othersAt ? `, first at ${p.othersAt}` : ''}: look before counting ${p.others === 1 ? 'it' : 'them'} as this`
+      ? ` (${p.others} like it in another layer or colour${p.othersAt ? `, first at ${p.othersAt}` : ''}: look first)`
       : ''
   }`;
 }

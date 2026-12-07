@@ -6,7 +6,7 @@ import type { CommandInput } from '../cli/table.ts';
 import {
   captionBeside,
   likeSample,
-  placedText,
+  placedLines,
   sampleOf,
   styleFamily,
 } from '../drawing/key.ts';
@@ -1395,16 +1395,15 @@ export function symbols(input: CommandInput): string {
       };
     });
     keyLine = keyRows.length
-      ? keyRows
-          .map((r) =>
-            placedText({
-              name: `${r.caption ?? 'no caption'} (${r.shape} ${r.size})`,
-              placed: r.placed as number,
-              others: r.others as number,
-              othersAt: r.others_at as string | null,
-            }),
-          )
-          .join('; ')
+      ? placedLines(
+          keyRows.map((r) => ({
+            name: `${r.caption ?? 'no caption'} (${r.shape} ${r.size})`,
+            placed: r.placed as number,
+            others: r.others as number,
+            othersAt: r.others_at as string | null,
+          })),
+          keyRows.length,
+        ).join('; ')
       : "no symbol in the --key box: give the box round the key's samples";
   }
   const levelPlaces = levelTags.map((t) => ({

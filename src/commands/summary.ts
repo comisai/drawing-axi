@@ -11,7 +11,7 @@ import {
   type KeyItem,
   keyColumns,
   likeSample,
-  placedText,
+  placedLines,
   sampleOf,
   standsAlone,
   styleFamily,
@@ -2439,17 +2439,15 @@ export async function summary(input: CommandInput): Promise<string> {
             "no captioned symbol in the --key box: give the box round the key's samples and their captions",
           ]
         : []),
-      ...placedRows.slice(0, PLACED_SHOWN).map((r) =>
-        placedText({
+      ...placedLines(
+        placedRows.map((r) => ({
           name: `${r.caption} (${r.shape} ${r.size})`,
           placed: r.placed,
           others: r.others,
           othersAt: r.others_at,
-        }),
+        })),
+        PLACED_SHOWN,
       ),
-      ...(placedRows.length > PLACED_SHOWN
-        ? [`${placedRows.length - PLACED_SHOWN} more samples, in --save`]
-        : []),
     ].join('; ') || null;
   // One check for every kind whose shape differs from its legend sample,
   // so a sheet of many kinds still shows each other check.
@@ -2811,7 +2809,6 @@ export async function summary(input: CommandInput): Promise<string> {
     legend_samples: samples.length
       ? `${plural(samples.length, 'symbol')} beside legend captions, left out of the counts`
       : null,
-    legend_placed: placedLine,
     rooms: roomRows.length ? roomRows.slice(0, roomsShown) : null,
     rooms_more:
       roomRows.length > roomsShown
@@ -2848,6 +2845,9 @@ export async function summary(input: CommandInput): Promise<string> {
           : c,
       ),
     not_read: gaps.length ? gaps : null,
+    // Last, so every line an answer shows before it keeps its place when a
+    // reader cuts the answer short.
+    legend_placed: placedLine,
     picture: shown
       ? text(shown.wrote) || resolvePath(input.io, outFlag as string)
       : null,

@@ -222,7 +222,7 @@ describe('sampleOf', () => {
   it('says 0 as searched, and names what else has the shape', () => {
     assert.equal(
       placedText({ name: 'Valve box', placed: 0, others: 2, othersAt: '5,6' }),
-      'Valve box: placed: 0, searched in the drawing area; 2 of its shape and size in another layer or colour, first at 5,6: look before counting them as this',
+      'Valve box: placed: 0, searched in the drawing area (2 like it in another layer or colour, first at 5,6: look first)',
     );
     assert.equal(
       placedText({ name: 'Head', placed: 3, others: 0, othersAt: null }),
