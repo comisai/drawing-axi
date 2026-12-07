@@ -2404,19 +2404,22 @@ export async function summary(input: CommandInput): Promise<string> {
       spot,
     };
   });
+  const keyedParts = parts.filter((p) => p.spot?.keyed);
   const unlike: string[] = [];
   const legendShape = new Map<(typeof kindList)[number], string>();
   const matched = new Map<(typeof kindList)[number], (typeof parts)[number]>();
   const symbolRows: Row[] = kindList.map((k) => {
     // The legend sample of this style and size, of the same shape if there
     // is one; else the nearest in size, whose shape differs; else one of its
-    // layer and colour, shape and size, as a key drawn with another pen.
-    const sample = sampleOf(
-      { shape: k.shape, style: k.style, size: sizeOf(k.size) },
-      parts,
-      true,
-      (p) => !!p.spot?.keyed,
-    );
+    // layer and colour, shape and size, as a key drawn with another pen. A
+    // symbol on the plan with a note beside it is read as a sample too: it
+    // never takes a kind from a legend or key sample of the kind's shape.
+    const kind = { shape: k.shape, style: k.style, size: sizeOf(k.size) };
+    const first = sampleOf(kind, parts, true, (p) => !!p.spot?.keyed);
+    const sample =
+      first && !first.spot?.keyed
+        ? (sampleOf(kind, keyedParts, false) ?? first)
+        : first;
     if (sample) {
       matched.set(k, sample);
       legendShape.set(k, sample.shape);
@@ -2436,7 +2439,8 @@ export async function summary(input: CommandInput): Promise<string> {
   });
   // How many of each legend or key sample the drawing places: the kinds it
   // names, counted under the part of the sample they match. None placed is
-  // said as searched, with any of its shape and size in another colour.
+  // said as searched, with any of its shape and size in another colour that
+  // no legend or key sample takes (one a plan note captions still counts).
   const placedAll = spots
     .filter((spot) => spot.keyed)
     .map((spot) => {
@@ -2453,7 +2457,7 @@ export async function summary(input: CommandInput): Promise<string> {
           ? []
           : kindList.filter(
               (k) =>
-                !matched.has(k) &&
+                !matched.get(k)?.spot?.keyed &&
                 own.some(
                   (p) =>
                     likeSample(
