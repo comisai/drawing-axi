@@ -438,6 +438,41 @@ describe('bill: near spellings a --counts save did not count', () => {
       assert.equal(rowsOf(doc, 'floors')[0]?.counted, 2);
     });
 
+  it('writes none for a near label of another pipe size, or a lone letter', async () => {
+    const row = (t: string) => ({
+      text: t,
+      variants: [t],
+      size: null,
+      count: 1,
+      places: [[100, 500]],
+      left_out: 0,
+    });
+    save('n-d-counts.json', {
+      file: 'n-a.pdf',
+      page: 1,
+      counts: [row('CW Ø25'), row('3A')],
+      near: [
+        {
+          text: 'CW Ø25',
+          near: 'CW Ø32',
+          count: 3,
+          at: '0,0',
+          places: [[300, 500]],
+        },
+        { text: '3A', near: 'A', count: 4, at: '0,0', places: [[400, 500]] },
+      ],
+    });
+    const doc = await ok(
+      'bill',
+      'F1=n-a.json',
+      '--counts',
+      'F1=n-d-counts.json',
+      '--xlsx',
+      'n-d.xlsx',
+    );
+    assert.equal(checkOf(doc, 'near spellings'), undefined);
+  });
+
   it('writes none for a count without near spellings', async () => {
     save('n-c-counts.json', {
       file: 'n-a.pdf',

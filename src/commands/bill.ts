@@ -20,6 +20,7 @@
 
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
+import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { feetDoc, feetTables, unitsOf } from '../output/units.ts';
 import {
@@ -828,6 +829,19 @@ function asideOf(doc: Json): (x: number, y: number) => boolean {
     inBoxes(out, x, y);
 }
 
+/**
+ * Whether a near spelling can name the item counted: it has two letters (a
+ * lone letter or a number is a mark; F.D is an item), and it is no label of
+ * another pipe size (CW Ø25 near CW Ø32 sizes two pipes, it does not spell
+ * one item).
+ */
+function spellsItem(near: string, counted: string): boolean {
+  if ((near.match(/\p{L}/gu) ?? []).length < 2) return false;
+  const a = sizeOf(near);
+  const b = sizeOf(counted);
+  return !(a && b && a !== b);
+}
+
 /** A saved box as [x0, y0, x1, y1], or null. */
 const boxArray = (v: unknown): number[] | null =>
   Array.isArray(v) && v.length === 4 && v.every((n) => typeof n === 'number')
@@ -1041,7 +1055,9 @@ function readCounts(
             n: keep(new Set([countText(spelt)]), all).places.length,
           };
         })
-        .filter((r) => r.text && r.near && r.n > 0),
+        .filter(
+          (r) => r.text && r.near && r.n > 0 && spellsItem(r.near, r.text),
+        ),
       rows: rows(doc, 'counts')
         .filter((c) => text(c.text))
         .map((c) => {
