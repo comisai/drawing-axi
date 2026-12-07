@@ -259,7 +259,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         multiple: true,
         value: "'<text>[|<variant>]'",
         summary:
-          'Count labels of this text, case, quote marks and final letter forms aside, one a place, by the size in their tag frame; near spellings are listed, not counted; --save for bill --counts',
+          'Count labels of this text, case, quote marks and final letter forms aside, one a place, by the size in their tag frame; each | variant is listed with its own count, and one sharing no word with the text is refused without --same-item; near spellings are listed, not counted; --save for bill --counts',
       },
       exact: {
         type: 'boolean',
@@ -269,6 +269,11 @@ export const COMMANDS: readonly CommandSpec[] = [
       'keep-legend': {
         type: 'boolean',
         summary: "With --count, count the legend box's samples too",
+      },
+      'same-item': {
+        type: 'boolean',
+        summary:
+          'With --count, confirm a | variant that shares no word with its text, such as an abbreviation or a name in another language, as the same item; without it such a variant found on the sheet is refused',
       },
       ...AREA_FLAGS,
       page: PAGE_FLAG,
