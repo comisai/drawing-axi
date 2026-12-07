@@ -149,7 +149,7 @@ export function keySheet(key?: 'right' | 'left'): Buffer {
     c.square(sx, 150, 2 * r);
     c.grey(0, 1);
     KEY.captions.forEach((t, i) => {
-      c.text(t, key === 'right' ? sx + 16 : 160, 93 + i * 30, 8);
+      c.text(t, key === 'right' ? sx + 16 : 215, 93 + i * 30, 8);
     });
   }
   return buildPdf([{ ...A3, content: c }]);

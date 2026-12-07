@@ -102,6 +102,15 @@ describe('summary --exclude and whole systems', () => {
       );
     });
 
+  it('still takes boxes that leave out the whole drawing, for a counts-only summary', async () => {
+    const r = await run('summary', 'right.pdf', '--exclude', '0,0,1191,842');
+    assert.equal(r.code, 0, r.stdout);
+    assert.match(
+      String(body(r.stdout).excluded_pipe),
+      /The boxes leave out the whole drawing/,
+    );
+  });
+
   it('refuses on a sheet with no frame, and says how to name the field', async () => {
     const r = await run('summary', 'no-frame.pdf', '--exclude', VENT_BOX);
     assert.equal(r.code, 2, r.stdout);

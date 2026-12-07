@@ -3,6 +3,13 @@
 
 import { existsSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
+import {
+  captionBeside,
+  likeSample,
+  placedText,
+  sampleOf,
+  styleFamily,
+} from '../drawing/key.ts';
 import type { KnockoutWall } from '../drawing/knockout.ts';
 import {
   aroundLevelTag,
@@ -874,10 +881,6 @@ export function symbols(input: CommandInput): string {
   // The kinds sheet is checked before the sheet is read.
   const kindsFlag = str(input.values, 'kinds-out');
   const keyFlag = str(input.values, 'key');
-  if (keyFlag !== undefined && kindsFlag === undefined)
-    throw usage(
-      '--key draws the key on the kinds sheet: give --kinds-out <file.png> too.',
-    );
   if (kindsFlag !== undefined && !/\.png$/i.test(kindsFlag))
     throw usage('--kinds-out must end in .png.');
   const key = keyFlag === undefined ? null : parseBox(keyFlag, 'key');
@@ -1276,6 +1279,134 @@ export function symbols(input: CommandInput): string {
       first_at: `${Math.round(k.x)},${Math.round(k.y)}`,
       layer: k.layer,
     }));
+  // The key's samples: each symbol in the --key box with the caption beside
+  // it (right or left), the parts of one at one place as one, and how many
+  // the area outside the key places of each, as `summary` counts a legend
+  // sample's. The counts above still take the key's samples in.
+  let keyLine: string | null = null;
+  let keyRows: Row[] = [];
+  if (key) {
+    const captions = labelsIn.filter(
+      (l) => l.source !== 'note' && !l.unreliable,
+    );
+    interface Part {
+      shape: string;
+      style: string;
+      size: number;
+      sizeText: string;
+    }
+    interface KeySpot {
+      label: Label | null;
+      x: number;
+      y: number;
+      sizePt: number;
+      parts: Part[];
+    }
+    const spots: KeySpot[] = [];
+    const outside = new Map<
+      string,
+      {
+        shape: string;
+        style: string;
+        size: number;
+        count: number;
+        first: string;
+      }
+    >();
+    for (const { layer, g } of counted) {
+      if (g.shape === 'line') continue;
+      const x = (g.x0 + g.x1) / 2;
+      const y = (g.y0 + g.y1) / 2;
+      const w = Math.round(g.long * MM_PER_PT * 2) / 2;
+      const h = Math.round(g.short * MM_PER_PT * 2) / 2;
+      if (!inKey(x, y)) {
+        const k = `${layer}|${g.shape}|${w}|${h}`;
+        const had = outside.get(k);
+        if (had) had.count++;
+        else
+          outside.set(k, {
+            shape: g.shape,
+            style: layer,
+            size: w,
+            count: 1,
+            first: `${Math.round(x)},${Math.round(y)}`,
+          });
+        continue;
+      }
+      const sizePt = Math.max(g.long, 1);
+      const label = captionBeside(captions, x, y, sizePt, true)?.label ?? null;
+      const part = {
+        shape: g.shape,
+        style: layer,
+        size: w,
+        sizeText: sizeText(w, h),
+      };
+      const spot = spots.find(
+        (s) =>
+          s.label === label &&
+          Math.hypot(s.x - x, s.y - y) <= Math.max(s.sizePt, sizePt),
+      );
+      if (spot) {
+        spot.parts.push(part);
+        spot.sizePt = Math.max(spot.sizePt, sizePt);
+      } else spots.push({ label, x, y, sizePt, parts: [part] });
+    }
+    spots.sort((a, b) => a.y - b.y || a.x - b.x);
+    const parts = spots.flatMap((spot) =>
+      spot.parts.map((p) => ({ ...p, rank: spot.parts.length, spot, p })),
+    );
+    const matched = new Map<string, (typeof parts)[number]>();
+    for (const [k, o] of outside) {
+      const m = sampleOf(o, parts);
+      if (m) matched.set(k, m);
+    }
+    keyRows = spots.map((spot) => {
+      const own = parts.filter((p) => p.spot === spot);
+      const byPart = own.map((p) => ({
+        p,
+        n: [...outside]
+          .filter(([k]) => matched.get(k) === p)
+          .reduce((t, [, o]) => t + o.count, 0),
+      }));
+      const main = byPart.reduce((a, b) => (b.n > a.n ? b : a));
+      const others =
+        main.n > 0
+          ? []
+          : [...outside]
+              .filter(
+                ([k, o]) =>
+                  !matched.has(k) &&
+                  own.some(
+                    (p) =>
+                      likeSample(o, p) &&
+                      styleFamily(o.style) !== styleFamily(p.style),
+                  ),
+              )
+              .map(([, o]) => o);
+      return {
+        caption: spot.label ? spot.label.text.trim() : null,
+        shape: main.p.shape,
+        size: main.p.sizeText,
+        layer: main.p.style,
+        at: `${Math.round(spot.x)},${Math.round(spot.y)}`,
+        placed: main.n,
+        others: others.reduce((t, o) => t + o.count, 0),
+        others_at: others[0]?.first ?? null,
+      };
+    });
+    keyLine = keyRows.length
+      ? keyRows
+          .map((r) =>
+            placedText({
+              name: `${r.caption ?? 'no caption'} (${r.shape} ${r.size})`,
+              placed: r.placed as number,
+              others: r.others as number,
+              othersAt: r.others_at as string | null,
+            }),
+          )
+          .join('; ')
+      : "no symbol in the --key box: give the box round the key's samples";
+  }
   const levelPlaces = levelTags.map((t) => ({
     levels: t.labels.map((l) => l.text.trim()).join(' / '),
     x: Math.round((t.box.x0 + t.box.x1) / 2),
@@ -1289,6 +1420,7 @@ export function symbols(input: CommandInput): string {
     ...(combinedRows.length ? { combined: combinedRows } : {}),
     places,
     ...(levelTags.length ? { level_tags: levelPlaces } : {}),
+    ...(key ? { key: keyRows } : {}),
   });
   const pairs = pairsOf(levelTags);
   const levelLine = levelTags.length
@@ -1356,6 +1488,7 @@ export function symbols(input: CommandInput): string {
       chambers: chamberLine,
       walls: knockoutLine(knockoutRows(sheet, [...leftWalls], ptPerM)),
       kinds_sheet: kindsLine,
+      key_placed: keyLine,
       saved,
     },
     rows: shown,

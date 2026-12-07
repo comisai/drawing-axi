@@ -6,9 +6,18 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
+import {
+  captionBeside,
+  type KeyItem,
+  keyColumns,
+  likeSample,
+  placedText,
+  sampleOf,
+  styleFamily,
+} from '../drawing/key.ts';
 import { LEGEND_CONFIDENCE } from '../drawing/legend.ts';
 import { mainView, outsideParts } from '../drawing/mainview.ts';
-import { isPale, type Label, type Sheet } from '../drawing/model.ts';
+import { isPale, type Label, MM_PER_PT, type Sheet } from '../drawing/model.ts';
 import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
   asIndicated,
@@ -23,6 +32,7 @@ import {
   type StoreyGroup,
   storeyRanges,
   storeysOf,
+  storeyUses,
   storeyWords,
 } from '../drawing/storeys.ts';
 import { findTags, tagFrames, tagSeriesOf } from '../drawing/tags.ts';
@@ -95,8 +105,8 @@ const MIN_COVER_M = 5;
 const MIN_SYSTEM_M = 1;
 /** The legend's captions sit this close to its box, in points. */
 const LEGEND_MARGIN = 60;
-/** A symbol and a legend sample are one kind within this share of size. */
-const SIZE_SHARE = 0.3;
+/** At most this many samples are named on the placed line; --save keeps them all. */
+const PLACED_SHOWN = 12;
 /**
  * The main view holds the plan: when more than this share of the measured
  * pipe lies outside the view read from the frame's lines, those lines are not
@@ -818,11 +828,6 @@ async function filledSummary(
   return output(shownRooms, false);
 }
 
-/**
- * The storeys line: the storeys the sheet names, as ranges, where and how
- * they were read; or, when --storey-box named a box, that none is there. A
- * sheet that names none says nothing.
- */
 /** How a line names a tag series with no letters of its own. */
 const SERIES_NAMES: Record<string, string> = {
   '#': 'numbers',
@@ -830,10 +835,21 @@ const SERIES_NAMES: Record<string, string> = {
   letter: 'single letters',
 };
 /** The lines summary prints whole on top of its bound. */
-const READ_OVER = ['storeys', 'tags_not_in_legend', 'tags_unchecked'];
+const READ_OVER = [
+  'storeys',
+  'legend_placed',
+  'tags_not_in_legend',
+  'tags_unchecked',
+];
 /** The most tag series a line names; --save holds them all. */
 const SERIES_SHOWN = 6;
 
+/**
+ * The storeys line: the storeys the sheet names, as ranges, where and how
+ * they were read, and the use words printed beside the level list's
+ * entries; or, when --storey-box named a box, that none is there. A sheet
+ * that names none says nothing.
+ */
 function storeysText(groups: StoreyGroup[], boxGiven: boolean): string | null {
   if (!groups.length)
     return boxGiven
@@ -855,7 +871,8 @@ function storeysText(groups: StoreyGroup[], boxGiven: boolean): string | null {
       .map((g) => `${g.box.join(',')} (${how(g)})`)
       .join('; ') +
     (groups.length > 3 ? `; ${groups.length - 3} more places, in --save` : '');
-  return `${storeyRanges(all).join(', ')}: ${plural(all.length, 'storey')} at ${where}; ${elevations.length ? `${plural(elevations.length, 'elevation')}, ${Math.min(...elevations)} to ${Math.max(...elevations)} m` : 'no elevation written beside them'}`;
+  const uses = storeyUses(groups);
+  return `${storeyRanges(all).join(', ')}: ${plural(all.length, 'storey')} at ${where}; ${elevations.length ? `${plural(elevations.length, 'elevation')}, ${Math.min(...elevations)} to ${Math.max(...elevations)} m` : 'no elevation written beside them'}${uses ? `; beside the entries: ${uses}` : ''}`;
 }
 
 export async function summary(input: CommandInput): Promise<string> {
@@ -892,6 +909,9 @@ export async function summary(input: CommandInput): Promise<string> {
   const viewFlag = str(input.values, 'main-view');
   const viewGiven =
     viewFlag === undefined ? null : parseBox(viewFlag, 'main-view');
+  // The symbol key's box, for a key the column rule does not find.
+  const keyFlag = str(input.values, 'key');
+  const keyGiven = keyFlag === undefined ? null : parseBox(keyFlag, 'key');
   // A box to read storeys in, such as a level list the defaults miss.
   const storeyFlag = str(input.values, 'storey-box');
   const storeyBox =
@@ -1341,8 +1361,9 @@ export async function summary(input: CommandInput): Promise<string> {
   const groupsM = (doc: Json | null): number =>
     rows(doc, 'groups').reduce((t, g) => t + num(g.length_m), 0);
   let excludedM: { out: number; whole: number } | null = null;
+  let wholeDoc: Json | null = null;
+  const wholeBands = excluded.length > 0 && bandsOf(sheet.strokes).length > 0;
   if (excluded.length && scale) {
-    const wholeBands = bandsOf(sheet.strokes).length > 0;
     const whole =
       groups.length || wholeBands
         ? await run(
@@ -1358,6 +1379,7 @@ export async function summary(input: CommandInput): Promise<string> {
             'whole measure',
           )
         : null;
+    wholeDoc = whole;
     const wholeM = groupsM(whole);
     const keptM = groupsM(measureDoc);
     if (whole)
@@ -1991,32 +2013,20 @@ export async function summary(input: CommandInput): Promise<string> {
     (l) => l.source !== 'note' && !l.unreliable,
   );
   const ptPerM = scale?.ptPerM ?? null;
+  const nearLegend = (x: number, y: number): boolean => {
+    if (!legendBox) return false;
+    const [x0, y0, x1, y1] = legendBox;
+    return (
+      x >= x0 - LEGEND_MARGIN &&
+      x <= x1 + LEGEND_MARGIN &&
+      y >= y0 - LEGEND_MARGIN &&
+      y <= y1 + LEGEND_MARGIN
+    );
+  };
+  // The caption is the label just right of the sample, on its line.
   const captionOf = (x: number, y: number, sizePt: number): Label | null => {
-    if (legendBox) {
-      const [x0, y0, x1, y1] = legendBox;
-      if (
-        x < x0 - LEGEND_MARGIN ||
-        x > x1 + LEGEND_MARGIN ||
-        y < y0 - LEGEND_MARGIN ||
-        y > y1 + LEGEND_MARGIN
-      )
-        return null;
-    }
-    // The caption is the label just right of the sample, on its line.
-    const half = sizePt / 2;
-    let best: Label | null = null;
-    let bestDy = Infinity;
-    for (const l of labels) {
-      const lh = l.y1 - l.y0;
-      if ((l.text.match(/\p{L}/gu)?.length ?? 0) < 3) continue;
-      if (l.x0 < x + half || l.x0 > x + half + Math.max(6 * sizePt, 40))
-        continue;
-      const dy = Math.abs((l.y0 + l.y1) / 2 - y);
-      if (dy > half + lh || dy >= bestDy) continue;
-      best = l;
-      bestDy = dy;
-    }
-    return best;
+    if (legendBox && !nearLegend(x, y)) return null;
+    return captionBeside(labels, x, y, sizePt)?.label ?? null;
   };
   interface Kind {
     shape: string;
@@ -2041,12 +2051,20 @@ export async function summary(input: CommandInput): Promise<string> {
     );
   };
   const kinds = new Map<string, Kind>();
-  const samples: Array<{
+  /** A sample, where it stands, and the caption label beside it. */
+  interface Sample {
     caption: string;
     shape: string;
     size: string;
     style: string;
-  }> = [];
+    x: number;
+    y: number;
+    sizePt: number;
+    label: Label;
+    /** In the legend's box, or in a symbol key. */
+    keyed: boolean;
+  }
+  const sampled: Sample[] = [];
   // A legend in a box left out still gives its samples: they are read
   // round the legend, and only a sample beside its caption is taken.
   const leftOut = (p: Json) =>
@@ -2074,17 +2092,146 @@ export async function summary(input: CommandInput): Promise<string> {
       : [];
   // A second plan's symbols are sized at its own scale, so a drain there
   // is the same kind as one on the plan.
-  for (const p of [...keyPlaces, ...rows(symbolDoc, 'places'), ...planPlaces]) {
+  const places = [...keyPlaces, ...rows(symbolDoc, 'places'), ...planPlaces];
+  // A sample's size on the sheet: from metres at the place's scale, or as
+  // drawn on paper on a sheet with no scale, for a sample in the legend's
+  // box or a key. With no scale and no legend box, a symbol beside a word
+  // is not taken for a sample.
+  const sizePtOf = (p: Json, paperOk = true): number => {
+    const size = text(p.size);
+    const paper = /^([\d.]+)\s*x\s*([\d.]+)\s*mm on paper$/.exec(size.trim());
+    if (paper)
+      return paperOk
+        ? Math.max(Number(paper[1]), Number(paper[2])) / MM_PER_PT
+        : 0;
+    const placePtPerM = num(p.pt_per_m) || ptPerM;
+    return placePtPerM ? sizeMetres(size) * placePtPerM : 0;
+  };
+  // The symbol key: the box --key gives, where each captioned symbol is a
+  // sample and every other is the key's; or each column of captioned
+  // samples apart from the legend (keyColumns), captions on either side.
+  const keyed = new Map<Json, Label | null>();
+  const keyBoxes: Array<{ box: Box; how: 'given' | 'column' }> = [];
+  if (keyGiven) {
+    keyBoxes.push({ box: keyGiven, how: 'given' });
+    for (const p of places) {
+      if (p.key_only || !inBox(keyGiven, num(p.x), num(p.y))) continue;
+      const sizePt = sizePtOf(p);
+      keyed.set(
+        p,
+        sizePt
+          ? (captionBeside(labels, num(p.x), num(p.y), sizePt, true)?.label ??
+              null)
+          : null,
+      );
+    }
+  } else {
+    // The parts of one sample at one place, beside one caption, are one
+    // row of a column.
+    const found: Array<{ ps: Json[]; caption: Label; item: KeyItem }> = [];
+    for (const p of rows(symbolDoc, 'places')) {
+      const x = num(p.x);
+      const y = num(p.y);
+      if (text(p.shape) === 'line' || nearLegend(x, y) || inBar(x, y)) continue;
+      const sizePt = sizePtOf(p);
+      if (!sizePt) continue;
+      const caption = captionBeside(labels, x, y, sizePt, true);
+      if (!caption) continue;
+      const same = found.find(
+        (f) =>
+          f.caption === caption.label &&
+          Math.hypot(f.item.x - x, f.item.y - y) <=
+            Math.max(f.item.sizePt, sizePt),
+      );
+      if (same) {
+        same.ps.push(p);
+        same.item.kind += `+${text(p.shape)}|${text(p.size)}`;
+        same.item.sizePt = Math.max(same.item.sizePt, sizePt);
+      } else
+        found.push({
+          ps: [p],
+          caption: caption.label,
+          item: { x, y, sizePt, kind: `${text(p.shape)}|${text(p.size)}` },
+        });
+    }
+    for (const column of keyColumns(found.map((f) => f.item))) {
+      const members = column.map((i) => found[i] as (typeof found)[number]);
+      for (const m of members) for (const p of m.ps) keyed.set(p, m.caption);
+      keyBoxes.push({
+        box: {
+          x0: Math.floor(
+            Math.min(
+              ...members.flatMap((m) => [
+                m.item.x - m.item.sizePt / 2,
+                m.caption.x0,
+              ]),
+            ),
+          ),
+          y0: Math.floor(
+            Math.min(
+              ...members.flatMap((m) => [
+                m.item.y - m.item.sizePt / 2,
+                m.caption.y0,
+              ]),
+            ),
+          ),
+          x1: Math.ceil(
+            Math.max(
+              ...members.flatMap((m) => [
+                m.item.x + m.item.sizePt / 2,
+                m.caption.x1,
+              ]),
+            ),
+          ),
+          y1: Math.ceil(
+            Math.max(
+              ...members.flatMap((m) => [
+                m.item.y + m.item.sizePt / 2,
+                m.caption.y1,
+              ]),
+            ),
+          ),
+        },
+        how: 'column',
+      });
+    }
+  }
+  for (const p of places) {
     const x = num(p.x);
     const y = num(p.y);
     const shape = text(p.shape);
     const size = text(p.size);
     const style = text(p.layer);
-    const placePtPerM = num(p.pt_per_m) || ptPerM;
-    const sizePt = placePtPerM ? sizeMetres(size) * placePtPerM : 0;
+    const sizePt = sizePtOf(p, !!legendBox);
+    if (keyed.has(p)) {
+      const label = keyed.get(p);
+      if (label)
+        sampled.push({
+          caption: label.text.trim(),
+          shape,
+          size,
+          style,
+          x,
+          y,
+          sizePt,
+          label,
+          keyed: true,
+        });
+      continue;
+    }
     const caption = sizePt ? captionOf(x, y, sizePt) : null;
     if (caption) {
-      samples.push({ caption: caption.text.trim(), shape, size, style });
+      sampled.push({
+        caption: caption.text.trim(),
+        shape,
+        size,
+        style,
+        x,
+        y,
+        sizePt,
+        label: caption,
+        keyed: !!legendBox,
+      });
       continue;
     }
     if (p.key_only) continue;
@@ -2109,44 +2256,150 @@ export async function summary(input: CommandInput): Promise<string> {
         places: [{ x, y }],
       });
   }
+  const samples = sampled.map(({ caption, shape, size, style }) => ({
+    caption,
+    shape,
+    size,
+    style,
+  }));
   // Short strokes are pieces of text, hatching or dimension ticks, not
   // symbols; the background's marks are not the owner's either.
   const kindList = [...kinds.values()]
     .filter((k) => k.shape !== 'line' && !k.style.split('@')[0]?.includes('|'))
     .sort((a, b) => b.count - a.count);
+  // One sample of a symbol may be drawn in parts at one place, such as a
+  // disc filled and outlined: the parts beside one caption at one place are
+  // one sample. A line is a pipe's sample, not a symbol's.
+  interface Spot {
+    caption: string;
+    keyed: boolean;
+    x: number;
+    y: number;
+    parts: Sample[];
+  }
+  const spots: Spot[] = [];
+  for (const s of sampled) {
+    if (s.shape === 'line') continue;
+    const spot = spots.find(
+      (o) =>
+        o.parts[0]?.label === s.label &&
+        Math.hypot(o.x - s.x, o.y - s.y) <=
+          Math.max(s.sizePt, ...o.parts.map((q) => q.sizePt)),
+    );
+    if (spot) spot.parts.push(s);
+    else
+      spots.push({
+        caption: s.caption,
+        keyed: s.keyed,
+        x: s.x,
+        y: s.y,
+        parts: [s],
+      });
+  }
+  spots.sort((a, b) => a.y - b.y || a.x - b.x);
+  const sizeOf = (size: string): number => {
+    const m = /^([\d.]+)\s*x\s*([\d.]+)\s*(?:m|mm on paper)$/.exec(size.trim());
+    return m ? Math.max(Number(m[1]), Number(m[2])) : 0;
+  };
+  const parts = spots.flatMap((spot) =>
+    spot.parts.map((part) => ({
+      shape: part.shape,
+      style: part.style,
+      size: sizeOf(part.size),
+      rank: spot.parts.length,
+      part,
+      spot,
+    })),
+  );
   const unlike: string[] = [];
   const legendShape = new Map<(typeof kindList)[number], string>();
+  const matched = new Map<(typeof kindList)[number], (typeof parts)[number]>();
   const symbolRows: Row[] = kindList.map((k) => {
     // The legend sample of this style and size, of the same shape if there
-    // is one; else the nearest in size, whose shape differs.
-    const near = samples
-      .filter(
-        (s) =>
-          s.style === k.style &&
-          Math.abs(
-            sizeMetres(s.size) / Math.max(sizeMetres(k.size), 1e-9) - 1,
-          ) <= SIZE_SHARE,
-      )
-      .sort(
-        (a, b) =>
-          Math.abs(sizeMetres(a.size) - sizeMetres(k.size)) -
-          Math.abs(sizeMetres(b.size) - sizeMetres(k.size)),
-      );
-    const sample = near.find((s) => s.shape === k.shape) ?? near[0];
-    if (sample) legendShape.set(k, sample.shape);
+    // is one; else the nearest in size, whose shape differs; else one of its
+    // layer and colour, shape and size, as a key drawn with another pen.
+    const sample = sampleOf(
+      { shape: k.shape, style: k.style, size: sizeOf(k.size) },
+      parts,
+    );
+    if (sample) {
+      matched.set(k, sample);
+      legendShape.set(k, sample.shape);
+    }
     if (sample && sample.shape !== k.shape)
       unlike.push(
-        `the legend's ${sample.caption} is a ${sample.shape}; the ${k.count} on the plan in its style and size are ${k.shape}, first at ${k.first}`,
+        `the legend's ${sample.spot.caption} is a ${sample.shape}; the ${k.count} on the plan in its style and size are ${k.shape}, first at ${k.first}`,
       );
     return {
       shape: k.shape,
       size: k.size,
       count: k.count,
-      legend: sample?.caption ?? '-',
+      legend: sample?.spot.caption ?? '-',
       style: k.style,
       first_at: k.first,
     };
   });
+  // How many of each legend or key sample the drawing places: the kinds it
+  // names, counted under the part of the sample they match. None placed is
+  // said as searched, with any of its shape and size in another colour.
+  const placedRows = spots
+    .filter((spot) => spot.keyed)
+    .map((spot) => {
+      const own = parts.filter((p) => p.spot === spot);
+      const byPart = own.map((p) => ({
+        p,
+        n: kindList
+          .filter((k) => matched.get(k) === p)
+          .reduce((t, k) => t + k.count, 0),
+      }));
+      const main = byPart.reduce((a, b) => (b.n > a.n ? b : a));
+      const others =
+        main.n > 0
+          ? []
+          : kindList.filter(
+              (k) =>
+                !matched.has(k) &&
+                own.some(
+                  (p) =>
+                    likeSample(
+                      { shape: k.shape, style: k.style, size: sizeOf(k.size) },
+                      p,
+                    ) && styleFamily(k.style) !== styleFamily(p.style),
+                ),
+            );
+      return {
+        caption: spot.caption,
+        shape: main.p.shape,
+        size: main.p.part.size,
+        style: main.p.style,
+        at: `${Math.round(spot.x)},${Math.round(spot.y)}`,
+        placed: main.n,
+        others: others.reduce((t, k) => t + k.count, 0),
+        others_at: others[0]?.first ?? null,
+      };
+    });
+  const keySpots = spots.some(
+    (s) => keyGiven && s.keyed && inBox(keyGiven, s.x, s.y),
+  );
+  const placedLine =
+    [
+      ...(keyGiven && !keySpots
+        ? [
+            "no captioned symbol in the --key box: give the box round the key's samples and their captions",
+          ]
+        : []),
+      ...placedRows.slice(0, PLACED_SHOWN).map((r) =>
+        placedText({
+          name: `${r.caption} (${r.shape} ${r.size})`,
+          placed: r.placed,
+          others: r.others,
+          othersAt: r.others_at,
+        }),
+      ),
+      ...(placedRows.length > PLACED_SHOWN
+        ? [`${placedRows.length - PLACED_SHOWN} more samples, in --save`]
+        : []),
+    ].join('; ') || null;
   // One check for every kind whose shape differs from its legend sample,
   // so a sheet of many kinds still shows each other check.
   if (unlike.length)
@@ -2272,6 +2525,76 @@ export async function summary(input: CommandInput): Promise<string> {
       ? `; ${list.length - SERIES_SHOWN} more series, --save holds them all`
       : '');
   const unwritten = series.filter((t) => t.legend === false);
+
+  // Boxes that leave out all of a system's measured length on the sheet
+  // are refused, short run or long, unless each box that does lies where
+  // this summary read no plan: in the legend, in a symbol key, or outside
+  // the main view (the title strip, a key plan there, the margin).
+  // --main-view, --legend and --key move those areas where they are misread.
+  // Boxes that leave out the whole drawing are taken, as excluded_pipe says:
+  // bill then takes no metres for the floor.
+  if (wholeDoc && !(excludedM && allOut(excludedM))) {
+    const byGroup = (doc: Json | null) =>
+      new Map(rows(doc, 'groups').map((g) => [text(g.group), num(g.length_m)]));
+    const keptBy = byGroup(measureDoc);
+    const gone = [...byGroup(wholeDoc)].filter(
+      ([g, m]) => isAssigned(g) && m > 0 && round(keptBy.get(g) ?? 0, 2) === 0,
+    );
+    const areas: Box[] = [
+      ...(legendBox
+        ? [
+            {
+              x0: legendBox[0] - LEGEND_MARGIN,
+              y0: legendBox[1] - LEGEND_MARGIN,
+              x1: legendBox[2] + LEGEND_MARGIN,
+              y1: legendBox[3] + LEGEND_MARGIN,
+            },
+          ]
+        : []),
+      ...keyBoxes.map((k) => k.box),
+    ];
+    const apartFromPlan = (b: Box): boolean =>
+      areas.some(
+        (a) => b.x0 >= a.x0 && b.y0 >= a.y0 && b.x1 <= a.x1 && b.y1 <= a.y1,
+      ) ||
+      (!!view &&
+        !(
+          b.x0 < view.box.x1 - 1 &&
+          b.x1 > view.box.x0 + 1 &&
+          b.y0 < view.box.y1 - 1 &&
+          b.y1 > view.box.y0 + 1
+        ));
+    const apartBoxes = excluded.filter(apartFromPlan);
+    if (gone.length && apartBoxes.length < excluded.length) {
+      // Measured again without the boxes in the plan: a system they alone
+      // empty is still there.
+      const check = apartBoxes.length
+        ? await run(
+            measure,
+            {
+              group: groups,
+              bands: wholeBands,
+              exclude: [
+                ...(legendBox ? [legendBox.join(',')] : []),
+                ...viewBoxes,
+                ...apartBoxes.map(boxText),
+              ],
+            },
+            'apart measure',
+          )
+        : wholeDoc;
+      const checkBy = byGroup(check);
+      const lost = gone.filter(([g]) => round(checkBy.get(g) ?? 0, 2) > 0);
+      if (lost.length)
+        throw usage(
+          `The boxes leave out all of ${lost
+            .map(([g, m]) => `${g} (${round(m, 2)} m)`)
+            .join(
+              ', ',
+            )} on this sheet. Exclude only a legend, key plan or title area; file a false run with --assign.${view ? '' : " No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken."}`,
+        );
+    }
+  }
 
   const shown = await picture({ labels: true, grid: true });
   const passed = checks.filter((c) => c.result === 'pass').length;
@@ -2450,6 +2773,7 @@ export async function summary(input: CommandInput): Promise<string> {
     legend_samples: samples.length
       ? `${plural(samples.length, 'symbol')} beside legend captions, left out of the counts`
       : null,
+    legend_placed: placedLine,
     rooms: roomRows.length ? roomRows.slice(0, roomsShown) : null,
     rooms_more:
       roomRows.length > roomsShown
@@ -2583,11 +2907,21 @@ export async function summary(input: CommandInput): Promise<string> {
         };
       }),
       legend_samples: samples,
+      ...(placedRows.length ? { legend_placed: placedRows } : {}),
+      ...(keyBoxes.length
+        ? {
+            symbol_key: keyBoxes.map((k) => ({
+              box: [k.box.x0, k.box.y0, k.box.x1, k.box.y1],
+              how: k.how,
+            })),
+          }
+        : {}),
       storeys: storeyRows.map((l) => ({
         storey: l.label,
         id: l.id,
         elevation: l.elevation,
         at: `${l.x},${l.y}`,
+        ...(l.use ? { use: l.use } : {}),
       })),
       storey_groups: storeyGroups.map((g) => ({
         box: g.box,

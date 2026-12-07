@@ -156,6 +156,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<x0,y0,x1,y1>',
         summary: "The legend's box",
       },
+      key: {
+        type: 'string',
+        value: '<x0,y0,x1,y1>',
+        summary: "The symbol key's box",
+      },
       force: {
         type: 'boolean',
         summary: 'Replace an --out or --xlsx file',
@@ -566,7 +571,8 @@ export const COMMANDS: readonly CommandSpec[] = [
       key: {
         type: 'string',
         value: '<x0,y0,x1,y1>',
-        summary: 'Symbol key box, drawn atop --kinds-out',
+        summary:
+          'Symbol key box: list each sample and how many are placed outside it; drawn atop --kinds-out',
       },
       ...AREA_FLAGS,
       ...SCALE_FLAGS,

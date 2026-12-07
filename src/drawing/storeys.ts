@@ -26,6 +26,13 @@
 // `summary --storeys <box>` reads only that box, and a column there needs
 // no storey word and only 3 labels: for a sheet whose list the defaults
 // miss.
+// Uses [universal]: the words an office prints beside or under a storey of
+// the list (LOFTS, OFFICES, PARKING, in any language), read from the sheet
+// text with no word list: the nearest word on the storey's line, on either
+// side, within USE_REACH text heights of the storey label or of its
+// elevation [default], or the word written just under the storey label.
+// In a --storey-box any word on the storey's line in the box is its use.
+// A storey with no such word has none; nothing is filled in from another.
 
 import type { Label } from './model.ts';
 
@@ -45,6 +52,10 @@ const REACH = 20;
 const STACKED = 2.5;
 /** At most this many storeys in a range when a floor key is read. */
 const MAX_RANGE = 200;
+/** A use word starts within this many text heights of its storey or elevation. */
+export const USE_REACH = 6;
+/** A use word has at least this many letters. */
+const USE_LETTERS = 2;
 
 /** Words that mark a storey label, by language. */
 export const STOREY_WORDS: Record<string, readonly string[]> = {
@@ -108,6 +119,8 @@ export interface Storey {
   elevation: number | null;
   x: number;
   y: number;
+  /** The use word printed beside or under it, when the sheet prints one. */
+  use?: string;
 }
 
 export interface StoreyGroup {
@@ -177,7 +190,7 @@ function elevationBeside(
   label: Label,
   elevations: ReadonlyArray<{ label: Label; value: number }>,
   taken: Set<Label>,
-): number | null {
+): { value: number; label: Label } | null {
   const h = height(label);
   const c = middle(label);
   let best: { value: number; d: number; l: Label } | null = null;
@@ -200,7 +213,7 @@ function elevationBeside(
   }
   if (!best) return null;
   taken.add(best.l);
-  return best.value;
+  return { value: best.value, label: best.l };
 }
 
 /** Labels standing in one column, each chained to the one above it. */
@@ -286,6 +299,25 @@ export function storeysOf(
   const groups: StoreyGroup[] = [];
   const used = new Set<Label>();
   const taken = new Set<Label>();
+  // Each storey's own label and the elevation label paired with it; only a
+  // level list's storeys are read for a use.
+  const sources = new Map<
+    Storey,
+    { label: Label; elevation: Label | null; listed: boolean }
+  >();
+  const storeyAt = (
+    p: Parsed,
+    e: { value: number; label: Label } | null,
+    listed: boolean,
+  ): Storey => {
+    const storey = storeyOf(p, e?.value ?? null);
+    sources.set(storey, {
+      label: p.label,
+      elevation: e?.label ?? null,
+      listed,
+    });
+    return storey;
+  };
 
   // Columns: a level list, with or without elevations.
   for (const col of columns(parsed)) {
@@ -309,7 +341,7 @@ export function storeysOf(
     for (const l of pairedTaken) taken.add(l);
     for (const p of col) used.add(p.label);
     groups.push({
-      storeys: col.map((p, i) => storeyOf(p, elev[i] ?? null)),
+      storeys: col.map((p, i) => storeyAt(p, elev[i] ?? null, true)),
       box: boxOf(col.map((p) => p.label)),
       how,
     });
@@ -318,8 +350,12 @@ export function storeysOf(
   // Pairs in any layout: a section, a table, a title.
   const pairs = parsed
     .filter((p) => !used.has(p.label))
-    .map((p) => ({ p, elevation: elevationBeside(p.label, elevations, taken) }))
-    .filter((x): x is { p: Parsed; elevation: number } => x.elevation !== null);
+    .map((p) => ({ p, e: elevationBeside(p.label, elevations, taken) }))
+    .filter(
+      (x): x is { p: Parsed; e: { value: number; label: Label } } =>
+        x.e !== null,
+    )
+    .map((x) => ({ ...x, elevation: x.e.value }));
   // A label with a storey word is a storey on its own. Others, plain
   // numbers or with a prefix such as B or L, are storeys only as at least
   // MIN_PAIRED of one prefix whose elevations run as storeys do: up with the
@@ -360,12 +396,97 @@ export function storeysOf(
   if (fresh.length)
     groups.push({
       storeys: fresh
-        .map((x) => storeyOf(x.p, x.elevation))
+        .map((x) => storeyAt(x.p, x.e, false))
         .sort((a, b) => (b.elevation ?? 0) - (a.elevation ?? 0)),
       box: boxOf(fresh.map((x) => x.p.label)),
       how: box ? 'box given' : 'elevations',
     });
+  usesOf(here, sources, box !== null);
   return groups;
+}
+
+const gapAcross = (a: Label, b: Label): number =>
+  a.x0 >= b.x1 ? a.x0 - b.x1 : b.x0 >= a.x1 ? b.x0 - a.x1 : 0;
+
+/**
+ * Sets each level list storey's use: the nearest word on its line, either side, within
+ * USE_REACH text heights of its label or its elevation (anywhere on the line
+ * in a box given); else the word just under its label, above the next
+ * storey's line. A word is no storey label, elevation or number, and is the
+ * use of one storey only.
+ */
+function usesOf(
+  labels: readonly Label[],
+  sources: ReadonlyMap<
+    Storey,
+    { label: Label; elevation: Label | null; listed: boolean }
+  >,
+  boxGiven: boolean,
+): void {
+  const own = new Set<Label>();
+  for (const { label, elevation } of sources.values()) {
+    own.add(label);
+    if (elevation) own.add(elevation);
+  }
+  const words = labels.filter(
+    (l) =>
+      !own.has(l) &&
+      !l.unreliable &&
+      !l.vertical &&
+      l.source !== 'note' &&
+      (l.text.match(/\p{L}/gu)?.length ?? 0) >= USE_LETTERS &&
+      !STOREY.test(l.text.trim()) &&
+      elevationOf(l.text) === null,
+  );
+  if (!words.length) return;
+  const entries = [...sources].filter(([, o]) => o.listed);
+  const onLine = (w: Label, l: Label) =>
+    Math.abs(middle(w).y - middle(l).y) <= SAME_LINE * height(l) + 0.5;
+  const taken = new Set<Label>();
+  for (const [storey, { label, elevation }] of entries) {
+    const h = height(label);
+    let best: { w: Label; d: number } | null = null;
+    for (const w of words) {
+      if (taken.has(w) || !onLine(w, label)) continue;
+      const d = Math.min(
+        gapAcross(w, label),
+        elevation ? gapAcross(w, elevation) : Infinity,
+      );
+      if (!boxGiven && d > USE_REACH * h) continue;
+      if (!best || d < best.d) best = { w, d };
+    }
+    if (!best) {
+      // Under the label: overlapping it across, below its line, within
+      // STACKED heights, and on no other storey's line.
+      for (const w of words) {
+        if (taken.has(w)) continue;
+        const down = middle(w).y - middle(label).y;
+        if (down <= SAME_LINE * h + 0.5 || down > STACKED * h) continue;
+        if (w.x1 < label.x0 - h || w.x0 > label.x1 + h) continue;
+        if (entries.some(([, o]) => o.label !== label && onLine(w, o.label)))
+          continue;
+        if (!best || down < best.d) best = { w, d: down };
+      }
+    }
+    if (!best) continue;
+    taken.add(best.w);
+    storey.use = best.w.text.trim().replace(/\s+/g, ' ');
+  }
+}
+
+/**
+ * The uses the storeys carry, each as its storeys written short and the
+ * word: "24-38: RESIDENTIAL; B1-B3: PARKING", in the order read. Null when
+ * no storey has one.
+ */
+export function storeyUses(groups: readonly StoreyGroup[]): string | null {
+  const byUse = new Map<string, Storey[]>();
+  for (const s of groups.flatMap((g) => g.storeys))
+    if (s.use) byUse.set(s.use, [...(byUse.get(s.use) ?? []), s]);
+  if (!byUse.size) return null;
+  return [...byUse]
+    .map(([use, list]) => `${storeyRanges(list).join(', ')}: ${use}`)
+    .join('; ');
 }
 
 /**
