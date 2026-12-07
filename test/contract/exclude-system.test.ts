@@ -26,7 +26,7 @@ const VENT_BOX = `${VENT_IN.x0 - 4},${VENT_IN.y - 1.5},${Math.ceil(VENT_IN.x1 + 
 
 /** A legend row for Vent, and its one run where `at` says. */
 const vent =
-  (at: 'plan' | 'right strip' | 'bottom strip') =>
+  (at: 'plan' | 'right strip' | 'bottom strip' | 'hatch') =>
   (c: Content): void => {
     c.pen(0x8000c0, 1.2);
     c.line(900, 244, 950, 244);
@@ -34,7 +34,13 @@ const vent =
     c.text('Vent', 960, 247, 9);
     c.pen(0x8000c0, 1.2);
     if (at === 'plan') c.line(VENT_IN.x0, VENT_IN.y, VENT_IN.x1, VENT_IN.y);
-    else if (at === 'right strip') c.line(1000, 560, 1000 + 1.5 * M100, 560);
+    else if (at === 'hatch') {
+      // A pit drawn in Vent's colour: framed, hatched at odd steps, crossed.
+      for (const y of [300, 320, 340]) c.line(620, y, 680, y);
+      for (const x of [620, 631, 645, 657, 680]) c.line(x, 300, x, 340);
+      c.line(620, 300, 680, 340);
+      c.line(620, 340, 680, 300);
+    } else if (at === 'right strip') c.line(1000, 560, 1000 + 1.5 * M100, 560);
     else c.line(500, 790, 500 + 1.5 * M100, 790);
   };
 
@@ -57,13 +63,17 @@ before(() => {
     plumbingSheet({ titleStrip: 'bottom', extra: vent('bottom strip') }),
   );
   writeFileSync(
+    join(dir, 'hatch.pdf'),
+    plumbingSheet({ titleStrip: 'right', extra: vent('hatch') }),
+  );
+  writeFileSync(
     join(dir, 'no-frame.pdf'),
     plumbingSheet({ extra: vent('plan') }),
   );
 });
 
 const REFUSAL =
-  /^The boxes leave out all of Vent \(1\.5 m\) on this sheet\. Exclude only a legend, key plan or title area; file a false run with --assign\./;
+  /^The boxes leave out all of Vent \(1\.5 m\) on this sheet\. Exclude only a legend, key plan or title area; file a false run with --assign\..* name it with --empties '<system>'\.$/;
 
 describe('summary --exclude and whole systems', () => {
   for (const file of ['right.pdf', 'bottom.pdf'])
@@ -117,6 +127,44 @@ describe('summary --exclude and whole systems', () => {
     );
   });
 
+  it("takes a box over a fill drawn in a system's colour, and says what it left out", async () => {
+    const r = await run('summary', 'hatch.pdf', '--exclude', '610,290,690,350');
+    assert.equal(r.code, 0, r.stdout);
+    assert.match(
+      String(body(r.stdout).emptied),
+      /^Vent [\d.]+ m \(a fill or symbol in its colour, not pipe\): the boxes leave out all of it on this sheet$/,
+    );
+  });
+
+  it('takes a box over a system --empties names, says so, and refuses a name of no system', async () => {
+    const r = await run(
+      'summary',
+      'right.pdf',
+      '--exclude',
+      VENT_BOX,
+      '--empties',
+      'vent',
+    );
+    assert.equal(r.code, 0, r.stdout);
+    assert.match(
+      String(body(r.stdout).emptied),
+      /^Vent 1\.5 m \(named by --empties\)/,
+    );
+    const bad = await run(
+      'summary',
+      'right.pdf',
+      '--exclude',
+      VENT_BOX,
+      '--empties',
+      'Steam',
+    );
+    assert.equal(bad.code, 2, bad.stdout);
+    assert.match(
+      String(body(bad.stdout).message),
+      /^--empties Steam names no system of this sheet/,
+    );
+  });
+
   it('still takes boxes that leave out the whole drawing, for a counts-only summary', async () => {
     const r = await run('summary', 'right.pdf', '--exclude', '0,0,1191,842');
     assert.equal(r.code, 0, r.stdout);
@@ -133,7 +181,7 @@ describe('summary --exclude and whole systems', () => {
     assert.match(message, REFUSAL);
     assert.match(
       message,
-      /No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken\.$/,
+      /No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken\./,
     );
   });
 

@@ -6,6 +6,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
+import { isFill } from '../drawing/hatch.ts';
 import {
   captionBeside,
   type KeyItem,
@@ -917,6 +918,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const viewGiven =
     viewFlag === undefined ? null : parseBox(viewFlag, 'main-view');
   // The symbol key's box, for a key the column rule does not find.
+  const emptiesGiven = list(input.values, 'empties').map((e) => e.trim());
   const keyFlag = str(input.values, 'key');
   const keyGiven = keyFlag === undefined ? null : parseBox(keyFlag, 'key');
   // A box to read storeys in, such as a level list the defaults miss.
@@ -2616,6 +2618,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // --main-view, --legend and --key move those areas where they are misread.
   // Boxes that leave out the whole drawing are taken, as excluded_pipe says:
   // bill then takes no metres for the floor.
+  const emptied: Array<{ system: string; length_m: number; why: string }> = [];
   if (wholeDoc && !(excludedM && allOut(excludedM))) {
     const byGroup = (doc: Json | null) =>
       new Map(rows(doc, 'groups').map((g) => [text(g.group), num(g.length_m)]));
@@ -2642,26 +2645,58 @@ export async function summary(input: CommandInput): Promise<string> {
     // strip, margin, legend or key, however far they reach.
     const inPlan = (x: number, y: number): boolean =>
       (!view || inBox(view.box, x, y)) && !areas.some((a) => inBox(a, x, y));
-    const planBy = new Map<string, number>();
+    const planBy = new Map<string, Array<{ from: number[]; to: number[] }>>();
     for (const r of rows(wholeDoc, 'runs')) {
       const from = r.from as number[] | undefined;
       const to = r.to as number[] | undefined;
       if (!from || !to) continue;
       const x = ((from[0] ?? 0) + (to[0] ?? 0)) / 2;
       const y = ((from[1] ?? 0) + (to[1] ?? 0)) / 2;
-      if (!inPlan(x, y)) continue;
+      if (!inPlan(x, y) || num(r.length_m) <= 0) continue;
       const g = text(r.group);
-      planBy.set(g, (planBy.get(g) ?? 0) + num(r.length_m));
+      planBy.set(g, [...(planBy.get(g) ?? []), { from, to }]);
     }
+    const named = (g: string) =>
+      emptiesGiven.some((e) => e.toLowerCase() === g.trim().toLowerCase());
+    const unknown = emptiesGiven.filter(
+      (e) =>
+        ![...byGroup(wholeDoc).keys()].some(
+          (g) => g.trim().toLowerCase() === e.toLowerCase(),
+        ),
+    );
+    if (unknown.length)
+      throw usage(
+        `--empties ${unknown.join(', ')} ${unknown.length === 1 ? 'names no system' : 'name no systems'} of this sheet: give a system as the systems line writes it`,
+      );
     if (gone.length) {
-      const lost = gone.filter(([g]) => (planBy.get(g) ?? 0) > 0);
+      const lost = gone.filter(([g, m]) => {
+        const plan = planBy.get(g) ?? [];
+        if (!plan.length) return false;
+        if (named(g)) {
+          emptied.push({
+            system: g,
+            length_m: round(m, 2),
+            why: 'named by --empties',
+          });
+          return false;
+        }
+        if (isFill(plan)) {
+          emptied.push({
+            system: g,
+            length_m: round(m, 2),
+            why: 'a fill or symbol in its colour, not pipe',
+          });
+          return false;
+        }
+        return true;
+      });
       if (lost.length)
         throw usage(
           `The boxes leave out all of ${lost
             .map(([g, m]) => `${g} (${round(m, 2)} m)`)
             .join(
               ', ',
-            )} on this sheet. Exclude only a legend, key plan or title area; file a false run with --assign.${view ? '' : " No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken."}`,
+            )} on this sheet. Exclude only a legend, key plan or title area; file a false run with --assign.${view ? '' : " No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken."} If the sheet draws none of it as pipe, only as a symbol or fill in its colour, name it with --empties '<system>'.`,
         );
     }
   }
@@ -2811,6 +2846,9 @@ export async function summary(input: CommandInput): Promise<string> {
       : {}),
     excluded: excludedLine(excluded),
     excluded_pipe: excludedM ? excludedPipe(excludedM) : null,
+    emptied: emptied.length
+      ? `${emptied.map((e) => `${e.system} ${e.length_m} m (${e.why})`).join('; ')}: the boxes leave out all of ${emptied.length === 1 ? 'it' : 'them'} on this sheet`
+      : null,
     totals,
     systems: systems.length ? systems.slice(0, systemsShown) : null,
     systems_more:
@@ -2914,6 +2952,7 @@ export async function summary(input: CommandInput): Promise<string> {
         ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
         : {}),
       ...(excludedM ? { excluded_m: excludedM.out } : {}),
+      ...(emptied.length ? { emptied } : {}),
       main_view: view
         ? {
             box: [view.box.x0, view.box.y0, view.box.x1, view.box.y1].map((v) =>

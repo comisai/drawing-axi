@@ -167,6 +167,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<x0,y0,x1,y1>',
         summary: "The symbol key's box",
       },
+      empties: {
+        type: 'string',
+        multiple: true,
+        value: '<system>',
+        summary: 'A system the boxes may empty',
+      },
       force: {
         type: 'boolean',
         summary: 'Replace an --out or --xlsx file',
