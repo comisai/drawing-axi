@@ -2184,6 +2184,9 @@ export async function bill(input: CommandInput): Promise<string> {
   checkStoreys(storeys);
   const roomsIn = readRooms(input, sheets);
   const roomLines = countLines(roomsIn.rooms, overlaps);
+  const roomsAsked =
+    input.values.rooms === true ||
+    str(input.values, 'room-names') !== undefined;
   const rules = filingRulesOf(input);
   const rulesUsed = filingRules(rules, {
     ...FILING_DEFAULTS,
@@ -3536,7 +3539,7 @@ export async function bill(input: CommandInput): Promise<string> {
             same_scale_views: `${atScale.join('; ')}: a view of its floor at the general sheet's scale, such as a ceiling, draws the runs it shares twice, so they count once, however small the share. Each floor's counted_once_m holds them.`,
           }
         : {}),
-      ...(roomsIn.left.length
+      ...(roomsAsked && roomsIn.left.length
         ? {
             rooms_left_out: `${roomsIn.left.slice(0, 12).join(', ')}${roomsIn.left.length > 12 ? ` and ${roomsIn.left.length - 12} more` : ''}: read as codes or sizes, not rooms (no word of three letters, or a pipe size). Give --room-names '<name>|<name>' to count exactly the rooms you name`,
           }
@@ -3560,7 +3563,9 @@ export async function bill(input: CommandInput): Promise<string> {
     tables: [
       {
         key: 'rooms',
-        rows: roomList,
+        // Written whenever a summary names a room, the Rooms sheet is listed
+        // here only when asked: its rows would push the answer down.
+        rows: roomsAsked ? roomList : [],
         columns: ['floor', 'room', 'count', 'storeys', 'building'],
       },
       {

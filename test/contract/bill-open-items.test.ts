@@ -121,9 +121,30 @@ describe('bill: the Rooms sheet whenever a summary names rooms', () => {
         '--lang',
         lang,
       );
-      const rooms = rowsOf(doc, 'rooms');
+      // The sheet holds the rooms; the output lists them only with --rooms,
+      // so they do not push the answer down.
+      const rooms = sheetOf(
+        `r-${lang}.xlsx`,
+        lang === 'en' ? 'Rooms' : 'חדרים',
+      );
       assert.deepEqual(
-        rooms.map((r) => [r.room, r.count]),
+        rooms
+          .map((r) => [Object.values(r)[1], Object.values(r)[2]])
+          .filter((r) => r[1] !== null),
+        ROOMS[lang].map((r) => [r.room, r.places.length]),
+      );
+      assert.equal(doc.rooms, undefined);
+      const asked = await ok(
+        'bill',
+        `F1=r-${lang}.json`,
+        '--xlsx',
+        `r-${lang}-asked.xlsx`,
+        '--lang',
+        lang,
+        '--rooms',
+      );
+      assert.deepEqual(
+        rowsOf(asked, 'rooms').map((r) => [r.room, r.count]),
         ROOMS[lang].map((r) => [r.room, r.places.length]),
       );
       assert.match(
