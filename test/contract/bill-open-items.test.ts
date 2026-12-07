@@ -949,7 +949,7 @@ describe('summary: the risers written as one label', () => {
       );
       assert.match(
         String(checkOf(doc, 'riser labels')?.detail),
-        /^F1: 1 riser labels/,
+        /^riser labels \(tags and one-label risers\) counted by no --counts save, F1: 1; run /,
       );
     });
 });
