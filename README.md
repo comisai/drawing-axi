@@ -99,7 +99,7 @@ drawing-axi help --all                    detailed help for every command in one
 
 Positions are `x,y` in points from the top-left corner of the sheet, x to the right and y down. 72 points are one inch on paper.
 
-PNG previews preserve the region's aspect ratio within 1568 pixels on the long side. Use `--width` for a smaller image or `--out f.svg` for an SVG export. `--zoom <n>` instead of `--width` draws n pixels a sheet point, for a region small enough to fit. PNG text in `--labels` and `--grid` uses installed fonts.
+PNG previews preserve the region's aspect ratio within 1568 pixels on the long side. A picture that size reaches a vision model as drawn: it is under the 2000 px side some agent harnesses scale every image to, and within the smallest tile budgets of current vision models (2,500 tiles of 32 px, 4,784 of 28 px), so no route scales it down. Use `--width` for a smaller image or `--out f.svg` for an SVG export. `--zoom <n>` instead of `--width` draws n pixels a sheet point, for a region small enough to fit. PNG text in `--labels` and `--grid` uses installed fonts.
 
 For commands with `--save`, the `saved_json` section of help lists the fields and types for each saved file. A `?` marks a field that can be absent.
 
