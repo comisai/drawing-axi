@@ -135,8 +135,10 @@ const WORDS = {
     notFiled: (n: number, list: string) =>
       `Not filed: ${n} label ${n === 1 ? 'kind' : 'kinds'} on the sheets ${n === 1 ? 'is' : 'are'} in no row of the bill, no size, system or room: ${list}. Each is a quantity to add, or not a quantity.`,
     notQuantity: (list: string) => `Not counted as quantities: ${list}.`,
-    risers: (floor: string, n: number) =>
-      `${worded(floor) ? floor : `Floor ${floor}`}: ${n} riser ${n === 1 ? 'label' : 'labels'} (tags and one-label risers) counted by no tag count, so not in the bill.`,
+    risers: (list: string) =>
+      `Riser labels (tags and one-label risers) counted by no tag count, so not in the bill: ${list}.`,
+    riserFloor: (floor: string, n: number) =>
+      `${worded(floor) ? floor : `floor ${floor}`} ${n}`,
     filing: (changed: string) =>
       `bill filed colours by their labels with rules away from the defaults: ${changed}. Say which run a picture showed filed wrongly, and why.`,
     moreLabels: (n: number) => `and ${n} more`,
@@ -196,8 +198,10 @@ const WORDS = {
     notFiled: (n: number, list: string) =>
       `לא שויך: ${n} סוגי תוויות בגיליונות אינם באף שורה של כתב הכמויות, ואינם קוטר, מערכת או חדר: ${list}. כל אחד הוא כמות להוסיף, או אינו כמות.`,
     notQuantity: (list: string) => `לא נספרו ככמויות: ${list}.`,
-    risers: (floor: string, n: number) =>
-      `${worded(floor) ? floor : `קומה ${floor}`}: ${n} תוויות זקפים (תגים וזקפים בתווית אחת) שאף ספירת תגים לא ספרה, ולכן אינן בכתב הכמויות.`,
+    risers: (list: string) =>
+      `תוויות זקפים (תגים וזקפים בתווית אחת) שאף ספירת תגים לא ספרה, ולכן אינן בכתב הכמויות: ${list}.`,
+    riserFloor: (floor: string, n: number) =>
+      `${worded(floor) ? floor : `קומה ${floor}`} ${n}`,
     filing: (changed: string) =>
       `כתב הכמויות שייך צבעים לפי התוויות שלהם בכללים שונים מברירת המחדל: ${changed}. לציין איזה קו הראתה תמונה שמשויך שלא כראוי, ומדוע.`,
     moreLabels: (n: number) => `ועוד ${n}`,
@@ -555,8 +559,14 @@ export function answerOf(a: AnswerInput): Answer {
         notQuantity.map((k) => `${k.text} (${k.reason})`).join('; '),
       ),
     );
-  for (const r of a.risers ?? [])
-    line('note', r.floor, w.risers(r.floor, r.labels));
+  // One line for every floor, so a tall building's floors do not push the
+  // answer down.
+  if (a.risers?.length)
+    line(
+      'note',
+      'riser labels',
+      w.risers(a.risers.map((r) => w.riserFloor(r.floor, r.labels)).join(', ')),
+    );
   const changed = (a.filingRules ?? []).filter((r) => r.changed);
   if (changed.length)
     line(

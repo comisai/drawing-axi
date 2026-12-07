@@ -283,10 +283,14 @@ describe('bill: riser labels no --counts save counts', () => {
       /^5 riser labels \(tags and one-label risers\) counted by no --counts save; run `tags --save` and pass it$/,
     );
     assert.equal(checkOf(doc, 'riser labels')?.result, 'look');
-    assert.ok(
-      lines(doc).some(
-        (l) => l.code === 'F1' && /5 riser labels/.test(String(l.text)),
-      ),
+    // One answer line for every floor.
+    assert.deepEqual(
+      lines(doc)
+        .filter((l) => l.code === 'riser labels')
+        .map((l) => l.text),
+      [
+        'Riser labels (tags and one-label risers) counted by no tag count, so not in the bill: floor F1 5.',
+      ],
     );
   });
 
