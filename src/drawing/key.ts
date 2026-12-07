@@ -7,9 +7,14 @@
 // - a key stands apart from the legend as a column: at least KEY_ROWS
 //   captioned samples one under the other, their middles within a sample's
 //   size across, each row at most KEY_GAP sample sizes below the one above,
-//   of at least KEY_KINDS kinds [default]. A column of one kind is a series
-//   of placed symbols with their tags, not a key. A key the rule misses is
-//   given as a box (`summary --key`, `symbols --key`);
+//   of at least KEY_KINDS kinds, each caption a different text, the
+//   captions lined up on one edge within CAPTION_LINE text heights
+//   [default]. A column of one kind is a series of placed symbols with
+//   their tags, not a key; nor are tags written at odd offsets beside plan
+//   symbols. A sample stands alone on its line: no other symbol within
+//   ALONE sample sizes beside it, as letters of unread stroke text stand in
+//   a row. A key the rule misses is given as a box (`summary --key`,
+//   `symbols --key`);
 // - a placed symbol is a sample's when it has the sample's shape and size,
 //   within SAMPLE_SIZE_SHARE, in the sample's line style, or else in its
 //   layer and colour: a key is often drawn with another pen width than the
@@ -26,6 +31,10 @@ export const KEY_ROWS = 3;
 export const KEY_KINDS = 2;
 /** Each row of a column is at most this many sample sizes below the last. */
 export const KEY_GAP = 6;
+/** A key's captions start or end within this many text heights of each other. */
+export const CAPTION_LINE = 2;
+/** A sample has no other symbol on its line within this many of its sizes. */
+export const ALONE = 2;
 /** A caption has at least this many letters. */
 const CAPTION_LETTERS = 3;
 /** A caption starts within this many sample sizes of the sample, or 40 pt. */
@@ -73,12 +82,45 @@ export function captionBeside(
   return best ? { label: best.label, side: best.side } : null;
 }
 
+/**
+ * Whether a size, `W x H` in any unit, is a symbol's: a mark under a tenth
+ * as wide as it is long is a line's sample, as a legend row draws one.
+ */
+export function symbolLike(size: string): boolean {
+  const m = /^([\d.]+)\s*x\s*([\d.]+)/.exec(size.trim());
+  if (!m) return true;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  return Math.min(a, b) >= 0.1 * Math.max(a, b);
+}
+
 export interface KeyItem {
   x: number;
   y: number;
   sizePt: number;
   /** Shape and size: two samples of one kind count once toward KEY_KINDS. */
   kind: string;
+  /** The caption: a key's captions line up on one end, and differ. */
+  caption?: { x0: number; x1: number; text: string; height: number };
+}
+
+/**
+ * Whether a sample of `sizePt` at x, y stands alone on its line: no other
+ * symbol's middle within ALONE sizes beside it. A part drawn at its own
+ * place, as a disc's fill and outline are, is no other symbol.
+ */
+export function standsAlone(
+  others: ReadonlyArray<{ x: number; y: number }>,
+  x: number,
+  y: number,
+  sizePt: number,
+): boolean {
+  for (const o of others) {
+    const dx = Math.abs(o.x - x);
+    if (Math.abs(o.y - y) > sizePt / 2 || dx > ALONE * sizePt) continue;
+    if (Math.hypot(dx, o.y - y) > sizePt / 4) return false;
+  }
+  return true;
 }
 
 /**
@@ -99,7 +141,15 @@ export function keyColumns(items: readonly KeyItem[]): number[][] {
     const home = columns.find((col) => {
       const last = items[col[col.length - 1] as number] as KeyItem;
       const size = Math.max(it.sizePt, last.sizePt, 1);
+      // Captions line up within CAPTION_LINE text heights, as a key's are
+      // written: a space read before a caption shifts its start a little.
+      const lined = (a: KeyItem['caption'], b: KeyItem['caption']) => {
+        if (!a || !b) return true;
+        const tol = Math.min(size, CAPTION_LINE * Math.max(a.height, b.height));
+        return Math.abs(a.x0 - b.x0) <= tol || Math.abs(a.x1 - b.x1) <= tol;
+      };
       return (
+        lined(it.caption, last.caption) &&
         Math.abs(it.x - last.x) <= size &&
         it.y > last.y &&
         it.y - last.y <= KEY_GAP * size
@@ -108,10 +158,15 @@ export function keyColumns(items: readonly KeyItem[]): number[][] {
     if (home) home.push(i);
     else columns.push([i]);
   }
+  // A key names each sample once: a column whose captions repeat is plan
+  // symbols with their tags, a schedule's rows or one note beside several.
   return columns.filter(
     (col) =>
       col.length >= KEY_ROWS &&
-      new Set(col.map((i) => (items[i] as KeyItem).kind)).size >= KEY_KINDS,
+      new Set(col.map((i) => (items[i] as KeyItem).kind)).size >= KEY_KINDS &&
+      new Set(
+        col.map((i) => (items[i] as KeyItem).caption?.text.trim() ?? String(i)),
+      ).size === col.length,
   );
 }
 
@@ -136,6 +191,8 @@ export function sampleOf<S extends Sampled & { rank?: number }>(
   kind: Sampled,
   samples: readonly S[],
   otherShape = true,
+  /** The samples a kind may match by layer and colour alone. */
+  byFamily: (s: S) => boolean = () => true,
 ): S | null {
   // A sample drawn in fewer parts wins a tie: a plain ring is the ring's
   // sample before the outline of a filled disc is.
@@ -153,6 +210,7 @@ export function sampleOf<S extends Sampled & { rank?: number }>(
     samples
       .filter(
         (s) =>
+          byFamily(s) &&
           s.shape === kind.shape &&
           styleFamily(s.style) === family &&
           within(s.size, kind.size),

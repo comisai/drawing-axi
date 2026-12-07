@@ -12,7 +12,9 @@ import {
   likeSample,
   placedText,
   sampleOf,
+  standsAlone,
   styleFamily,
+  symbolLike,
 } from '../../src/drawing/key.ts';
 import type { Label } from '../../src/drawing/model.ts';
 
@@ -91,6 +93,88 @@ describe('keyColumns', () => {
         item(50, 400, 'square'),
       ]),
       [],
+    );
+  });
+});
+
+describe('a key apart from notes and tags', () => {
+  it('takes no mark with no breadth for a symbol', () => {
+    assert.equal(symbolLike('3.75 x 0 m'), false);
+    assert.equal(symbolLike('0.4 x 0.35 m'), true);
+    assert.equal(symbolLike('2 x 2 mm on paper'), true);
+  });
+  it('takes a sample standing alone on its line, not a letter of a row of strokes', () => {
+    const row = [0, 1, 2, 3, 4].map((i) => ({ x: 100 + i * 6, y: 50 }));
+    assert.equal(standsAlone(row, 100, 50, 5), false);
+    // A disc's fill and outline at one place are one sample.
+    assert.equal(
+      standsAlone(
+        [
+          { x: 100, y: 50 },
+          { x: 100.5, y: 50 },
+          { x: 100, y: 80 },
+        ],
+        100,
+        50,
+        10,
+      ),
+      true,
+    );
+  });
+  it('takes no column whose captions start and end at odd places, as tags beside plan symbols do', () => {
+    const at = (y: number, kind: string, x0: number, x1: number) => ({
+      x: 50,
+      y,
+      sizePt: 10,
+      kind,
+      caption: { x0, x1, text: `${kind} sample`, height: 4 },
+    });
+    assert.deepEqual(
+      keyColumns([
+        at(100, 'disc', 70, 120),
+        at(120, 'ring', 90, 130),
+        at(140, 'square', 64, 160),
+      ]),
+      [],
+    );
+    // Lined up on the left, as a left-to-right key is; or on the right, as a
+    // right-to-left key beside its samples is.
+    assert.deepEqual(
+      keyColumns([
+        at(100, 'disc', 70, 120),
+        at(120, 'ring', 71, 150),
+        at(140, 'square', 70, 99),
+      ]),
+      [[0, 1, 2]],
+    );
+    // A caption written twice names no key: a schedule's rows repeat.
+    assert.deepEqual(
+      keyColumns([
+        at(100, 'disc', 70, 120),
+        at(120, 'ring', 70, 120),
+        at(140, 'square', 70, 120),
+        at(160, 'ring', 70, 120),
+      ]),
+      [],
+    );
+    // One tag beside each of a column of plan symbols names no key.
+    assert.deepEqual(
+      keyColumns(
+        [
+          at(100, 'disc', 70, 120),
+          at(120, 'ring', 70, 120),
+          at(140, 'square', 70, 120),
+        ].map((it) => ({ ...it, caption: { ...it.caption, text: 'R-1' } })),
+      ),
+      [],
+    );
+    assert.deepEqual(
+      keyColumns([
+        at(100, 'disc', -60, 40),
+        at(120, 'ring', -10, 41),
+        at(140, 'square', -90, 40),
+      ]),
+      [[0, 1, 2]],
     );
   });
 });

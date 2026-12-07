@@ -13,7 +13,9 @@ import {
   likeSample,
   placedText,
   sampleOf,
+  standsAlone,
   styleFamily,
+  symbolLike,
 } from '../drawing/key.ts';
 import { LEGEND_CONFIDENCE } from '../drawing/legend.ts';
 import { mainView, outsideParts } from '../drawing/mainview.ts';
@@ -2129,14 +2131,34 @@ export async function summary(input: CommandInput): Promise<string> {
     // The parts of one sample at one place, beside one caption, are one
     // row of a column.
     const found: Array<{ ps: Json[]; caption: Label; item: KeyItem }> = [];
-    for (const p of rows(symbolDoc, 'places')) {
+    const sheetPlaces = rows(symbolDoc, 'places');
+    // Each place's middle, by its row of the sheet, to find what stands on
+    // a sample's line.
+    const ROW = 20;
+    const byRow = new Map<number, Array<{ x: number; y: number }>>();
+    for (const p of sheetPlaces) {
+      const pt = { x: num(p.x), y: num(p.y) };
+      const r = Math.floor(pt.y / ROW);
+      const list = byRow.get(r);
+      if (list) list.push(pt);
+      else byRow.set(r, [pt]);
+    }
+    const onLine = (y: number, sizePt: number) => {
+      const out: Array<{ x: number; y: number }> = [];
+      const r0 = Math.floor((y - sizePt) / ROW);
+      const r1 = Math.floor((y + sizePt) / ROW);
+      for (let r = r0; r <= r1; r++) out.push(...(byRow.get(r) ?? []));
+      return out;
+    };
+    for (const p of sheetPlaces) {
       const x = num(p.x);
       const y = num(p.y);
       if (text(p.shape) === 'line' || nearLegend(x, y) || inBar(x, y)) continue;
       const sizePt = sizePtOf(p);
-      if (!sizePt) continue;
+      if (!sizePt || !symbolLike(text(p.size))) continue;
       const caption = captionBeside(labels, x, y, sizePt, true);
       if (!caption) continue;
+      if (!standsAlone(onLine(y, sizePt), x, y, sizePt)) continue;
       const same = found.find(
         (f) =>
           f.caption === caption.label &&
@@ -2151,7 +2173,18 @@ export async function summary(input: CommandInput): Promise<string> {
         found.push({
           ps: [p],
           caption: caption.label,
-          item: { x, y, sizePt, kind: `${text(p.shape)}|${text(p.size)}` },
+          item: {
+            x,
+            y,
+            sizePt,
+            kind: `${text(p.shape)}|${text(p.size)}`,
+            caption: {
+              x0: caption.label.x0,
+              x1: caption.label.x1,
+              text: caption.label.text,
+              height: caption.label.y1 - caption.label.y0,
+            },
+          },
         });
     }
     for (const column of keyColumns(found.map((f) => f.item))) {
@@ -2301,16 +2334,23 @@ export async function summary(input: CommandInput): Promise<string> {
     const m = /^([\d.]+)\s*x\s*([\d.]+)\s*(?:m|mm on paper)$/.exec(size.trim());
     return m ? Math.max(Number(m[1]), Number(m[2])) : 0;
   };
-  const parts = spots.flatMap((spot) =>
-    spot.parts.map((part) => ({
+  // Every sample, in the order read, a legend line's too, as a kind's
+  // sample. A legend or key sample in fewer parts wins a tie of size; only a
+  // legend or key sample is matched by layer and colour alone.
+  const spotOf = new Map<Sample, Spot>();
+  for (const spot of spots)
+    for (const part of spot.parts) spotOf.set(part, spot);
+  const parts = sampled.map((part) => {
+    const spot = spotOf.get(part) ?? null;
+    return {
       shape: part.shape,
       style: part.style,
       size: sizeOf(part.size),
-      rank: spot.parts.length,
+      rank: spot?.keyed ? spot.parts.length : 1,
       part,
       spot,
-    })),
-  );
+    };
+  });
   const unlike: string[] = [];
   const legendShape = new Map<(typeof kindList)[number], string>();
   const matched = new Map<(typeof kindList)[number], (typeof parts)[number]>();
@@ -2321,6 +2361,8 @@ export async function summary(input: CommandInput): Promise<string> {
     const sample = sampleOf(
       { shape: k.shape, style: k.style, size: sizeOf(k.size) },
       parts,
+      true,
+      (p) => !!p.spot?.keyed,
     );
     if (sample) {
       matched.set(k, sample);
@@ -2328,13 +2370,13 @@ export async function summary(input: CommandInput): Promise<string> {
     }
     if (sample && sample.shape !== k.shape)
       unlike.push(
-        `the legend's ${sample.spot.caption} is a ${sample.shape}; the ${k.count} on the plan in its style and size are ${k.shape}, first at ${k.first}`,
+        `the legend's ${sample.part.caption} is a ${sample.shape}; the ${k.count} on the plan in its style and size are ${k.shape}, first at ${k.first}`,
       );
     return {
       shape: k.shape,
       size: k.size,
       count: k.count,
-      legend: sample?.spot.caption ?? '-',
+      legend: sample?.part.caption ?? '-',
       style: k.style,
       first_at: k.first,
     };
@@ -2342,7 +2384,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // How many of each legend or key sample the drawing places: the kinds it
   // names, counted under the part of the sample they match. None placed is
   // said as searched, with any of its shape and size in another colour.
-  const placedRows = spots
+  const placedAll = spots
     .filter((spot) => spot.keyed)
     .map((spot) => {
       const own = parts.filter((p) => p.spot === spot);
@@ -2377,7 +2419,16 @@ export async function summary(input: CommandInput): Promise<string> {
         others: others.reduce((t, k) => t + k.count, 0),
         others_at: others[0]?.first ?? null,
       };
-    });
+    })
+    .filter((r) => symbolLike(r.size));
+  // A sample written twice, in the legend and a key, is one row.
+  const placedRows = placedAll.filter(
+    (r, i) =>
+      placedAll.findIndex(
+        (o) =>
+          o.caption === r.caption && o.shape === r.shape && o.size === r.size,
+      ) === i,
+  );
   const keySpots = spots.some(
     (s) => keyGiven && s.keyed && inBox(keyGiven, s.x, s.y),
   );
