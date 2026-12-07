@@ -86,14 +86,30 @@ describe('keyColumns', () => {
       keyColumns([item(50, 100, 'disc'), item(50, 120, 'ring')]),
       [],
     );
-    // Leader arrowheads beside callout notes: one shape at two sizes.
+    // Leader arrowheads beside callout notes: smaller than the notes' text.
+    const noted = (y: number, kind: string, sizePt: number, text: string) => ({
+      x: 50,
+      y,
+      sizePt,
+      kind,
+      caption: { x0: 60, x1: 120, text, height: 14 },
+    });
     assert.deepEqual(
       keyColumns([
-        item(50, 100, 'triangle|0.2 x 0.08 m'),
-        item(50, 120, 'triangle|0.13 x 0.05 m'),
-        item(50, 140, 'triangle|0.2 x 0.08 m'),
+        noted(100, 'triangle|0.2 x 0.08 m', 11, 'Turn here'),
+        noted(124, 'triangle|0.13 x 0.05 m', 7, 'Sleeve'),
+        noted(148, 'triangle|0.2 x 0.08 m', 11, 'Solar line'),
       ]),
       [],
+    );
+    // A key of one shape at two sizes, drawn as large as its text, is one.
+    assert.deepEqual(
+      keyColumns([
+        noted(100, 'polygon|0.55 x 0.45 m', 16, 'Hose reel'),
+        noted(124, 'polygon|0.7 x 0.45 m', 20, 'Extinguisher'),
+        noted(148, 'polygon|0.55 x 0.45 m', 16, 'Fire point'),
+      ]),
+      [[0, 1, 2]],
     );
     assert.equal(KEY_ROWS, 3);
     assert.deepEqual(

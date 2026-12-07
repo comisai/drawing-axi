@@ -7,10 +7,12 @@
 // - a key stands apart from the legend as a column: at least KEY_ROWS
 //   captioned samples one under the other, their middles within a sample's
 //   size across, each row at most KEY_GAP sample sizes below the one above,
-//   of at least KEY_KINDS shapes, each caption a different text, the
+//   of at least KEY_KINDS kinds, each caption a different text, the
 //   captions lined up on one edge within CAPTION_LINE text heights
-//   [default]. A column of one shape is a series of placed symbols with
-//   their tags, or leader arrowheads beside notes, not a key; nor are tags written at odd offsets beside plan
+//   [default]. A column of one kind is a series of placed symbols with
+//   their tags, not a key; nor is a column whose largest sample is shorter
+//   than SAMPLE_TO_TEXT times its captions' height, as leader arrowheads
+//   beside notes are [default: a key draws samples as large as its text]; nor are tags written at odd offsets beside plan
 //   symbols. A sample stands alone on its line: no other symbol within
 //   ALONE sample sizes beside it, as letters of unread stroke text stand in
 //   a row. The gap between a sample and its caption is clear: at most
@@ -30,8 +32,10 @@ import type { Label } from './model.ts';
 export const SAMPLE_SIZE_SHARE = 0.3;
 /** A key column holds at least this many captioned samples. */
 export const KEY_ROWS = 3;
-/** And at least this many shapes. */
+/** And at least this many kinds of shape and size. */
 export const KEY_KINDS = 2;
+/** A column's largest sample is at least this many caption heights long. */
+export const SAMPLE_TO_TEXT = 1;
 /** Each row of a column is at most this many sample sizes below the last. */
 export const KEY_GAP = 6;
 /** A key's captions start or end within this many text heights of each other. */
@@ -103,7 +107,7 @@ export interface KeyItem {
   x: number;
   y: number;
   sizePt: number;
-  /** Shape and size, `shape|size`: one shape counts once toward KEY_KINDS. */
+  /** Shape and size: two samples of one kind count once toward KEY_KINDS. */
   kind: string;
   /** The caption: a key's captions line up on one end, and differ. */
   caption?: { x0: number; x1: number; text: string; height: number };
@@ -182,12 +186,21 @@ export function gapCrossings(
   return counts;
 }
 
-/** The shapes of a kind, `shape|size` joined by `+`, without their sizes. */
-const shapesOf = (kind: string): string =>
-  kind
-    .split('+')
-    .map((k) => k.split('|')[0])
-    .join('+');
+/**
+ * Whether a column's largest sample is at least SAMPLE_TO_TEXT times as
+ * long as its captions are high (the median caption): a key draws its
+ * samples as large as its lettering, where leader arrowheads beside notes
+ * are smaller than the notes' text.
+ */
+function drawnToScale(col: readonly KeyItem[]): boolean {
+  const heights = col
+    .map((c) => c.caption?.height ?? 0)
+    .filter((h) => h > 0)
+    .sort((a, b) => a - b);
+  if (!heights.length) return true;
+  const median = heights[Math.floor(heights.length / 2)] as number;
+  return Math.max(...col.map((c) => c.sizePt)) >= SAMPLE_TO_TEXT * median;
+}
 
 /**
  * The columns of captioned samples that make a key, as indexes into
@@ -229,8 +242,8 @@ export function keyColumns(items: readonly KeyItem[]): number[][] {
   return columns.filter(
     (col) =>
       col.length >= KEY_ROWS &&
-      new Set(col.map((i) => shapesOf((items[i] as KeyItem).kind))).size >=
-        KEY_KINDS &&
+      new Set(col.map((i) => (items[i] as KeyItem).kind)).size >= KEY_KINDS &&
+      drawnToScale(col.map((i) => items[i] as KeyItem)) &&
       new Set(
         col.map((i) => (items[i] as KeyItem).caption?.text.trim() ?? String(i)),
       ).size === col.length,
