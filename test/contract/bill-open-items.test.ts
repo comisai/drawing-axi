@@ -480,6 +480,9 @@ describe('bill: label kinds no row files (--labels)', () => {
         ['GENERAL NOTES', 1],
         ['A', 9],
         ['See detail 4 on sheet P-201 for every fixing', 2],
+        // In the title strip, outside the main view, and in the legend box.
+        ['ISSUED FOR TENDER', 3, '1150,800'],
+        ['Gas valve', 2, '900,100'],
       ],
       unfiled: ['Valve chamber (4)', 'Meter niche (2)'],
       counted: 'FD',
@@ -491,6 +494,7 @@ describe('bill: label kinds no row files (--labels)', () => {
         ['גומחת מונה', 5],
         ['Ø110', 4],
         ['חדר רחצה', 2],
+        ['לעיון', 2, '1150,800'],
       ],
       unfiled: ['תא מגופים (3)'],
       counted: 'גומחת מונה',
@@ -502,14 +506,22 @@ describe('bill: label kinds no row files (--labels)', () => {
     for (const [lang, k] of Object.entries(KINDS)) {
       save(
         `k-${lang}.json`,
-        summary(k.file, { room_names: ROOMS[lang as 'en' | 'he'] }),
+        summary(k.file, {
+          room_names: ROOMS[lang as 'en' | 'he'],
+          main_view: { box: [20, 20, 1100, 760], basis: 'frame' },
+          legend_box: [850, 40, 1000, 200],
+        }),
       );
       writeFileSync(
         join(dir, `k-${lang}-labels.json`),
         JSON.stringify({
           file: k.file,
           page: 1,
-          labels: k.labels.map(([text, count]) => ({ text, count, at: '1,1' })),
+          labels: k.labels.map(([text, count, at]) => ({
+            text,
+            count,
+            at: at ?? '100,100',
+          })),
         }),
       );
       save(`k-${lang}-counts.json`, {

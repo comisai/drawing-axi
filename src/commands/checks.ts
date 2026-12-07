@@ -1,7 +1,9 @@
 // bill's open-item checks: what the sheets show that the bill does not file.
 // - Label kinds (--labels): each text written at least --kind-labels times
-//   on a sheet, as `labels --save` lists them, that is no counted item, size
-//   label, system label, room, row or "not a quantity" (--not-quantity).
+//   on a sheet, as `labels --save` lists them, inside the summary's main view
+//   and outside its legend and the boxes it left out, that is no counted
+//   item, size label, system label, room, row or "not a quantity"
+//   (--not-quantity).
 // - Riser labels: the tags and one-label risers a summary read on a sheet
 //   that no --counts save of that sheet counts.
 // - Pipe per head: each floor's bill metres over its heads, against a range.
@@ -73,6 +75,19 @@ export interface SheetRef {
   file: string;
   page: number;
   key: string;
+  /**
+   * Whether a place lies aside from the drawing: outside the summary's main
+   * view (a title strip or margin), in its legend box or in a box it left
+   * out. A label written there is no kind.
+   */
+  aside?: (x: number, y: number) => boolean;
+}
+
+/** A label's place: `at` "x,y" of a `labels --save`, or x and y of `--each`. */
+function placeOf(r: Json): [number, number] | null {
+  if (typeof r.x === 'number' && typeof r.y === 'number') return [r.x, r.y];
+  const m = /^(-?[\d.]+),(-?[\d.]+)$/.exec(text(r.at));
+  return m ? [Number(m[1]), Number(m[2])] : null;
 }
 
 /**
@@ -124,6 +139,10 @@ export function readLabels(
     for (const r of rows(doc, 'labels')) {
       const t = text(r.text).trim();
       if (!t) continue;
+      // A text in the title strip, the legend or a box left out is no kind
+      // (a labels --save keeps a text's first place; --each every place).
+      const at = placeOf(r);
+      if (at && sheet.aside?.(at[0], at[1])) continue;
       // labels --save counts a text; labels --each --save lists each place.
       const n = typeof r.count === 'number' ? Math.max(1, r.count) : 1;
       texts.set(t, (texts.get(t) ?? 0) + n);

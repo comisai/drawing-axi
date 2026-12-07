@@ -811,6 +811,23 @@ const inBoxes = (boxes: number[][], x: number, y: number): boolean =>
       y <= (b[3] as number),
   );
 
+/**
+ * Whether a place on a summary's sheet lies aside from the drawing: outside
+ * its main view (a title strip or margin), in its legend box, or in a box it
+ * left out.
+ */
+function asideOf(doc: Json): (x: number, y: number) => boolean {
+  const view = boxArray((doc.main_view as Json | null | undefined)?.box);
+  const legend = boxArray(doc.legend_box);
+  const out = (
+    Array.isArray(doc.excluded) ? doc.excluded.map(boxArray) : []
+  ).filter((b): b is number[] => b !== null);
+  return (x, y) =>
+    (!!view && !inBoxes([view], x, y)) ||
+    (!!legend && inBoxes([legend], x, y)) ||
+    inBoxes(out, x, y);
+}
+
 /** A saved box as [x0, y0, x1, y1], or null. */
 const boxArray = (v: unknown): number[] | null =>
   Array.isArray(v) && v.length === 4 && v.every((n) => typeof n === 'number')
@@ -2201,7 +2218,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const notQuantity = readNotQuantity(input);
   const labelSaves = readLabels(
     input,
-    sheets,
+    sheets.map((s) => ({ ...s, aside: asideOf(s.doc) })),
     (a) => splitArg(input, a),
     (f, what) => readJson(input, f, what),
   );
