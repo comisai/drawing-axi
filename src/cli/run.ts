@@ -118,13 +118,12 @@ export const COMMANDS: readonly CommandSpec[] = [
       out: {
         type: 'string',
         value: '<file.png|file.svg>',
-        summary: 'Also draw the sheet with labels and a grid',
+        summary: 'Also draw it with labels and a grid',
       },
       risers: {
         type: 'string',
         value: '<words>',
-        summary:
-          'Riser direction words, as tags takes them; default UP|DN|DOWN',
+        summary: 'Riser direction words, default UP|DN|DOWN',
       },
       xlsx: {
         type: 'string',
@@ -143,19 +142,19 @@ export const COMMANDS: readonly CommandSpec[] = [
       'storey-box': {
         type: 'string',
         value: '<x0,y0,x1,y1>',
-        summary: 'Read storeys only in this box, no storey word needed',
+        summary: 'Read storeys only in this box',
       },
       'storey-word': {
         type: 'string',
         multiple: true,
         value: '<word>',
-        summary: 'Another word that marks a storey label',
+        summary: 'Another storey word',
       },
       'list-layer': {
         type: 'string',
         multiple: true,
         value: '<layer>',
-        summary: 'List a grey or black layer as unassigned',
+        summary: 'List a grey/black layer as unassigned',
       },
       legend: {
         type: 'string',
@@ -172,6 +171,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         multiple: true,
         value: '<system>',
         summary: 'A system the boxes may empty',
+      },
+      'part-mm': {
+        type: 'string',
+        value: '<mm>',
+        summary: 'Plan part box size both ways, default 50',
       },
       force: {
         type: 'boolean',

@@ -4,7 +4,8 @@
 // outside the main view. A short run counts as much as a long one. Made-up
 // sheets (test/fixtures/summary.ts) with a short Vent system, in two title
 // strip layouts, and on a sheet with no frame, where --main-view names the
-// plan's field.
+// plan's field. A box at least --part-mm (50 mm) across both ways splits off
+// a part of the plan and may empty a system drawn only there.
 
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
@@ -74,6 +75,10 @@ before(() => {
 
 const REFUSAL =
   /^The boxes leave out all of Vent \(1\.5 m\) on this sheet\. Exclude only a legend, key plan or title area; file a false run with --assign\..* name it with --empties '<system>'\.$/;
+/** A part of the plan round the Vent run, 260 points (92 mm) across both ways, inside the main view. */
+const PART = '600,40,860,300';
+/** A box 100 points (35 mm) across both ways round the Vent run. */
+const SQUARE = '600,150,700,250';
 
 describe('summary --exclude and whole systems', () => {
   for (const file of ['right.pdf', 'bottom.pdf'])
@@ -162,6 +167,64 @@ describe('summary --exclude and whole systems', () => {
     assert.match(
       String(body(bad.stdout).message),
       /^--empties Steam names no system of this sheet/,
+    );
+  });
+
+  it('takes a box that splits off a part of the plan holding all of a system, and names it', async () => {
+    const r = await run('summary', 'right.pdf', '--exclude', PART);
+    assert.equal(r.code, 0, r.stdout);
+    const doc = body(r.stdout);
+    assert.match(
+      String(doc.emptied),
+      /^Vent 1\.5 m \(in a part of the plan the boxes split off, a box at least 50 mm across\): the boxes leave out all of it on this sheet$/,
+    );
+    const kept = rowsOf(doc, 'systems');
+    assert.equal(kept.find((s) => s.system === 'Vent')?.length_m ?? 0, 0);
+    assert.ok(
+      (kept.find((s) => s.system === 'Cold water')?.length_m as number) > 0,
+    );
+  });
+
+  it('takes a split of the sheet in two, the left part kept, the right part with all of a system left out', async () => {
+    const r = await run('summary', 'right.pdf', '--exclude', '560,0,1191,842');
+    assert.equal(r.code, 0, r.stdout);
+    assert.match(
+      String(body(r.stdout).emptied),
+      /^Vent 1\.5 m \(in a part of the plan the boxes split off/,
+    );
+  });
+
+  it('refuses a box narrower than --part-mm both ways, and takes it with a smaller --part-mm', async () => {
+    const r = await run('summary', 'right.pdf', '--exclude', SQUARE);
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(String(body(r.stdout).message), REFUSAL);
+    const small = await run(
+      'summary',
+      'right.pdf',
+      '--exclude',
+      SQUARE,
+      '--part-mm',
+      '30',
+    );
+    assert.equal(small.code, 0, small.stdout);
+    assert.match(
+      String(body(small.stdout).emptied),
+      /^Vent 1\.5 m \(in a part of the plan the boxes split off, a box at least 30 mm across\)/,
+    );
+    const big = await run(
+      'summary',
+      'right.pdf',
+      '--exclude',
+      PART,
+      '--part-mm',
+      '100',
+    );
+    assert.equal(big.code, 2, big.stdout);
+    const bad = await run('summary', 'right.pdf', '--part-mm', '0');
+    assert.equal(bad.code, 2, bad.stdout);
+    assert.match(
+      String(body(bad.stdout).message),
+      /^--part-mm takes a size in mm on paper/,
     );
   });
 
