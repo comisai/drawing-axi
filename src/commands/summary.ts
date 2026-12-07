@@ -2578,7 +2578,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const unwritten = series.filter((t) => t.legend === false);
 
   // Boxes that leave out all of a system's measured length on the sheet
-  // are refused, short run or long, unless each box that does lies where
+  // are refused, short run or long, unless all of that length lies where
   // this summary read no plan: in the legend, in a symbol key, or outside
   // the main view (the title strip, a key plan there, the margin).
   // --main-view, --legend and --key move those areas where they are misread.
@@ -2604,38 +2604,25 @@ export async function summary(input: CommandInput): Promise<string> {
         : []),
       ...keyBoxes.map((k) => k.box),
     ];
-    const apartFromPlan = (b: Box): boolean =>
-      areas.some(
-        (a) => b.x0 >= a.x0 && b.y0 >= a.y0 && b.x1 <= a.x1 && b.y1 <= a.y1,
-      ) ||
-      (!!view &&
-        !(
-          b.x0 < view.box.x1 - 1 &&
-          b.x1 > view.box.x0 + 1 &&
-          b.y0 < view.box.y1 - 1 &&
-          b.y1 > view.box.y0 + 1
-        ));
-    const apartBoxes = excluded.filter(apartFromPlan);
-    if (gone.length && apartBoxes.length < excluded.length) {
-      // Measured again without the boxes in the plan: a system they alone
-      // empty is still there.
-      const check = apartBoxes.length
-        ? await run(
-            measure,
-            {
-              group: groups,
-              bands: wholeBands,
-              exclude: [
-                ...(legendBox ? [legendBox.join(',')] : []),
-                ...viewBoxes,
-                ...apartBoxes.map(boxText),
-              ],
-            },
-            'apart measure',
-          )
-        : wholeDoc;
-      const checkBy = byGroup(check);
-      const lost = gone.filter(([g]) => round(checkBy.get(g) ?? 0, 2) > 0);
+    // What of each emptied system lies in the plan: its runs, measured
+    // without the boxes, whose middle is inside the main view and in no
+    // legend or key. None there, and the boxes took only a key plan, title
+    // strip, margin, legend or key, however far they reach.
+    const inPlan = (x: number, y: number): boolean =>
+      (!view || inBox(view.box, x, y)) && !areas.some((a) => inBox(a, x, y));
+    const planBy = new Map<string, number>();
+    for (const r of rows(wholeDoc, 'runs')) {
+      const from = r.from as number[] | undefined;
+      const to = r.to as number[] | undefined;
+      if (!from || !to) continue;
+      const x = ((from[0] ?? 0) + (to[0] ?? 0)) / 2;
+      const y = ((from[1] ?? 0) + (to[1] ?? 0)) / 2;
+      if (!inPlan(x, y)) continue;
+      const g = text(r.group);
+      planBy.set(g, (planBy.get(g) ?? 0) + num(r.length_m));
+    }
+    if (gone.length) {
+      const lost = gone.filter(([g]) => (planBy.get(g) ?? 0) > 0);
       if (lost.length)
         throw usage(
           `The boxes leave out all of ${lost

@@ -102,6 +102,21 @@ describe('summary --exclude and whole systems', () => {
       );
     });
 
+  it('takes a strip box that reaches a little into the plan, when the system it empties lies only in the strip', async () => {
+    const r = await run(
+      'summary',
+      'right-strip.pdf',
+      '--exclude',
+      '860,550,1060,570',
+    );
+    assert.equal(r.code, 0, r.stdout);
+    assert.equal(
+      rowsOf(body(r.stdout), 'systems').find((s) => s.system === 'Vent')
+        ?.length_m ?? 0,
+      0,
+    );
+  });
+
   it('still takes boxes that leave out the whole drawing, for a counts-only summary', async () => {
     const r = await run('summary', 'right.pdf', '--exclude', '0,0,1191,842');
     assert.equal(r.code, 0, r.stdout);
