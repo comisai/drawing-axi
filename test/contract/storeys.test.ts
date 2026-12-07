@@ -35,8 +35,18 @@ function marked(c: Content): void {
   c.text('R1 rain riser', 960, 240, 9);
 }
 
+/** The level list again, with a use written beside its entries. */
+function used(c: Content): void {
+  marked(c);
+  c.grey(0, 1);
+  ['LOFTS', 'LOFTS', 'SHOPS'].forEach((t, i) => {
+    c.text(t, 36, 669 + i * 9, 7);
+  });
+}
+
 before(() => {
   dir = realpathSync(fixtureFolder());
+  writeFileSync(join(dir, 'used.pdf'), plumbingSheet({ extra: used }));
   writeFileSync(join(dir, 'marked.pdf'), plumbingSheet({ extra: marked }));
   writeFileSync(join(dir, 'plain.pdf'), plumbingSheet());
 });
@@ -61,6 +71,19 @@ describe('summary storeys and tag series', () => {
       ['5', '4', '3', '2', '1', '0', 'B1'],
     );
     assert.equal(saved.storey_groups[0].how, 'storey words');
+  });
+
+  it('names the use written beside the entries of the level list', async () => {
+    const doc = await ok('summary', 'used.pdf', '--save', 'used.json');
+    assert.match(
+      String(doc.storeys),
+      /^00-04, B1, 5 Roof: 7 storeys at .*; no elevation written beside them; beside the entries: 03-04: LOFTS; 02: SHOPS$/,
+    );
+    const saved = JSON.parse(readFileSync(join(dir, 'used.json'), 'utf8'));
+    assert.deepEqual(
+      saved.storeys.map((s: { id: string; use?: string }) => s.use ?? null),
+      [null, 'LOFTS', 'LOFTS', 'SHOPS', null, null, null],
+    );
   });
 
   it('lists the tag series no legend label writes', async () => {
