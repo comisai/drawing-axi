@@ -476,7 +476,7 @@ function usesOf(
 
 /**
  * The uses the storeys carry, each as its storeys written short and the
- * word: "24-38: RESIDENTIAL; B1-B3: PARKING", in the order read. Null when
+ * word: "03-04: LOFTS; 02: SHOPS", in the order read. Null when
  * no storey has one.
  */
 export function storeyUses(groups: readonly StoreyGroup[]): string | null {
