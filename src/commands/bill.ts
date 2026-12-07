@@ -20,6 +20,7 @@
 
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
+import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { feetDoc, feetTables, unitsOf } from '../output/units.ts';
 import {
@@ -30,6 +31,19 @@ import {
 } from '../output/views.ts';
 import type { Cell, Formula, Table } from '../output/xlsx.ts';
 import { answerOf, askOverOf } from './answer.ts';
+import {
+  filingRules,
+  filingText,
+  headRangeOf,
+  headWordsOf,
+  isHeadRow,
+  kindKey,
+  kindLabelsOf,
+  readLabels,
+  readNotQuantity,
+  risersOf,
+  unfiledKinds,
+} from './checks.ts';
 import {
   list,
   MAX_FILE_BYTES,
@@ -46,6 +60,12 @@ type Json = Record<string, unknown>;
 
 /** At most this many saved files in one bill. */
 const MAX_FILES = 500;
+/**
+ * A --rows basis that names tags (`tags`, `counted tags`, Hebrew `תגים`): the
+ * worker counted the floor's riser tags into its own rows.
+ */
+const TAGS_BASIS =
+  /(?<![A-Za-z])tags?(?![A-Za-z])|\u05EA\u05D2(?:\u05D9\u05EA)?\u05D9\u05DD|\u05EA\u05D2\u05D9\u05D5\u05EA/iu;
 /** A CSV of extra rows is at most this large, and this many rows. */
 const MAX_CSV_BYTES = 4 * 1024 * 1024;
 const MAX_CSV_ROWS = 20_000;
@@ -263,6 +283,35 @@ const WORDS = {
     roomApartText: (n: number) =>
       `${n} sheets of this floor name rooms and no --overlap places them on each other: a room named on both is counted on each`,
     roomGap: 'rooms',
+    roomStaleText: (p: number) =>
+      `page ${p}: its summary was saved before it recorded where each room is named, so its rooms are not on the Rooms sheet: save it again`,
+    notFiledColumns: ['not_filed'],
+    headColumns: ['heads', 'per_head_m'],
+    filingRow: 'filing rules',
+    gapRisers: 'riser labels',
+    risersText: (n: number) =>
+      `${plural(n, 'riser label')} (tags and one-label risers) counted by no --counts save; run \`tags --save\` and pass it`,
+    risersNext:
+      'Run `drawing-axi tags <file.pdf> --save <tags.json>` on each sheet, then this command again with --counts <floor>=<tags.json>',
+    gapNear: 'near spellings',
+    nearText: (near: string, counted: string, n: number) =>
+      `'${near}' near '${counted}' not counted (${n})`,
+    nearNext: (counted: string, near: string) =>
+      `If it names the same item, count it with --count '${counted}|${near}'; if not, leave it`,
+    gapPerHead: 'pipe per head',
+    perHeadText: (
+      m: number,
+      heads: number,
+      per: number,
+      lo: number,
+      hi: number,
+    ) =>
+      `${m} m over ${plural(heads, 'head')}: ${per} m per head, outside ${lo}-${hi} m: check the pipe and the heads; nothing is changed`,
+    gapKinds: 'label kinds',
+    kindsText: (n: number, shown: string) =>
+      `${plural(n, 'label kind')} on the sheet in no row, size, system or room: ${shown}`,
+    kindsNext:
+      "Count each with labels --count and --counts, add it with --rows, or give --not-quantity '<text>=<reason>'",
   },
   he: {
     bill: 'כתב כמויות',
@@ -426,6 +475,35 @@ const WORDS = {
     roomApartText: (n: number) =>
       `${n} גיליונות של הקומה מציינים חדרים ואין --overlap שממקם אותם זה על זה: חדר המסומן בשניהם נספר בכל אחד`,
     roomGap: 'חדרים',
+    roomStaleText: (p: number) =>
+      `עמוד ${p}: הסיכום שלו נשמר לפני שתיעד היכן כל חדר מסומן, ולכן החדרים שלו אינם בגיליון החדרים: לשמור אותו מחדש`,
+    notFiledColumns: ['תוויות שלא שויכו'],
+    headColumns: ['ראשים', "צנרת לראש (מ')"],
+    filingRow: 'כללי שיוך',
+    gapRisers: 'תוויות זקפים',
+    risersText: (n: number) =>
+      `${n} תוויות זקפים (תגים וזקפים בתווית אחת) שאף שמירת --counts לא ספרה; להריץ \`tags --save\` ולצרף`,
+    risersNext:
+      'להריץ `drawing-axi tags <file.pdf> --save <tags.json>` לכל גיליון, ואז את הפקודה הזו שוב עם --counts <floor>=<tags.json>',
+    gapNear: 'כתיב קרוב',
+    nearText: (near: string, counted: string, n: number) =>
+      `'${near}' קרוב ל-'${counted}' ולא נספר (${n})`,
+    nearNext: (counted: string, near: string) =>
+      `אם הוא אותו פריט, לספור אותו עם --count '${counted}|${near}'; אם לא, להשאיר`,
+    gapPerHead: 'צנרת לראש',
+    perHeadText: (
+      m: number,
+      heads: number,
+      per: number,
+      lo: number,
+      hi: number,
+    ) =>
+      `${m} מ' ל-${heads} ראשים: ${per} מ' לראש, מחוץ לטווח ${lo}-${hi} מ': לבדוק את הצנרת ואת הראשים; דבר לא שונה`,
+    gapKinds: 'סוגי תוויות',
+    kindsText: (n: number, shown: string) =>
+      `${n} סוגי תוויות בגיליון שאינם באף שורה, קוטר, מערכת או חדר: ${shown}`,
+    kindsNext:
+      "לספור כל אחד עם labels --count ו---counts, להוסיף עם --rows, או לתת --not-quantity '<text>=<reason>'",
   },
 } as const;
 
@@ -717,6 +795,12 @@ interface CountsIn {
     places: Array<[number, number]>;
     leftOut: number;
   }>;
+  /**
+   * The near spellings a `labels --count` save listed and did not count,
+   * outside the legend box and the boxes left out: the text counted, the
+   * spelling, and its places.
+   */
+  near: Array<{ text: string; near: string; n: number }>;
 }
 
 const inBoxes = (boxes: number[][], x: number, y: number): boolean =>
@@ -727,6 +811,36 @@ const inBoxes = (boxes: number[][], x: number, y: number): boolean =>
       y >= (b[1] as number) &&
       y <= (b[3] as number),
   );
+
+/**
+ * Whether a place on a summary's sheet lies aside from the drawing: outside
+ * its main view (a title strip or margin), in its legend box, or in a box it
+ * left out.
+ */
+function asideOf(doc: Json): (x: number, y: number) => boolean {
+  const view = boxArray((doc.main_view as Json | null | undefined)?.box);
+  const legend = boxArray(doc.legend_box);
+  const out = (
+    Array.isArray(doc.excluded) ? doc.excluded.map(boxArray) : []
+  ).filter((b): b is number[] => b !== null);
+  return (x, y) =>
+    (!!view && !inBoxes([view], x, y)) ||
+    (!!legend && inBoxes([legend], x, y)) ||
+    inBoxes(out, x, y);
+}
+
+/**
+ * Whether a near spelling can name the item counted: it has two letters (a
+ * lone letter or a number is a mark; F.D is an item), and it is no label of
+ * another pipe size (CW Ø25 near CW Ø32 sizes two pipes, it does not spell
+ * one item).
+ */
+function spellsItem(near: string, counted: string): boolean {
+  if ((near.match(/\p{L}/gu) ?? []).length < 2) return false;
+  const a = sizeOf(near);
+  const b = sizeOf(counted);
+  return !(a && b && a !== b);
+}
 
 /** A saved box as [x0, y0, x1, y1], or null. */
 const boxArray = (v: unknown): number[] | null =>
@@ -912,6 +1026,7 @@ function readCounts(
         summary,
         // A tag's legend sample is an empty frame, never a tag.
         ownLegend: true,
+        near: [],
         rows: tagRows(doc, w).map((r) => ({
           text: r.text,
           size: r.size,
@@ -928,6 +1043,21 @@ function readCounts(
       doc,
       summary,
       ownLegend: 'legend_box' in doc,
+      near: rows(doc, 'near')
+        .map((r) => {
+          const all = (Array.isArray(r.places) ? r.places : [])
+            .map(pointOf)
+            .filter((p): p is [number, number] => p !== null);
+          const spelt = text(r.near);
+          return {
+            text: text(r.text),
+            near: spelt,
+            n: keep(new Set([countText(spelt)]), all).places.length,
+          };
+        })
+        .filter(
+          (r) => r.text && r.near && r.n > 0 && spellsItem(r.near, r.text),
+        ),
       rows: rows(doc, 'counts')
         .filter((c) => text(c.text))
         .map((c) => {
@@ -966,19 +1096,45 @@ export const isRoomName = (name: string): boolean =>
   /\p{L}{3,}/u.test(name) &&
   !/(?:\b(?:DN|NB)\s*\d|[\u00D8\u2300]\s*\d)/iu.test(name);
 
+/** Whether a summary names a room `isRoomName` takes, at a place. */
+const namesRooms = (doc: Json): boolean =>
+  rows(doc, 'room_names').some(
+    (r) =>
+      isRoomName(countText(text(r.room))) &&
+      Array.isArray(r.places) &&
+      r.places.length > 0,
+  );
+
 /**
- * --rooms: each summary's room_names, as counts of one sheet, so that two
- * sheets of a floor are netted by position as counted labels are. With
- * --room-names only those names are counted, each with a row on every floor;
- * without, every name `isRoomName` takes.
+ * The Rooms sheet: each summary's room_names, as counts of one sheet, so
+ * that two sheets of a floor are netted by position as counted labels are.
+ * Written whenever a summary names a room (--no-rooms leaves it out), or
+ * with --rooms. With --room-names only those names are counted, each with a
+ * row on every floor; without, every name `isRoomName` takes. Without
+ * --rooms, a summary saved before room_names is named in Gaps (stale), not
+ * refused.
  */
 function readRooms(
   input: CommandInput,
   sheets: SheetIn[],
-): { rooms: CountsIn[]; left: string[]; asked: string[] | null } {
+): {
+  rooms: CountsIn[];
+  left: string[];
+  asked: string[] | null;
+  stale: SheetIn[];
+} {
   const namesFlag = str(input.values, 'room-names');
-  if (input.values.rooms !== true && namesFlag === undefined)
-    return { rooms: [], left: [], asked: null };
+  if (input.values['no-rooms'] === true) {
+    if (input.values.rooms === true || namesFlag !== undefined)
+      throw usage(
+        '--no-rooms leaves the Rooms sheet out; leave out --rooms and --room-names with it.',
+      );
+    return { rooms: [], left: [], asked: null, stale: [] };
+  }
+  const asked0 = input.values.rooms === true || namesFlag !== undefined;
+  if (!asked0 && !sheets.some((s) => namesRooms(s.doc)))
+    return { rooms: [], left: [], asked: null, stale: [] };
+  const stale: SheetIn[] = [];
   const asked =
     namesFlag === undefined
       ? null
@@ -990,11 +1146,14 @@ function readRooms(
   const left = new Set<string>();
   const rooms = sheets.map((s): CountsIn => {
     const saved = rows(s.doc, 'room_names');
-    if (!Array.isArray(s.doc.room_names) && rows(s.doc, 'rooms').length)
-      throw new AxiError(
-        'unsupported',
-        `Summary ${s.index} (${s.file}) does not say where each room is named: it was saved by an earlier version. Run \`drawing-axi summary <file.pdf> --save <sheet>.json\` again.`,
-      );
+    if (!Array.isArray(s.doc.room_names) && rows(s.doc, 'rooms').length) {
+      if (!asked0) stale.push(s);
+      else
+        throw new AxiError(
+          'unsupported',
+          `Summary ${s.index} (${s.file}) does not say where each room is named: it was saved by an earlier version. Run \`drawing-axi summary <file.pdf> --save <sheet>.json\` again.`,
+        );
+    }
     const found = saved
       .map((r) => ({
         text: countText(text(r.room)),
@@ -1023,6 +1182,7 @@ function readRooms(
       doc: s.doc,
       summary: s,
       ownLegend: false,
+      near: [],
       rows: kept.map((r) => ({
         text: r.text,
         size: null,
@@ -1031,7 +1191,7 @@ function readRooms(
       })),
     };
   });
-  return { rooms, left: [...left], asked };
+  return { rooms, left: [...left], asked, stale };
 }
 
 interface CountLine {
@@ -1324,9 +1484,14 @@ function readAssign(input: CommandInput): Map<string, string> {
  * --labelled-share <pct> and --label-words <on|off>: the rules bill files a
  * colour by its own labels with.
  */
-function filingRulesOf(input: CommandInput): FilingRules {
+function filingRulesOf(input: CommandInput): Required<FilingRules> {
   const share = str(input.values, 'labelled-share');
   const words = str(input.values, 'label-words');
+  const runs = str(input.values, 'min-label-runs');
+  if (runs !== undefined && !/^\d{1,3}$/.test(runs.trim()))
+    throw usage(
+      `--min-label-runs takes a whole number: a colour is filed by its labels only when they lie on at least that many of its runs, default ${LABEL_RUNS}; 1 files a colour labelled on one run.`,
+    );
   if (
     share !== undefined &&
     (!/^\d+(\.\d+)?$/.test(share.trim()) || Number(share) > 100)
@@ -1342,6 +1507,7 @@ function filingRulesOf(input: CommandInput): FilingRules {
     labelledShare:
       share === undefined ? FILING_DEFAULTS.labelledShare : Number(share),
     words: words === undefined ? FILING_DEFAULTS.words : words.trim() === 'on',
+    labelRuns: runs === undefined ? LABEL_RUNS : Math.max(1, Number(runs)),
   };
 }
 
@@ -1439,14 +1605,15 @@ export interface LabelFiling {
 /**
  * A colour or layer with labels along it that its labels do not file: they
  * name no legend row (none), two rows or codes (two), one row with a
- * single label (one), or one with too few of its metres labelled (few); or
- * a summary saved before run_labels cut its list short (cut).
+ * single label (one), one with too few of its metres labelled (few), or
+ * one whose labels lie on fewer runs than --min-label-runs (run); or a
+ * summary saved before run_labels cut its list short (cut).
  */
 export interface LabelQuestion {
   key: string;
-  reason: 'none' | 'two' | 'one' | 'few' | 'cut';
+  reason: 'none' | 'two' | 'one' | 'few' | 'cut' | 'run';
   /**
-   * The rows or codes named (two, one, few), the rows sharing a word with
+   * The rows or codes named (two, one, few, run), the rows sharing a word with
    * the labels (none), or none (cut).
    */
   rows: string[];
@@ -1469,27 +1636,60 @@ export interface LabelQuestion {
  */
 export const LABELLED_SHARE = 10;
 
+/**
+ * A colour is filed by its labels only when they lie on at least this many
+ * of its runs, over every sheet given; on fewer, the owner is asked whether
+ * to include it in the system they name. One run with one label, or two
+ * labels on one short run, says little: a continuation of another floor's
+ * pipe, or a pipe that crosses a labelled one, reads so. A default; an
+ * office that labels every short run can set 1 with `bill --min-label-runs`.
+ * A summary saved before it recorded the runs each label lies on counts the
+ * places its labels are written instead.
+ */
+export const LABEL_RUNS = 2;
+
 export interface FilingRules {
   /** --labelled-share, percent. */
   labelledShare: number;
   /** --label-words: file by a legend row's words. */
   words: boolean;
+  /** --min-label-runs: the runs a colour's labels must lie on, default 2. */
+  labelRuns?: number;
 }
 
 export const FILING_DEFAULTS: FilingRules = {
   labelledShare: LABELLED_SHARE,
   words: true,
+  labelRuns: LABEL_RUNS,
 };
 
-/** Each label along a row, with how many places write it. */
-function alongRow(u: Json): { labels: Map<string, number>; cut: boolean } {
+/**
+ * Each label along a row, with how many places write it, and the labels of
+ * each labelled run (label_runs), or null for a summary saved before it
+ * recorded them.
+ */
+function alongRow(u: Json): {
+  labels: Map<string, number>;
+  cut: boolean;
+  runs: string[][] | null;
+} {
   const labels = new Map<string, number>();
   if (Array.isArray(u.run_labels)) {
-    for (const l of u.run_labels as Json[]) {
+    const list = u.run_labels as Json[];
+    for (const l of list) {
       const t = text(l?.label).trim();
       if (t) labels.set(t, (labels.get(t) ?? 0) + Math.max(1, num(l.labels)));
     }
-    return { labels, cut: false };
+    const runs = Array.isArray(u.label_runs)
+      ? (u.label_runs as unknown[]).map((set) =>
+          (Array.isArray(set) ? set : [])
+            .map((i) =>
+              typeof i === 'number' ? text(list[i]?.label).trim() : '',
+            )
+            .filter(Boolean),
+        )
+      : null;
+    return { labels, cut: false, runs };
   }
   // A summary saved before run_labels: its first labels, maybe cut short.
   const raw = text(u.labels).trim();
@@ -1497,7 +1697,7 @@ function alongRow(u: Json): { labels: Map<string, number>; cut: boolean } {
     const t = label.trim();
     if (t && t !== '-') labels.set(t, (labels.get(t) ?? 0) + 1);
   }
-  return { labels, cut: CUT_LIST.test(raw) };
+  return { labels, cut: CUT_LIST.test(raw), runs: null };
 }
 
 /**
@@ -1535,6 +1735,13 @@ export function labelEvidence(
       length: number;
       labelled: number;
       known: boolean;
+      /** The labels of each labelled run, or null when a summary saved none. */
+      runs: string[][] | null;
+      /**
+       * The system `layers --by fill` read the colour's labels to name
+       * (`labels_name`), and how many labels named it.
+       */
+      named: { system: string; labels: number } | null;
     }
   >();
   for (const doc of docs)
@@ -1550,8 +1757,13 @@ export function labelEvidence(
         length: 0,
         labelled: 0,
         known: true,
+        runs: [],
+        named: null,
       };
       byKey.set(key, e);
+      const nm = /^(.+), (\d+) of \d+ labels?$/.exec(text(u.labels_name));
+      if (nm && !e.named)
+        e.named = { system: nm[1] as string, labels: Number(nm[2]) };
       e.length += num(u.length_m);
       if (typeof u.labelled_m === 'number') e.labelled += u.labelled_m;
       else e.known = false;
@@ -1569,6 +1781,7 @@ export function labelEvidence(
       }
       const along = alongRow(u);
       if (along.cut) e.cut = true;
+      e.runs = along.runs && e.runs ? [...e.runs, ...along.runs] : null;
       for (const [t, n] of along.labels) {
         e.all.add(t);
         if (!RISER_TAG.test(t)) e.labels.set(t, (e.labels.get(t) ?? 0) + n);
@@ -1578,6 +1791,26 @@ export function labelEvidence(
   const filings: LabelFiling[] = [];
   const questions: LabelQuestion[] = [];
   for (const [key, e] of byKey) {
+    // The runs these labels lie on: a run carrying two of them is one. A
+    // label on no run (one `layers --by fill` read on a band) counts its
+    // places, and so does every label of a summary saved before label_runs.
+    const runsOf = (shown: readonly string[]): number => {
+      const set = new Set(shown);
+      if (!e.runs) return shown.reduce((t, l) => t + (e.labels.get(l) ?? 1), 0);
+      const onRuns = new Set(e.runs.flat());
+      return (
+        e.runs.filter((r) => r.some((l) => set.has(l))).length +
+        shown
+          .filter((l) => !onRuns.has(l))
+          .reduce((t, l) => t + (e.labels.get(l) ?? 1), 0)
+      );
+    };
+    const minRuns = rules.labelRuns ?? LABEL_RUNS;
+    const fewRuns = (shown: readonly string[]): boolean =>
+      minRuns > 1 && runsOf(shown) < minRuns;
+    const labelsAll = [...e.labels].sort((a, b) => b[1] - a[1]).map(([t]) => t);
+    const pctAll =
+      e.known && e.length > 0 ? round((e.labelled / e.length) * 100, 1) : null;
     // The labels shown all give one code.
     const [shownCode, otherCode] = [...e.shown.codes];
     if (
@@ -1586,6 +1819,17 @@ export function labelEvidence(
       otherCode === undefined &&
       e.shown.coded.size >= 2
     ) {
+      if (fewRuns([...e.shown.coded])) {
+        questions.push({
+          key,
+          reason: 'run',
+          rows: [shownCode],
+          labels: labelsAll.length ? labelsAll : [...e.shown.coded],
+          length: e.length,
+          labelledPct: pctAll,
+        });
+        continue;
+      }
       filings.push({
         key,
         code: shownCode,
@@ -1601,10 +1845,27 @@ export function labelEvidence(
       });
       continue;
     }
+    // A colour whose labels name a system, as `layers --by fill` read them,
+    // on fewer runs than the rule: whoever reads that name is asked to file
+    // it, so the owner is asked instead.
+    if (
+      e.named &&
+      minRuns > 1 &&
+      (e.runs ? runsOf(labelsAll) : e.named.labels) < minRuns
+    ) {
+      questions.push({
+        key,
+        reason: 'run',
+        rows: [e.named.system],
+        labels: labelsAll.length ? labelsAll : [...e.shown.all],
+        length: e.length,
+        labelledPct: pctAll,
+      });
+      continue;
+    }
     if (!e.labels.size) continue;
-    const labels = [...e.labels].sort((a, b) => b[1] - a[1]).map(([t]) => t);
-    const labelledPct =
-      e.known && e.length > 0 ? round((e.labelled / e.length) * 100, 1) : null;
+    const labels = labelsAll;
+    const labelledPct = pctAll;
     const few =
       labelledPct !== null &&
       rules.labelledShare > 0 &&
@@ -1620,6 +1881,7 @@ export function labelEvidence(
       });
     const file = (code: string, by: LabelFiling['by'], shown: string[]) => {
       if (few) ask('few', [code]);
+      else if (fewRuns(shown)) ask('run', [code]);
       else
         filings.push({
           key,
@@ -1760,7 +2022,7 @@ function readExtraSheets(input: CommandInput, w: Words, rtl: boolean): Table[] {
   const specs = list(input.values, 'sheet');
   if (specs.length > MAX_EXTRA_SHEETS)
     throw usage(`Give at most ${MAX_EXTRA_SHEETS} --sheet sheets.`);
-  const own = [w.bill, w.summary, w.coverage, w.unassigned, w.gaps];
+  const own = [w.bill, w.summary, w.rooms, w.coverage, w.unassigned, w.gaps];
   // Excel compares sheet titles without case.
   const taken = new Set(own.map((t) => t.toLowerCase()));
   return specs.map((spec) => {
@@ -1988,7 +2250,28 @@ export async function bill(input: CommandInput): Promise<string> {
   checkStoreys(storeys);
   const roomsIn = readRooms(input, sheets);
   const roomLines = countLines(roomsIn.rooms, overlaps);
+  const roomsAsked =
+    input.values.rooms === true ||
+    str(input.values, 'room-names') !== undefined;
   const rules = filingRulesOf(input);
+  const rulesUsed = filingRules(rules, {
+    ...FILING_DEFAULTS,
+    labelRuns: LABEL_RUNS,
+  });
+  const notQuantity = readNotQuantity(input);
+  const labelSaves = readLabels(
+    input,
+    sheets.map((s) => ({ ...s, aside: asideOf(s.doc) })),
+    (a) => splitArg(input, a),
+    (f, what) => readJson(input, f, what),
+  );
+  if (notQuantity.length && !labelSaves.length)
+    throw usage(
+      "--not-quantity marks a label kind a --labels save lists: give each sheet's `labels --save` with --labels.",
+    );
+  const kindLabels = kindLabelsOf(input);
+  const headWords = headWordsOf(input);
+  const headRange = headRangeOf(input);
   const labelled = assignByLabels(
     sheets.map((s) => s.doc),
     assign,
@@ -2336,6 +2619,37 @@ export async function bill(input: CommandInput): Promise<string> {
         : {}),
     });
   });
+  // Pipe per head: each floor's bill metres over the heads its counted rows
+  // and --rows rows give, on every floor with both. Outside --head-range it
+  // is a gap to check, never a change.
+  const perHead = floors.flatMap((floor, i) => {
+    const metres = floorTotals[i]?.metres ?? 0;
+    let heads = 0;
+    for (const l of counted.get(floor) ?? [])
+      if (isHeadRow(l.text, headWords)) heads += l.quantity;
+    for (const e of extra) {
+      if (e.to !== 'bill' || (e.values.floor ?? '') !== floor) continue;
+      const q = numberOr(e.values.quantity ?? '');
+      if (
+        typeof q === 'number' &&
+        unitOf(e.values.unit ?? '', w) === w.each &&
+        isHeadRow(e.values.description ?? '', headWords)
+      )
+        heads += q;
+    }
+    if (!(heads > 0) || !(metres > 0)) return [];
+    const per = round(metres / heads, 2);
+    return [
+      {
+        floor,
+        heads,
+        m: metres,
+        m_per_head: per,
+        in_range: per >= headRange[0] && per <= headRange[1],
+      },
+    ];
+  });
+  const perHeadOf = new Map(perHead.map((h) => [h.floor, h] as const));
   const set: Cell[] = new Array(w.billColumns.length).fill(null);
   set[C.description] = w.setTotal;
   set[C.unit] = w.metre;
@@ -2475,6 +2789,132 @@ export async function bill(input: CommandInput): Promise<string> {
       null,
     ]);
 
+  // Label kinds on the sheets (--labels) that no row files.
+  const kindIn = {
+    counted: new Set(
+      counts.flatMap((c) =>
+        c.kind === 'counted'
+          ? rows(c.doc, 'counts').flatMap((r) =>
+              (Array.isArray(r.variants) ? r.variants : [r.text])
+                .filter((v): v is string => typeof v === 'string')
+                .map(kindKey),
+            )
+          : [],
+      ),
+    ),
+    legend: legendRowsOf(sheets.map((s) => s.doc)),
+    systems: new Set(
+      sheets.flatMap((s) => [
+        ...rows(s.doc, 'systems').flatMap((y) =>
+          [text(y.system), ...text(y.system).split(' / ')].map(kindKey),
+        ),
+        ...rows(s.doc, 'legend').map((l) => kindKey(text(l.text))),
+      ]),
+    ),
+    rooms: new Set(roomList.map((r) => kindKey(String(r.room)))),
+    rowTexts: extra
+      .filter((e) => e.to === 'bill')
+      .map((e) =>
+        kindKey(`${e.values.description ?? ''} ${e.values.remarks ?? ''}`),
+      ),
+    notQuantity: new Set(notQuantity.map((n) => kindKey(n.text))),
+    minLabels: kindLabels,
+  };
+  const kindsOf = new Map(
+    labelSaves.map((l) => [l.key, unfiledKinds(l, kindIn)] as const),
+  );
+  for (const [i, n] of notQuantity.entries())
+    if (
+      !labelSaves.some((l) =>
+        [...l.texts.keys()].some((t) => kindKey(t) === kindKey(n.text)),
+      )
+    )
+      throw usage(
+        `--not-quantity ${i + 1} names a text no --labels save lists. Name a label kind as the sheet writes it.`,
+      );
+  const notFiled = labelSaves.flatMap((l) =>
+    (kindsOf.get(l.key) ?? []).map((k) => ({
+      floor: l.floor,
+      sheet: l.file,
+      text: k.text,
+      labels: k.labels,
+    })),
+  );
+  // Riser labels and tags a summary read that no --counts save of its
+  // sheet counts, per floor.
+  const risersUncounted = floors.flatMap((floor) => {
+    // A --rows row of the floor whose basis names tags is the worker's own
+    // tag count: its risers are in the bill.
+    if (
+      extra.some(
+        (e) =>
+          e.to === 'bill' &&
+          (e.values.floor ?? '') === floor &&
+          TAGS_BASIS.test(e.values.basis ?? ''),
+      )
+    )
+      return [];
+    let n = 0;
+    const where: string[] = [];
+    for (const s of sheetsOf(floor)) {
+      const own = counts.filter((c) => c.key === s.key);
+      if (own.some((c) => c.kind === 'tags')) continue;
+      const countedHere = new Set(
+        own.flatMap((c) =>
+          rows(c.doc, 'counts').flatMap((r) =>
+            (Array.isArray(r.variants) ? r.variants : [r.text])
+              .filter((v): v is string => typeof v === 'string')
+              .map(kindKey),
+          ),
+        ),
+      );
+      const r = risersOf(s.doc);
+      const left =
+        r.tags + r.labels.filter((t) => !countedHere.has(kindKey(t))).length;
+      if (left > 0) {
+        n += left;
+        where.push(nameOf(s));
+      }
+    }
+    return n > 0 ? [{ floor, labels: n, sheets: where }] : [];
+  });
+  // Near spellings a --counts save listed and no save of its floor counts.
+  const nearUncounted: Array<{
+    floor: string;
+    text: string;
+    near: string;
+    labels: number;
+    sheets: string[];
+  }> = [];
+  for (const c of counts)
+    for (const r of c.near) {
+      const countedOnFloor = counts.some(
+        (o) =>
+          o.floor === c.floor &&
+          o.kind === 'counted' &&
+          rows(o.doc, 'counts').some((x) =>
+            (Array.isArray(x.variants) ? x.variants : [x.text]).some(
+              (v) => typeof v === 'string' && kindKey(v) === kindKey(r.near),
+            ),
+          ),
+      );
+      if (countedOnFloor) continue;
+      const had = nearUncounted.find(
+        (u) => u.floor === c.floor && u.text === r.text && u.near === r.near,
+      );
+      if (had) {
+        had.labels += r.n;
+        if (!had.sheets.includes(c.file)) had.sheets.push(c.file);
+      } else
+        nearUncounted.push({
+          floor: c.floor,
+          text: r.text,
+          near: r.near,
+          labels: r.n,
+          sheets: [c.file],
+        });
+    }
+
   // Coverage: every sheet, its own length, and how it was netted. A sheet
   // summarised with --exclude names the boxes it left out.
   const leftOut = sheets.some((s) => excludedText(s.doc));
@@ -2535,10 +2975,12 @@ export async function bill(input: CommandInput): Promise<string> {
     detail: string,
     next: string | null = null,
   ) => gapRows.push([floor, sheet, item, detail, next]);
+  const kindsShown = labelSaves.length > 0;
+  const headsShown = perHead.length > 0;
   for (const floor of floors) {
     const here = sheetsOf(floor);
     const measuredHere = here.filter((s) => s.measured);
-    for (const s of here) {
+    for (const [at, s] of here.entries()) {
       const role = roleOf.get(s.key);
       let roleText: string;
       let check: string = w.pass;
@@ -2613,6 +3055,24 @@ export async function bill(input: CommandInput): Promise<string> {
         ...(byLabelsShown ? labelCells(s) : []),
         ...(leftOut ? [excludedText(s.doc) || null, ...excludedShare(s)] : []),
         ...(outsideShown ? [outsideText(s.doc) || null] : []),
+        ...(kindsShown
+          ? [
+              labelSaves.some((l) => l.key === s.key)
+                ? (kindsOf.get(s.key) ?? [])
+                    .map((k) => `${k.text} (${k.labels})`)
+                    .join('; ') || w.pass
+                : null,
+            ]
+          : []),
+        // Pipe per head, on the floor's first row.
+        ...(headsShown
+          ? at === 0 && perHeadOf.has(floor)
+            ? [
+                perHeadOf.get(floor)?.heads ?? null,
+                perHeadOf.get(floor)?.m_per_head ?? null,
+              ]
+            : [null, null]
+          : []),
       ]);
     }
   }
@@ -2717,6 +3177,51 @@ export async function bill(input: CommandInput): Promise<string> {
   for (const c of coverage)
     if (c[11] !== w.pass && c[3] !== w.roles.picture && c[3] !== w.roles.none)
       gap(c[0] as string, c[1] as string, w.gap.coverage, String(c[11]));
+  // The filing rules used, each with its default, last on Coverage.
+  const filingRow: Cell[] = new Array(coverage[0]?.length ?? 12).fill(null);
+  filingRow[0] = w.filingRow;
+  filingRow[11] = filingText(rulesUsed);
+  coverage.push(filingRow);
+  for (const s of roomsIn.stale)
+    gap(s.floor, s.file, w.roomGap, w.roomStaleText(s.page));
+  for (const l of labelSaves) {
+    const k = kindsOf.get(l.key) ?? [];
+    if (k.length)
+      gap(
+        l.floor,
+        l.file,
+        w.gapKinds,
+        w.kindsText(
+          k.length,
+          k.map((x) => `${x.text} (${x.labels})`).join('; '),
+        ),
+        w.kindsNext,
+      );
+  }
+  for (const r of risersUncounted)
+    gap(
+      r.floor,
+      r.sheets.join('; '),
+      w.gapRisers,
+      w.risersText(r.labels),
+      w.risersNext,
+    );
+  for (const n of nearUncounted)
+    gap(
+      n.floor,
+      n.sheets.join('; '),
+      w.gapNear,
+      w.nearText(n.near, n.text, n.labels),
+      w.nearNext(n.text, n.near),
+    );
+  for (const h of perHead)
+    if (!h.in_range)
+      gap(
+        h.floor,
+        null,
+        w.gapPerHead,
+        w.perHeadText(h.m, h.heads, h.m_per_head, headRange[0], headRange[1]),
+      );
   for (const o of overlaps)
     for (const d of o.details) {
       const fit = d.doc.fit as Json | undefined;
@@ -2828,6 +3333,8 @@ export async function bill(input: CommandInput): Promise<string> {
         ...(byLabelsShown ? w.labelColumns : []),
         ...(leftOut ? w.excludedColumns : []),
         ...(outsideShown ? w.outsideColumns : []),
+        ...(kindsShown ? w.notFiledColumns : []),
+        ...(headsShown ? w.headColumns : []),
       ],
       rows: coverage,
       rtl,
@@ -2861,6 +3368,14 @@ export async function bill(input: CommandInput): Promise<string> {
     added: extraSheets.map((t) => t.name),
     questions: labelled.questions,
     labelledShare: rules.labelledShare,
+    labelRuns: rules.labelRuns,
+    ...(kindsShown ? { notFiled } : {}),
+    notQuantity,
+    risers: risersUncounted.map((r) => ({ floor: r.floor, labels: r.labels })),
+    near: nearUncounted.map(({ sheets: _s, ...n }) => n),
+    perHead,
+    headRange,
+    filingRules: rulesUsed,
   });
   try {
     // In feet, the tables the bill builds are restated; an owner's own
@@ -2978,6 +3493,54 @@ export async function bill(input: CommandInput): Promise<string> {
           '; ',
         )}${outsideSheets.length > OUTSIDE_SHOWN ? `; and ${outsideSheets.length - OUTSIDE_SHOWN} more` : ''}. A key plan or title area? Exclude it with --exclude <box> in that sheet's summary, or confirm it is drawing with the --main-view it names; see Coverage`,
     });
+  if (kindsShown) {
+    const kinds = new Set(notFiled.map((k) => kindKey(k.text))).size;
+    checks.push({
+      check: 'label kinds',
+      result: kinds ? 'look' : 'pass',
+      detail: kinds
+        ? `${plural(kinds, 'label kind')} on ${plural(new Set(notFiled.map((k) => k.sheet)).size, 'sheet')} in no row, size, system or room: ${[
+            ...new Set(notFiled.map((k) => k.text)),
+          ]
+            .slice(0, 8)
+            .join(
+              ', ',
+            )}${kinds > 8 ? ` and ${kinds - 8} more` : ''}. Count each with labels --count and pass it with --counts, add it with --rows, or give --not-quantity '<text>=<reason>'; see Coverage`
+        : `every label kind written ${kindLabels} or more times on the ${plural(labelSaves.length, 'sheet')} given is counted, sized, a system, a room, a row${notQuantity.length ? ' or not a quantity' : ''}`,
+    });
+  }
+  if (risersUncounted.length)
+    checks.push({
+      check: 'riser labels',
+      result: 'look',
+      detail: `riser labels (tags and one-label risers) counted by no --counts save, ${risersUncounted.map((r) => `${r.floor}: ${r.labels}`).join(', ')}; run \`drawing-axi tags <file.pdf> --save <tags.json>\` and pass it with --counts; see Gaps`,
+    });
+  if (nearUncounted.length)
+    checks.push({
+      check: 'near spellings',
+      result: 'look',
+      detail: `${nearUncounted
+        .slice(0, 6)
+        .map((n) => `${n.floor}: '${n.near}' near '${n.text}' (${n.labels})`)
+        .join(
+          ', ',
+        )}${nearUncounted.length > 6 ? ` and ${nearUncounted.length - 6} more` : ''} not counted: if one names the same item, count it as a variant; see Gaps`,
+    });
+  if (perHead.length) {
+    const out = perHead.filter((h) => !h.in_range);
+    checks.push({
+      check: 'pipe per head',
+      result: out.length ? 'look' : 'pass',
+      detail: `${perHead.map((h) => `${h.floor}: ${h.m_per_head} m`).join(', ')} of pipe per head${out.length ? `; outside ${headRange.join('-')} m on ${out.map((h) => h.floor).join(', ')}: check the pipe and the heads, see Gaps` : `, within ${headRange.join('-')} m`}`,
+    });
+  }
+  const rulesChanged = rulesUsed.filter((r) => r.changed);
+  if (rulesChanged.length)
+    checks.push({
+      check: 'filing rules',
+      result: 'look',
+      detail: `${rulesChanged.map((r) => r.text).join('; ')}: bill filed colours by rules away from their defaults; the answer says so, and Coverage writes every rule. Leave them at their defaults unless a picture shows a run filed wrongly`,
+    });
   if (unassignedAll > 0)
     checks.push({
       check: 'unassigned',
@@ -3053,7 +3616,7 @@ export async function bill(input: CommandInput): Promise<string> {
             same_scale_views: `${atScale.join('; ')}: a view of its floor at the general sheet's scale, such as a ceiling, draws the runs it shares twice, so they count once, however small the share. Each floor's counted_once_m holds them.`,
           }
         : {}),
-      ...(roomsIn.left.length
+      ...(roomsAsked && roomsIn.left.length
         ? {
             rooms_left_out: `${roomsIn.left.slice(0, 12).join(', ')}${roomsIn.left.length > 12 ? ` and ${roomsIn.left.length - 12} more` : ''}: read as codes or sizes, not rooms (no word of three letters, or a pipe size). Give --room-names '<name>|<name>' to count exactly the rooms you name`,
           }
@@ -3077,7 +3640,9 @@ export async function bill(input: CommandInput): Promise<string> {
     tables: [
       {
         key: 'rooms',
-        rows: roomList,
+        // Written whenever a summary names a room, the Rooms sheet is listed
+        // here only when asked: its rows would push the answer down.
+        rows: roomsAsked ? roomList : [],
         columns: ['floor', 'room', 'count', 'storeys', 'building'],
       },
       {

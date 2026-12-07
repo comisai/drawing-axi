@@ -40,12 +40,21 @@ export const WORDED_M = {
   cold: 18,
   /** The colour labelled cold water and hot water: 7 m. */
   mixed: 7,
+  /** With `oneRun`, a colour drawn as one run with two cold water labels: 5 m. */
+  oneRun: 5,
 };
 export const WORDED_COLOURS = {
   legend: [0x0040d9, 0xd91a1a, 0x008c33, 0xe6b800],
   cold: '#00bfff',
   mixed: '#ff00ff',
+  oneRun: '#22aa22',
 };
+
+/** With `risers`, the riser written as one label, in each convention. */
+export const WORDED_RISER = {
+  latin: { text: 'P-7 Ø50 UP', words: undefined },
+  hebrew: { text: 'קו-7 Ø50 עולה', words: 'עולה|יורד' },
+} as const;
 
 /**
  * The sheet in one convention. With `labels: false`, the unassigned colours
@@ -54,7 +63,7 @@ export const WORDED_COLOURS = {
  */
 export function wordedSheet(
   script: keyof typeof WORDED,
-  { labels = true } = {},
+  { labels = true, oneRun = false, risers = false } = {},
 ): Buffer {
   const words = WORDED[script];
   const c = new Content();
@@ -90,6 +99,16 @@ export function wordedSheet(
   c.pen(0xff00ff, 1);
   c.line(...pt(0, 22), ...pt(4, 22));
   c.line(...pt(8, 22), ...pt(11, 22));
+  // With oneRun: a colour drawn as one run, with two cold water labels on it.
+  if (oneRun) {
+    c.pen(0x22aa22, 1);
+    c.line(...pt(0, 25), ...pt(WORDED_M.oneRun, 25));
+    if (labels) {
+      text(`${words.cold} Ø40`, ...pt(0.5, 24.9));
+      text(`${words.cold} Ø50`, ...pt(3, 24.9));
+    }
+  }
+  if (risers) text(WORDED_RISER[script].text, ...pt(14, 10));
   if (labels) {
     text(`${words.cold} Ø32`, ...pt(2, 15.9));
     text(`${words.cold} Ø25`, ...pt(2, 18.9));

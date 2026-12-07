@@ -243,10 +243,15 @@ describe('AXI principles', () => {
         new RegExp(`^drawing-axi ${command.name}`),
       );
       // summary's help is the longest: its saved JSON has storeys and their
-      // uses, tag series, legend candidates, each legend sample's placed
-      // count, the symbol key and each unassigned colour's labels along it,
-      // two flags name systems by layer and one sets the units.
-      assert.ok(r.stdout.length < 3800, `${command.name}: ${r.stdout.length}`);
+      // uses, tag series, risers, legend candidates, each legend sample's
+      // placed count, the symbol key and each unassigned colour's labels
+      // along it and the runs they lie on, two flags name systems by layer,
+      // one sets the units and one the riser words. Each help fits in one
+      // answer's bound, as every other answer does.
+      assert.ok(
+        r.stdout.length <= OUTPUT_LIMIT,
+        `${command.name}: ${r.stdout.length}`,
+      );
       assert.deepEqual(
         body((await run('help', command.name)).stdout),
         help,

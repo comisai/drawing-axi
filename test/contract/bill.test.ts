@@ -380,7 +380,7 @@ describe('bill', () => {
     // The README shows this answer.
     assert.equal(
       doc.workbook_sheets,
-      'Bill 10, Coverage 3, Unassigned 3, Gaps 14',
+      'Bill 10, Coverage 4, Unassigned 3, Gaps 14',
     );
     assert.deepEqual(rowsOf(doc, 'floors'), [
       {
@@ -455,23 +455,27 @@ describe('bill', () => {
     assert.equal(formulas.get('F11'), 'F8+F10');
     assert.match(xlsx.parts.get('xl/workbook.xml') ?? '', /fullCalcOnLoad="1"/);
 
+    // Its last row writes the filing rules.
     const coverage = records(xlsx, 'Coverage');
+    assert.equal(coverage.at(-1)?.floor, 'filing rules');
     assert.deepEqual(
-      coverage.map((c) => [
-        c.sheet,
-        c.role,
-        c.general_m,
-        c.detail_m,
-        c.shared_m,
-        c.net_m,
-      ]),
+      coverage
+        .slice(0, -1)
+        .map((c) => [
+          c.sheet,
+          c.role,
+          c.general_m,
+          c.detail_m,
+          c.shared_m,
+          c.net_m,
+        ]),
       [
         ['l1-floor.pdf', 'general', 77, null, null, 77],
         ['l1-ceiling.pdf', 'detail', null, 41, 22, 19],
         ['l2-floor.pdf', 'only sheet', null, null, null, 18],
       ],
     );
-    assert.ok(coverage.every((c) => c.check === 'pass'));
+    assert.ok(coverage.slice(0, -1).every((c) => c.check === 'pass'));
 
     const unassigned = records(xlsx, 'Unassigned');
     assert.equal(unassigned[1]?.counted_once_m, 6);
@@ -807,7 +811,9 @@ describe('bill', () => {
     );
     const xlsx = book('set.xlsx');
     assert.deepEqual(
-      records(xlsx, 'Coverage').map((c) => [c.page, c.role === 'picture page']),
+      records(xlsx, 'Coverage')
+        .filter((c) => c.floor !== 'filing rules')
+        .map((c) => [c.page, c.role === 'picture page']),
       [
         [2, true],
         [1, false],
@@ -844,7 +850,9 @@ describe('bill', () => {
     );
     const xlsx = book('fills.xlsx');
     assert.deepEqual(
-      records(xlsx, 'Coverage').map((c) => c.role),
+      records(xlsx, 'Coverage')
+        .filter((c) => c.floor !== 'filing rules')
+        .map((c) => c.role),
       ['not measured', 'not measured', 'not measured'],
     );
     assert.equal(
@@ -1094,13 +1102,13 @@ describe('bill', () => {
       [
         ['--sheet', 'Bill=one.csv'],
         2,
-        /'Bill' is a title the bill gives its own sheets: Bill, Summary, Coverage, Unassigned, Gaps\./,
+        /'Bill' is a title the bill gives its own sheets: Bill, Summary, Rooms, Coverage, Unassigned, Gaps\./,
       ],
       [['--sheet', 'gaps=one.csv'], 2, /title the bill gives its own sheets/],
       [
         ['--lang', 'he', '--sheet', 'כתב כמויות=one.csv'],
         2,
-        /its own sheets: כתב כמויות, סיכום לבניין, כיסוי, לא משויך, פערים והנחות\./,
+        /its own sheets: כתב כמויות, סיכום לבניין, חדרים, כיסוי, לא משויך, פערים והנחות\./,
       ],
       [
         ['--sheet', 'Risks=one.csv', '--sheet', 'risks=one.csv'],
