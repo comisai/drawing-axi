@@ -251,6 +251,13 @@ function boxOf(value: unknown): [number, number, number, number] | null {
 
 /** Labels of one name this close on paper, in points (1 mm), are one place. */
 const SAME_NAME_PLACE = 72 / 25.4;
+/**
+ * A box left out that is at least this many mm on paper across both ways,
+ * within the main view, is a part of the plan split off on purpose (the
+ * flats, a public core): it may leave out a system drawn only there.
+ * `summary --part-mm` sets it [default].
+ */
+const PART_MM = 50;
 
 /**
  * Every place the sheet writes the name of a room `area` closed: walls that
@@ -921,6 +928,12 @@ export async function summary(input: CommandInput): Promise<string> {
     viewFlag === undefined ? null : parseBox(viewFlag, 'main-view');
   // The symbol key's box, for a key the column rule does not find.
   const emptiesGiven = list(input.values, 'empties').map((e) => e.trim());
+  const partFlag = str(input.values, 'part-mm');
+  const partMm = partFlag === undefined ? PART_MM : Number(partFlag);
+  if (!Number.isFinite(partMm) || partMm <= 0)
+    throw usage(
+      `--part-mm takes a size in mm on paper, above 0: a box at least that wide both ways is a part of the plan, default ${PART_MM}`,
+    );
   const keyFlag = str(input.values, 'key');
   const keyGiven = keyFlag === undefined ? null : parseBox(keyFlag, 'key');
   // A box to read storeys in, such as a level list the defaults miss.
@@ -2391,19 +2404,22 @@ export async function summary(input: CommandInput): Promise<string> {
       spot,
     };
   });
+  const keyedParts = parts.filter((p) => p.spot?.keyed);
   const unlike: string[] = [];
   const legendShape = new Map<(typeof kindList)[number], string>();
   const matched = new Map<(typeof kindList)[number], (typeof parts)[number]>();
   const symbolRows: Row[] = kindList.map((k) => {
     // The legend sample of this style and size, of the same shape if there
     // is one; else the nearest in size, whose shape differs; else one of its
-    // layer and colour, shape and size, as a key drawn with another pen.
-    const sample = sampleOf(
-      { shape: k.shape, style: k.style, size: sizeOf(k.size) },
-      parts,
-      true,
-      (p) => !!p.spot?.keyed,
-    );
+    // layer and colour, shape and size, as a key drawn with another pen. A
+    // symbol on the plan with a note beside it is read as a sample too: it
+    // never takes a kind from a legend or key sample of the kind's shape.
+    const kind = { shape: k.shape, style: k.style, size: sizeOf(k.size) };
+    const first = sampleOf(kind, parts, true, (p) => !!p.spot?.keyed);
+    const sample =
+      first && !first.spot?.keyed
+        ? (sampleOf(kind, keyedParts, false) ?? first)
+        : first;
     if (sample) {
       matched.set(k, sample);
       legendShape.set(k, sample.shape);
@@ -2423,7 +2439,8 @@ export async function summary(input: CommandInput): Promise<string> {
   });
   // How many of each legend or key sample the drawing places: the kinds it
   // names, counted under the part of the sample they match. None placed is
-  // said as searched, with any of its shape and size in another colour.
+  // said as searched, with any of its shape and size in another colour that
+  // no legend or key sample takes (one a plan note captions still counts).
   const placedAll = spots
     .filter((spot) => spot.keyed)
     .map((spot) => {
@@ -2440,7 +2457,7 @@ export async function summary(input: CommandInput): Promise<string> {
           ? []
           : kindList.filter(
               (k) =>
-                !matched.has(k) &&
+                !matched.get(k)?.spot?.keyed &&
                 own.some(
                   (p) =>
                     likeSample(
@@ -2671,6 +2688,27 @@ export async function summary(input: CommandInput): Promise<string> {
       const g = text(r.group);
       planBy.set(g, [...(planBy.get(g) ?? []), { from, to }]);
     }
+    // A box at least --part-mm wide both ways on paper, within the main
+    // view, splits off a part of the plan, such as the flats or a public
+    // core billed apart: a system drawn only in the other part is emptied
+    // on purpose. A box over a run drawn by eye is a few mm across.
+    const mid = (r: { from: number[]; to: number[] }): [number, number] => [
+      ((r.from[0] ?? 0) + (r.to[0] ?? 0)) / 2,
+      ((r.from[1] ?? 0) + (r.to[1] ?? 0)) / 2,
+    ];
+    const part = partMm / MM_PER_PT;
+    const partBoxes = excluded
+      .map((b) =>
+        view
+          ? {
+              x0: Math.max(b.x0, view.box.x0),
+              y0: Math.max(b.y0, view.box.y0),
+              x1: Math.min(b.x1, view.box.x1),
+              y1: Math.min(b.y1, view.box.y1),
+            }
+          : b,
+      )
+      .filter((b) => b.x1 - b.x0 >= part && b.y1 - b.y0 >= part);
     const named = (g: string) =>
       emptiesGiven.some((e) => e.toLowerCase() === g.trim().toLowerCase());
     const unknown = emptiesGiven.filter(
@@ -2700,6 +2738,14 @@ export async function summary(input: CommandInput): Promise<string> {
             system: g,
             length_m: round(m, 2),
             why: 'a fill or symbol in its colour, not pipe',
+          });
+          return false;
+        }
+        if (plan.every((r) => partBoxes.some((b) => inBox(b, ...mid(r))))) {
+          emptied.push({
+            system: g,
+            length_m: round(m, 2),
+            why: `in a part of the plan the boxes split off, a box at least ${partMm} mm across`,
           });
           return false;
         }

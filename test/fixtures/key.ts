@@ -21,6 +21,8 @@ export const KEY = {
   /** Squares of the valve box's size, in another colour. */
   redSquares: 2,
   cold_m: 20,
+  /** With `notes`: the notes written on the plan beside a ring and a red square. */
+  notes: ['Connect to main', 'Existing to remain'],
 };
 
 /** A circle of radius r as four curves; filled when `paint` says so. */
@@ -52,9 +54,14 @@ function circle(
  * samples and captions, as a key table draws; `shaft` puts a hatched wall
  * there, as tags written across a shaft from risers in it. The plan places KEY.placed of each
  * sample's kind and KEY.redSquares red squares. Without `key` the sheet has
- * no samples at all.
+ * no samples at all. With `notes`, the strip has no line legend and a note
+ * is written beside one placed ring and one red square, as a plan names a
+ * connection or an existing fitting.
  */
-export function keySheet(key?: 'right' | 'left' | 'table' | 'shaft'): Buffer {
+export function keySheet(
+  key?: 'right' | 'left' | 'table' | 'shaft',
+  notes = false,
+): Buffer {
   const c = new Content();
   // Frame and title strip.
   c.grey(0, 0.5);
@@ -85,17 +92,19 @@ export function keySheet(key?: 'right' | 'left' | 'table' | 'shaft'): Buffer {
   c.pen(0x008c33, 0.6);
   c.polyline([pt(24, 2), pt(24, 16)]);
   // The line legend in the strip.
-  c.grey(0, 1);
-  c.text('LEGEND', 900, 100, 11);
-  c.pen(0x0040d9, 1.2);
-  c.line(900, 140, 950, 140);
-  c.text('Cold water', 960, 143, 9);
-  c.pen(0xd91a1a, 1.2);
-  c.line(900, 166, 950, 166);
-  c.text('Hot water', 960, 169, 9);
-  c.pen(0x008c33, 0.6);
-  c.line(900, 192, 950, 192);
-  c.text('Drainage', 960, 195, 9);
+  if (!notes) {
+    c.grey(0, 1);
+    c.text('LEGEND', 900, 100, 11);
+    c.pen(0x0040d9, 1.2);
+    c.line(900, 140, 950, 140);
+    c.text('Cold water', 960, 143, 9);
+    c.pen(0xd91a1a, 1.2);
+    c.line(900, 166, 950, 166);
+    c.text('Hot water', 960, 169, 9);
+    c.pen(0x008c33, 0.6);
+    c.line(900, 192, 950, 192);
+    c.text('Drainage', 960, 195, 9);
+  }
   c.grey(0, 1);
   c.polyline(
     [
@@ -131,6 +140,13 @@ export function keySheet(key?: 'right' | 'left' | 'table' | 'shaft'): Buffer {
     [22, 12],
   ] as Array<[number, number]>)
     c.square(...pt(x, y), 2 * r);
+  if (notes) {
+    c.grey(0, 1);
+    const [nx, ny] = pt(12, 10);
+    c.text(KEY.notes[0] as string, nx + 8, ny + 3, 8);
+    const [qx, qy] = pt(22, 12);
+    c.text(KEY.notes[1] as string, qx + 8, qy + 3, 8);
+  }
   if (key) {
     // The key: a frame, a title, and a sample of each kind, heavier.
     c.grey(0, 0.5);
