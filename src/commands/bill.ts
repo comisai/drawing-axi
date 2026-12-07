@@ -59,6 +59,12 @@ type Json = Record<string, unknown>;
 
 /** At most this many saved files in one bill. */
 const MAX_FILES = 500;
+/**
+ * A --rows basis that names tags (`tags`, `counted tags`, Hebrew `תגים`): the
+ * worker counted the floor's riser tags into its own rows.
+ */
+const TAGS_BASIS =
+  /(?<![A-Za-z])tags?(?![A-Za-z])|\u05EA\u05D2(?:\u05D9\u05EA)?\u05D9\u05DD|\u05EA\u05D2\u05D9\u05D5\u05EA/iu;
 /** A CSV of extra rows is at most this large, and this many rows. */
 const MAX_CSV_BYTES = 4 * 1024 * 1024;
 const MAX_CSV_ROWS = 20_000;
@@ -2777,6 +2783,17 @@ export async function bill(input: CommandInput): Promise<string> {
   // Riser labels and tags a summary read that no --counts save of its
   // sheet counts, per floor.
   const risersUncounted = floors.flatMap((floor) => {
+    // A --rows row of the floor whose basis names tags is the worker's own
+    // tag count: its risers are in the bill.
+    if (
+      extra.some(
+        (e) =>
+          e.to === 'bill' &&
+          (e.values.floor ?? '') === floor &&
+          TAGS_BASIS.test(e.values.basis ?? ''),
+      )
+    )
+      return [];
     let n = 0;
     const where: string[] = [];
     for (const s of sheetsOf(floor)) {

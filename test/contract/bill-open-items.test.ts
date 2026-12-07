@@ -294,7 +294,7 @@ describe('bill: riser labels no --counts save counts', () => {
     );
   });
 
-  it('writes none once a tags save of the sheet is given', async () => {
+  it('writes none once a tags save of the sheet, or a row on counted tags, is given', async () => {
     const doc = await ok(
       'bill',
       'F1=u-en.json',
@@ -304,6 +304,40 @@ describe('bill: riser labels no --counts save counts', () => {
       'u-tags.xlsx',
     );
     assert.equal(checkOf(doc, 'riser labels'), undefined);
+    // Or a --rows row of the floor on the worker's own tag count, in either
+    // language's basis.
+    for (const [basis, lang] of [
+      ['counted tags', 'en'],
+      ['ספירת תגיות', 'he'],
+    ]) {
+      writeFileSync(
+        join(dir, `u-rows-${lang}.csv`),
+        `floor,description,size,unit,quantity,basis\nF1,Riser,Ø50,each,5,${basis}\n`,
+      );
+      const own = await ok(
+        'bill',
+        'F1=u-en.json',
+        '--rows',
+        `u-rows-${lang}.csv`,
+        '--xlsx',
+        `u-rows-${lang}.xlsx`,
+      );
+      assert.equal(checkOf(own, 'riser labels'), undefined);
+    }
+    // A row on another basis leaves the gap.
+    writeFileSync(
+      join(dir, 'u-rows-other.csv'),
+      'floor,description,size,unit,quantity,basis\nF1,Valve,Ø50,each,5,symbols\n',
+    );
+    const other = await ok(
+      'bill',
+      'F1=u-en.json',
+      '--rows',
+      'u-rows-other.csv',
+      '--xlsx',
+      'u-rows-other.xlsx',
+    );
+    assert.equal(checkOf(other, 'riser labels')?.result, 'look');
   });
 
   it('counts a riser label a labels --count save counts as covered (Hebrew)', async () => {
