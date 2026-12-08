@@ -30,7 +30,7 @@ import {
   type Row,
 } from '../output/views.ts';
 import type { Cell, Formula, Table } from '../output/xlsx.ts';
-import { answerOf, askOverOf } from './answer.ts';
+import { answerOf, askOverOf, levelsNotSent } from './answer.ts';
 import {
   filingRules,
   filingText,
@@ -312,6 +312,11 @@ const WORDS = {
       `${plural(n, 'label kind')} on the sheet in no row, size, system or room: ${shown}`,
     kindsNext:
       "Count each with labels --count and --counts, add it with --rows, or give --not-quantity '<text>=<reason>'",
+    gapLevels: 'levels no sent sheet covers',
+    levelsText: (ranges: string) =>
+      `the level list names ${ranges}, and no floor of the bill and no sheet's title covers them`,
+    levelsNext:
+      "Ask the owner for their sheets; match the owner's words about where the work is (upper floors, ground floor, basements) to these levels",
   },
   he: {
     bill: 'כתב כמויות',
@@ -504,6 +509,11 @@ const WORDS = {
       `${n} סוגי תוויות בגיליון שאינם באף שורה, קוטר, מערכת או חדר: ${shown}`,
     kindsNext:
       "לספור כל אחד עם labels --count ו---counts, להוסיף עם --rows, או לתת --not-quantity '<text>=<reason>'",
+    gapLevels: 'מפלסים שאף גיליון שנשלח אינו מכסה',
+    levelsText: (ranges: string) =>
+      `רשימת המפלסים מונה את ${ranges}, ואף קומה בכתב הכמויות ואף כותרת גיליון אינן מכסות אותם`,
+    levelsNext:
+      'לבקש מהבעלים את הגיליונות שלהם; להתאים את דברי הבעלים על מיקום העבודה (קומות עליונות, קרקע, מרתפים) למפלסים האלה',
   },
 } as const;
 
@@ -3326,6 +3336,19 @@ export async function bill(input: CommandInput): Promise<string> {
         w.kindsNext,
       );
   }
+  // Levels a level list names that no floor and no sheet's title covers.
+  const levels = levelsNotSent(
+    sheets.map((s) => ({ floor: s.floor, file: s.file, doc: s.doc })),
+    floors.map((floor) => ({ floor })),
+  );
+  if (levels?.left.length)
+    gap(
+      null,
+      levels.sheets.join('; '),
+      w.gapLevels,
+      w.levelsText(levels.ranges.join(', ')),
+      w.levelsNext,
+    );
   for (const r of risersUncounted)
     gap(
       r.floor,

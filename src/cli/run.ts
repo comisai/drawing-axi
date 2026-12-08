@@ -154,6 +154,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<word>',
         summary: 'A storey word',
       },
+      'sheet-floors': {
+        type: 'string',
+        value: '<floors>',
+        summary: 'The floors this sheet covers, such as 03-07',
+      },
       'list-layer': {
         type: 'string',
         multiple: true,

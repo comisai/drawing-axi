@@ -35,9 +35,13 @@ import {
   viewsApart,
 } from '../drawing/scale.ts';
 import {
+  type SheetFloors,
   type StoreyGroup,
+  sheetFloorsOf,
+  splitListed,
   storeyRanges,
   storeysOf,
+  storeysOfKey,
   storeyUses,
   storeyWords,
 } from '../drawing/storeys.ts';
@@ -974,11 +978,16 @@ const SERIES_SHOWN = 6;
 
 /**
  * The storeys line: the storeys the sheet names, as ranges, where and how
- * they were read, and the use words printed beside the level list's
- * entries; or, when --storey-box named a box, that none is there. A sheet
- * that names none says nothing.
+ * they were read, the use words printed beside the level list's entries,
+ * and the listed storeys this sheet covers (by its title or --sheet-floors)
+ * beside those it leaves to other sheets; or, when --storey-box named a
+ * box, that none is there. A sheet that names none says nothing.
  */
-function storeysText(groups: StoreyGroup[], boxGiven: boolean): string | null {
+function storeysText(
+  groups: StoreyGroup[],
+  boxGiven: boolean,
+  own: SheetFloors | null = null,
+): string | null {
   if (!groups.length)
     return boxGiven
       ? 'no storeys in the --storey-box box: no column of at least 3 storey labels (a number, with an optional prefix such as B or L and a suffix letter) and no storey label with an elevation beside it stands there. Give a box round the storey labels'
@@ -1000,7 +1009,24 @@ function storeysText(groups: StoreyGroup[], boxGiven: boolean): string | null {
       .join('; ') +
     (groups.length > 3 ? `; ${groups.length - 3} more places, in --save` : '');
   const uses = storeyUses(groups);
-  return `${storeyRanges(all).join(', ')}: ${plural(all.length, 'storey')} at ${where}; ${elevations.length ? `${plural(elevations.length, 'elevation')}, ${Math.min(...elevations)} to ${Math.max(...elevations)} m` : 'no elevation written beside them'}${uses ? `; beside the entries: ${uses}` : ''}`;
+  return `${storeyRanges(all).join(', ')}: ${plural(all.length, 'storey')} at ${where}; ${elevations.length ? `${plural(elevations.length, 'elevation')}, ${Math.min(...elevations)} to ${Math.max(...elevations)} m` : 'no elevation written beside them'}${uses ? `; beside the entries: ${uses}` : ''}; ${ownFloorsText(groups, own)}`;
+}
+
+/**
+ * The listed storeys this sheet covers and those it leaves to other sheets:
+ * "this sheet: 03-07 (its title: ...); listed elsewhere: 00-02, 08-20".
+ */
+function ownFloorsText(groups: StoreyGroup[], own: SheetFloors | null): string {
+  if (!own)
+    return 'this sheet: no title names its floors, so the listed floors on other sheets are not told apart. Give them with --sheet-floors <floors>, such as 03-07';
+  const { here, elsewhere } = splitListed(groups, own.ids);
+  const from =
+    own.how === 'given'
+      ? 'given with --sheet-floors'
+      : `its title: ${own.text}`;
+  if (!here.length)
+    return `this sheet: ${own.text} (${from}), none of them on the list; listed elsewhere: all of them`;
+  return `this sheet: ${here.join(', ')} (${from}); listed elsewhere: ${elsewhere.length ? elsewhere.join(', ') : 'none'}`;
 }
 
 export async function summary(input: CommandInput): Promise<string> {
@@ -1057,6 +1083,17 @@ export async function summary(input: CommandInput): Promise<string> {
   const storeyFlag = str(input.values, 'storey-box');
   const storeyBox =
     storeyFlag === undefined ? null : parseBox(storeyFlag, 'storey-box');
+  // The floors this sheet covers, for a sheet whose title names none.
+  const sheetFloorsFlag = str(input.values, 'sheet-floors');
+  let sheetFloorsGiven: SheetFloors | null = null;
+  if (sheetFloorsFlag !== undefined) {
+    const ids = [...storeysOfKey(sheetFloorsFlag)];
+    if (!ids.length || sheetFloorsFlag.length > 200)
+      throw usage(
+        '--sheet-floors takes the floors this sheet covers, as numbers or ranges such as 03-07 or B1-B2, B3: the storeys line then splits the level list into them and the floors listed elsewhere.',
+      );
+    sheetFloorsGiven = { ids, text: sheetFloorsFlag.trim(), how: 'given' };
+  }
   // A legend on another sheet is read first, so the plan read after it stays
   // the sheet in memory for every command below.
   const legendFrom = legendFromFlag(input);
@@ -2716,7 +2753,20 @@ export async function summary(input: CommandInput): Promise<string> {
     storeyBox ? [storeyBox.x0, storeyBox.y0, storeyBox.x1, storeyBox.y1] : null,
   );
   const storeyRows = storeyGroups.flatMap((g) => g.storeys);
-  const storeysLine = storeysText(storeyGroups, storeyBox !== null);
+  // The floors this sheet covers: the ones --sheet-floors gives, else those
+  // its title names.
+  const sheetFloors: SheetFloors | null =
+    sheetFloorsGiven ??
+    sheetFloorsOf(
+      labels,
+      storeyGroups,
+      storeyWords(list(input.values, 'storey-word')),
+    );
+  const storeysLine = storeysText(
+    storeyGroups,
+    storeyBox !== null,
+    sheetFloors,
+  );
   // The tag series on the plan, outside the legend and the boxes left
   // out, each with whether a legend label writes it.
   const inLegend = (l: Label, margin: number) => {
@@ -3420,6 +3470,19 @@ export async function summary(input: CommandInput): Promise<string> {
         how: g.how,
         storeys: g.storeys.length,
       })),
+      sheet_floors: sheetFloors
+        ? {
+            ids: sheetFloors.ids,
+            text: sheetFloors.text,
+            how: sheetFloors.how,
+            ...(storeyGroups.length
+              ? {
+                  listed_elsewhere: splitListed(storeyGroups, sheetFloors.ids)
+                    .elsewhere,
+                }
+              : {}),
+          }
+        : null,
       tag_series: series,
       risers: risers.map((r) => ({
         series: r.series,

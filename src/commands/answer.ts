@@ -154,7 +154,7 @@ const WORDS = {
     unchecked: (list: string) =>
       `Tag series ${list} are on sheets whose legend was not read: not checked against one.`,
     floors: (ranges: string, sheets: string) =>
-      `The level list on ${sheets} names floors ${ranges}, and no sheet was given for them. Ask the owner for their sheets, or whether they hold none of this work.`,
+      `Levels no sent sheet covers: ${ranges}, as the level list on ${sheets} names them; no floor of the bill and no sheet's title covers them. Ask the owner for their sheets, or whether they hold none of this work; where the owner's words place work (upper floors, ground floor, basements), say which of these levels it is most likely on.`,
     noLevel: (floors: string) =>
       `${floors}: the floor's name holds no level number, so the level list is not matched to it; the floors listed may include it.`,
     noList:
@@ -219,7 +219,7 @@ const WORDS = {
     unchecked: (list: string) =>
       `סדרות התגים ${list} נמצאו בגיליונות שהמקרא שלהם לא נקרא: לא נבדקו מולו.`,
     floors: (ranges: string, sheets: string) =>
-      `רשימת המפלסים ב-${sheets} מונה את הקומות ${ranges}, ולא ניתן להן גיליון. לבקש מהבעלים את הגיליונות שלהן, או לברר שאין בהן עבודה זו.`,
+      `מפלסים שאף גיליון שנשלח אינו מכסה: ${ranges}, כפי שרשימת המפלסים ב-${sheets} מונה אותם; אף קומה בכתב הכמויות ואף כותרת גיליון אינן מכסות אותם. לבקש מהבעלים את הגיליונות שלהם, או לברר שאין בהם עבודה זו; כשדברי הבעלים ממקמים עבודה (קומות עליונות, קומת קרקע, מרתפים), לומר באילו מהמפלסים האלה היא כנראה נמצאת.`,
     noLevel: (floors: string) =>
       `${floors}: בשם הקומה אין מספר מפלס, ולכן רשימת המפלסים לא הותאמה לה; ייתכן שהיא בין הקומות שנמנו.`,
     noList:
@@ -489,35 +489,14 @@ export function answerOf(a: AnswerInput): Answer {
       w.unchecked(unchecked.map(([, e]) => e.code).join(', ')),
     );
 
-  // Floors a level list names that no floor of the bill covers.
-  const listed: Storey[] = [];
-  const listSheets: string[] = [];
-  for (const s of a.sheets) {
-    const here = rows(s.doc, 'storeys');
-    if (here.length && !listSheets.includes(s.file)) listSheets.push(s.file);
-    for (const l of here) {
-      const id = text(l.id);
-      if (!id || listed.some((o) => o.id === id)) continue;
-      listed.push({
-        label: text(l.storey) || id,
-        id,
-        elevation: typeof l.elevation === 'number' ? l.elevation : null,
-        x: 0,
-        y: 0,
-      });
-    }
-  }
+  // Levels a level list names that no floor of the bill and no sheet's
+  // title covers.
+  const levels = levelsNotSent(a.sheets, a.floors);
+  const listed = levels?.listed ?? [];
+  const listSheets = levels?.sheets ?? [];
   let unnamed: { ids: string[]; ranges: string[] } | null = null;
-  if (listed.length) {
-    const covered = new Set<string>();
-    const blind: string[] = [];
-    for (const f of a.floors) {
-      const ids = storeysOfKey(f.floor);
-      if (!ids.size) blind.push(f.floor);
-      for (const id of ids) covered.add(id);
-    }
-    const left = listed.filter((l) => !covered.has(l.id));
-    const ranges = storeyRanges(left);
+  if (levels) {
+    const { left, ranges, blind } = levels;
     unnamed = { ids: left.map((l) => l.id), ranges };
     if (left.length) {
       line(
@@ -673,4 +652,64 @@ export function answerOf(a: AnswerInput): Answer {
     lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
   });
   return { rows: lines, json, buildingM, mustAsk };
+}
+
+/**
+ * The levels a level list on the sheets names that no floor of the bill
+ * covers by its name and no sheet covers by its title (summary's
+ * sheet_floors), written short; null when no sheet has a level list. The
+ * floors whose name holds no level and whose sheets name none are blind.
+ */
+export function levelsNotSent(
+  sheets: ReadonlyArray<{ floor: string; file: string; doc: Json }>,
+  floors: ReadonlyArray<{ floor: string }>,
+): {
+  listed: Storey[];
+  sheets: string[];
+  left: Storey[];
+  ranges: string[];
+  blind: string[];
+} | null {
+  const listed: Storey[] = [];
+  const listSheets: string[] = [];
+  for (const s of sheets) {
+    const here = rows(s.doc, 'storeys');
+    if (here.length && !listSheets.includes(s.file)) listSheets.push(s.file);
+    for (const l of here) {
+      const id = text(l.id);
+      if (!id || listed.some((o) => o.id === id)) continue;
+      listed.push({
+        label: text(l.storey) || id,
+        id,
+        elevation: typeof l.elevation === 'number' ? l.elevation : null,
+        x: 0,
+        y: 0,
+      });
+    }
+  }
+  if (!listed.length) return null;
+  const covered = new Set<string>();
+  const titled = new Set<string>();
+  for (const s of sheets) {
+    const own = s.doc?.sheet_floors as Json | null | undefined;
+    for (const id of Array.isArray(own?.ids) ? own.ids : [])
+      if (typeof id === 'string') {
+        covered.add(id);
+        titled.add(s.floor);
+      }
+  }
+  const blind: string[] = [];
+  for (const f of floors) {
+    const ids = storeysOfKey(f.floor);
+    if (!ids.size && !titled.has(f.floor)) blind.push(f.floor);
+    for (const id of ids) covered.add(id);
+  }
+  const left = listed.filter((l) => !covered.has(l.id));
+  return {
+    listed,
+    sheets: listSheets,
+    left,
+    ranges: storeyRanges(left),
+    blind,
+  };
 }
