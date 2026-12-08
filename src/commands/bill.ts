@@ -551,7 +551,77 @@ const WORDS = {
   },
 } as const;
 
-type Words = (typeof WORDS)[Lang];
+/** bill's own sheets, by the key of their title in WORDS. */
+const OWN_SHEETS = [
+  'bill',
+  'summary',
+  'rooms',
+  'coverage',
+  'unassigned',
+  'gaps',
+] as const;
+type OwnSheet = (typeof OWN_SHEETS)[number];
+/** Words whose text names one of bill's own sheets. */
+type Retitled = 'noSize' | 'countNone' | 'floorRemark' | 'storeysRemark';
+type Words = Omit<(typeof WORDS)[Lang], OwnSheet | Retitled> &
+  Record<OwnSheet, string> & {
+    noSize: string;
+    countNone: string;
+    floorRemark: (m: number) => string;
+    storeysRemark: (n: number) => string;
+  };
+
+/**
+ * What bill adds to its own sheet's title when the owner's --sheet takes
+ * it, in each language: the sheet is the drawing's.
+ */
+const OWN_SUFFIX: Record<Lang, string> = { en: ' (drawing)', he: ' (שרטוט)' };
+/** Excel keeps a sheet title to this many characters. */
+const TITLE_MOST = 31;
+
+/**
+ * The title bill gives its own sheet when the owner's --sheet takes it: its
+ * own title and the suffix of its language, cut to Excel's 31 characters.
+ */
+export function ownAlternative(title: string, lang: Lang): string {
+  return `${title}${OWN_SUFFIX[lang]}`.slice(0, TITLE_MOST).trimEnd();
+}
+
+/**
+ * The cell texts that name a sheet bill retitled, naming it by its new
+ * title. A sheet kept under its own title keeps the texts WORDS writes.
+ */
+const RETITLED_TEXTS: Record<
+  Lang,
+  Partial<Record<OwnSheet, (t: string) => Partial<Words>>>
+> = {
+  en: {
+    gaps: (t) => ({
+      noSize: `no size label or band width: see ${t}`,
+      countNone: `no label reads it: see ${t}`,
+    }),
+    unassigned: (t) => ({
+      floorRemark: (m: number) => `${m} m unassigned, in no total: see ${t}`,
+    }),
+    summary: (t) => ({
+      storeysRemark: (n: number) =>
+        `per storey; the ${t} sheet counts this floor ${n} times`,
+    }),
+  },
+  he: {
+    gaps: (t) => ({
+      noSize: `אין תווית קוטר או רוחב פס: ראו ${t}`,
+      countNone: `אין תווית בנוסח הזה: ראו ${t}`,
+    }),
+    unassigned: (t) => ({
+      floorRemark: (m: number) => `${m} מ' לא משויכים, מחוץ לסיכום: ראו ${t}`,
+    }),
+    summary: (t) => ({
+      storeysRemark: (n: number) =>
+        `לקומה אחת; בגיליון ${t} הקומה נספרת ${n} פעמים`,
+    }),
+  },
+};
 
 /** A tag frame's geometry in Hebrew: circle, N corners, turned, other. */
 const frameHe = (frame: string): string =>
@@ -2270,20 +2340,83 @@ export function storeysFromNames(
 /** At most this many --sheet sheets in one workbook. */
 const MAX_EXTRA_SHEETS = 50;
 
+/** Why a sheet title cannot be written, or null when it can. */
+const titleProblem = (title: string): string | null =>
+  title.length > TITLE_MOST ||
+  /[:\\/?*[\]\p{Cc}\p{Cf}]/u.test(title) ||
+  /^'|'$/.test(title) ||
+  title.toLowerCase() === 'history'
+    ? `a sheet title is 1-${TITLE_MOST} characters, without : \\ / ? * [ ], not starting or ending with ', and not History`
+    : null;
+
+/** A sheet bill writes under a title other than its own. */
+interface OwnRetitled {
+  key: OwnSheet;
+  own: string;
+  title: string;
+  /** The owner's --sheet title that took the bill's own, if one did. */
+  owner: string | null;
+}
+
+/**
+ * --own-title '<own>=<new>': the title bill gives one of its own sheets,
+ * named by its title in either language. A sheet the owner's --sheet does
+ * not take is written under it too.
+ */
+function readOwnTitles(input: CommandInput, lang: Lang): Map<OwnSheet, string> {
+  const out = new Map<OwnSheet, string>();
+  const ownNames = OWN_SHEETS.map((k) => WORDS[lang][k]).join(', ');
+  for (const spec of list(input.values, 'own-title')) {
+    const at = spec.indexOf('=');
+    const own = at < 0 ? '' : spec.slice(0, at).trim();
+    const title = at < 0 ? '' : spec.slice(at + 1).trim();
+    if (!own || !title)
+      throw usage(
+        "--own-title takes one of the bill's own sheet titles and the title to give it: --own-title '<own>=<new>'.",
+      );
+    const key = OWN_SHEETS.find((k) =>
+      (['en', 'he'] as const).some(
+        (l) => WORDS[l][k].toLowerCase() === own.toLowerCase(),
+      ),
+    );
+    if (key === undefined)
+      throw usage(
+        `--own-title '${own}' is not a title the bill gives its own sheets: ${ownNames}.`,
+      );
+    if (out.has(key))
+      throw usage(
+        `--own-title names the bill's ${WORDS[lang][key]} sheet twice. Give it one title.`,
+      );
+    const problem = titleProblem(title);
+    if (problem) throw usage(`--own-title '${own}=${title}': ${problem}.`);
+    out.set(key, title);
+  }
+  return out;
+}
+
 /**
  * --sheet '<title>=<sheet.csv>': another sheet the owner asked for, such as
  * risks or a schedule, written as the CSV holds it. Its first line is the
  * headers; a cell that is a plain number is written as a number, any other
- * as text.
+ * as text. A title that is one of the bill's own, compared without case as
+ * Excel compares them, stays the owner's: the bill's sheet takes its
+ * --own-title, or its own title with " (drawing)" (" (שרטוט)" with --lang
+ * he). Two sheets under one title are refused.
  */
-function readExtraSheets(input: CommandInput, w: Words, rtl: boolean): Table[] {
+function readExtraSheets(
+  input: CommandInput,
+  lang: Lang,
+  rtl: boolean,
+): {
+  tables: Table[];
+  titles: Record<OwnSheet, string>;
+  retitled: OwnRetitled[];
+} {
   const specs = list(input.values, 'sheet');
   if (specs.length > MAX_EXTRA_SHEETS)
     throw usage(`Give at most ${MAX_EXTRA_SHEETS} --sheet sheets.`);
-  const own = [w.bill, w.summary, w.rooms, w.coverage, w.unassigned, w.gaps];
-  // Excel compares sheet titles without case.
-  const taken = new Set(own.map((t) => t.toLowerCase()));
-  return specs.map((spec) => {
+  const given = readOwnTitles(input, lang);
+  const parsed = specs.map((spec) => {
     const at = spec.indexOf('=');
     const title = at < 0 ? '' : spec.slice(0, at).trim();
     const file = at < 0 ? '' : spec.slice(at + 1).trim();
@@ -2291,23 +2424,45 @@ function readExtraSheets(input: CommandInput, w: Words, rtl: boolean): Table[] {
       throw usage(
         "--sheet takes a title and a CSV: --sheet '<title>=<sheet.csv>'.",
       );
+    const problem = titleProblem(title);
+    if (problem) throw usage(`--sheet '${title}': ${problem}.`);
+    return { title, file };
+  });
+  // Excel compares sheet titles without case.
+  const owners = new Map<string, string>();
+  for (const { title } of parsed) {
+    if (owners.has(title.toLowerCase()))
+      throw usage(
+        `--sheet '${title}' is given twice. Give each sheet its own title.`,
+      );
+    owners.set(title.toLowerCase(), title);
+  }
+  const titles = {} as Record<OwnSheet, string>;
+  const retitled: OwnRetitled[] = [];
+  const taken = new Map<string, OwnSheet>();
+  for (const key of OWN_SHEETS) {
+    const own = WORDS[lang][key];
+    const owner = owners.get(own.toLowerCase()) ?? null;
+    const title =
+      given.get(key) ?? (owner !== null ? ownAlternative(own, lang) : own);
+    const clash = owners.get(title.toLowerCase());
+    if (clash !== undefined)
+      throw usage(
+        given.has(key)
+          ? `--own-title '${own}=${title}' gives the bill's ${own} sheet the title of the owner's --sheet '${clash}'. Give it another title.`
+          : `--sheet '${owner}' takes the title of the bill's ${own} sheet, and --sheet '${clash}' the title the bill gives it then. Give the bill's sheet a title with --own-title '${own}=<title>'.`,
+      );
+    const other = taken.get(title.toLowerCase());
+    if (other !== undefined)
+      throw usage(
+        `The bill's ${WORDS[lang][other]} and ${own} sheets would both be titled '${title}'. Give each its own title with --own-title.`,
+      );
+    taken.set(title.toLowerCase(), key);
+    titles[key] = title;
+    if (title !== own) retitled.push({ key, own, title, owner });
+  }
+  const tables = parsed.map(({ title, file }) => {
     const name = `'${title}'`;
-    if (
-      title.length > 31 ||
-      /[:\\/?*[\]\p{Cc}\p{Cf}]/u.test(title) ||
-      /^'|'$/.test(title) ||
-      title.toLowerCase() === 'history'
-    )
-      throw usage(
-        `--sheet ${name}: a sheet title is 1-31 characters, without : \\ / ? * [ ], not starting or ending with ', and not History.`,
-      );
-    if (taken.has(title.toLowerCase()))
-      throw usage(
-        own.some((t) => t.toLowerCase() === title.toLowerCase())
-          ? `--sheet ${name} is a title the bill gives its own sheets: ${own.join(', ')}. Give the sheet another title.`
-          : `--sheet ${name} is given twice. Give each sheet its own title.`,
-      );
-    taken.add(title.toLowerCase());
     const path = resolvePath(input.io, file);
     let source: string;
     try {
@@ -2350,6 +2505,7 @@ function readExtraSheets(input: CommandInput, w: Words, rtl: boolean): Table[] {
       rtl,
     };
   });
+  return { tables, titles, retitled };
 }
 
 /** A unit as the bill writes it: metres and each in the bill's language. */
@@ -2548,7 +2704,6 @@ export async function bill(input: CommandInput): Promise<string> {
   if (langFlag !== 'en' && langFlag !== 'he')
     throw usage('--lang takes en or he.');
   const lang = langFlag as Lang;
-  const w: Words = WORDS[lang];
   const units = unitsOf(input.values.units);
   const xlsxPath = resolvePath(input.io, xlsxFlag);
   if (input.values.force !== true && existsSync(xlsxPath))
@@ -2560,7 +2715,21 @@ export async function bill(input: CommandInput): Promise<string> {
   const extra = readRows(input);
   const storeys = readStoreys(input);
   const rtl = lang === 'he';
-  const extraSheets = readExtraSheets(input, w, rtl);
+  // The owner's --sheet titles: a title of the bill's own that the owner
+  // takes, or --own-title, retitles the bill's sheet.
+  const owned = readExtraSheets(input, lang, rtl);
+  const extraSheets = owned.tables;
+  const w: Words = {
+    ...WORDS[lang],
+    ...owned.titles,
+    ...Object.assign(
+      {},
+      ...owned.retitled.map((r) => RETITLED_TEXTS[lang][r.key]?.(r.title)),
+    ),
+  };
+  // The check details are English: they name a sheet the English bill
+  // retitled by its new title.
+  const seen: Record<OwnSheet, string> = lang === 'en' ? w : WORDS.en;
   const askOver = askOverOf(input.values);
   const sheets = readSheets(input);
   const askedSystems = askedApart(input, sheets);
@@ -3772,6 +3941,11 @@ export async function bill(input: CommandInput): Promise<string> {
     { name: w.gaps, columns: [...w.gapColumns], rows: gapRows, rtl },
     ...extraSheets,
   ];
+  // The bill's own sheets it writes under another title.
+  const ownWritten = new Set(
+    tables.slice(0, tables.length - extraSheets.length).map((t) => t.name),
+  );
+  const retitled = owned.retitled.filter((r) => ownWritten.has(r.title));
   // The answer: totals and the questions for the owner, kept in the
   // workbook under its stamp.
   const roomsRead = roomLabelsRead(sheets);
@@ -3787,6 +3961,7 @@ export async function bill(input: CommandInput): Promise<string> {
     keyOf: rowKey,
     askOver,
     added: extraSheets.map((t) => t.name),
+    retitled: retitled.map(({ own, title, owner }) => ({ own, title, owner })),
     questions: labelled.questions,
     labelledShare: rules.labelledShare,
     labelRuns: rules.labelRuns,
@@ -3897,7 +4072,7 @@ export async function bill(input: CommandInput): Promise<string> {
     checks.push({
       check: 'counted labels',
       result: countsNone.length || countsApart.length ? 'look' : 'pass',
-      detail: `${plural(countedAll, 'label')} in ${plural(countRows.length, 'row')} from ${plural(counts.length, 'sheet')}${countedOnce ? `, ${countedOnce} drawn on two sheets counted once` : ''}${countedOut ? `, ${countedOut} in a legend box or a box left out not counted` : ''}${countsNone.length ? `; no label reads ${countsNone.join(', ')}: see Gaps` : ''}${countsApart.length ? `; not netted, no overlap places their sheets: ${countsApart.join(', ')}` : ''}`,
+      detail: `${plural(countedAll, 'label')} in ${plural(countRows.length, 'row')} from ${plural(counts.length, 'sheet')}${countedOnce ? `, ${countedOnce} drawn on two sheets counted once` : ''}${countedOut ? `, ${countedOut} in a legend box or a box left out not counted` : ''}${countsNone.length ? `; no label reads ${countsNone.join(', ')}: see ${seen.gaps}` : ''}${countsApart.length ? `; not netted, no overlap places their sheets: ${countsApart.join(', ')}` : ''}`,
     });
   if (roomsIn.rooms.length) {
     const named = roomList.reduce((a, r) => a + Number(r.count), 0);
@@ -3932,7 +4107,7 @@ export async function bill(input: CommandInput): Promise<string> {
         })
         .join(
           '; ',
-        )}${outsideSheets.length > OUTSIDE_SHOWN ? `; and ${outsideSheets.length - OUTSIDE_SHOWN} more` : ''}. A key plan or title area? Exclude it with --exclude <box> in that sheet's summary, or confirm it is drawing with the --main-view it names; see Coverage`,
+        )}${outsideSheets.length > OUTSIDE_SHOWN ? `; and ${outsideSheets.length - OUTSIDE_SHOWN} more` : ''}. A key plan or title area? Exclude it with --exclude <box> in that sheet's summary, or confirm it is drawing with the --main-view it names; see ${seen.coverage}`,
     });
   if (kindsShown) {
     const kinds = new Set(notFiled.map((k) => kindKey(k.text))).size;
@@ -3946,7 +4121,7 @@ export async function bill(input: CommandInput): Promise<string> {
             .slice(0, 8)
             .join(
               ', ',
-            )}${kinds > 8 ? ` and ${kinds - 8} more` : ''}. Count each with labels --count and pass it with --counts, add it with --rows, or give --not-quantity '<text>=<reason>'; see Coverage`
+            )}${kinds > 8 ? ` and ${kinds - 8} more` : ''}. Count each with labels --count and pass it with --counts, add it with --rows, or give --not-quantity '<text>=<reason>'; see ${seen.coverage}`
         : `every label kind written ${kindLabels} or more times on the ${plural(labelSaves.length, 'sheet')} given is counted, sized, a system, a room, a row${notQuantity.length ? ' or not a quantity' : ''}`,
     });
   }
@@ -3954,7 +4129,7 @@ export async function bill(input: CommandInput): Promise<string> {
     checks.push({
       check: 'riser labels',
       result: 'look',
-      detail: `riser labels (tags and one-label risers) counted by no --counts save, ${risersUncounted.map((r) => `${r.floor}: ${r.labels}`).join(', ')}; run \`drawing-axi tags <file.pdf> --save <tags.json>\` and pass it with --counts; see Gaps`,
+      detail: `riser labels (tags and one-label risers) counted by no --counts save, ${risersUncounted.map((r) => `${r.floor}: ${r.labels}`).join(', ')}; run \`drawing-axi tags <file.pdf> --save <tags.json>\` and pass it with --counts; see ${seen.gaps}`,
     });
   if (nearUncounted.length)
     checks.push({
@@ -3965,14 +4140,14 @@ export async function bill(input: CommandInput): Promise<string> {
         .map((n) => `${n.floor}: '${n.near}' near '${n.text}' (${n.labels})`)
         .join(
           ', ',
-        )}${nearUncounted.length > 6 ? ` and ${nearUncounted.length - 6} more` : ''} not counted: if one names the same item, count it as a variant; see Gaps`,
+        )}${nearUncounted.length > 6 ? ` and ${nearUncounted.length - 6} more` : ''} not counted: if one names the same item, count it as a variant; see ${seen.gaps}`,
     });
   if (perHead.length) {
     const out = perHead.filter((h) => !h.in_range);
     checks.push({
       check: 'pipe per head',
       result: out.length ? 'look' : 'pass',
-      detail: `${perHead.map((h) => `${h.floor}: ${h.m_per_head} m`).join(', ')} of pipe per head${out.length ? `; outside ${headRange.join('-')} m on ${out.map((h) => h.floor).join(', ')}: check the pipe and the heads, see Gaps` : `, within ${headRange.join('-')} m`}`,
+      detail: `${perHead.map((h) => `${h.floor}: ${h.m_per_head} m`).join(', ')} of pipe per head${out.length ? `; outside ${headRange.join('-')} m on ${out.map((h) => h.floor).join(', ')}: check the pipe and the heads, see ${seen.gaps}` : `, within ${headRange.join('-')} m`}`,
     });
   }
   const rulesChanged = rulesUsed.filter((r) => r.changed);
@@ -3980,13 +4155,13 @@ export async function bill(input: CommandInput): Promise<string> {
     checks.push({
       check: 'filing rules',
       result: 'look',
-      detail: `${rulesChanged.map((r) => r.text).join('; ')}: bill filed colours by rules away from their defaults; the answer says so, and Coverage writes every rule. Leave them at their defaults unless a picture shows a run filed wrongly`,
+      detail: `${rulesChanged.map((r) => r.text).join('; ')}: bill filed colours by rules away from their defaults; the answer says so, and ${seen.coverage} writes every rule. Leave them at their defaults unless a picture shows a run filed wrongly`,
     });
   if (unassignedAll > 0)
     checks.push({
       check: 'unassigned',
       result: 'look',
-      detail: `${round(unassignedAll, 1)} m in ${plural(colours.size, 'colour')} the legends do not name, on the Unassigned sheet and in no total: ask the owner once, or file a colour its labels name with --assign`,
+      detail: `${round(unassignedAll, 1)} m in ${plural(colours.size, 'colour')} the legends do not name, on the ${seen.unassigned} sheet and in no total: ask the owner once, or file a colour its labels name with --assign`,
     });
   if (notMeasured.length)
     checks.push({
@@ -4078,7 +4253,7 @@ export async function bill(input: CommandInput): Promise<string> {
         : {}),
       ...(fromNames.size
         ? {
-            storeys_from_floor_names: `${[...fromNames].map(([f, n]) => `${f}=${n}`).join(', ')}; the Summary sheet counts each floor that often. A sheet that stands for one storey is named by that storey, not by a range.`,
+            storeys_from_floor_names: `${[...fromNames].map(([f, n]) => `${f}=${n}`).join(', ')}; the ${seen.summary} sheet counts each floor that often. A sheet that stands for one storey is named by that storey, not by a range.`,
           }
         : {}),
     },
@@ -4101,13 +4276,20 @@ export async function bill(input: CommandInput): Promise<string> {
         columns: ['floor', 'room', 'count', 'storeys', 'building'],
       },
       {
+        key: 'retitled',
+        // The bill's own sheets under another title, as the workbook has
+        // them: listed only when there is one.
+        rows: retitled.map((r) => ({ own: r.own, title: r.title })),
+        columns: ['own', 'title'],
+      },
+      {
         key: 'checks',
         rows: checks,
         columns: ['check', 'result', 'detail'],
       },
       { key: 'answer', rows: answer.rows, columns: ['kind', 'code', 'text'] },
     ],
-    uncut: ['answer'],
+    uncut: ['retitled', 'answer'],
     help: help.slice(0, 3),
     full: input.values.full === true,
     narrower: 'fewer summaries',

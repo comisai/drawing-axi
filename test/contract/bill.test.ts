@@ -1100,13 +1100,17 @@ describe('bill', () => {
     writeFileSync(join(dir, 'blank.csv'), '\n\n');
     const cases: Array<[string[], number, RegExp]> = [
       [
-        ['--sheet', 'Bill=one.csv'],
+        ['--sheet', 'Bill=one.csv', '--sheet', 'Bill (drawing)=one.csv'],
         2,
-        /'Bill' is a title the bill gives its own sheets: Bill, Summary, Rooms, Coverage, Unassigned, Gaps\./,
+        /--sheet 'Bill' takes the title of the bill's Bill sheet, and --sheet 'Bill \(drawing\)' the title the bill gives it then\. Give the bill's sheet a title with --own-title 'Bill=<title>'\./,
       ],
-      [['--sheet', 'gaps=one.csv'], 2, /title the bill gives its own sheets/],
       [
-        ['--lang', 'he', '--sheet', 'כתב כמויות=one.csv'],
+        ['--own-title', 'Risks=one.csv'],
+        2,
+        /'Risks' is not a title the bill gives its own sheets: Bill, Summary, Rooms, Coverage, Unassigned, Gaps\./,
+      ],
+      [
+        ['--lang', 'he', '--own-title', 'Risks=one'],
         2,
         /its own sheets: כתב כמויות, סיכום לבניין, חדרים, כיסוי, לא משויך, פערים והנחות\./,
       ],
