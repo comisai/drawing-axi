@@ -3165,7 +3165,7 @@ export async function summary(input: CommandInput): Promise<string> {
               `${sheet.layers[e.layer]?.name ?? NO_LAYER}@${colorHex(e.color)}` ===
               own.selector,
           )
-          .flatMap((e) => sampleStyle(sheet.strokes, e) ?? []);
+          .flatMap((e) => sampleStyle(sheet.strokes, e));
         if (!found.length) return 'unread';
         styles = found;
         let strokes: Stroke[] = [];

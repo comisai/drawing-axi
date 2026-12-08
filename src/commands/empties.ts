@@ -68,7 +68,7 @@ export function emptiesOf(
 
 /**
  * A line style: its width in hundredths of a point, as `layers --by style`
- * tells widths apart, or null for any width (a swatch's band), and its dash
+ * tells widths apart, or null for any width (a filled sample shows none), and its dash
  * as a stroke holds it.
  */
 export interface LineStyle {
@@ -89,16 +89,24 @@ const same = (a: LineStyle, b: LineStyle): boolean =>
 /** A sample's ink may stand this far outside its box, in points. */
 const SAMPLE_SLACK = 1.5;
 
+/** A filled sample shows a colour: any solid run of it, a band or a line. */
+const FILLED: LineStyle[] = [
+  { width: null, dash: BAND },
+  { width: null, dash: '' },
+];
+
 /**
- * The style a legend row's sample is drawn in: a swatch is a band of its
- * colour; a line is the style of most of its own layer and colour's ink in
- * the sample's box. Null when no ink of it is there.
+ * The styles a legend row's sample shows. A filled one, a swatch or a band,
+ * shows only a colour, not a line's weight: a solid run of it at any width,
+ * a band or a line, is in its style (a dashed one is not). A line sample is
+ * the style of most of its own layer and colour's ink in the sample's box.
+ * Empty when no ink of it is there.
  */
 export function sampleStyle(
   strokes: readonly Stroke[],
   entry: LegendEntry,
-): LineStyle | null {
-  if (entry.swatch) return { width: null, dash: BAND };
+): LineStyle[] {
+  if (entry.swatch) return FILLED;
   const [x0, y0, x1, y1] = entry.sample ?? [
     entry.x0,
     entry.y0,
@@ -135,7 +143,8 @@ export function sampleStyle(
   }
   let best: { style: LineStyle; ink: number } | null = null;
   for (const e of byStyle.values()) if (!best || e.ink > best.ink) best = e;
-  return best?.style ?? null;
+  if (!best) return [];
+  return best.style.dash === BAND ? FILLED : [best.style];
 }
 
 /** Ink this far off a run's line, in points, lies along it. */

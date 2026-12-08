@@ -1,12 +1,14 @@
 // A run drawn in a legend system's own sample style (colour, width and
-// dash) is that system's pipe, labels or none. `summary --empties <system>`
+// dash; a filled sample shows a colour only, so any solid run of it) is that
+// system's pipe, labels or none. `summary --empties <system>`
 // is refused when the runs the boxes leave out of it are drawn in that
 // style and total --legend-style-m (0.5 m) or more; a run of its colour in
 // another style may still be emptied, and `--empties '<system>=<reason>'`
 // empties it with the reason, which `bill`'s answer asks about with its
-// metres. Two drawing conventions, both made up: a sheet on no layers whose
+// metres. Three drawing conventions, all made up: a sheet on no layers whose
 // systems are told apart by colour, with solid samples (test/fixtures/
-// summary.ts plumbingSheet), and a sheet whose systems are on layers of
+// summary.ts plumbingSheet), the same with the system's sample a filled
+// box, and a sheet whose systems are on layers of
 // their own, one told apart by its dash (styledLayerSheet); and a sheet with
 // no legend, where a system named with --system has no sample to check.
 
@@ -47,22 +49,42 @@ const SPRINKLER = 0xa000a0;
 const RUN = { x0: 627, x1: 627 + 2 * M100, y: 195 };
 const SPOT = `${RUN.x0 - 4},${RUN.y - 3},${Math.ceil(RUN.x1 + 4)},${RUN.y + 3}`;
 
-type Kind = 'none' | 'note' | 'sized' | 'stub' | 'mark';
+type Kind =
+  | 'none'
+  | 'note'
+  | 'sized'
+  | 'stub'
+  | 'mark'
+  | 'filled'
+  | 'filled-dash';
 
 /**
  * A legend row for a sprinkler main, solid at 1 pt, and what it draws in
  * the plan: a 2 m run in the sample's style with no label, with a note
  * beside it that is no label of its own, or with a size along it; a stub
- * 0.8 m long at 1:100 (0.4 m read at 1:50) in the sample's style; or the same 2 m as a thin dotted mark.
+ * 0.8 m long at 1:100 (0.4 m read at 1:50) in the sample's style; or the
+ * same 2 m as a thin dotted mark. Or the sample is a filled box, which
+ * shows a colour and no line: the 2 m run solid at 1 pt, or dashed.
  */
 const sprinkler =
   (kind: Kind) =>
   (c: Content): void => {
     c.pen(SPRINKLER, 1);
-    c.line(900, 270, 950, 270);
+    if (kind === 'filled' || kind === 'filled-dash')
+      c.polyline(
+        [
+          [900, 266],
+          [950, 266],
+          [950, 274],
+          [900, 274],
+        ],
+        'f',
+      );
+    else c.line(900, 270, 950, 270);
     c.grey(0, 1);
     c.text('Sprinkler main', 960, 273, 9);
     if (kind === 'mark') c.pen(SPRINKLER, 0.3).dash([1, 2]);
+    else if (kind === 'filled-dash') c.pen(SPRINKLER, 1).dash([6, 3]);
     else c.pen(SPRINKLER, 1);
     c.line(
       RUN.x0,
@@ -124,7 +146,15 @@ const OWN_STYLE = (system: string, m: string, style: string) =>
 
 before(() => {
   dir = tempDir();
-  for (const kind of ['none', 'note', 'sized', 'stub', 'mark'] as const)
+  for (const kind of [
+    'none',
+    'note',
+    'sized',
+    'stub',
+    'mark',
+    'filled',
+    'filled-dash',
+  ] as const)
     writeFileSync(
       join(dir, `${kind}.pdf`),
       plumbingSheet({ titleStrip: 'right', extra: sprinkler(kind) }),
@@ -186,6 +216,25 @@ describe('summary --empties and a legend system drawn in its own style', () => {
       'Fire main',
     );
     assert.match(message, OWN_STYLE('Fire main', '2', 'w0.80 dash6-3'));
+  });
+
+  it("refuses a solid run of a filled sample's colour, and takes a dashed one (filled samples)", async () => {
+    const args = (file: string) => [
+      'summary',
+      file,
+      '--exclude',
+      SPOT,
+      '--empties',
+      'Sprinkler main',
+    ];
+    assert.match(
+      await refused(...args('filled.pdf')),
+      OWN_STYLE('Sprinkler main', '2', 'band or solid'),
+    );
+    assert.match(
+      String((await ok(...args('filled-dash.pdf'))).emptied),
+      /^Sprinkler main 2 m \(named by --empties\): the boxes leave out all of it on this sheet$/,
+    );
   });
 
   it('takes --empties over a run of its colour in another style (colours, layers)', async () => {
