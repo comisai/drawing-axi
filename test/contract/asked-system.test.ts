@@ -18,6 +18,8 @@ import {
   WORDED_M,
   wordedSheet,
 } from '../fixtures/label-filing.ts';
+import type { Content } from '../fixtures/pdf.ts';
+import { plumbingSheet } from '../fixtures/summary.ts';
 import {
   body,
   fixtureFolder,
@@ -184,6 +186,65 @@ describe('bill and an asked system', () => {
     assert.equal(
       rowsOf(doc, 'floors')[0]?.length_m,
       LEGEND_M + WORDED_M.cold + WORDED_M.oneRun,
+    );
+  });
+});
+
+/** Points per metre at 1:100. */
+const M100 = ((72 / 25.4) * 1000) / 100;
+/** A colour no legend row lists, in two runs: 7 m along y = 507, 4 m down x = 755. */
+const LONG = { x0: 542, x1: 542 + 7 * M100, y: 507 };
+const SHORT = { x: 755, y0: 167, y1: 167 + 4 * M100 };
+const TEAL = '#00a0a0';
+
+/**
+ * The colour's runs, a size label along the long one only, and tags that
+ * start with the system's code: by each run (`own`), by one run (`one`),
+ * or by the cold water pipe, another colour's run (`elsewhere`).
+ */
+const teal =
+  (tags: 'own' | 'one' | 'elsewhere') =>
+  (c: Content): void => {
+    c.pen(0x00a0a0, 1.2);
+    c.line(LONG.x0, LONG.y, LONG.x1, LONG.y);
+    c.line(SHORT.x, SHORT.y0, SHORT.x, SHORT.y1);
+    c.grey(0, 1);
+    c.text('Ø75', LONG.x0 + 60, LONG.y - 1.5, 7);
+    if (tags === 'own' || tags === 'one')
+      c.text('SW-1', LONG.x0 + 20, LONG.y - 12, 7);
+    if (tags === 'own') c.text('SW-2', SHORT.x + 8, SHORT.y0 + 30, 7);
+    if (tags === 'elsewhere') {
+      c.text('SW-3', 122, 300, 7);
+      c.text('SW-4', 122, 400, 7);
+    }
+  };
+
+describe('summary --system and a colour whose own tags name it', () => {
+  before(() => {
+    for (const tags of ['own', 'one', 'elsewhere'] as const)
+      writeFileSync(
+        join(dir, `t-${tags}.pdf`),
+        plumbingSheet({ titleStrip: 'right', extra: teal(tags) }),
+      );
+  });
+
+  const asked = async (file: string) => {
+    const r = await ok('summary', file, '--system', `SW=(no layer)@${TEAL}`);
+    return rowsOf(r, 'systems').find((s) => s.system === 'SW')?.asked;
+  };
+
+  it('does not ask about a system whose tags lie by two of its runs', async () => {
+    assert.equal(await asked('t-own.pdf'), undefined);
+  });
+
+  it('asks about one whose tags lie by one run only', async () => {
+    assert.match(String(await asked('t-one.pdf')), /^labels on 1 of its runs/);
+  });
+
+  it("asks about one whose name is written on another colour's pipe", async () => {
+    assert.match(
+      String(await asked('t-elsewhere.pdf')),
+      /^labels on 1 of its runs/,
     );
   });
 });

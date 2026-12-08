@@ -1887,45 +1887,6 @@ export async function summary(input: CommandInput): Promise<string> {
     ...u,
     ...evidence.get(u),
   }));
-  // A colour the legend does not list that --system names, whose labels
-  // lie on fewer of its runs than bill files a colour by (LABEL_RUNS, as
-  // `bill --min-label-runs` sets it), is asked, as bill asks about such a
-  // colour no one named: a continuation of another floor's pipe, or a pipe
-  // crossing a labelled one, reads so. Its evidence is kept for bill, which
-  // asks the owner with it. A colour with no label along it, or a layer, is
-  // the caller's to name, as before.
-  const askedEvidence = new Map<Row, Json>();
-  for (const s of systems) {
-    const group = text(s.system);
-    const selector = text(s.selector);
-    if (
-      basisOf(group) !== 'flag' ||
-      !selector.includes('@#') ||
-      legendColour(selector)
-    )
-      continue;
-    const along = alongOf(group, selector);
-    const runs = labelRunsOf(group, along);
-    if (!runs.length || runs.length >= LABEL_RUNS) continue;
-    s.asked = `labels on ${runs.length} of its runs, under ${LABEL_RUNS}, on a colour the legend does not list: bill asks the owner and keeps it out of the totals until --confirm '${group}'`;
-    askedEvidence.set(s, {
-      labels: labelsOf(group, selector),
-      labels_name: labelsNameOf(selector),
-      labelled_m: labelledOf(group),
-      run_labels: along,
-      label_runs: runs,
-    });
-  }
-  if (askedEvidence.size) {
-    for (const s of systems) s.asked ??= '-';
-    checks.push({
-      check: 'asked systems',
-      result: 'look',
-      detail: [...askedEvidence.keys()]
-        .map((s) => `${text(s.system)} ${num(s.length_m)} m: ${text(s.asked)}`)
-        .join('; '),
-    });
-  }
   // Each total is the sum of the rows listed under it, to the centimetre.
   const totals = measureDoc
     ? {
@@ -2807,6 +2768,133 @@ export async function summary(input: CommandInput): Promise<string> {
     riserWords(input),
   );
 
+  // Where this summary reads the plan: inside the main view, and in no
+  // legend or symbol key.
+  const notPlan: Box[] = [
+    ...(legendBox
+      ? [
+          {
+            x0: legendBox[0] - LEGEND_MARGIN,
+            y0: legendBox[1] - LEGEND_MARGIN,
+            x1: legendBox[2] + LEGEND_MARGIN,
+            y1: legendBox[3] + LEGEND_MARGIN,
+          },
+        ]
+      : []),
+    ...keyBoxes.map((k) => k.box),
+  ];
+  const inPlan = (x: number, y: number): boolean =>
+    (!view || inBox(view.box, x, y)) && !notPlan.some((a) => inBox(a, x, y));
+  // The labels in the plan that start with a system's name, or with the
+  // code its legend caption starts with, followed by a number or size
+  // (DB-12, DBØ75 UP): its own tags. Each goes to the system with the
+  // longest such name.
+  const nameLabelsOf = (
+    names: readonly string[],
+  ): Map<string, Array<{ text: string; x: number; y: number }>> => {
+    const out = new Map<
+      string,
+      Array<{ text: string; x: number; y: number }>
+    >();
+    for (const l of labels) {
+      if (!inPlan((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)) continue;
+      let best = '';
+      let reach = 0;
+      for (const g of names) {
+        const code = captionCode(g);
+        const n = Math.max(
+          startsWithName(l.text, g),
+          code ? startsWithName(l.text, code) : 0,
+        );
+        if (n > reach) {
+          best = g;
+          reach = n;
+        }
+      }
+      if (best)
+        out.set(best, [
+          ...(out.get(best) ?? []),
+          { text: l.text.trim(), x: (l.x0 + l.x1) / 2, y: (l.y0 + l.y1) / 2 },
+        ]);
+    }
+    return out;
+  };
+  // A colour the legend does not list that --system names, whose labels
+  // lie on fewer of its runs than bill files a colour by (LABEL_RUNS, as
+  // `bill --min-label-runs` sets it), is asked, as bill asks about such a
+  // colour no one named: a continuation of another floor's pipe, or a pipe
+  // crossing a labelled one, reads so. Its evidence is kept for bill, which
+  // asks the owner with it. A colour with no label along it, a layer, and a
+  // system whose own tags (DA-1, DB-12) lie by LABEL_RUNS or more of its
+  // runs (the sheet names it) are the caller's to name, as before.
+  const askedEvidence = new Map<Row, Json>();
+  const tagged = nameLabelsOf(systems.map((r) => text(r.system)));
+  // A tag is the system's own where the measured run nearest it, of any
+  // colour, is the system's: a label on another colour's pipe that starts
+  // with the name does not name this one. Its tags name it when they lie
+  // by LABEL_RUNS or more of its runs, as its labels must for bill.
+  const allRuns = [...rows(measureDoc, 'runs'), ...planRuns].flatMap((r) => {
+    const from = r.from as number[] | undefined;
+    const to = r.to as number[] | undefined;
+    return from && to ? [{ group: text(r.group), from, to }] : [];
+  });
+  const nearestRun = (x: number, y: number): number => {
+    let best = -1;
+    let far = Number.POSITIVE_INFINITY;
+    for (const [i, r] of allRuns.entries()) {
+      const ax = r.from[0] ?? 0;
+      const ay = r.from[1] ?? 0;
+      const dx = (r.to[0] ?? 0) - ax;
+      const dy = (r.to[1] ?? 0) - ay;
+      const len = dx * dx + dy * dy;
+      const t = len
+        ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / len))
+        : 0;
+      const d = Math.hypot(x - ax - t * dx, y - ay - t * dy);
+      if (d < far) {
+        far = d;
+        best = i;
+      }
+    }
+    return best;
+  };
+  for (const s of systems) {
+    const group = text(s.system);
+    const selector = text(s.selector);
+    if (
+      basisOf(group) !== 'flag' ||
+      !selector.includes('@#') ||
+      legendColour(selector)
+    )
+      continue;
+    const along = alongOf(group, selector);
+    const runs = labelRunsOf(group, along);
+    if (!runs.length || runs.length >= LABEL_RUNS) continue;
+    const tagRuns = new Set(
+      (tagged.get(group) ?? [])
+        .map((l) => nearestRun(l.x, l.y))
+        .filter((i) => allRuns[i]?.group === group),
+    );
+    if (tagRuns.size >= LABEL_RUNS) continue;
+    s.asked = `labels on ${runs.length} of its runs, under ${LABEL_RUNS}, on a colour the legend does not list: bill asks the owner and keeps it out of the totals until --confirm '${group}'`;
+    askedEvidence.set(s, {
+      labels: labelsOf(group, selector),
+      labels_name: labelsNameOf(selector),
+      labelled_m: labelledOf(group),
+      run_labels: along,
+      label_runs: runs,
+    });
+  }
+  if (askedEvidence.size) {
+    for (const s of systems) s.asked ??= '-';
+    checks.push({
+      check: 'asked systems',
+      result: 'look',
+      detail: [...askedEvidence.keys()]
+        .map((s) => `${text(s.system)} ${num(s.length_m)} m: ${text(s.asked)}`)
+        .join('; '),
+    });
+  }
   // Boxes that leave out all of a system's measured length on the sheet
   // are refused, short run or long, unless all of that length lies where
   // this summary read no plan: in the legend, in a symbol key, or outside
@@ -2822,25 +2910,10 @@ export async function summary(input: CommandInput): Promise<string> {
     const gone = [...byGroup(wholeDoc)].filter(
       ([g, m]) => isAssigned(g) && m > 0 && round(keptBy.get(g) ?? 0, 2) === 0,
     );
-    const areas: Box[] = [
-      ...(legendBox
-        ? [
-            {
-              x0: legendBox[0] - LEGEND_MARGIN,
-              y0: legendBox[1] - LEGEND_MARGIN,
-              x1: legendBox[2] + LEGEND_MARGIN,
-              y1: legendBox[3] + LEGEND_MARGIN,
-            },
-          ]
-        : []),
-      ...keyBoxes.map((k) => k.box),
-    ];
     // What of each emptied system lies in the plan: its runs, measured
     // without the boxes, whose middle is inside the main view and in no
     // legend or key. None there, and the boxes took only a key plan, title
     // strip, margin, legend or key, however far they reach.
-    const inPlan = (x: number, y: number): boolean =>
-      (!view || inBox(view.box, x, y)) && !areas.some((a) => inBox(a, x, y));
     const planBy = new Map<
       string,
       Array<{ from: number[]; to: number[]; length_m: number }>
@@ -2891,35 +2964,13 @@ export async function summary(input: CommandInput): Promise<string> {
       throw usage(
         `--empties ${unknown.join(', ')} ${unknown.length === 1 ? 'names no system' : 'name no systems'} of this sheet: give a system as the systems line writes it`,
       );
-    // A system's own labels on the sheet: the labels in the plan that start
-    // with its name, or with the code its legend caption starts with (DB-12,
-    // DBØ75 UP), each going to the system with the longest such name; and
-    // the size labels `measure` places along its runs, without the boxes
+    // A system's own labels on the sheet: its own tags in the plan
+    // (nameLabelsOf), and the size labels `measure` places along its runs, without the boxes
     // (the reach that gives labelled_m). Either says the runs are its pipe.
     const systemNames = [...byGroup(wholeDoc).keys()].filter(isAssigned);
-    const byName = new Map<string, Array<{ text: string; x: number }>>();
-    for (const l of labels) {
-      const x = (l.x0 + l.x1) / 2;
-      const y = (l.y0 + l.y1) / 2;
-      if (!inPlan(x, y)) continue;
-      let best = '';
-      let reach = 0;
-      for (const g of systemNames) {
-        const code = captionCode(g);
-        const n = Math.max(
-          startsWithName(l.text, g),
-          code ? startsWithName(l.text, code) : 0,
-        );
-        if (n > reach) {
-          best = g;
-          reach = n;
-        }
-      }
-      if (best)
-        byName.set(best, [...(byName.get(best) ?? []), { text: l.text, x }]);
-    }
+    const byName = nameLabelsOf(systemNames);
     const ownLabels = (g: string): { count: number; text: string } => {
-      const ofName = (byName.get(g) ?? []).map((l) => l.text.trim());
+      const ofName = (byName.get(g) ?? []).map((l) => l.text);
       const along = rows(wholeDoc, 'run_labels').filter(
         (l) => text(l.group) === g && !ofName.includes(text(l.label).trim()),
       );
