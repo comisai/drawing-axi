@@ -92,7 +92,7 @@ describe('summary: the floors this sheet covers', () => {
     const doc = await ok('summary', 'en.pdf', '--save', 'en.json');
     assert.match(
       String(doc.storeys),
-      /; this sheet: 03-05 \(its title: RESIDENTIAL FLOORS 03-05 WATER PLAN\); listed elsewhere: 00-02, 06-09, B1-B2, 10 Roof$/,
+      /; this sheet: 03-05 \(its title: RESIDENTIAL FLOORS 03-05 WATER PLAN\); listed elsewhere: 00-02, 06-09, B1-B2, 10 Roof\. When the brief's units/,
     );
     const own = saved('en.json').sheet_floors as Json;
     assert.deepEqual(own.ids, ['3', '4', '5']);
@@ -109,7 +109,7 @@ describe('summary: the floors this sheet covers', () => {
     const doc = await ok('summary', 'he.pdf', '--save', 'he.json');
     assert.match(
       String(doc.storeys),
-      /; this sheet: 06-08 \(its title: תכנית מים קומות מגורים 06-08\); listed elsewhere: 00-05, 09, B1-B2, 10 Roof$/,
+      /; this sheet: 06-08 \(its title: תכנית מים קומות מגורים 06-08\); listed elsewhere: 00-05, 09, B1-B2, 10 Roof\. When the brief's units/,
     );
     assert.deepEqual((saved('he.json').sheet_floors as Json).ids, [
       '6',
@@ -135,7 +135,7 @@ describe('summary: the floors this sheet covers', () => {
     );
     assert.match(
       String(given.storeys),
-      /; this sheet: 00-02 \(given with --sheet-floors\); listed elsewhere: 03-09, B1-B2, 10 Roof$/,
+      /; this sheet: 00-02 \(given with --sheet-floors\); listed elsewhere: 03-09, B1-B2, 10 Roof\. When the brief's units/,
     );
     const bad = await run('summary', 'untitled.pdf', '--sheet-floors', 'roof');
     assert.equal(bad.code, 2);
@@ -150,6 +150,48 @@ describe('summary: the floors this sheet covers', () => {
     assert.equal(doc.storeys, undefined);
     assert.deepEqual((saved('l.json').sheet_floors as Json).ids, ['3']);
   });
+});
+
+/** The instruction for the brief's units, in each language. */
+const UNITS = {
+  en: "When the brief's units are on no sent sheet, match the owner's words for where they are to these floors, say which of them they are most likely on, and ask for their sheets.",
+  he: 'כשהיחידות שבתדריך אינן באף גיליון שנשלח, התאם את דברי הבעלים על מיקומן לקומות האלה, אמור באילו מהן הן כנראה נמצאות, ובקש את הגיליונות שלהן.',
+};
+
+describe("the instruction for the brief's units, beside the floors listed elsewhere", () => {
+  it('ends the storeys line where floors are listed elsewhere, and only there', async () => {
+    const doc = await ok('summary', 'en.pdf');
+    assert.ok(String(doc.storeys).endsWith(`10 Roof. ${UNITS.en}`));
+    const none = await ok('summary', 'untitled.pdf');
+    assert.ok(!String(none.storeys).includes(UNITS.en));
+  });
+
+  for (const lang of ['en', 'he'] as const)
+    it(`ends bill's ask line and the Gaps row (${lang})`, async () => {
+      await ok('summary', 'en.pdf', '--save', 'en.json');
+      await ok('summary', 'he.pdf', '--save', 'he.json');
+      const doc = await ok(
+        'bill',
+        'A=en.json',
+        'B=he.json',
+        '--lang',
+        lang,
+        '--xlsx',
+        `units-${lang}.xlsx`,
+      );
+      const ask = rowsOf(doc, 'answer').find(
+        (l) => l.kind === 'ask' && l.code === '00-02, 09, B1-B2, 10 Roof',
+      );
+      assert.ok(
+        String(ask?.text).endsWith(` ${UNITS[lang]}`),
+        String(ask?.text),
+      );
+      const gaps = records(
+        readWorkbook(readFileSync(join(dir, `units-${lang}.xlsx`))),
+        lang === 'en' ? 'Gaps' : 'פערים והנחות',
+      ).map((r) => Object.values(r).map(String));
+      assert.ok(gaps.some((r) => r.some((v) => v.endsWith(UNITS[lang]))));
+    });
 });
 
 describe('bill: the levels no sent sheet covers', () => {
