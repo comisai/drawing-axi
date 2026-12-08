@@ -83,7 +83,7 @@ describe('summary --system marks a one-run colour off the legend as asked', () =
       );
       assert.deepEqual(one?.label_runs, [[0, 1]]);
       assert.deepEqual(
-        (one?.run_labels as Json[]).map((l) => l.label).sort(),
+        ((one?.run_labels ?? []) as Json[]).map((l) => l.label).sort(),
         [`${WORDED[script].cold} Ø40`, `${WORDED[script].cold} Ø50`].sort(),
       );
       assert.equal(systemOf(doc, 'Cold branch')?.asked, undefined);
