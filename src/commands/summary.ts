@@ -281,16 +281,21 @@ const captionCode = (name: string): string | null =>
   null;
 
 /**
- * How long a label's text starts with a name, as a word: DB-12, DB 24 and
- * DBØ75 UP start with DB, DBL does not. A diameter sign may follow the name
- * directly. Case aside. 0 for no.
+ * How long a label's text starts with a name, as a word, followed by a
+ * number or size: DB-12, DB 24 and DBØ75 UP start with DB; DBL does not,
+ * and nor does DB alone, a mark beside a symbol or a key rather than a
+ * run's tag or size. A diameter sign may follow the name directly. Case
+ * aside. 0 for no.
  */
 const startsWithName = (text: string, name: string): number => {
   const t = text.trim().toLowerCase();
   const n = name.trim().toLowerCase();
   if (!n || !t.startsWith(n)) return 0;
-  const next = t.slice(n.length, n.length + 1);
-  return next === '' || !/\p{L}/u.test(next) || /[øØ⌀∅]/u.test(next)
+  const rest = t.slice(n.length);
+  const next = rest.slice(0, 1);
+  return next &&
+    (!/\p{L}/u.test(next) || /[øØ⌀∅]/u.test(next)) &&
+    /\p{Nd}/u.test(rest)
     ? n.length
     : 0;
 };

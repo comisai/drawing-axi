@@ -33,7 +33,7 @@ const SHORT_BOX = `${SHORT.x - 5},${SHORT.y0 - 4},${SHORT.x + 5},${Math.ceil(SHO
 /** A part of the plan round the long run, 200 by 160 points (71 by 56 mm). */
 const PART = '530,420,790,600';
 
-type Labels = 'tags' | 'sizes' | 'none';
+type Labels = 'tags' | 'sizes' | 'marks' | 'none';
 
 /** A legend row for the system, its two runs, and its labels as `labels` says. */
 const sw =
@@ -42,7 +42,14 @@ const sw =
     c.pen(0x00a0a0, 1.2);
     c.line(900, 270, 950, 270);
     c.grey(0, 1);
-    c.text(labels === 'tags' ? 'SW - Storm water' : 'Storm water', 960, 273, 9);
+    c.text(
+      labels === 'tags' || labels === 'marks'
+        ? 'SW - Storm water'
+        : 'Storm water',
+      960,
+      273,
+      9,
+    );
     c.pen(0x00a0a0, 1.2);
     c.line(LONG.x0, LONG.y, LONG.x1, LONG.y);
     c.line(SHORT.x, SHORT.y0, SHORT.x, SHORT.y1);
@@ -51,6 +58,10 @@ const sw =
       c.text('SW-1', LONG.x0 + 20, LONG.y - 12, 7);
       c.text('SW-2', SHORT.x + 8, SHORT.y0 + 30, 7);
       c.text('SWØ75 UP', LONG.x1 - 40, LONG.y + 16, 7);
+    } else if (labels === 'marks') {
+      // The code alone, as a mark beside a symbol: no tag or size.
+      c.text('SW', LONG.x0 + 20, LONG.y - 12, 7);
+      c.text('SW', SHORT.x + 8, SHORT.y0 + 30, 7);
     } else if (labels === 'sizes') {
       c.text('Ø75', LONG.x0 + 60, LONG.y - 1.5, 7);
       c.text('Ø75', LONG.x0 + 140, LONG.y - 1.5, 7);
@@ -64,6 +75,7 @@ const files: Array<[string, Labels, 'right' | 'bottom']> = [
   ['sizes-bottom.pdf', 'sizes', 'bottom'],
   ['none-right.pdf', 'none', 'right'],
   ['none-bottom.pdf', 'none', 'bottom'],
+  ['marks-right.pdf', 'marks', 'right'],
 ];
 
 before(() => {
@@ -76,7 +88,7 @@ before(() => {
 });
 
 const nameOf = (labels: Labels): string =>
-  labels === 'tags' ? 'SW - Storm water' : 'Storm water';
+  labels === 'tags' || labels === 'marks' ? 'SW - Storm water' : 'Storm water';
 
 const EMPTIES_REFUSED = (name: string) =>
   new RegExp(
@@ -84,7 +96,9 @@ const EMPTIES_REFUSED = (name: string) =>
   );
 
 describe('summary and a system labelled on its own runs', () => {
-  for (const [file, labels] of files.filter(([, l]) => l !== 'none'))
+  for (const [file, labels] of files.filter(
+    ([, l]) => l === 'tags' || l === 'sizes',
+  ))
     it(`measures it, 11 m in two runs (${file})`, async () => {
       const r = await run('summary', file);
       assert.equal(r.code, 0, r.stdout);
@@ -94,7 +108,9 @@ describe('summary and a system labelled on its own runs', () => {
       assert.equal(row?.length_m, 11);
     });
 
-  for (const [file, labels] of files.filter(([, l]) => l !== 'none'))
+  for (const [file, labels] of files.filter(
+    ([, l]) => l === 'tags' || l === 'sizes',
+  ))
     it(`refuses --empties for it, and names its labels (${file})`, async () => {
       const r = await run(
         'summary',
@@ -133,6 +149,20 @@ describe('summary and a system labelled on its own runs', () => {
     );
   });
 
+  it('takes --empties for a system whose code is written alone, with no number or size', async () => {
+    const r = await run(
+      'summary',
+      'marks-right.pdf',
+      '--exclude',
+      LONG_BOX,
+      '--exclude',
+      SHORT_BOX,
+      '--empties',
+      'SW - Storm water',
+    );
+    assert.equal(r.code, 0, r.stdout);
+  });
+
   for (const file of ['none-right.pdf', 'none-bottom.pdf'])
     it(`takes --empties for the same system with no labels of its own (${file})`, async () => {
       const r = await run(
@@ -152,7 +182,9 @@ describe('summary and a system labelled on its own runs', () => {
       );
     });
 
-  for (const [file, labels] of files.filter(([, l]) => l !== 'none'))
+  for (const [file, labels] of files.filter(
+    ([, l]) => l === 'tags' || l === 'sizes',
+  ))
     it(`refuses a box that leaves out half or more of it in the plan (${file})`, async () => {
       const r = await run('summary', file, '--exclude', LONG_BOX);
       assert.equal(r.code, 2, r.stdout);
@@ -169,7 +201,9 @@ describe('summary and a system labelled on its own runs', () => {
       );
     });
 
-  for (const [file, labels] of files.filter(([, l]) => l !== 'none'))
+  for (const [file, labels] of files.filter(
+    ([, l]) => l === 'tags' || l === 'sizes',
+  ))
     it(`takes a box that leaves out less than half of it (${file})`, async () => {
       const r = await run('summary', file, '--exclude', SHORT_BOX);
       assert.equal(r.code, 0, r.stdout);
