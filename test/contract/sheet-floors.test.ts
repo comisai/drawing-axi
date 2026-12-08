@@ -70,6 +70,23 @@ function untitled(c: Content): void {
   levelList(c);
 }
 
+/**
+ * A level list, and large text that is no title of floors: an elevation
+ * written after a storey word, a plant room's number and a parking area's
+ * name with a number, in both conventions.
+ */
+function rooms(c: Content): void {
+  levelList(c);
+  c.text('LEVEL +0.00', 300, 60, 14);
+  c.text('TECHNICAL ROOM 9', 300, 90, 14);
+  c.text('PARKING 4', 300, 120, 14);
+}
+const ROOMS_HE: Comment[] = [
+  shx('מפלס-3.20', 900, 720, 14),
+  shx('חדר טכני 9', 900, 760, 14),
+  shx('חניון 4', 900, 800, 14),
+];
+
 /** A title, and no level list. */
 function listless(c: Content): void {
   c.grey(0, 1);
@@ -85,9 +102,24 @@ before(() => {
   );
   writeFileSync(join(dir, 'untitled.pdf'), plumbingSheet({ extra: untitled }));
   writeFileSync(join(dir, 'listless.pdf'), plumbingSheet({ extra: listless }));
+  writeFileSync(join(dir, 'rooms.pdf'), plumbingSheet({ extra: rooms }));
+  writeFileSync(
+    join(dir, 'rooms-he.pdf'),
+    plumbingSheet({ extra: levelList, comments: ROOMS_HE }),
+  );
 });
 
 describe('summary: the floors this sheet covers', () => {
+  for (const f of ['rooms', 'rooms-he'])
+    it(`reads no floors from an elevation, a plant room or a parking area (${f})`, async () => {
+      const doc = await ok('summary', `${f}.pdf`, '--save', `${f}.json`);
+      assert.match(
+        String(doc.storeys),
+        /; this sheet: no title names its floors/,
+      );
+      assert.equal(saved(`${f}.json`).sheet_floors, null);
+    });
+
   it('reads them from a title on one label (en)', async () => {
     const doc = await ok('summary', 'en.pdf', '--save', 'en.json');
     assert.match(
