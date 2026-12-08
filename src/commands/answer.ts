@@ -652,6 +652,7 @@ export function answerOf(a: AnswerInput): Answer {
           labelled_pct: c.question.labelledPct,
         }
       : {};
+  const placedZero = placedZeroOf(a.floors, a.sheets);
   const json = JSON.stringify({
     schema: ANSWER_SCHEMA,
     lang: a.lang,
@@ -729,6 +730,7 @@ export function answerOf(a: AnswerInput): Answer {
           })),
         }
       : {}),
+    ...(placedZero.length ? { placed_zero: placedZero } : {}),
     ...(a.risers?.length ? { risers_uncounted: a.risers } : {}),
     ...(a.near?.length ? { near_uncounted: a.near } : {}),
     ...(a.perHead?.length
@@ -743,6 +745,39 @@ export function answerOf(a: AnswerInput): Answer {
     lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
   });
   return { rows: lines, json, buildingM, mustAsk };
+}
+
+/**
+ * Each floor where the summaries place none of a counted legend symbol: a
+ * legend sample whose caption a sheet's legend_placed lists, with 0 placed
+ * on every sheet of the floor that lists it, and none of its shape and size
+ * in another colour (summary's others). A floor whose sheets list no such
+ * sample has nothing to say: its legend does not draw the symbol. In the
+ * floors' order, then the order the sheets list the captions.
+ */
+export function placedZeroOf(
+  floors: ReadonlyArray<{ floor: string }>,
+  sheets: ReadonlyArray<{ floor: string; doc: Json }>,
+): Array<{ floor: string; caption: string }> {
+  const out: Array<{ floor: string; caption: string }> = [];
+  for (const { floor } of floors) {
+    const byCaption = new Map<string, boolean>();
+    for (const s of sheets) {
+      if (s.floor !== floor) continue;
+      const rows = Array.isArray(s.doc.legend_placed)
+        ? (s.doc.legend_placed as Json[])
+        : [];
+      for (const r of rows) {
+        const caption = typeof r.caption === 'string' ? r.caption.trim() : '';
+        if (!caption) continue;
+        const none = Number(r.placed) === 0 && !(Number(r.others) > 0);
+        byCaption.set(caption, (byCaption.get(caption) ?? true) && none);
+      }
+    }
+    for (const [caption, none] of byCaption)
+      if (none) out.push({ floor, caption });
+  }
+  return out;
 }
 
 /**

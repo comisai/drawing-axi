@@ -2802,13 +2802,25 @@ export async function summary(input: CommandInput): Promise<string> {
   );
   const storeyRows = storeyGroups.flatMap((g) => g.storeys);
   // The floors this sheet covers: the ones --sheet-floors gives, else those
-  // its title names.
+  // its title names, read first in the title block outside the main view,
+  // and never from a legend entry.
   const sheetFloors: SheetFloors | null =
     sheetFloorsGiven ??
     sheetFloorsOf(
       labels,
       storeyGroups,
       titleWords(list(input.values, 'storey-word')),
+      {
+        view: view?.box ?? null,
+        legend: legendBox
+          ? {
+              x0: legendBox[0],
+              y0: legendBox[1],
+              x1: legendBox[2],
+              y1: legendBox[3],
+            }
+          : null,
+      },
     );
   const storeysLine = storeysText(
     storeyGroups,

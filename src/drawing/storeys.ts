@@ -35,16 +35,28 @@
 // A storey with no such word has none; nothing is filled in from another.
 // The sheet's own floors [universal]: the storeys its title names, such as
 // "RESIDENTIAL FLOORS 03-07" over a plan, read from the labels that hold a
-// storey word and a storey number or range, outside the level list itself.
-// Of several, the one written in the largest text is the title [default]:
-// a view or sheet title is written larger than a note that names a floor in
-// passing. Only short labels count (TITLE_CHARS) [default], and a number of
-// a scale (1:100) or a date is no storey. Where the sheet has a level list,
-// only the storeys the list names are taken: nothing is guessed. `summary
-// --sheet-floors <floors>` gives them where the title names none, or names
-// them otherwise.
+// storey word and a storey number or range joined to it (FLOOR 3, LEVELS
+// 03-07, 3RD FLOOR, the Hebrew word and its number written as one), outside
+// the level list itself. A number elsewhere in the label is not read. A
+// legend entry, a label holding a tag (a riser's RW-7) or a pipe size, and
+// text repeated at several places on the plan (a section's markers) are no
+// title [universal]. Defaults [default], each changeable:
+// - the title block first: where the main view is read, a title outside it,
+//   in the title strip or the margin, is taken before text on the plan;
+// - of several, the one written in the largest text is the title: a view or
+//   sheet title is written larger than a note that names a floor in passing;
+// - only short labels count (TITLE_CHARS), and a scale (1:100), a date or an
+//   elevation is no storey;
+// - a basement word's number is a basement (BASEMENT 2 is B2), and a ground
+//   word with a floor word and no number (GROUND FLOOR) is storey 0 where the
+//   level list holds a 0; a part letter the list does not hold (07-E) is the
+//   floor it is part of.
+// Where the sheet has a level list, only the storeys the list names are
+// taken: nothing is guessed, and a sheet whose title names none says so.
+// `summary --sheet-floors <floors>` gives them where the title names none,
+// or names them otherwise; --storey-word adds an office's own storey word.
 
-import type { Label } from './model.ts';
+import type { Box, Label } from './model.ts';
 
 /** A column list holds at least this many storey labels. */
 export const MIN_LISTED = 6;
@@ -582,7 +594,7 @@ export const TITLE_CHARS = 60;
 const TITLE_HEIGHTS = 0.9;
 /** A storey number or range written alone: 03-07, L03-L07, B1-B2, 7. */
 const KEY_ALONE =
-  /^[A-Za-z]{0,2}\d{1,3}[A-Za-z]?(?:\s*[-–—]\s*[A-Za-z]{0,2}\d{1,3}[A-Za-z]?)?$/;
+  /^\(?[A-Za-z]{0,2}\d{1,3}[A-Za-z]?(?:\s*[-–—]\s*[A-Za-z]{0,2}\d{1,3}[A-Za-z]?)?\)?$/;
 /** A scale (1:100), a date (3/2/2025, 03.02.25) or a time: no storey. */
 const NOT_STOREYS =
   /\d+\s*:\s*\d+(?::\d+)?|\d{1,4}[/.]\d{1,2}[/.]\d{2,4}|\d{1,2}\/\d{1,2}(?!\d)|[+\-±]?\d{1,3}[.,]\d{2,3}/g;
@@ -609,14 +621,55 @@ export const TITLE_WORDS: Record<string, readonly string[]> = {
   he: ['קומה', 'קומת', 'קומות', 'מפלס', 'מפלסים'],
 };
 
-/** The title words, and the office's own --storey-word. */
-export function titleWords(extra: readonly string[] = []): Set<string> {
-  return new Set(
-    [...Object.values(TITLE_WORDS).flat(), ...extra].map((w) =>
-      w.trim().toLowerCase(),
-    ),
+/**
+ * Words that name a storey below ground [default]: in a title, a number
+ * after one is a basement's, as the level list writes it (BASEMENT 2 and
+ * its Hebrew are B2).
+ */
+export const BELOW_WORDS: Record<string, readonly string[]> = {
+  en: ['basement', 'basements', 'cellar'],
+  he: ['מרתף', 'מרתפים'],
+};
+
+/**
+ * Words that name the ground storey [default]: a title with one and no
+ * number (GROUND FLOOR, and its Hebrew) names storey 0, when the level list
+ * holds a 0. Where the ground storey is numbered otherwise, nothing is taken.
+ */
+export const GROUND_WORDS: Record<string, readonly string[]> = {
+  en: ['ground', 'gf'],
+  he: ['קרקע'],
+};
+
+/**
+ * Words that may stand between a storey word and its number [default], as
+ * TYPICAL in FLOORS TYPICAL 04-09 or TECHNICAL in a Hebrew "floor technical
+ * 2": the storey words and the words for a typical floor. Any other word
+ * between them, as DRAIN in FLOOR DRAIN 2, means the number is not a storey.
+ */
+export const BETWEEN_WORDS: Record<string, readonly string[]> = {
+  en: ['typical', 'typ'],
+  he: ['טיפוסי', 'טיפוסית', 'טיפוסיות', 'טיפוסיים'],
+};
+
+const wordSet = (lists: Record<string, readonly string[]>[]) =>
+  new Set(
+    lists
+      .flatMap((l) => Object.values(l).flat())
+      .map((w) => w.trim().toLowerCase()),
   );
+
+/** The title words, the basement and ground words, and the office's own --storey-word. */
+export function titleWords(extra: readonly string[] = []): Set<string> {
+  return new Set([
+    ...wordSet([TITLE_WORDS, BELOW_WORDS, GROUND_WORDS]),
+    ...extra.map((w) => w.trim().toLowerCase()),
+  ]);
 }
+
+const BELOW = wordSet([BELOW_WORDS]);
+const GROUND = wordSet([GROUND_WORDS]);
+const BETWEEN = wordSet([BETWEEN_WORDS, STOREY_WORDS]);
 
 /** The sheet's own floors, as summary reads them. */
 export interface SheetFloors {
@@ -627,51 +680,225 @@ export interface SheetFloors {
   how: 'title' | 'given';
 }
 
+/**
+ * Where a sheet's title stands, as summary reads it: the main view, whose
+ * outside (the title strip and the margin) holds the title block, and the
+ * legend, whose entries are no title.
+ */
+export interface TitlePlaces {
+  view?: Box | null;
+  legend?: Box | null;
+}
+
 /** Whether a text holds a storey word as one of its words. */
 function worded(t: string, words: ReadonlySet<string>): boolean {
   return (t.toLowerCase().match(/\p{L}+/gu) ?? []).some((w) => words.has(w));
 }
 
+/** The storey key itself: 3, 03-07, L3, B1-B2, 12A, 07-M (storey 7M), 3RD. */
+const KEY =
+  '[A-Za-z]{0,2}\\d{1,3}(?:-?[A-Za-z](?![\\p{L}\\d]))?(?:\\s*[-–—]\\s*[A-Za-z]{0,2}\\d{1,3}(?:[A-Za-z](?![\\p{L}\\d]))?)?(?:st|nd|rd|th)?(?![\\p{L}\\d])';
 /**
- * The floors a sheet's title names: of the labels holding a storey word and
- * a storey number or range, outside the level lists and sections read, the
- * ones written in the largest text. With a level list, only storeys it
- * names count. Null when no label names one.
+ * A storey key where a storey word ends, after the separators a word and its
+ * number take (FLOOR 3, FLOOR-3, FL.3, LEVEL: 3, FLOORS (04-09), the Hebrew
+ * word and its number written as one).
+ */
+const KEY_AFTER = new RegExp(
+  `^(?<sep>\\s*[-–—:#.]?\\s*\\(?\\s*)(?<key>${KEY})`,
+  'iu',
+);
+/** More keys after one: FLOORS 3, 5 & 7. */
+const KEY_MORE = new RegExp(
+  `^\\s*(?:,|&|\\+|and(?!\\p{L}))\\s*(?<key>${KEY})`,
+  'iu',
+);
+/**
+ * A minus sign written apart from the storey word, or the minus character
+ * itself (LEVEL -1, LEVEL −1): the storey is below ground. A hyphen joining
+ * word and number (LEVEL-1) is no sign.
+ */
+const MINUS = /^(?:\s+-|\s*−)(?=\d)/u;
+/**
+ * A storey number just before a storey word: an ordinal (3RD FLOOR,
+ * 2ND-5TH FLOORS) or a below-ground or level prefix (B2 LEVEL, L3 FLOOR).
+ * A plain number before the word, as in 2 FLOOR DRAINS, is a count.
+ */
+const KEY_BEFORE =
+  /(?<![\p{L}\d])(?<key>\d{1,3}(?:st|nd|rd|th)(?:\s*[-–—]\s*\d{1,3}(?:st|nd|rd|th))?|(?:B|P|S|L|LB|SB)\d{1,3})[\s\-–—]*$/iu;
+/**
+ * A tag (RW-7, R12, FD.4): letters and a number, as a riser, a pipe or a
+ * fitting is marked. A label holding one, other than a storey key read from
+ * it, names that item, not the sheet's floors.
+ */
+const TAG = /(?<![\p{L}\d])[A-Za-z]{1,4}[-.]?\d{1,4}[A-Za-z]?(?![\p{L}\d])/gu;
+/** A pipe or fitting size: 2", 2''Ø, Ø50, 50Ø, DN50, 110mm. */
+const SIZE =
+  /\d\s*(?:"|''|”|″)|[Øø⌀]\s*\d|\d\s*[Øø⌀]|(?<!\p{L})DN\s*\d|\d\s*mm(?!\p{L})/iu;
+
+/**
+ * The storeys a label's text names: each number or range joined to a storey
+ * word, after it (FLOOR 3, LEVELS 03-07, the Hebrew word and its number
+ * written as one), with at most one BETWEEN_WORDS word between, or just
+ * before it (3RD FLOOR, B2 LEVEL); a number after a basement word is a
+ * basement's (B2); a ground word with no number is storey 0 where the list
+ * holds a 0. Null when the label holds a tag or a size, which marks an item
+ * (a riser RW-7, a pipe 2"), or names no storey.
+ */
+function namedStoreys(
+  text: string,
+  words: ReadonlySet<string>,
+  listed: ReadonlySet<string>,
+): string[] | null {
+  const t = text.replace(NOT_STOREYS, (m) => ' '.repeat(m.length));
+  if (SIZE.test(t)) return null;
+  const found = [...t.matchAll(/\p{L}+/gu)].map((m) => ({
+    word: (m[0] as string).toLowerCase(),
+    start: m.index as number,
+    end: (m.index as number) + (m[0] as string).length,
+  }));
+  const keys: Array<{ start: number; end: number; ids: string[] }> = [];
+  const taken = (s: number, e: number) =>
+    keys.some((k) => s < k.end && e > k.start);
+  const read = (key: string, below: boolean): string[] => {
+    const plainKey = key.replace(/(?:st|nd|rd|th)(?![\p{L}])/giu, '');
+    // 07-M: storey 7M.
+    const suffixed = /^(\d{1,3})-([A-Za-z])$/.exec(plainKey);
+    const ids = suffixed
+      ? [`${Number(suffixed[1])}${(suffixed[2] as string).toUpperCase()}`]
+      : [...storeysOfKey(plainKey)];
+    return below ? ids.map((id) => (/^\d/.test(id) ? `B${id}` : id)) : ids;
+  };
+  let ground = false;
+  for (let i = 0; i < found.length; i++) {
+    const w = found[i] as (typeof found)[number];
+    if (!words.has(w.word)) continue;
+    if (GROUND.has(w.word)) ground = true;
+    // After the word, or after one word between.
+    let below = BELOW.has(w.word);
+    let at = w.end;
+    const next = found[i + 1];
+    const after = (from: number) => {
+      const minus = MINUS.exec(t.slice(from));
+      const rest = minus ? from + (minus[0] as string).length : from;
+      const m = KEY_AFTER.exec(t.slice(rest));
+      return m?.groups ? { m, rest, minus: !!minus } : null;
+    };
+    let hit = after(at);
+    if (
+      !hit &&
+      next &&
+      BETWEEN.has(next.word) &&
+      /^[\s\-–—]*$/.test(t.slice(w.end, next.start))
+    ) {
+      at = next.end;
+      below ||= BELOW.has(next.word);
+      hit = after(at);
+    }
+    if (hit) {
+      const groups = hit.m.groups as Record<string, string>;
+      let start = hit.rest + (groups.sep as string).length;
+      let end = hit.rest + (hit.m[0] as string).length;
+      let key = groups.key as string;
+      while (!taken(start, end)) {
+        keys.push({ start, end, ids: read(key, below || hit.minus) });
+        const more = KEY_MORE.exec(t.slice(end));
+        if (!more?.groups) break;
+        key = more.groups.key as string;
+        start = end + (more[0] as string).length - key.length;
+        end += (more[0] as string).length;
+      }
+      continue;
+    }
+    // Just before the word.
+    const b = KEY_BEFORE.exec(t.slice(0, w.start));
+    if (b?.groups && b.index !== undefined) {
+      const start = b.index;
+      const end = start + (b.groups.key as string).length;
+      if (!taken(start, end))
+        keys.push({ start, end, ids: read(b.groups.key as string, below) });
+    }
+  }
+  // A tag that is no key read marks an item.
+  for (const m of t.matchAll(TAG)) {
+    const s = m.index as number;
+    const e = s + (m[0] as string).length;
+    if (!keys.some((k) => s < k.end && e > k.start)) return null;
+  }
+  const fit = (id: string): string | null => {
+    if (!listed.size || listed.has(id)) return id;
+    // A part of a listed storey (07-E of 7): the storey.
+    const whole = /^([A-Z]{0,2}\d+)[A-Z]$/.exec(id)?.[1];
+    return whole && listed.has(whole) ? whole : null;
+  };
+  const ids = keys
+    .flatMap((k) => k.ids)
+    .map(fit)
+    .filter((id): id is string => id !== null);
+  // Ground with a floor or level word beside it (GROUND FLOOR), not a GF
+  // marker alone.
+  const titled = found.some(
+    (f) => words.has(f.word) && !GROUND.has(f.word) && !BELOW.has(f.word),
+  );
+  if (!ids.length && ground && titled && listed.has('0')) ids.push('0');
+  return ids.length ? [...new Set(ids)] : null;
+}
+
+/**
+ * The floors a sheet's title names: of the labels naming storeys (see
+ * namedStoreys), outside the level lists and sections read and outside the
+ * legend, those in the title block, outside the main view, when any there
+ * names one [default]; of them, the ones written in the largest text
+ * [default]. With a level list, only storeys it names count. Null when no
+ * label names one.
  */
 export function sheetFloorsOf(
   labels: readonly Label[],
   groups: readonly StoreyGroup[],
   words: ReadonlySet<string> = titleWords(),
+  places: TitlePlaces = {},
 ): SheetFloors | null {
   const listed = new Set(groups.flatMap((g) => g.storeys.map((s) => s.id)));
-  const inGroup = (l: Label) => {
+  const within = (l: Label, b: Box) => {
     const { x, y } = middle(l);
-    return groups.some(
-      (g) => x >= g.box[0] && x <= g.box[2] && y >= g.box[1] && y <= g.box[3],
-    );
+    return x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1;
   };
-  const usable = (l: Label) =>
-    !l.unreliable && !l.vertical && l.source !== 'note' && !inGroup(l);
-  const clean = (l: Label) => l.text.trim().replace(/\s+/g, ' ');
-  const idsOf = (t: string) =>
-    [...storeysOfKey(t.replace(NOT_STOREYS, ' '))].filter(
-      (id) => !listed.size || listed.has(id),
+  const inGroup = (l: Label) =>
+    groups.some((g) =>
+      within(l, { x0: g.box[0], y0: g.box[1], x1: g.box[2], y1: g.box[3] }),
     );
+  const { view, legend } = places;
+  const usable = (l: Label) =>
+    !l.unreliable &&
+    !l.vertical &&
+    l.source !== 'note' &&
+    !inGroup(l) &&
+    !(legend && within(l, legend));
+  const clean = (l: Label) => l.text.trim().replace(/\s+/g, ' ');
   // Labels that are a storey number or range alone, such as 03-07 under a
   // title block's "RESIDENTIAL FLOORS".
   const bare = labels.filter((l) => usable(l) && KEY_ALONE.test(clean(l)));
-  const found: Array<{ text: string; ids: string[]; h: number }> = [];
+  // Text written at several places in the plan marks each place, as a
+  // section's or a riser's storey markers do: it is no title [default].
+  const inPlan = (l: Label) => !view || within(l, view);
+  const times = new Map<string, number>();
+  for (const l of labels)
+    if (usable(l) && inPlan(l))
+      times.set(clean(l), (times.get(clean(l)) ?? 0) + 1);
+  const found: Array<{ text: string; ids: string[]; h: number; l: Label }> = [];
   for (const l of labels) {
     if (!usable(l)) continue;
     const t = clean(l);
+    if (inPlan(l) && (times.get(t) ?? 0) > 1) continue;
     if (!t || t.length > TITLE_CHARS || !worded(t, words)) continue;
-    const ids = idsOf(t);
-    if (ids.length) {
-      found.push({ text: t, ids, h: height(l) });
+    const ids = namedStoreys(t, words, listed);
+    if (ids) {
+      found.push({ text: t, ids, h: height(l), l });
       continue;
     }
     // A title written over two labels: the words, and the storeys on the
-    // line under them or beside them, in text of a like height.
+    // line under them or beside them, in text of a like height. The words
+    // hold no tag or size and no number of their own.
+    if (SIZE.test(t) || /\d/.test(t.replace(NOT_STOREYS, ' '))) continue;
     const h = height(l);
     let best: { b: Label; d: number } | null = null;
     for (const b of bare) {
@@ -687,17 +914,31 @@ export function sheetFloorsOf(
       if (!best || d < best.d) best = { b, d };
     }
     if (!best) continue;
-    const joined = idsOf(clean(best.b));
-    if (joined.length)
+    // The words' storey word leads the number: a basement word first, as
+    // its number is a basement's.
+    const own = (t.match(/\p{L}+/gu) ?? []).filter((w) =>
+      words.has(w.toLowerCase()),
+    );
+    const lead = own.find((w) => BELOW.has(w.toLowerCase())) ?? own[0];
+    const joined = namedStoreys(
+      `${lead} ${clean(best.b).replace(/[()]/g, '')}`,
+      words,
+      listed,
+    );
+    if (joined)
       found.push({
         text: `${t} ${clean(best.b)}`,
         ids: joined,
         h: Math.max(h, height(best.b)),
+        l,
       });
   }
-  if (!found.length) return null;
-  const top = Math.max(...found.map((f) => f.h));
-  const titles = found.filter((f) => f.h >= top * TITLE_HEIGHTS);
+  // The title block's, when it holds any.
+  const outside = view ? found.filter((f) => !within(f.l, view)) : [];
+  const pool = outside.length ? outside : found;
+  if (!pool.length) return null;
+  const top = Math.max(...pool.map((f) => f.h));
+  const titles = pool.filter((f) => f.h >= top * TITLE_HEIGHTS);
   const ids = [...new Set(titles.flatMap((f) => f.ids))];
   return {
     ids,

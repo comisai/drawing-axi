@@ -120,7 +120,10 @@ function round2(n: number): number {
  * `titleStrip`, the sheet has a frame and a title strip (TITLE_STRIP); with
  * `keyPlan` too and a bottom strip, the key plan is drawn in that strip.
  * With `edgeLabels`, the drainage's middle run carries one size label, on
- * its upper edge, or two: each edge one of its own.
+ * its upper edge, or two: each edge one of its own. `title` is the title
+ * block's title, GROUND FLOOR PLUMBING PLAN unless given ('' writes none).
+ * With `drains: false`, no floor drain is drawn: the legend's sample is
+ * placed nowhere.
  */
 export function plumbingSheet({
   singleSample = false,
@@ -131,8 +134,12 @@ export function plumbingSheet({
   extra,
   comments = [],
   edgeLabels,
+  title = 'GROUND FLOOR PLUMBING PLAN',
+  drains: drawDrains = true,
 }: {
+  drains?: boolean;
   singleSample?: boolean;
+  title?: string;
   /**
    * Size labels on the drainage's long middle run: one, on its upper edge,
    * as one pipe carries; or two, each edge its own, one on each side, as two
@@ -194,7 +201,7 @@ export function plumbingSheet({
     [17, 5.5],
   ];
   const r = 0.25 * M100;
-  for (const [x, y] of drains) {
+  for (const [x, y] of drawDrains ? drains : []) {
     const [cx, cy] = pt(x, y);
     circle(c, cx, cy, r);
     c.line(cx - r * 0.7, cy - r * 0.7, cx + r * 0.7, cy + r * 0.7);
@@ -246,7 +253,7 @@ export function plumbingSheet({
   c.text('Floor drain', lx + 60, 221, 9);
   c.grey(0, 1);
   box(c, 890, 640, 280, 110);
-  c.text('GROUND FLOOR PLUMBING PLAN', 900, 670, 11);
+  if (title) c.text(title, 900, 670, 11);
   c.text('Scale 1:100 at A3', 900, 690, 9);
   cellBar(c, 900, 600, 5, M100, 5);
   if (titleStrip) {

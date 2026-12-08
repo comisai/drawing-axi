@@ -46,8 +46,13 @@ function used(c: Content): void {
 
 before(() => {
   dir = realpathSync(fixtureFolder());
-  writeFileSync(join(dir, 'used.pdf'), plumbingSheet({ extra: used }));
-  writeFileSync(join(dir, 'marked.pdf'), plumbingSheet({ extra: marked }));
+  // A title block that names no floor: the storeys line says so.
+  const title = 'PLUMBING PLAN';
+  writeFileSync(join(dir, 'used.pdf'), plumbingSheet({ extra: used, title }));
+  writeFileSync(
+    join(dir, 'marked.pdf'),
+    plumbingSheet({ extra: marked, title }),
+  );
   writeFileSync(join(dir, 'plain.pdf'), plumbingSheet());
 });
 
