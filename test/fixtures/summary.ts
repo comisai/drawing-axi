@@ -2,7 +2,7 @@
 // plan, a flat whose rooms carry no written areas, and a sprinkler plan in
 // zones. Every line, label and number here is invented.
 
-import { buildPdf, Content } from './pdf.ts';
+import { buildPdf, type Comment, Content } from './pdf.ts';
 import { swatchKey } from './sample.ts';
 
 /** Points per metre at 1:100 and at 1:50. */
@@ -127,6 +127,7 @@ export function plumbingSheet({
   dimension = '',
   titleStrip,
   extra,
+  comments = [],
 }: {
   singleSample?: boolean;
   keyPlan?: boolean;
@@ -135,6 +136,8 @@ export function plumbingSheet({
   dimension?: string;
   /** More to draw on the sheet, such as a level list or tags. */
   extra?: (c: Content) => void;
+  /** Text as stroke-font comments, as CAD writes Hebrew. */
+  comments?: Comment[];
 } = {}): Buffer {
   const c = new Content();
   const ox = 60;
@@ -271,7 +274,7 @@ export function plumbingSheet({
     c.text('KEY PLAN', 920, 520, 9);
   }
   extra?.(c);
-  return buildPdf([{ ...A3, content: c }]);
+  return buildPdf([{ ...A3, content: c, comments }]);
 }
 
 /** What the flat holds: rooms to the wall centre lines, in square metres. */
