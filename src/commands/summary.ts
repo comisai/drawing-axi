@@ -276,7 +276,7 @@ const OWN_LABELS_SHOWN = 3;
 /**
  * The code a legend caption starts with before a spaced dash, colon or
  * equals sign: SW in "SW - Storm water". A code joined to what follows
- * ("SP-3") is the whole name, not a code.
+ * ("SW-3") is the whole name, not a code.
  */
 const captionCode = (name: string): string | null =>
   /^([\p{L}\p{N}][\p{L}\p{N}.]{0,5})\s*[-–—:=]\s+\S/u.exec(name.trim())?.[1] ??
@@ -284,8 +284,8 @@ const captionCode = (name: string): string | null =>
 
 /**
  * How long a label's text starts with a name, as a word, followed by a
- * number or size: DB-12, DB 24 and DBØ75 UP start with DB; DBL does not,
- * and nor does DB alone, a mark beside a symbol or a key rather than a
+ * number or size: SW-12, SW 24 and SWØ100 UP start with SW; SWL does not,
+ * and nor does SW alone, a mark beside a symbol or a key rather than a
  * run's tag or size. A diameter sign may follow the name directly. Case
  * aside. 0 for no.
  */
@@ -2787,7 +2787,7 @@ export async function summary(input: CommandInput): Promise<string> {
     (!view || inBox(view.box, x, y)) && !notPlan.some((a) => inBox(a, x, y));
   // The labels in the plan that start with a system's name, or with the
   // code its legend caption starts with, followed by a number or size
-  // (DB-12, DBØ75 UP): its own tags. Each goes to the system with the
+  // (SW-12, SWØ100 UP): its own tags. Each goes to the system with the
   // longest such name.
   const nameLabelsOf = (
     names: readonly string[],
@@ -2825,7 +2825,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // colour no one named: a continuation of another floor's pipe, or a pipe
   // crossing a labelled one, reads so. Its evidence is kept for bill, which
   // asks the owner with it. A colour with no label along it, a layer, and a
-  // system whose own tags (DA-1, DB-12) lie by LABEL_RUNS or more of its
+  // system whose own tags (SW-1, SW-12) lie by LABEL_RUNS or more of its
   // runs (the sheet names it) are the caller's to name, as before.
   const askedEvidence = new Map<Row, Json>();
   const tagged = nameLabelsOf(systems.map((r) => text(r.system)));

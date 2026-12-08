@@ -4,7 +4,7 @@
 // that leave out --cut-share (50%) or more of such a system's length there.
 // Made-up sheets (test/fixtures/summary.ts) with an extra system drawn in
 // two runs, 7 m and 4 m, in two labelling conventions: tags that start with
-// the system's code (SW-1, SW-2, SWØ75 UP) and size labels written along the
+// the system's code (SW-1, SW-2, SWØ100 UP) and size labels written along the
 // run with no code (Ø75). Each on a sheet with a right and with a bottom
 // title strip; the same system with no labels of its own is still emptied
 // and cut as before.
@@ -57,7 +57,7 @@ const sw =
     if (labels === 'tags') {
       c.text('SW-1', LONG.x0 + 20, LONG.y - 12, 7);
       c.text('SW-2', SHORT.x + 8, SHORT.y0 + 30, 7);
-      c.text('SWØ75 UP', LONG.x1 - 40, LONG.y + 16, 7);
+      c.text('SWØ100 UP', LONG.x1 - 40, LONG.y + 16, 7);
     } else if (labels === 'marks') {
       // The code alone, as a mark beside a symbol: no tag or size.
       c.text('SW', LONG.x0 + 20, LONG.y - 12, 7);
@@ -129,7 +129,7 @@ describe('summary and a system labelled on its own runs', () => {
       const named = /\(([^)]+)\);/.exec(String(doc.message))?.[1] ?? '';
       assert.deepEqual(
         named.split(', ').sort(),
-        labels === 'tags' ? ['SW-1', 'SW-2', 'SWØ75 UP'] : ['Ø75'],
+        labels === 'tags' ? ['SW-1', 'SW-2', 'SWØ100 UP'] : ['Ø75'],
       );
     });
 
