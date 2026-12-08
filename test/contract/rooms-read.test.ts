@@ -150,6 +150,18 @@ describe('bill: the rooms the summaries read, in the answer', () => {
       assert.equal(note?.kind, 'note');
       assert.match(String(note?.text), new RegExp(`\\b${read}\\b`));
       assert.match(String(note?.text), /--no-rooms/);
+      // One way to hand the rooms in: a workbook built without --no-rooms,
+      // unless the brief leaves rooms out; no answer in place of the sheet.
+      assert.match(
+        String(note?.text),
+        lang === 'en'
+          ? /build one workbook of the set without --no-rooms, so its Rooms sheet carries them, unless the brief puts rooms out of scope\.$/
+          : /לבנות חוברת אחת מהסט בלי --no-rooms/,
+      );
+      assert.doesNotMatch(
+        String(note?.text),
+        lang === 'en' ? /why not|in the answer/ : /מדוע לא|בתשובה/,
+      );
     });
 
   it('sums them over the sheets, and writes no rooms key for a set naming none', async () => {

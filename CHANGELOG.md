@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `bill`'s answer note for the rooms a `--no-rooms` workbook leaves out now gives one way to hand them in: `build one workbook of the set without --no-rooms, so its Rooms sheet carries them, unless the brief puts rooms out of scope.` (Hebrew under `--lang he`). It no longer offers to say in the answer why not, an escape that let a set reach the owner with no room counts.
+  - Generality: the note names no room, office or figure; whether rooms are in scope is the brief's, not a rule of drawing-axi.
+
 ## 0.3.16
 
 - `summary` reads the floors a sheet's own title names from the title block, and from a storey number joined to its storey word: `FLOOR 3`, `LEVELS 03-07`, `TYPICAL FLOORS (04-09)`, `3RD FLOOR`, `B2 LEVEL`, `FLOOR 07-M`, and the Hebrew word and its number written as one. A number elsewhere in the label is not read, so a riser's label such as `RW-2 FLOOR 2`, a label holding a pipe size (`4"`, `Ø50`, `DN50`), a legend entry, and text written at several places on the plan (a section's level markers) are no longer taken as the title. Of the titles, those outside the main view (the title strip or margin) come before text on the plan, and of them the one in the largest text. A basement word's number is a basement (`BASEMENT 2` is `B2`, `BASEMENTS 1-2` is `B1-B2`), a minus sign written apart (`LEVEL -1`) is below ground, `GROUND FLOOR` with no number is storey `00` where the level list holds a 0, and a part letter the list does not hold (`07-E`) is the floor it is part of. Before, a riser or plant-room label could be read over the real title, and the storeys line then named the wrong floor and a one-sheet bill left the real floor out of its levels ask.

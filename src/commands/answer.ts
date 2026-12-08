@@ -182,7 +182,7 @@ const WORDS = {
     series: 'tag series',
     notesWord: 'notes that differ',
     roomsLeft: (n: number) =>
-      `The summaries read ${n} room labels, and this workbook has no Rooms sheet (--no-rooms): hand them in on another workbook's Rooms sheet, or say in the answer why not.`,
+      `The summaries read ${n} room labels, and this workbook has no Rooms sheet (--no-rooms): build one workbook of the set without --no-rooms, so its Rooms sheet carries them, unless the brief puts rooms out of scope.`,
     retitled: (items: string) => `Sheet titles: ${items}.`,
     retitledOwner: (owner: string, own: string, title: string) =>
       `the owner's ${owner} keeps its title, and the drawing's ${own} sheet is ${title}`,
@@ -261,7 +261,7 @@ const WORDS = {
     series: 'סדרות תגים',
     notesWord: 'הערות שונות',
     roomsLeft: (n: number) =>
-      `הסיכומים קראו ${n} תוויות חדרים, ולחוברת זו אין גיליון חדרים (--no-rooms): להגיש אותם בגיליון החדרים של חוברת אחרת, או לכתוב בתשובה מדוע לא.`,
+      `הסיכומים קראו ${n} תוויות חדרים, ולחוברת זו אין גיליון חדרים (--no-rooms): לבנות חוברת אחת מהסט בלי --no-rooms, כך שגיליון החדרים שלה יכיל אותן, אלא אם התדריך מוציא את החדרים מהיקף העבודה.`,
     retitled: (items: string) => `שמות הגיליונות: ${items}.`,
     retitledOwner: (owner: string, own: string, title: string) =>
       `הגיליון ${owner} של הבעלים נשאר בשמו, וגיליון ${own} של השרטוט נקרא ${title}`,
