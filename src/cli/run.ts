@@ -163,7 +163,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<layer>',
-        summary: 'List a grey layer as unassigned',
+        summary: 'Grey layer to list unassigned',
       },
       legend: {
         type: 'string',
@@ -178,8 +178,13 @@ export const COMMANDS: readonly CommandSpec[] = [
       empties: {
         type: 'string',
         multiple: true,
-        value: '<system>',
+        value: '<system>[=<why>]',
         summary: 'A system the boxes may empty',
+      },
+      'legend-style-m': {
+        type: 'string',
+        value: '<m>',
+        summary: 'Legend-style m, default 0.5',
       },
       'part-mm': {
         type: 'string',
@@ -189,7 +194,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'cut-share': {
         type: 'string',
         value: '<percent>',
-        summary: 'Labelled system % boxes may cut, default 50',
+        summary: 'Labelled % boxes may cut, default 50',
       },
       force: {
         type: 'boolean',

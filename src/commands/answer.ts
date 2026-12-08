@@ -15,6 +15,9 @@
 //   writes: a question;
 // - the floors a level list names that no floor of the bill covers: a
 //   question, asking for their sheets;
+// - each system a summary emptied with a reason (summary --empties
+//   '<system>=<reason>'), with its metres per floor and the reason: a
+//   question, since runs in a legend system's own style are its pipe;
 // - the titles of the sheets --sheet added;
 // - each of bill's own sheets it gave another title, because the owner's
 //   --sheet took its title or --own-title gave one: a note;
@@ -150,6 +153,8 @@ const WORDS = {
     notQuantity: (list: string) => `Not counted as quantities: ${list}.`,
     legendFiled: (code: string, row: string, where: string) =>
       `${code} is the legend's colour for ${row}: filed under that row, ${where}. Name it with its metres.`,
+    emptied: (code: string, where: string, reasons: string) =>
+      `${code} is left out of the bill: ${where}, emptied with --empties, the reason given: ${reasons}. Name it with its metres, and ask the owner whether it is not ${code} pipe.`,
     notesDiffer: (note: string, versions: string, words: string) =>
       `Notes differ between sheets: "${note}": ${versions}. The words that differ: ${words}. Ask the owner which holds: a design question.`,
     notRelevant: (note: string, reason: string) =>
@@ -181,6 +186,7 @@ const WORDS = {
     colours: 'colours',
     series: 'tag series',
     notesWord: 'notes that differ',
+    systemsWord: 'systems emptied with a reason',
     roomsLeft: (n: number) =>
       `The summaries read ${n} room labels, and this workbook has no Rooms sheet (--no-rooms): build one workbook of the set without --no-rooms, so its Rooms sheet carries them, unless the brief puts rooms out of scope.`,
     retitled: (items: string) => `Sheet titles: ${items}.`,
@@ -227,6 +233,8 @@ const WORDS = {
     notQuantity: (list: string) => `לא נספרו ככמויות: ${list}.`,
     legendFiled: (code: string, row: string, where: string) =>
       `${code} הוא צבע המקרא של ${row}: שויך לשורה זו, ${where}. לציין אותו עם המטרים שלו.`,
+    emptied: (code: string, where: string, reasons: string) =>
+      `${code} הוצא מכתב הכמויות: ${where}, הוסר עם --empties, בנימוק: ${reasons}. לציין אותו עם המטרים שלו, ולשאול את הבעלים אם אינו צנרת ${code}.`,
     notesDiffer: (note: string, versions: string, words: string) =>
       `הערות שונות בין גיליונות: "${note}": ${versions}. המילים השונות: ${words}. לשאול את הבעלים מה נכון: שאלת תכנון.`,
     notRelevant: (note: string, reason: string) =>
@@ -260,6 +268,7 @@ const WORDS = {
     colours: 'צבעים',
     series: 'סדרות תגים',
     notesWord: 'הערות שונות',
+    systemsWord: 'מערכות שהוסרו עם נימוק',
     roomsLeft: (n: number) =>
       `הסיכומים קראו ${n} תוויות חדרים, ולחוברת זו אין גיליון חדרים (--no-rooms): לבנות חוברת אחת מהסט בלי --no-rooms, כך שגיליון החדרים שלה יכיל אותן, אלא אם התדריך מוציא את החדרים מהיקף העבודה.`,
     retitled: (items: string) => `שמות הגיליונות: ${items}.`,
@@ -631,6 +640,44 @@ export function answerOf(a: AnswerInput): Answer {
         f.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
       ),
     );
+  // Systems a summary emptied with a reason (--empties '<system>=<reason>'):
+  // runs the boxes left out that may be its pipe, asked with their metres.
+  const emptiedBy = new Map<
+    string,
+    { floors: Map<string, number>; reasons: string[] }
+  >();
+  for (const s of a.sheets)
+    for (const e of rows(s.doc, 'emptied')) {
+      const reason = text(e.reason).trim();
+      const code = text(e.system);
+      if (!reason || !code) continue;
+      const had = emptiedBy.get(code) ?? {
+        floors: new Map<string, number>(),
+        reasons: [] as string[],
+      };
+      emptiedBy.set(code, had);
+      had.floors.set(s.floor, (had.floors.get(s.floor) ?? 0) + num(e.length_m));
+      if (!had.reasons.includes(reason)) had.reasons.push(reason);
+    }
+  const emptied = [...emptiedBy].map(([code, e]) => ({
+    code,
+    reasons: e.reasons,
+    floors: [...e.floors],
+  }));
+  for (const e of emptied.slice(0, MAX_LINES)) {
+    line(
+      'ask',
+      e.code,
+      w.emptied(
+        e.code,
+        e.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
+        e.reasons.join('; '),
+      ),
+    );
+    mustAsk.push(e.code);
+  }
+  if (emptied.length > MAX_LINES)
+    line('note', null, w.more(emptied.length - MAX_LINES, w.systemsWord));
   const notQuantity = a.notQuantity ?? [];
   if (notQuantity.length)
     line(
@@ -768,6 +815,15 @@ export function answerOf(a: AnswerInput): Answer {
             code: f.code,
             legend_row: f.row,
             floors: floorsJson(f.floors),
+          })),
+        }
+      : {}),
+    ...(emptied.length
+      ? {
+          emptied: emptied.map((e) => ({
+            code: e.code,
+            reasons: e.reasons,
+            floors: floorsJson(e.floors),
           })),
         }
       : {}),
