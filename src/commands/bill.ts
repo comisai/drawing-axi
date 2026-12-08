@@ -47,6 +47,7 @@ import {
 import {
   list,
   MAX_FILE_BYTES,
+  NO_LAYER,
   resolvePath,
   round,
   sealedOk,
@@ -184,6 +185,9 @@ const WORDS = {
     allSizes: 'all sizes',
     measured: 'measured',
     filed: 'filed by labels',
+    legendBasis: 'filed by legend colour',
+    legendRemark: (key: string, row: string, several: boolean) =>
+      `colour ${key}, the legend's colour for ${row}${several ? ': the row names several systems, so they are one combined row' : ''}`,
     overlapBasis: 'overlap: counted once',
     floorTotal: 'floor total, m',
     setTotal: 'all floors, m',
@@ -392,6 +396,9 @@ const WORDS = {
     allSizes: 'כל הקטרים',
     measured: 'נמדד',
     filed: 'שויך לפי תוויות',
+    legendBasis: 'שויך לפי צבע המקרא',
+    legendRemark: (key: string, row: string, several: boolean) =>
+      `צבע ${key}, צבע המקרא של ${row}${several ? ': השורה מונה כמה מערכות, ולכן הן שורה משולבת אחת' : ''}`,
     overlapBasis: 'חפיפה: נספר פעם אחת',
     floorTotal: 'סה"כ קומה (מ\')',
     setTotal: 'סה"כ כל הקומות (מ\')',
@@ -2078,6 +2085,80 @@ export function assignByLabels(
   return { lines, ...found };
 }
 
+/** Captions joined in a system's name. */
+const CAPTION_JOIN = ' / ';
+
+/**
+ * The unassigned colours a legend gives a row, by colour: each filed under
+ * the row's own text, the name a sheet's legend system of that colour and
+ * layer carries, else the legend's captions of it joined. A row naming
+ * several systems (captions with codes of their own, or a name joining
+ * several) is one combined row. A colour on another layer than the legend's
+ * sample, a layer row's grey, a colour --assign files, and a colour two
+ * sheets' legends give different rows stay as they are.
+ */
+function legendColourFilings(
+  sheets: readonly SheetIn[],
+  assign: ReadonlyMap<string, string>,
+): Map<
+  string,
+  { code: string; system: string; row: string; several: boolean }
+> {
+  const out = new Map<
+    string,
+    { code: string; system: string; row: string; several: boolean }
+  >();
+  const clash = new Set<string>();
+  const named = (hex: string, layer: string): string | null => {
+    for (const s of sheets)
+      for (const y of rows(s.doc, 'systems')) {
+        if (!(y.legend === true || text(y.in_legend) === 'yes')) continue;
+        const sel = text(y.selector);
+        if (hexOf(sel) === hex && (layerOf(sel) ?? '') === layer)
+          return text(y.system);
+      }
+    return null;
+  };
+  for (const s of sheets)
+    for (const u of rows(s.doc, 'unassigned')) {
+      const layerRow = text(u.layer);
+      if (layerRow && layerRow !== '-') continue;
+      if (filedRow(assign, u)) continue;
+      const sel = text(u.selector);
+      const hex = hexOf(sel);
+      if (!hex) continue;
+      const layer = layerOf(sel) ?? '';
+      const captions = [
+        ...new Set(
+          rows(s.doc, 'legend')
+            .filter(
+              (l) =>
+                text(l.color).toLowerCase() === hex &&
+                (text(l.layer) || NO_LAYER) === (layer || NO_LAYER),
+            )
+            .map((l) => text(l.text).replace(/\s+/g, ' ').trim())
+            .filter(Boolean),
+        ),
+      ];
+      if (!captions.length) continue;
+      const system = named(hex, layer) ?? captions.join(CAPTION_JOIN);
+      // Keyed by layer and colour: the same colour on another layer is not
+      // the legend's.
+      const key = `${layer || NO_LAYER}@${hex}`;
+      const seen = out.get(key);
+      if (seen && seen.system !== system) clash.add(key);
+      if (seen) continue;
+      out.set(key, {
+        code: hex,
+        system,
+        row: system,
+        several: captions.length > 1 || system.includes(CAPTION_JOIN),
+      });
+    }
+  for (const key of clash) out.delete(key);
+  return out;
+}
+
 /**
  * The sheet's own words for pipe: --pipe-words '<word>|<word>', none for
  * none, else the words common to the legends (legendCommonWords).
@@ -2420,6 +2501,11 @@ export async function bill(input: CommandInput): Promise<string> {
   const kindLabels = kindLabelsOf(input);
   const headWords = headWordsOf(input);
   const headRange = headRangeOf(input);
+  // A colour the legend gives a row is that row's, under the row's own
+  // text, even where a --system list named other systems: a legend colour
+  // is never left unassigned.
+  const legendFiled = legendColourFilings(sheets, assign);
+  for (const [key, f] of legendFiled) assign.set(key, f.system);
   const labelled = assignByLabels(
     sheets.map((s) => s.doc),
     assign,
@@ -2664,13 +2750,18 @@ export async function bill(input: CommandInput): Promise<string> {
         own.length > 1
           ? own.map(([s, m]) => `${s} ${r1(m)} m`).join('; ')
           : (own[0]?.[0] ?? null);
+      const byLegend = l.filed ? legendFiled.get(l.filed) : undefined;
       cells[C.basis] = l.filed
-        ? w.filed
+        ? byLegend
+          ? w.legendBasis
+          : w.filed
         : l.size === w.allSizes
           ? w.overlapBasis
           : w.measured;
       cells[C.remarks] = l.filed
-        ? w.filedRemark(l.filed)
+        ? byLegend
+          ? w.legendRemark(byLegend.code, byLegend.row, byLegend.several)
+          : w.filedRemark(l.filed)
         : l.size === w.unsized
           ? w.noSize
           : l.size === w.allSizes
@@ -3567,6 +3658,18 @@ export async function bill(input: CommandInput): Promise<string> {
     labelRuns: rules.labelRuns,
     ...(kindsShown ? { notFiled } : {}),
     notQuantity,
+    legendFiled: [...legendFiled].map(([key, f]) => ({
+      code: f.code,
+      row: f.row,
+      floors: floors
+        .map((floor): [string, number] => [
+          floor,
+          [...(lines.get(floor)?.values() ?? [])]
+            .filter((l) => l.filed === key)
+            .reduce((t, l) => t + Math.max(0, l.length - l.once), 0),
+        ])
+        .filter(([, m]) => m > 0),
+    })),
     risers: risersUncounted.map((r) => ({ floor: r.floor, labels: r.labels })),
     near: nearUncounted.map(({ sheets: _s, ...n }) => n),
     perHead,
@@ -3609,13 +3712,17 @@ export async function bill(input: CommandInput): Promise<string> {
   const billM = floorRows.reduce((a, r) => a + num(r.length_m), 0);
   const expected = assignedAll + filedAll - onceAll;
   const pipeRows = billRows.filter(
-    (r) => r[C.basis] === w.measured || r[C.basis] === w.filed,
+    (r) =>
+      r[C.basis] === w.measured ||
+      r[C.basis] === w.filed ||
+      r[C.basis] === w.legendBasis,
   ).length;
   const measuredBill = billRows
     .filter(
       (r) =>
         r[C.basis] === w.measured ||
         r[C.basis] === w.filed ||
+        r[C.basis] === w.legendBasis ||
         r[C.basis] === w.overlapBasis,
     )
     .reduce((a, r) => a + num(r[C.quantity]), 0);
@@ -3805,6 +3912,15 @@ export async function bill(input: CommandInput): Promise<string> {
       ...(byLabels.length
         ? {
             assigned_by_labels: `${byLabels.join('; ')}: each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.`,
+          }
+        : {}),
+      ...(legendFiled.size
+        ? {
+            filed_by_legend_colour: `${[...legendFiled]
+              .map(([, f]) => `${f.code}=${f.row}`)
+              .join(
+                '; ',
+              )}: the legend gives each this colour; a row naming several systems is one combined row. Give --assign '#rrggbb=<system>' to file one otherwise.`,
           }
         : {}),
       ...(confirmed.length

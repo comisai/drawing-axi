@@ -135,6 +135,8 @@ const WORDS = {
     notFiled: (n: number, list: string) =>
       `Not filed: ${n} label ${n === 1 ? 'kind' : 'kinds'} on the sheets ${n === 1 ? 'is' : 'are'} in no row of the bill, no size, system or room: ${list}. Each is a quantity to add, or not a quantity.`,
     notQuantity: (list: string) => `Not counted as quantities: ${list}.`,
+    legendFiled: (code: string, row: string, where: string) =>
+      `${code} is the legend's colour for ${row}: filed under that row, ${where}. Name it with its metres.`,
     risers: (list: string) =>
       `Riser labels (tags and one-label risers) counted by no tag count, so not in the bill: ${list}.`,
     riserFloor: (floor: string, n: number) =>
@@ -198,6 +200,8 @@ const WORDS = {
     notFiled: (n: number, list: string) =>
       `לא שויך: ${n} סוגי תוויות בגיליונות אינם באף שורה של כתב הכמויות, ואינם קוטר, מערכת או חדר: ${list}. כל אחד הוא כמות להוסיף, או אינו כמות.`,
     notQuantity: (list: string) => `לא נספרו ככמויות: ${list}.`,
+    legendFiled: (code: string, row: string, where: string) =>
+      `${code} הוא צבע המקרא של ${row}: שויך לשורה זו, ${where}. לציין אותו עם המטרים שלו.`,
     risers: (list: string) =>
       `תוויות זקפים (תגים וזקפים בתווית אחת) שאף ספירת תגים לא ספרה, ולכן אינן בכתב הכמויות: ${list}.`,
     riserFloor: (floor: string, n: number) =>
@@ -293,6 +297,15 @@ export interface AnswerInput {
     text: string;
   }>;
   askOver: number;
+  /**
+   * Colours filed under the legend row whose colour they are, with that
+   * row's text and their metres per floor.
+   */
+  legendFiled?: ReadonlyArray<{
+    code: string;
+    row: string;
+    floors: Array<[string, number]>;
+  }>;
   /** The titles of the sheets --sheet added. */
   added: readonly string[];
 }
@@ -529,6 +542,18 @@ export function answerOf(a: AnswerInput): Answer {
       ),
     );
   }
+  // Colours filed by the legend's colour: always named, any length.
+  const legendFiled = a.legendFiled ?? [];
+  for (const f of legendFiled)
+    line(
+      'note',
+      f.code,
+      w.legendFiled(
+        f.code,
+        f.row,
+        f.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
+      ),
+    );
   const notQuantity = a.notQuantity ?? [];
   if (notQuantity.length)
     line(
@@ -638,6 +663,15 @@ export function answerOf(a: AnswerInput): Answer {
       : {}),
     ...(a.notFiled ? { not_filed: notFiled } : {}),
     ...(notQuantity.length ? { not_quantity: notQuantity } : {}),
+    ...(legendFiled.length
+      ? {
+          legend_filed: legendFiled.map((f) => ({
+            code: f.code,
+            legend_row: f.row,
+            floors: floorsJson(f.floors),
+          })),
+        }
+      : {}),
     ...(a.risers?.length ? { risers_uncounted: a.risers } : {}),
     ...(a.near?.length ? { near_uncounted: a.near } : {}),
     ...(a.perHead?.length
