@@ -115,10 +115,14 @@ export const COMMANDS: readonly CommandSpec[] = [
     args: FILE,
     flags: {
       ...SCALE_FLAGS,
+      'pt-per-m': {
+        ...SCALE_FLAGS['pt-per-m'],
+        summary: 'Points per metre, overrides --scale',
+      },
       out: {
         type: 'string',
         value: '<file.png|file.svg>',
-        summary: 'Also draw it with labels and a grid',
+        summary: 'Also draw it, labelled, on a grid',
       },
       risers: {
         type: 'string',
@@ -148,7 +152,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<word>',
-        summary: 'Another storey word',
+        summary: 'A storey word',
       },
       'list-layer': {
         type: 'string',
@@ -180,7 +184,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'cut-share': {
         type: 'string',
         value: '<percent>',
-        summary: 'Labelled system % a box may cut, default 50',
+        summary: 'Labelled system % boxes may cut, default 50',
       },
       force: {
         type: 'boolean',
@@ -534,6 +538,13 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: '<n>',
         summary: 'File a colour by its labels only on n of its runs, default 2',
+      },
+      confirm: {
+        type: 'string',
+        multiple: true,
+        value: '<system>',
+        summary:
+          'Take in a system a summary asks about, once the owner says so',
       },
       labels: {
         type: 'string',

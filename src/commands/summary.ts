@@ -57,7 +57,7 @@ import {
 } from '../output/views.ts';
 import type { Cell, Table } from '../output/xlsx.ts';
 import { area, wallBandRows } from './area.ts';
-import { labelFilings, rowKey } from './bill.ts';
+import { LABEL_RUNS, labelFilings, rowKey } from './bill.ts';
 import {
   type Box,
   bandsOf,
@@ -1846,6 +1846,45 @@ export async function summary(input: CommandInput): Promise<string> {
     ...u,
     ...evidence.get(u),
   }));
+  // A colour the legend does not list that --system names, whose labels
+  // lie on fewer of its runs than bill files a colour by (LABEL_RUNS, as
+  // `bill --min-label-runs` sets it), is asked, as bill asks about such a
+  // colour no one named: a continuation of another floor's pipe, or a pipe
+  // crossing a labelled one, reads so. Its evidence is kept for bill, which
+  // asks the owner with it. A colour with no label along it, or a layer, is
+  // the caller's to name, as before.
+  const askedEvidence = new Map<Row, Json>();
+  for (const s of systems) {
+    const group = text(s.system);
+    const selector = text(s.selector);
+    if (
+      basisOf(group) !== 'flag' ||
+      !selector.includes('@#') ||
+      legendColour(selector)
+    )
+      continue;
+    const along = alongOf(group, selector);
+    const runs = labelRunsOf(group, along);
+    if (!runs.length || runs.length >= LABEL_RUNS) continue;
+    s.asked = `labels on ${runs.length} of its runs, under ${LABEL_RUNS}, on a colour the legend does not list: bill asks the owner and keeps it out of the totals until --confirm '${group}'`;
+    askedEvidence.set(s, {
+      labels: labelsOf(group, selector),
+      labels_name: labelsNameOf(selector),
+      labelled_m: labelledOf(group),
+      run_labels: along,
+      label_runs: runs,
+    });
+  }
+  if (askedEvidence.size) {
+    for (const s of systems) s.asked ??= '-';
+    checks.push({
+      check: 'asked systems',
+      result: 'look',
+      detail: [...askedEvidence.keys()]
+        .map((s) => `${text(s.system)} ${num(s.length_m)} m: ${text(s.asked)}`)
+        .join('; '),
+    });
+  }
   // Each total is the sum of the rows listed under it, to the centimetre.
   const totals = measureDoc
     ? {
@@ -3242,10 +3281,15 @@ export async function summary(input: CommandInput): Promise<string> {
           }
         : {}),
       totals,
-      systems: systems.map((r) => ({
-        ...r,
-        legend: (r.basis ?? 'legend') === 'legend',
-      })),
+      systems: systems.map((row) => {
+        const { asked, ...r } = row;
+        return {
+          ...r,
+          legend: (r.basis ?? 'legend') === 'legend',
+          ...(asked && asked !== '-' ? { asked } : {}),
+          ...askedEvidence.get(row),
+        };
+      }),
       sizes: sizeRows,
       ...(unassignedNote ? { unassigned_note: unassignedNote } : {}),
       unassigned: savedUnassigned,
