@@ -266,10 +266,23 @@ function answerFields(answer: string | undefined): Record<string, unknown> {
     const ask = Array.isArray(doc.must_ask)
       ? doc.must_ask.filter((c): c is string => typeof c === 'string')
       : [];
+    // bill's own sheets it wrote under another title, own=title.
+    const retitled = Array.isArray(doc.retitled)
+      ? doc.retitled
+          .filter(
+            (r): r is { own: string; title: string } =>
+              !!r &&
+              typeof r === 'object' &&
+              typeof r.own === 'string' &&
+              typeof r.title === 'string',
+          )
+          .map((r) => `${r.own}=${r.title}`)
+      : [];
     return {
       building_total_m:
         typeof doc.building_total_m === 'number' ? doc.building_total_m : null,
       must_ask: ask.length ? ask.join('; ') : 'none',
+      ...(retitled.length ? { retitled: retitled.join('; ') } : {}),
     };
   } catch {
     return {};
