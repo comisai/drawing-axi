@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.17
 
 - `bill --assign` is refused when it files the colour of a system a summary marks `asked` (a `--system` colour the legend does not list, labelled on fewer than 2 of its runs), under that system or under another, unless `--confirm '<system>'` is also given: `--assign 1 files #rrggbb under <target>, but <system> is held for the owner (labels on 1 of its runs, a colour the legend does not list): its N m stay out of the totals until the owner answers. Ask in the answer; pass --confirm '<system>' only after the owner says it is that pipe.` Before, `--assign` filed such a colour as it files any unassigned one, so the run went into a total and the answer no longer asked about it. With `--confirm`, an `--assign` under the system itself is taken as `--confirm` alone takes it in, and one under another system files the run there (the owner's answer), counted as `filed with --assign`. A key that files the colour by its selector or its layer is refused the same way.
   - Generality: the hold is the summary's own `asked` mark and its `label_runs`; no system, colour, layer or label is built in, and the threshold stays `bill --min-label-runs` as before. A refusal names the system, why it is held, its metres and the flag that lifts it; nothing is guessed. An `--assign` of a colour no summary holds files as before.
