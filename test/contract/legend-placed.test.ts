@@ -77,6 +77,52 @@ describe('summary legend_placed', () => {
       assert.equal(saved.symbol_key[0].how, 'column');
     });
 
+  for (const side of ['right', 'left'] as const)
+    it(`keeps a key's samples when --exclude leaves its box out, captions on the ${side}`, async () => {
+      const save = `${side}-out.json`;
+      const doc = await ok(
+        'summary',
+        `${side}.pdf`,
+        '--exclude',
+        KEY.box,
+        '--save',
+        save,
+        '--full',
+      );
+      for (const re of KEY_PLACED) assert.match(String(doc.legend_placed), re);
+      // Nothing in the box left out is counted on the plan.
+      const kinds = rowsOf(doc, 'symbols');
+      assert.equal(
+        kinds.find((k) => k.shape === 'filled circle')?.count,
+        KEY.placed.disc,
+      );
+      assert.deepEqual(
+        kinds.filter((k) => k.shape === 'circle').map((k) => k.count),
+        [KEY.placed.ring],
+      );
+      const saved = JSON.parse(readFileSync(join(dir, save), 'utf8'));
+      assert.equal(saved.legend_samples.length > 0, true);
+      assert.equal(saved.symbol_key[0].how, 'column');
+    });
+
+  it('reads no key from a box left out on a sheet with none', async () => {
+    const doc = await ok(
+      'summary',
+      'none.pdf',
+      '--exclude',
+      KEY.box,
+      '--save',
+      'none-out.json',
+    );
+    assert.equal(doc.legend_placed, undefined);
+    const saved = JSON.parse(readFileSync(join(dir, 'none-out.json'), 'utf8'));
+    assert.equal(saved.symbol_key ?? null, null);
+    // Only the line legend's samples, as without --exclude.
+    await ok('summary', 'none.pdf', '--save', 'none-in.json');
+    const whole = JSON.parse(readFileSync(join(dir, 'none-in.json'), 'utf8'));
+    assert.deepEqual(saved.legend_samples, whole.legend_samples);
+  });
+
   it('counts a key sample whose kind the plan also writes a note beside', async () => {
     // With no line legend, a symbol on the plan with a note beside it is
     // read as a sample of that note; the key's sample still names the kind.

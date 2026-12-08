@@ -2369,6 +2369,34 @@ export async function summary(input: CommandInput): Promise<string> {
           .filter(leftOut)
           .map((p): Json => ({ ...p, key_only: true }))
       : [];
+  // A symbol key in a box left out still gives its samples, as a legend
+  // there does: each box is read again for the key search alone. Its places
+  // are key_only, so none is counted as placed, and only those a key column
+  // takes are kept, as samples. What the legend's own re-reading holds is
+  // left to it.
+  const keyLeftOut: Json[] = [];
+  if (!keyGiven)
+    for (const [i, b] of excluded.entries()) {
+      const key = `key symbols ${i + 1}`;
+      try {
+        await symbols({
+          values: { ...shared, by: 'style', region: boxText(b), save: key },
+          positionals: [file],
+          tokens: [],
+          io,
+        });
+      } catch (error) {
+        if (!(error instanceof AxiError) || error.code === 'timed_out')
+          throw error;
+        continue;
+      }
+      for (const p of rows(
+        (kept.get(key) as Json | undefined) ?? null,
+        'places',
+      ))
+        if (inBox(b, num(p.x), num(p.y)) && !nearLegend(num(p.x), num(p.y)))
+          keyLeftOut.push({ ...p, key_only: true });
+    }
   // A second plan's symbols are sized at its own scale, so a drain there
   // is the same kind as one on the plan.
   const places = [...keyPlaces, ...rows(symbolDoc, 'places'), ...planPlaces];
@@ -2408,7 +2436,7 @@ export async function summary(input: CommandInput): Promise<string> {
     // The parts of one sample at one place, beside one caption, are one
     // row of a column.
     const found: Array<{ ps: Json[]; caption: Label; item: KeyItem }> = [];
-    const sheetPlaces = rows(symbolDoc, 'places');
+    const sheetPlaces = [...rows(symbolDoc, 'places'), ...keyLeftOut];
     // Each place's middle, by its row of the sheet, to find what stands on
     // a sample's line.
     const ROW = 20;
@@ -2479,7 +2507,11 @@ export async function summary(input: CommandInput): Promise<string> {
     found.splice(0, found.length, ...clear);
     for (const column of keyColumns(found.map((f) => f.item))) {
       const members = column.map((i) => found[i] as (typeof found)[number]);
-      for (const m of members) for (const p of m.ps) keyed.set(p, m.caption);
+      for (const m of members)
+        for (const p of m.ps) {
+          keyed.set(p, m.caption);
+          if (p.key_only) places.push(p);
+        }
       keyBoxes.push({
         box: {
           x0: Math.floor(

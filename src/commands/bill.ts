@@ -2290,6 +2290,29 @@ function pipeWordsOf(
 }
 
 /**
+ * --not-symbol '<title|view>=<word>': an office's own title-block word (a
+ * legend caption of only such words) or view word (a caption opening with
+ * one), whose sample is no symbol for placed_zero (placed-zero.ts).
+ */
+function notSymbolWordsOf(input: CommandInput): {
+  titleWords: string[];
+  viewWords: string[];
+} {
+  const out = { titleWords: [] as string[], viewWords: [] as string[] };
+  for (const a of list(input.values, 'not-symbol')) {
+    const at = a.indexOf('=');
+    const kind = at < 0 ? '' : a.slice(0, at).trim().toLowerCase();
+    const word = at < 0 ? '' : a.slice(at + 1).trim();
+    if ((kind !== 'title' && kind !== 'view') || !word || /\s/u.test(word))
+      throw usage(
+        "--not-symbol takes 'title=<word>' (a legend caption written only in title-block words is no symbol) or 'view=<word>' (a caption opening with a view word is no symbol), one word each.",
+      );
+    (kind === 'title' ? out.titleWords : out.viewWords).push(word);
+  }
+  return out;
+}
+
+/**
  * --storeys '<floor>=<n>': a typical floor whose sheets stand for n storeys.
  * Its bill rows stay per storey; the Summary counts it n times.
  */
@@ -2731,6 +2754,7 @@ export async function bill(input: CommandInput): Promise<string> {
   // retitled by its new title.
   const seen: Record<OwnSheet, string> = lang === 'en' ? w : WORDS.en;
   const askOver = askOverOf(input.values);
+  const notSymbolWords = notSymbolWordsOf(input);
   const sheets = readSheets(input);
   const askedSystems = askedApart(input, sheets);
   const confirmed = [
@@ -3961,6 +3985,11 @@ export async function bill(input: CommandInput): Promise<string> {
     keyOf: rowKey,
     askOver,
     added: extraSheets.map((t) => t.name),
+    ...notSymbolWords,
+    pipeWords: pipeWordsOf(
+      input,
+      sheets.map((s) => s.doc),
+    ).words,
     retitled: retitled.map(({ own, title, owner }) => ({ own, title, owner })),
     questions: labelled.questions,
     labelledShare: rules.labelledShare,
