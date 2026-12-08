@@ -458,8 +458,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         required: true,
         value: '<file.xlsx>',
-        summary:
-          'The workbook: bill rows per floor, system and size; coverage; unassigned colours; gaps',
+        summary: 'The workbook: Bill, Coverage, Unassigned, Gaps',
       },
       overlap: {
         type: 'string',
@@ -485,21 +484,28 @@ export const COMMANDS: readonly CommandSpec[] = [
         multiple: true,
         value: "'<#rrggbb|selector>=<system>'",
         summary:
-          'File an unassigned colour, or a layer as measure --group names it, under a system; one whose labels all give one code, or name one legend row, is filed by them',
+          'File an unassigned colour, or a layer as measure --group names it, under a system; one whose labels all give one code or name one legend row is filed by them',
       },
       storeys: {
         type: 'string',
         multiple: true,
         value: "'<floor>=<n>'",
         summary:
-          'A typical floor whose sheets stand for n storeys: its rows stay per storey, and a Summary sheet counts the building. A floor named as a range, such as 6-9, counts each storey, and no fewer',
+          'A typical floor standing for n storeys: its rows stay per storey; a Summary sheet counts the building. A floor named as a range, such as 6-9, counts each storey, no fewer',
       },
       sheet: {
         type: 'string',
         multiple: true,
         value: "'<title>=<sheet.csv>'",
         summary:
-          'Another sheet the owner asks for, such as risks, from a CSV whose first line is its headers',
+          'Another sheet the owner asks for, such as risks, from a CSV whose first line is its headers; it keeps its title',
+      },
+      'own-title': {
+        type: 'string',
+        multiple: true,
+        value: "'<own>=<new>'",
+        summary:
+          "Retitle a bill sheet; one a --sheet takes is '<own> (drawing)'",
       },
       rooms: {
         type: 'boolean',
@@ -514,7 +520,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: "'<name>|<name>'",
         summary:
-          'Count exactly these room names, on every floor, instead of the names --rooms takes by itself',
+          'Count exactly these room names on every floor, not those --rooms takes',
       },
       lang: {
         type: 'string',
@@ -531,13 +537,13 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: '<pct>',
         summary:
-          'A colour is filed by its whole list of labels only when they lie along this % of its length, default 10; 0 for any',
+          'File a colour by its whole list of labels only when they lie along this % of its length, default 10; 0 for any',
       },
       'label-words': {
         type: 'string',
         value: '<on|off>',
         summary:
-          'File a colour by labels that name one legend row in its own words, default on',
+          'File a colour by labels naming one legend row in its words, default on',
       },
       'min-label-runs': {
         type: 'string',
@@ -591,7 +597,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: "'<word>|<word>'",
         summary:
-          'Words of a head row, for pipe per head; default head and Hebrew head words',
+          'Head-row words for pipe per head; default head and Hebrew head words',
       },
       'head-range': {
         type: 'string',
@@ -601,7 +607,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       units: {
         ...UNITS_FLAG,
         summary:
-          'Write pipe in linear feet (LF) and areas in square feet, default m; summaries stay in metres',
+          'Pipe in feet (LF), areas in square feet; default m; summaries stay in metres',
       },
       force: {
         type: 'boolean',
@@ -612,7 +618,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         alone: true,
         value: '<file.xlsx>',
         summary:
-          'On its own: pass if every cell is the one bill or summary --xlsx wrote, else which sheet is missing, added or changed (exit 1)',
+          'On its own: pass if every cell is as bill or summary --xlsx wrote it, else which sheet differs (exit 1)',
       },
       full: FULL_FLAG,
     },

@@ -16,6 +16,8 @@
 // - the floors a level list names that no floor of the bill covers: a
 //   question, asking for their sheets;
 // - the titles of the sheets --sheet added;
+// - each of bill's own sheets it gave another title, because the owner's
+//   --sheet took its title or --own-title gave one: a note;
 // - each colour whose labels lie on fewer runs than --min-label-runs: always
 //   a question, whatever its share ("one labelled run: include in <system>?");
 // - the label kinds on the sheets (bill --labels) no row files, and those
@@ -181,6 +183,11 @@ const WORDS = {
     notesWord: 'notes that differ',
     roomsLeft: (n: number) =>
       `The summaries read ${n} room labels, and this workbook has no Rooms sheet (--no-rooms): hand them in on another workbook's Rooms sheet, or say in the answer why not.`,
+    retitled: (items: string) => `Sheet titles: ${items}.`,
+    retitledOwner: (owner: string, own: string, title: string) =>
+      `the owner's ${owner} keeps its title, and the drawing's ${own} sheet is ${title}`,
+    retitledGiven: (own: string, title: string) =>
+      `the drawing's ${own} sheet is ${title}, as --own-title gives it`,
   },
   he: {
     floor: (f: string, m: number, n: number) =>
@@ -255,6 +262,11 @@ const WORDS = {
     notesWord: 'הערות שונות',
     roomsLeft: (n: number) =>
       `הסיכומים קראו ${n} תוויות חדרים, ולחוברת זו אין גיליון חדרים (--no-rooms): להגיש אותם בגיליון החדרים של חוברת אחרת, או לכתוב בתשובה מדוע לא.`,
+    retitled: (items: string) => `שמות הגיליונות: ${items}.`,
+    retitledOwner: (owner: string, own: string, title: string) =>
+      `הגיליון ${owner} של הבעלים נשאר בשמו, וגיליון ${own} של השרטוט נקרא ${title}`,
+    retitledGiven: (own: string, title: string) =>
+      `גיליון ${own} של השרטוט נקרא ${title} (--own-title)`,
   },
 } as const;
 
@@ -340,6 +352,16 @@ export interface AnswerInput {
   }>;
   /** The titles of the sheets --sheet added. */
   added: readonly string[];
+  /**
+   * bill's own sheets written under another title: its own title, the
+   * title written, and the owner's --sheet title that took its own, if one
+   * did.
+   */
+  retitled?: ReadonlyArray<{
+    own: string;
+    title: string;
+    owner: string | null;
+  }>;
 }
 
 export interface Answer {
@@ -633,6 +655,22 @@ export function answerOf(a: AnswerInput): Answer {
       'filing rules',
       w.filing(changed.map((r) => r.text).join('; ')),
     );
+  // bill's own sheets under another title, so the owner finds them.
+  const retitled = a.retitled ?? [];
+  if (retitled.length)
+    line(
+      'note',
+      'sheet titles',
+      w.retitled(
+        retitled
+          .map((r) =>
+            r.owner === null
+              ? w.retitledGiven(r.own, r.title)
+              : w.retitledOwner(r.owner, r.own, r.title),
+          )
+          .join('; '),
+      ),
+    );
 
   const floorsJson = (floors: Array<[string, number]>) =>
     floors.map(([floor, m]) => ({
@@ -703,6 +741,9 @@ export function answerOf(a: AnswerInput): Answer {
         }
       : null,
     sheets_added: [...a.added],
+    ...(retitled.length
+      ? { retitled: retitled.map((r) => ({ own: r.own, title: r.title })) }
+      : {}),
     ...(a.filingRules
       ? {
           filing_rules: {
