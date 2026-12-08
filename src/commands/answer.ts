@@ -169,6 +169,8 @@ const WORDS = {
     colours: 'colours',
     series: 'tag series',
     notesWord: 'notes that differ',
+    roomsLeft: (n: number) =>
+      `The summaries read ${n} room labels, and this workbook has no Rooms sheet (--no-rooms): hand them in on another workbook's Rooms sheet, or say in the answer why not.`,
   },
   he: {
     floor: (f: string, m: number, n: number) =>
@@ -241,6 +243,8 @@ const WORDS = {
     colours: 'צבעים',
     series: 'סדרות תגים',
     notesWord: 'הערות שונות',
+    roomsLeft: (n: number) =>
+      `הסיכומים קראו ${n} תוויות חדרים, ולחוברת זו אין גיליון חדרים (--no-rooms): להגיש אותם בגיליון החדרים של חוברת אחרת, או לכתוב בתשובה מדוע לא.`,
   },
 } as const;
 
@@ -308,6 +312,11 @@ export interface AnswerInput {
     text: string;
   }>;
   askOver: number;
+  /**
+   * The room labels the summaries read, and whether this workbook has its
+   * Rooms sheet; set whenever a summary names a room.
+   */
+  rooms?: { read: number; sheet: boolean } | undefined;
   /** Notes that differ between the sheets (bill's notesDiffer). */
   notesDiffer?: readonly NotesDiffer[];
   /**
@@ -555,6 +564,9 @@ export function answerOf(a: AnswerInput): Answer {
       ),
     );
   }
+  // Rooms the summaries read that this workbook leaves out.
+  if (a.rooms && !a.rooms.sheet)
+    line('note', 'rooms', w.roomsLeft(a.rooms.read));
   // Notes that differ between sheets: a design question each, unless
   // marked not relevant.
   const notesDiffer = a.notesDiffer ?? [];
@@ -697,6 +709,7 @@ export function answerOf(a: AnswerInput): Answer {
     ...(a.notFiled ? { not_filed: notFiled } : {}),
     ...(notQuantity.length ? { not_quantity: notQuantity } : {}),
     ...(notesDiffer.length ? { notes_differ: notesDiffer } : {}),
+    ...(a.rooms ? { rooms: a.rooms } : {}),
     ...(legendFiled.length
       ? {
           legend_filed: legendFiled.map((f) => ({

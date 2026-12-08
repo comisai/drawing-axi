@@ -346,6 +346,7 @@ At most 20 asks of one kind are listed, then a `note` with how many more. The wo
 | `filing_rules` | `{rules: {rule, value, default, changed}[], changed}`: the filing rules used (`label words`, `labelled share`, `label runs`) and those away from their defaults |
 | `not_filed` | with `--labels`: `{floor, sheet, text, labels}` for each label kind no row files |
 | `not_quantity` | `{text, reason}` for each kind `--not-quantity` marks |
+| `rooms` | `{read, sheet}` whenever a summary names a room: the room labels the summaries read, summed over the sheets, and whether this workbook has its Rooms sheet; with `--no-rooms` a `note` (code `rooms`) names the count |
 | `notes_differ` | `{note, versions: {sheets, text}[], words, not_relevant?}` for each note that differs between sheets: the words the versions share, each version with the sheets writing it, and the words that differ; `not_relevant` is the reason `--not-relevant` gave |
 | `legend_filed` | `{code, legend_row, floors: {floor, m, share_pct}[]}` for each colour filed under the legend row whose colour it is |
 | `risers_uncounted` | `{floor, labels}`: riser labels and tags no `--counts` save counts |

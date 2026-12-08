@@ -1235,6 +1235,24 @@ export const isRoomName = (name: string): boolean =>
   /\p{L}{3,}/u.test(name) &&
   !/(?:\b(?:DN|NB)\s*\d|[\u00D8\u2300]\s*\d)/iu.test(name);
 
+/**
+ * How many room labels the summaries read: each place of a name
+ * `isRoomName` takes, summed over the sheets. Counted whether or not the
+ * workbook has its Rooms sheet, so the answer says what --no-rooms left out.
+ */
+const roomLabelsRead = (sheets: readonly SheetIn[]): number =>
+  sheets.reduce(
+    (t, s) =>
+      t +
+      rows(s.doc, 'room_names')
+        .filter((r) => isRoomName(countText(text(r.room))))
+        .reduce(
+          (n, r) => n + (Array.isArray(r.places) ? r.places.length : 0),
+          0,
+        ),
+    0,
+  );
+
 /** Whether a summary names a room `isRoomName` takes, at a place. */
 const namesRooms = (doc: Json): boolean =>
   rows(doc, 'room_names').some(
@@ -3749,6 +3767,7 @@ export async function bill(input: CommandInput): Promise<string> {
   ];
   // The answer: totals and the questions for the owner, kept in the
   // workbook under its stamp.
+  const roomsRead = roomLabelsRead(sheets);
   const answer = answerOf({
     lang,
     floors: floors.map((floor, i) => ({
@@ -3767,6 +3786,9 @@ export async function bill(input: CommandInput): Promise<string> {
     ...(kindsShown ? { notFiled } : {}),
     notQuantity,
     notesDiffer: notesDiff.items,
+    rooms: roomsRead
+      ? { read: roomsRead, sheet: roomRows.length > 0 }
+      : undefined,
     legendFiled: [...legendFiled].map(([key, f]) => ({
       code: f.code,
       row: f.row,
