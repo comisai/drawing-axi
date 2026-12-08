@@ -233,7 +233,7 @@ drawing-axi bill B1=b1-floor.json B1=b1-ceiling.json B2=b2.json --overlap b1-ove
 ```text
 summary: "bill of 2 floors from 3 sheets: 102 m in 3 systems, 16 m drawn on two sheets counted once; 18 m unassigned, in no total"
 workbook: /work/bill.xlsx
-workbook_sheets: "Bill 10, Coverage 4, Unassigned 3, Gaps 14"
+workbook_sheets: "Bill 10, Coverage 4, Unassigned 3, Gaps 15"
 set_total_m: 102
 floors[2]{floor,sheets,length_m,counted_once_m,unassigned_m}:
   B1,2,84,16,18

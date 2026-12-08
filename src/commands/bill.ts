@@ -61,6 +61,7 @@ import {
   wordsOf,
 } from './filing.ts';
 import { countText } from './labels.ts';
+import { markNotRelevant, notesDiffer } from './notes.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 
 type Json = Record<string, unknown>;
@@ -322,6 +323,13 @@ const WORDS = {
       `${plural(n, 'label kind')} on the sheet in no row, size, system or room: ${shown}`,
     kindsNext:
       "Count each with labels --count and --counts, add it with --rows, or give --not-quantity '<text>=<reason>'",
+    gapNotes: 'notes that differ between sheets',
+    notesText: (note: string, versions: string, words: string) =>
+      `"${note}": ${versions}; the words that differ: ${words}`,
+    notesNext:
+      "Ask the owner which holds, as a design question; give --not-relevant '<words>=<reason>' for one that is not",
+    notesUnread: (n: number) =>
+      `${plural(n, 'summary')} saved before summaries kept the sheet's notes: their notes are not compared. Run summary again to compare them`,
     gapLevels: 'levels no sent sheet covers',
     levelsText: (ranges: string) =>
       `the level list names ${ranges}, and no floor of the bill and no sheet's title covers them`,
@@ -522,6 +530,13 @@ const WORDS = {
       `${n} סוגי תוויות בגיליון שאינם באף שורה, קוטר, מערכת או חדר: ${shown}`,
     kindsNext:
       "לספור כל אחד עם labels --count ו---counts, להוסיף עם --rows, או לתת --not-quantity '<text>=<reason>'",
+    gapNotes: 'הערות שונות בין גיליונות',
+    notesText: (note: string, versions: string, words: string) =>
+      `"${note}": ${versions}; המילים השונות: ${words}`,
+    notesNext:
+      "לשאול את הבעלים מה נכון, כשאלת תכנון; לתת --not-relevant '<words>=<reason>' להערה שאינה רלוונטית",
+    notesUnread: (n: number) =>
+      `${n} סיכומים נשמרו לפני שסיכום שמר את הערות הגיליון: ההערות שלהם לא הושוו. להריץ summary שוב כדי להשוות אותן`,
     gapLevels: 'מפלסים שאף גיליון שנשלח אינו מכסה',
     levelsText: (ranges: string) =>
       `רשימת המפלסים מונה את ${ranges}, ואף קומה בכתב הכמויות ואף כותרת גיליון אינן מכסות אותם`,
@@ -2501,6 +2516,12 @@ export async function bill(input: CommandInput): Promise<string> {
   const kindLabels = kindLabelsOf(input);
   const headWords = headWordsOf(input);
   const headRange = headRangeOf(input);
+  // Notes that differ between the sheets, and those the owner need not be
+  // asked about.
+  const notesDiff = notesDiffer(
+    sheets.map((s) => ({ name: s.file, doc: s.doc })),
+  );
+  markNotRelevant(notesDiff.items, list(input.values, 'not-relevant'));
   // A colour the legend gives a row is that row's, under the row's own
   // text, even where a --system list named other systems: a legend colour
   // is never left unassigned.
@@ -3472,6 +3493,29 @@ export async function bill(input: CommandInput): Promise<string> {
         w.kindsNext,
       );
   }
+  // Notes one sheet writes one way and another sheet another way.
+  const quote = (t: string) => (t.length > 160 ? `${t.slice(0, 157)}...` : t);
+  for (const n of notesDiff.items)
+    gap(
+      null,
+      [...new Set(n.versions.flatMap((v) => v.sheets))].join('; '),
+      w.gapNotes,
+      w.notesText(
+        n.note,
+        n.versions
+          .map((v) => `${v.sheets.join(', ')}: "${quote(v.text)}"`)
+          .join('; '),
+        n.words.join(', '),
+      ),
+      n.not_relevant ?? w.notesNext,
+    );
+  if (notesDiff.unread.length && sheets.length > 1)
+    gap(
+      null,
+      notesDiff.unread.join('; '),
+      w.gapNotes,
+      w.notesUnread(notesDiff.unread.length),
+    );
   // Levels a level list names that no floor and no sheet's title covers.
   const levels = levelsNotSent(
     sheets.map((s) => ({ floor: s.floor, file: s.file, doc: s.doc })),
@@ -3658,6 +3702,7 @@ export async function bill(input: CommandInput): Promise<string> {
     labelRuns: rules.labelRuns,
     ...(kindsShown ? { notFiled } : {}),
     notQuantity,
+    notesDiffer: notesDiff.items,
     legendFiled: [...legendFiled].map(([key, f]) => ({
       code: f.code,
       row: f.row,

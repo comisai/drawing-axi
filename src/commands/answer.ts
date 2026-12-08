@@ -34,6 +34,7 @@ import { type Storey, storeyRanges, storeysOfKey } from '../drawing/storeys.ts';
 import { usage } from '../errors.ts';
 import type { Row } from '../output/views.ts';
 import { NO_LAYER, round, str } from './common.ts';
+import type { NotesDiffer } from './notes.ts';
 
 type Json = Record<string, unknown>;
 type Lang = 'en' | 'he';
@@ -137,6 +138,10 @@ const WORDS = {
     notQuantity: (list: string) => `Not counted as quantities: ${list}.`,
     legendFiled: (code: string, row: string, where: string) =>
       `${code} is the legend's colour for ${row}: filed under that row, ${where}. Name it with its metres.`,
+    notesDiffer: (note: string, versions: string, words: string) =>
+      `Notes differ between sheets: "${note}": ${versions}. The words that differ: ${words}. Ask the owner which holds: a design question.`,
+    notRelevant: (note: string, reason: string) =>
+      `Notes differ between sheets on "${note}", marked not relevant: ${reason}.`,
     risers: (list: string) =>
       `Riser labels (tags and one-label risers) counted by no tag count, so not in the bill: ${list}.`,
     riserFloor: (floor: string, n: number) =>
@@ -163,6 +168,7 @@ const WORDS = {
       'No sheet has a level list, so the floors no sheet was given for are not named.',
     colours: 'colours',
     series: 'tag series',
+    notesWord: 'notes that differ',
   },
   he: {
     floor: (f: string, m: number, n: number) =>
@@ -202,6 +208,10 @@ const WORDS = {
     notQuantity: (list: string) => `לא נספרו ככמויות: ${list}.`,
     legendFiled: (code: string, row: string, where: string) =>
       `${code} הוא צבע המקרא של ${row}: שויך לשורה זו, ${where}. לציין אותו עם המטרים שלו.`,
+    notesDiffer: (note: string, versions: string, words: string) =>
+      `הערות שונות בין גיליונות: "${note}": ${versions}. המילים השונות: ${words}. לשאול את הבעלים מה נכון: שאלת תכנון.`,
+    notRelevant: (note: string, reason: string) =>
+      `הערות שונות בין גיליונות על "${note}", סומנו כלא רלוונטיות: ${reason}.`,
     risers: (list: string) =>
       `תוויות זקפים (תגים וזקפים בתווית אחת) שאף ספירת תגים לא ספרה, ולכן אינן בכתב הכמויות: ${list}.`,
     riserFloor: (floor: string, n: number) =>
@@ -230,6 +240,7 @@ const WORDS = {
       'אין בגיליונות רשימת מפלסים, ולכן הקומות שלא ניתן להן גיליון אינן מפורטות.',
     colours: 'צבעים',
     series: 'סדרות תגים',
+    notesWord: 'הערות שונות',
   },
 } as const;
 
@@ -297,6 +308,8 @@ export interface AnswerInput {
     text: string;
   }>;
   askOver: number;
+  /** Notes that differ between the sheets (bill's notesDiffer). */
+  notesDiffer?: readonly NotesDiffer[];
   /**
    * Colours filed under the legend row whose colour they are, with that
    * row's text and their metres per floor.
@@ -542,6 +555,26 @@ export function answerOf(a: AnswerInput): Answer {
       ),
     );
   }
+  // Notes that differ between sheets: a design question each, unless
+  // marked not relevant.
+  const notesDiffer = a.notesDiffer ?? [];
+  const short = (t: string) => (t.length > 120 ? `${t.slice(0, 117)}...` : t);
+  for (const n of notesDiffer.slice(0, MAX_LINES))
+    line(
+      n.not_relevant ? 'note' : 'ask',
+      n.words.slice(0, 3).join(' ') || null,
+      n.not_relevant
+        ? w.notRelevant(n.note, n.not_relevant)
+        : w.notesDiffer(
+            n.note,
+            n.versions
+              .map((v) => `${v.sheets.join(', ')}: "${short(v.text)}"`)
+              .join('; '),
+            n.words.join(', '),
+          ),
+    );
+  if (notesDiffer.length > MAX_LINES)
+    line('note', null, w.more(notesDiffer.length - MAX_LINES, w.notesWord));
   // Colours filed by the legend's colour: always named, any length.
   const legendFiled = a.legendFiled ?? [];
   for (const f of legendFiled)
@@ -663,6 +696,7 @@ export function answerOf(a: AnswerInput): Answer {
       : {}),
     ...(a.notFiled ? { not_filed: notFiled } : {}),
     ...(notQuantity.length ? { not_quantity: notQuantity } : {}),
+    ...(notesDiffer.length ? { notes_differ: notesDiffer } : {}),
     ...(legendFiled.length
       ? {
           legend_filed: legendFiled.map((f) => ({

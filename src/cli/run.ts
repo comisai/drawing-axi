@@ -569,6 +569,13 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: "'<word>|<word>'",
         summary: "The sheet's words for pipe, or none",
       },
+      'not-relevant': {
+        type: 'string',
+        multiple: true,
+        value: "'<words>=<reason>'",
+        summary:
+          'A note that differs between sheets, and why it is no question',
+      },
       'kind-labels': {
         type: 'string',
         value: '<n>',

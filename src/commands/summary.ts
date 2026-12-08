@@ -23,6 +23,7 @@ import {
 import { LEGEND_CONFIDENCE } from '../drawing/legend.ts';
 import { mainView, outsideParts } from '../drawing/mainview.ts';
 import { isPale, type Label, MM_PER_PT, type Sheet } from '../drawing/model.ts';
+import { notesOf } from '../drawing/notes.ts';
 import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
   asIndicated,
@@ -3470,6 +3471,13 @@ export async function summary(input: CommandInput): Promise<string> {
         how: g.how,
         storeys: g.storeys.length,
       })),
+      // The sheet's notes, for bill to compare between the sheets of a set.
+      notes: notesOf(labels, [
+        ...(legendBox ? [legendBox] : []),
+        ...keyBoxes.map(
+          (k) => [k.box.x0, k.box.y0, k.box.x1, k.box.y1] as const,
+        ),
+      ]),
       sheet_floors: sheetFloors
         ? {
             ids: sheetFloors.ids,

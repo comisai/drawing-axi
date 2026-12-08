@@ -380,7 +380,7 @@ describe('bill', () => {
     // The README shows this answer.
     assert.equal(
       doc.workbook_sheets,
-      'Bill 10, Coverage 4, Unassigned 3, Gaps 14',
+      'Bill 10, Coverage 4, Unassigned 3, Gaps 15',
     );
     assert.deepEqual(rowsOf(doc, 'floors'), [
       {
