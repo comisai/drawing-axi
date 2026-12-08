@@ -1,17 +1,22 @@
 // `bill`'s answer names each floor where the summaries place none of a
-// counted legend symbol, as `placed_zero: {floor, caption}[]`, so the answer
-// states that floor as 0 placed and not as unknown. Made-up sheets in two
-// conventions: a line legend whose floor drain sample one floor draws and
-// another does not (test/fixtures/summary.ts), and a key column whose valve
-// box sample no plan places but which is drawn in another colour, a zero in
-// doubt (test/fixtures/key.ts); and a sheet with no sample. Every sheet,
-// caption and figure here is made up.
+// counted legend symbol, as `placed_zero: {floor, caption, shape, colour,
+// others}[]`, so the answer states that floor as 0 placed and not as
+// unknown. Made-up sheets in several conventions: a line legend whose floor
+// drain sample one floor draws and another does not (test/fixtures/summary.ts);
+// a key column whose valve box sample no plan places, though its shape is
+// drawn in another colour (test/fixtures/key.ts); a sprinkler legend, in
+// English and in Hebrew stroke-font text, with two head samples of one shape
+// in two colours, one placed and one not while the plan draws that shape in
+// a third colour, beside a pipe row whose name a box frames and a title
+// block's discipline word (test/fixtures/placed-zero.ts); and a sheet with no
+// sample. Every sheet, caption and figure here is made up.
 
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import { keySheet } from '../fixtures/key.ts';
+import { KEY, keySheet } from '../fixtures/key.ts';
+import { HEAD_KEY, headKeySheet } from '../fixtures/placed-zero.ts';
 import { plumbingSheet } from '../fixtures/summary.ts';
 import { readWorkbook } from '../fixtures/xlsx.ts';
 import { type Ran, runBinary, tempDir } from '../helpers.ts';
@@ -59,7 +64,26 @@ before(async () => {
   writeFileSync(join(dir, 'dry.pdf'), plumbingSheet({ drains: false }));
   writeFileSync(join(dir, 'key.pdf'), keySheet('right'));
   writeFileSync(join(dir, 'nokey.pdf'), keySheet());
-  for (const f of ['drains', 'dry', 'key', 'nokey'])
+  // Red heads unplaced, black placed, the same circle in an off-legend colour.
+  writeFileSync(join(dir, 'en.pdf'), headKeySheet({ lang: 'en', grey: 4 }));
+  writeFileSync(join(dir, 'he.pdf'), headKeySheet({ lang: 'he', grey: 4 }));
+  // Red heads placed, black not, and nothing else of their shape.
+  writeFileSync(
+    join(dir, 'en-red.pdf'),
+    headKeySheet({ lang: 'en', red: 2, black: 0 }),
+  );
+  // Both placed.
+  writeFileSync(join(dir, 'en-both.pdf'), headKeySheet({ red: 2, black: 3 }));
+  for (const f of [
+    'drains',
+    'dry',
+    'key',
+    'nokey',
+    'en',
+    'he',
+    'en-red',
+    'en-both',
+  ])
     await ok('summary', `${f}.pdf`, '--save', `${f}.json`);
 });
 
@@ -67,7 +91,13 @@ describe('bill: the floors where a counted legend symbol is placed nowhere', () 
   it('names each such floor with the sample’s caption', async () => {
     await ok('bill', 'L1=drains.json', 'L2=dry.json', '--xlsx', 'a.xlsx');
     assert.deepEqual(answerIn('a.xlsx').placed_zero, [
-      { floor: 'L2', caption: 'Floor drain' },
+      {
+        floor: 'L2',
+        caption: 'Floor drain',
+        shape: 'circle',
+        colour: '#008c33',
+        others: 0,
+      },
     ]);
   });
 
@@ -76,9 +106,90 @@ describe('bill: the floors where a counted legend symbol is placed nowhere', () 
     assert.equal(answerIn('b.xlsx').placed_zero, undefined);
   });
 
-  it('names no zero in doubt, nor a floor without the sample', async () => {
-    // The key's valve box: 0 placed, but drawn in another colour.
+  it('names a zero whose shape is drawn in another colour, with those marks, and no floor without the sample', async () => {
+    // The key's valve box: 0 placed in its colour, its square drawn in red.
     await ok('bill', 'K1=key.json', 'K2=nokey.json', '--xlsx', 'c.xlsx');
-    assert.equal(answerIn('c.xlsx').placed_zero, undefined);
+    const zero = answerIn('c.xlsx').placed_zero as Array<
+      Record<string, unknown>
+    >;
+    assert.equal(zero.length, 1);
+    assert.equal(zero[0]?.floor, 'K1');
+    assert.equal(zero[0]?.caption, KEY.captions[2]);
+    assert.equal(zero[0]?.others, KEY.redSquares);
+    assert.equal(
+      (zero[0]?.others_at as Record<string, string> | undefined)?.sheet,
+      'key.pdf',
+    );
+  });
+
+  for (const lang of ['en', 'he'] as const) {
+    const words = HEAD_KEY[lang];
+    it(`${lang}: one shape in two colours: the unplaced colour is 0 although the shape is placed in others; no pipe row or title word`, async () => {
+      await ok('bill', `B1=${lang}.json`, '--xlsx', `${lang}.xlsx`);
+      assert.deepEqual(answerIn(`${lang}.xlsx`).placed_zero, [
+        {
+          floor: 'B1',
+          caption: words.red,
+          shape: 'circle',
+          colour: '#d91a1a',
+          others: 4,
+          others_at: { sheet: `${lang}.pdf`, at: '173,450' },
+        },
+      ]);
+    });
+  }
+
+  it('names the other colour where it is the unplaced one, and each floor apart', async () => {
+    await ok(
+      'bill',
+      'B1=en.json',
+      'B2=en-red.json',
+      'B3=en-both.json',
+      '--xlsx',
+      'd.xlsx',
+    );
+    const zero = answerIn('d.xlsx').placed_zero as Array<
+      Record<string, unknown>
+    >;
+    assert.deepEqual(
+      zero.map((z) => [z.floor, z.caption, z.colour, z.others]),
+      [
+        ['B1', HEAD_KEY.en.red, '#d91a1a', 4],
+        ['B2', HEAD_KEY.en.black, '#000000', 0],
+      ],
+    );
+    assert.equal(zero[1]?.others_at, undefined);
+  });
+
+  it('takes a colour as placed on a floor when another sheet of it places it', async () => {
+    await ok('bill', 'B1=en.json', 'B1=en-red.json', '--xlsx', 'e.xlsx');
+    assert.equal(answerIn('e.xlsx').placed_zero, undefined);
+  });
+
+  it('--not-symbol: an office’s own title-block word is no symbol, a bad one refused', async () => {
+    await ok('bill', 'B1=en-both.json', '--xlsx', 'f.xlsx');
+    assert.equal(answerIn('f.xlsx').placed_zero, undefined);
+    await ok(
+      'bill',
+      'B1=en-red.json',
+      '--not-symbol',
+      'title=wall',
+      '--not-symbol',
+      'title=head',
+      '--xlsx',
+      'g.xlsx',
+    );
+    assert.equal(answerIn('g.xlsx').placed_zero, undefined);
+    const bad = await run(
+      'bill',
+      'B1=en-red.json',
+      '--not-symbol',
+      'wall',
+      '--xlsx',
+      'h.xlsx',
+    );
+    assert.equal(bad.code, 2);
+    assert.match(bad.stdout, /--not-symbol takes 'title=<word>'/);
+    assert.equal(existsSync(join(dir, 'h.xlsx')), false);
   });
 });
