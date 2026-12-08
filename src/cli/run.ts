@@ -564,6 +564,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: "'<text>=<reason>'",
         summary: 'A --labels kind that is no quantity, and why',
       },
+      'pipe-words': {
+        type: 'string',
+        value: "'<word>|<word>'",
+        summary: "The sheet's words for pipe, or none",
+      },
       'kind-labels': {
         type: 'string',
         value: '<n>',

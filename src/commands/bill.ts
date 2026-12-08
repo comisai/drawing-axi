@@ -52,7 +52,13 @@ import {
   sealedOk,
   str,
 } from './common.ts';
-import { legendRowsOf, rowsNamed, rowsSharing } from './filing.ts';
+import {
+  legendCommonWords,
+  legendRowsOf,
+  rowsNamed,
+  rowsSharing,
+  wordsOf,
+} from './filing.ts';
 import { countText } from './labels.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 
@@ -2073,6 +2079,27 @@ export function assignByLabels(
 }
 
 /**
+ * The sheet's own words for pipe: --pipe-words '<word>|<word>', none for
+ * none, else the words common to the legends (legendCommonWords).
+ */
+function pipeWordsOf(
+  input: CommandInput,
+  docs: readonly Json[],
+): { words: Set<string>; given: boolean } {
+  const raw = str(input.values, 'pipe-words');
+  if (raw === undefined)
+    return { words: legendCommonWords(docs), given: false };
+  if (raw.trim().toLowerCase() === 'none')
+    return { words: new Set(), given: true };
+  const words = raw.split('|').flatMap(wordsOf);
+  if (!words.length || raw.length > 200)
+    throw usage(
+      "--pipe-words takes the sheet's words for pipe, such as 'pipe|line', or none: a label carrying one names a pipe, and is no --not-quantity. By default they are the words most of the legend's rows share.",
+    );
+  return { words: new Set(words), given: true };
+}
+
+/**
  * --storeys '<floor>=<n>': a typical floor whose sheets stand for n storeys.
  * Its bill rows stay per storey; the Summary counts it n times.
  */
@@ -2970,6 +2997,24 @@ export async function bill(input: CommandInput): Promise<string> {
       throw usage(
         `--not-quantity ${i + 1} names a text no --labels save lists. Name a label kind as the sheet writes it.`,
       );
+  // A label naming a pipe system marks a point to price, however unsure
+  // the count at it: it is no note.
+  const pipeWords = pipeWordsOf(
+    input,
+    sheets.map((s) => s.doc),
+  );
+  for (const [i, n] of notQuantity.entries()) {
+    const named = rowsNamed(n.text, kindIn.legend);
+    const system =
+      named[0] ?? (kindIn.systems.has(kindKey(n.text)) ? 'a system' : null);
+    const word = system
+      ? null
+      : wordsOf(n.text).find((w) => pipeWords.words.has(w));
+    if (!system && !word) continue;
+    throw usage(
+      `--not-quantity ${i + 1} names a label that ${system ? `names the legend system ${system}` : `carries the legend's pipe word ${word}`}: a label naming a system marks a point to price. Count it with labels --count and pass it with --counts (or add it with --rows), and put what is unsure in remarks.${system ? '' : ` --pipe-words sets the pipe words (${pipeWords.given ? 'given' : 'read from the legend'}: ${[...pipeWords.words].join(', ')}), and --pipe-words none reads none.`}`,
+    );
+  }
   const notFiled = labelSaves.flatMap((l) =>
     (kindsOf.get(l.key) ?? []).map((k) => ({
       floor: l.floor,
