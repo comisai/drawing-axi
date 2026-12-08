@@ -228,10 +228,12 @@ describe('bill lists the notes that differ between sheets', () => {
     delete old.notes;
     delete old.sealed;
     save('en-old.json', old);
+    save('en-old2.json', { ...old, file: 'en-c.pdf' });
     const doc = await ok(
       'bill',
       '1-9=en-a.json',
       '10-12=en-old.json',
+      '13=en-old2.json',
       '--xlsx',
       'old.xlsx',
     );
@@ -245,9 +247,41 @@ describe('bill lists the notes that differ between sheets', () => {
       'Gaps',
     );
     assert.ok(
-      gaps.some((g) =>
-        /saved before summaries kept the sheet's notes/.test(String(g.detail)),
+      gaps.some(
+        (g) =>
+          g.detail ===
+          "2 summaries saved before summaries kept the sheet's notes: their notes are not compared. Run summary again to compare them",
       ),
+      JSON.stringify(gaps),
+    );
+  });
+
+  it('names no picture sheet as unread: a scan has no text to keep notes of', async () => {
+    // A scanned sheet, as summary saves it: a picture, not lines.
+    save('scan.json', {
+      summary: 'a picture, not lines: read it off renders',
+      file: 'scan.pdf',
+      page: '1 of 1',
+      sheet: '841 x 594 mm',
+      checks: [],
+      tiles: [],
+      picture: 'scan.png',
+    });
+    await ok(
+      'bill',
+      '1-9=en-a.json',
+      '10-12=en-a2.json',
+      '13=scan.json',
+      '--xlsx',
+      'scan.xlsx',
+    );
+    const gaps = records(
+      readWorkbook(readFileSync(join(dir, 'scan.xlsx'))),
+      'Gaps',
+    );
+    assert.ok(
+      !gaps.some((g) => /kept the sheet's notes/.test(String(g.detail))),
+      JSON.stringify(gaps),
     );
   });
 });
