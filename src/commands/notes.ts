@@ -6,8 +6,9 @@
 // text is assumed.
 //
 // Two notes are of one topic [default] when they share at least TOPIC_WORDS
-// words and at least TOPIC_SHARE of the shorter one's words: the same note
-// edited, not two notes. Of a topic, each sheet's version is the one it
+// words and at least TOPIC_SHARE of the shorter one's words, and write at
+// least TOPIC_RUN words of them one after another in both: the same note
+// edited, not two notes that share only common words (to, the, existing). Of a topic, each sheet's version is the one it
 // writes in the most places. Dates and times are left out of the comparison:
 // a title block's plot time differs on every sheet. A topic differs between
 // sheets when one sheet writes one version and not another, and a second
@@ -26,6 +27,8 @@ type Json = Record<string, unknown>;
 export const TOPIC_WORDS = 4;
 /** And at least this share of the shorter note's words. */
 export const TOPIC_SHARE = 0.5;
+/** And write at least this many words one after another in both. */
+export const TOPIC_RUN = 5;
 /** Words at a note's start or end that may be a label caught beside it. */
 export const EDGE_WORDS = 3;
 /** At most this many differing words of each version are named. */
@@ -53,6 +56,23 @@ const written = (t: string): Array<{ word: string; key: string }> =>
     .filter((w) => w.key.length > 1);
 /** A note's words as compared: folded, dates and one-letter words out. */
 const compared = (t: string): string[] => written(t).map((w) => w.key);
+
+/** The most words that two notes write one after another in both. */
+function longestRun(a: readonly string[], b: readonly string[]): number {
+  let best = 0;
+  let prev = new Array<number>(b.length + 1).fill(0);
+  for (const x of a) {
+    const cur = new Array<number>(b.length + 1).fill(0);
+    b.forEach((y, j) => {
+      if (x !== y) return;
+      const n = (prev[j] as number) + 1;
+      cur[j + 1] = n;
+      if (n > best) best = n;
+    });
+    prev = cur;
+  }
+  return best;
+}
 
 export interface NotesDiffer {
   /** The words the versions share, naming the topic. */
@@ -87,7 +107,8 @@ export function notesDiffer(
     const shared = new Set(a.filter((w) => B.has(w))).size;
     return (
       shared >= TOPIC_WORDS &&
-      shared >= TOPIC_SHARE * Math.min(new Set(a).size, B.size)
+      shared >= TOPIC_SHARE * Math.min(new Set(a).size, B.size) &&
+      longestRun(a, b) >= TOPIC_RUN
     );
   };
   for (const s of sheets) {
