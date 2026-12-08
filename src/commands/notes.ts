@@ -37,7 +37,7 @@ const WORDS_NAMED = 10;
 const TOPIC_NAMED = 12;
 /** At most this many topics are listed. */
 const MAX_TOPICS = 50;
-/** A date or a time: 8/6/2026, 05.12.24, 12:23:59. */
+/** A date or a time: 3/2/2025, 03.02.25, 09:41:07. */
 const DATES =
   /\d{1,4}[/.]\d{1,2}[/.]\d{2,4}|\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?|\b[AP]M\b/gi;
 

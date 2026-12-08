@@ -583,7 +583,7 @@ const TITLE_HEIGHTS = 0.9;
 /** A storey number or range written alone: 03-07, L03-L07, B1-B2, 7. */
 const KEY_ALONE =
   /^[A-Za-z]{0,2}\d{1,3}[A-Za-z]?(?:\s*[-–—]\s*[A-Za-z]{0,2}\d{1,3}[A-Za-z]?)?$/;
-/** A scale (1:100), a date (8/6/2026, 05.12.24) or a time: no storey. */
+/** A scale (1:100), a date (3/2/2025, 03.02.25) or a time: no storey. */
 const NOT_STOREYS =
   /\d+\s*:\s*\d+(?::\d+)?|\d{1,4}[/.]\d{1,2}[/.]\d{2,4}|\d{1,2}\/\d{1,2}(?!\d)|[+\-±]?\d{1,3}[.,]\d{2,3}/g;
 

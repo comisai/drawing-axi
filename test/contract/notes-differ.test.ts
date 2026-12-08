@@ -57,7 +57,7 @@ const english =
     // Another note, of another topic, sharing only common words.
     c.text(aside, 300, 700, 7);
     c.text('FLAT 3', 300, tag, 7);
-    c.text(`Plotted on the office printer at ${time} 8/6/2026`, 600, 800, 6);
+    c.text(`Plotted on the office printer at ${time} 3/2/2025`, 600, 800, 6);
   };
 const EN_A = 'wrapped in 25 mm foam on levels 1 to 9,';
 const ASIDE_A = 'CONTRACTOR TO VERIFY ALL THE LOCATION OF FIXTURES';
@@ -84,16 +84,16 @@ before(() => {
   dir = realpathSync(fixtureFolder());
   writeFileSync(
     join(dir, 'en-a.pdf'),
-    plumbingSheet({ extra: english(EN_A, '12:23:59') }),
+    plumbingSheet({ extra: english(EN_A, '09:41:07') }),
   );
   writeFileSync(
     join(dir, 'en-b.pdf'),
-    plumbingSheet({ extra: english(EN_B, '12:24:30', 545, ASIDE_B) }),
+    plumbingSheet({ extra: english(EN_B, '09:42:15', 545, ASIDE_B) }),
   );
   writeFileSync(
     join(dir, 'en-a2.pdf'),
     // A room tag close above it is caught in the paragraph.
-    plumbingSheet({ extra: english(EN_A, '12:25:10', 552) }),
+    plumbingSheet({ extra: english(EN_A, '09:43:20', 552) }),
   );
   writeFileSync(
     join(dir, 'he-a.pdf'),
