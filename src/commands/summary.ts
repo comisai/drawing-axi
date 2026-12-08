@@ -2134,8 +2134,9 @@ export async function summary(input: CommandInput): Promise<string> {
       next: 'Run `drawing-axi layers <file.pdf> --by fill` and file each colour under the system its labels name',
     });
   // A pipe drawn as its two edges is measured once, on its centre line. That
-  // passes for a system whose legend sample is drawn as two edges too; any
-  // other pair may be two pipes side by side.
+  // passes for a system whose legend sample is drawn as two edges too, and
+  // for a pair whose edges carry one size label between them, or none; a
+  // pair whose edges each carry their own may be two pipes side by side.
   const pairsOf = (doc: Json | null) =>
     new Map(rows(doc, 'groups').map((g) => [text(g.group), num(g.edge_pairs)]));
   // Of an unassigned colour no pipe is claimed, so none is questioned.
@@ -2170,11 +2171,55 @@ export async function summary(input: CommandInput): Promise<string> {
         result: 'pass',
         detail: `${runsOf(asSampled)} of ${namesOf(asSampled)} drawn as two parallel edges, as the legend sample is, measured once: on the centre line between the edges, carried on to the centre line of each run they meet`,
       });
-    if (unsampled.length)
+    // Of a system whose sample is not drawn so, the size labels tell: a
+    // pair with one label on or between its edges, several along it, or
+    // none is one pipe; a pair whose edges each carry their own size label
+    // may be two pipes side by side.
+    const tallies = new Map(
+      rows(measureDoc, 'groups').map((g) => {
+        const t = (g.edge_pair_labels ?? {}) as Json;
+        return [
+          text(g.group),
+          {
+            none: num(t.none),
+            one: num(t.one),
+            several: num(t.several),
+            each: num(t.each_edge),
+            outlined: num(t.outlined),
+          },
+        ];
+      }),
+    );
+    const sum = (
+      list: Array<[string, number]>,
+      k: 'none' | 'one' | 'several' | 'each' | 'outlined',
+    ) => list.reduce((t, [g]) => t + (tallies.get(g)?.[k] ?? 0), 0);
+    const twoSized = unsampled
+      .map(([g]): [string, number] => [g, tallies.get(g)?.each ?? 0])
+      .filter(([, n]) => n > 0);
+    const onePipe = unsampled
+      .map(([g, n]): [string, number] => [g, n - (tallies.get(g)?.each ?? 0)])
+      .filter(([, n]) => n > 0);
+    if (onePipe.length) {
+      const parts = [
+        [sum(unsampled, 'one'), 'with one size label on or between the edges'],
+        [sum(unsampled, 'several'), 'with several along one pipe'],
+        [sum(unsampled, 'none'), 'with none'],
+        [sum(unsampled, 'outlined'), 'plotted as the outline of one wide line'],
+      ]
+        .filter(([n]) => (n as number) > 0)
+        .map(([n, t]) => `${n} ${t}`);
+      checks.push({
+        check: 'two edges, one pipe',
+        result: 'pass',
+        detail: `one pipe: one label between the edges. ${runsOf(onePipe)} of ${namesOf(onePipe)} drawn as two parallel edges, measured once on the centre line between them: ${parts.join(', ')}; no edge carries a size label of its own`,
+      });
+    }
+    if (twoSized.length)
       checks.push({
         check: 'two edges, one pipe',
         result: 'look',
-        detail: `${runsOf(unsampled)} of ${namesOf(unsampled)} drawn as two parallel edges are measured once, on the centre line between them, but the legend sample is not drawn so: they may be two pipes side by side`,
+        detail: `${runsOf(twoSized)} of ${namesOf(twoSized)} drawn as two parallel edges, each edge with a size label of its own, measured once on the centre line between them; the legend sample is not drawn so: they may be two pipes side by side`,
         next: 'Run `drawing-axi runs <file.pdf> --group <system>=<selector>` and render the longest run to see one pipe or two',
       });
   }

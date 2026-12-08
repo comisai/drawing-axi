@@ -1064,9 +1064,11 @@ export const EDGE_SEPARATION = 8;
 export function collapseEdgePairs(runs: readonly Run[]): {
   kept: Run[];
   joined: number;
+  /** The two edges of each centre line, in the order of `kept`. */
+  pairs: Array<[Run, Run]>;
 } {
   const n = runs.length;
-  if (n < 2) return { kept: [...runs], joined: 0 };
+  if (n < 2) return { kept: [...runs], joined: 0, pairs: [] };
   const sinMax = Math.sin((4 * Math.PI) / 180);
   const sep = EDGE_SEPARATION;
   const boxes = runs.map((r, i) => ({
@@ -1111,18 +1113,20 @@ export function collapseEdgePairs(runs: readonly Run[]): {
   }
   const used = new Uint8Array(n);
   const centres: Array<{ run: Run; half: number }> = [];
+  const pairs: Array<[Run, Run]> = [];
   for (let i = 0; i < n; i++) {
     const mates = partners[i] as number[];
     if (mates.length !== 1 || used[i]) continue;
     const j = mates[0] as number;
     if ((partners[j] as number[]).length !== 1 || used[j]) continue;
     centres.push(centreLine(runs[i] as Run, runs[j] as Run));
+    pairs.push([runs[i] as Run, runs[j] as Run]);
     used[i] = 1;
     used[j] = 1;
   }
   const kept = meetCentres(centres);
   for (let i = 0; i < n; i++) if (!used[i]) kept.push(runs[i] as Run);
-  return { kept, joined: centres.length };
+  return { kept, joined: centres.length, pairs };
 }
 
 /** Hatch strokes may differ in direction by this many degrees. */

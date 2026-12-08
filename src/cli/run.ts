@@ -576,6 +576,13 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary:
           'A note that differs between sheets, and why it is no question',
       },
+      'not-repeat': {
+        type: 'string',
+        multiple: true,
+        value: '<row>[,<row>]',
+        summary:
+          'A --rows row that is another pipe, not a centre-line run again',
+      },
       'kind-labels': {
         type: 'string',
         value: '<n>',

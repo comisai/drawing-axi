@@ -2419,6 +2419,69 @@ function checkMetreRows(extra: ExtraRow[], sheets: SheetIn[], w: Words): void {
   );
 }
 
+/** A --rows length repeats a run when within this many metres of it. */
+const REPEAT_M = 0.05;
+/** Runs shorter than this, in metres, are too common to call a repeat. */
+const REPEAT_MIN_M = 1;
+
+/**
+ * A --rows row in metres (a riser height, a length written on the sheet)
+ * that repeats a run the floor's summary measured once, on the centre line
+ * between its two edges, is refused: a pipe drawn as two edges is one pipe,
+ * already in the bill, and its second edge is no second pipe. The length
+ * matches when it is a centre-line run's, or all of a system's centre-line
+ * runs' together, within REPEAT_M [default], for runs of REPEAT_MIN_M or
+ * more. --not-repeat <row> takes a row that is another pipe after all.
+ */
+function checkRepeatRows(
+  extra: ExtraRow[],
+  sheets: SheetIn[],
+  w: Words,
+  input: CommandInput,
+): void {
+  const allowed = new Set<number>();
+  for (const a of list(input.values, 'not-repeat'))
+    for (const part of a.split(',')) {
+      if (!/^\s*\d{1,6}\s*$/.test(part))
+        throw usage(
+          '--not-repeat takes the line of a --rows row, as the refusal names it, the header being line 1: --not-repeat 3, or --not-repeat 3,5.',
+        );
+      allowed.add(Number(part));
+    }
+  const byFloor = new Map<string, Array<{ system: string; m: number }>>();
+  for (const s of sheets) {
+    const centre = rows(s.doc, 'runs').filter(
+      (r) => r.edges === 2 && typeof r.length_m === 'number',
+    );
+    if (!centre.length) continue;
+    const list = byFloor.get(floorKey(s.floor)) ?? [];
+    const sums = new Map<string, number>();
+    for (const r of centre) {
+      const m = r.length_m as number;
+      const system = text(r.group);
+      sums.set(system, (sums.get(system) ?? 0) + m);
+      if (m >= REPEAT_MIN_M) list.push({ system, m });
+    }
+    for (const [system, m] of sums)
+      if (m >= REPEAT_MIN_M) list.push({ system, m });
+    byFloor.set(floorKey(s.floor), list);
+  }
+  if (!byFloor.size) return;
+  for (const e of extra) {
+    if (e.to !== 'bill' || allowed.has(e.line)) continue;
+    if (unitOf(e.values.unit ?? '', w) !== w.metre) continue;
+    const q = Number((e.values.quantity ?? '').replace(',', '.'));
+    if (!Number.isFinite(q) || q <= 0) continue;
+    const hit = (byFloor.get(floorKey(e.values.floor ?? '')) ?? []).find(
+      (r) => Math.abs(r.m - q) <= REPEAT_M,
+    );
+    if (!hit) continue;
+    throw usage(
+      `Row ${e.line} of the --rows file gives the length of ${hit.system} that summary measured once, on the centre line between its two edges: a pipe drawn as two edges is one pipe, in the bill already. Leave the row out; the summary's "two edges, one pipe" check says per pair whether each edge carries a size label of its own. If it is another pipe, give --not-repeat ${e.line}.`,
+    );
+  }
+}
+
 /**
  * --storeys may raise the storeys a floor named as a range stands for, but
  * not lower them: a sheet that stands for one storey is named by it.
@@ -2491,6 +2554,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const counted = countLines(counts, overlaps);
   checkAssign(assign, sheets);
   checkMetreRows(extra, sheets, w);
+  checkRepeatRows(extra, sheets, w, input);
   checkStoreys(storeys);
   const roomsIn = readRooms(input, sheets);
   const roomLines = countLines(roomsIn.rooms, overlaps);
