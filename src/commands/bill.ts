@@ -30,7 +30,13 @@ import {
   type Row,
 } from '../output/views.ts';
 import type { Cell, Formula, Table } from '../output/xlsx.ts';
-import { answerOf, askOverOf, levelsNotSent } from './answer.ts';
+import {
+  answerOf,
+  askOverOf,
+  levelsNotSent,
+  UNITS_EN,
+  UNITS_HE,
+} from './answer.ts';
 import {
   filingRules,
   filingText,
@@ -333,8 +339,7 @@ const WORDS = {
     gapLevels: 'levels no sent sheet covers',
     levelsText: (ranges: string) =>
       `the level list names ${ranges}, and no floor of the bill and no sheet's title covers them`,
-    levelsNext:
-      "Ask the owner for their sheets; match the owner's words about where the work is (upper floors, ground floor, basements) to these levels",
+    levelsNext: `Ask the owner for their sheets; match the owner's words about where the work is (upper floors, ground floor, basements) to these levels. ${UNITS_EN}`,
   },
   he: {
     bill: 'כתב כמויות',
@@ -540,8 +545,7 @@ const WORDS = {
     gapLevels: 'מפלסים שאף גיליון שנשלח אינו מכסה',
     levelsText: (ranges: string) =>
       `רשימת המפלסים מונה את ${ranges}, ואף קומה בכתב הכמויות ואף כותרת גיליון אינן מכסות אותם`,
-    levelsNext:
-      'לבקש מהבעלים את הגיליונות שלהם; להתאים את דברי הבעלים על מיקום העבודה (קומות עליונות, קרקע, מרתפים) למפלסים האלה',
+    levelsNext: `לבקש מהבעלים את הגיליונות שלהם; להתאים את דברי הבעלים על מיקום העבודה (קומות עליונות, קרקע, מרתפים) למפלסים האלה. ${UNITS_HE}`,
   },
 } as const;
 

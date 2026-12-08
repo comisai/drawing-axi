@@ -62,6 +62,7 @@ import {
   recordOutput,
 } from '../output/views.ts';
 import type { Cell, Table } from '../output/xlsx.ts';
+import { UNITS_EN } from './answer.ts';
 import { area, wallBandRows } from './area.ts';
 import { LABEL_RUNS, labelFilings, rowKey } from './bill.ts';
 import {
@@ -1026,8 +1027,8 @@ function ownFloorsText(groups: StoreyGroup[], own: SheetFloors | null): string {
       ? 'given with --sheet-floors'
       : `its title: ${own.text}`;
   if (!here.length)
-    return `this sheet: ${own.text} (${from}), none of them on the list; listed elsewhere: all of them`;
-  return `this sheet: ${here.join(', ')} (${from}); listed elsewhere: ${elsewhere.length ? elsewhere.join(', ') : 'none'}`;
+    return `this sheet: ${own.text} (${from}), none of them on the list; listed elsewhere: all of them. ${UNITS_EN}`;
+  return `this sheet: ${here.join(', ')} (${from}); listed elsewhere: ${elsewhere.length ? `${elsewhere.join(', ')}. ${UNITS_EN}` : 'none'}`;
 }
 
 export async function summary(input: CommandInput): Promise<string> {

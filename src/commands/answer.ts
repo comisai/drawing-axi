@@ -43,6 +43,16 @@ type Lang = 'en' | 'he';
 export const ANSWER_SCHEMA = 1;
 /** The default share of a floor's bill metres over which a colour is asked. */
 export const ASK_OVER = 5;
+/**
+ * What to do when the brief's units are on no sent sheet, after the levels
+ * no sent sheet covers: measured with workers of more than one model, in
+ * Hebrew (the English is the same sentence).
+ */
+export const UNITS_EN =
+  "When the brief's units are on no sent sheet, match the owner's words for where they are to these floors, say which of them they are most likely on, and ask for their sheets.";
+export const UNITS_HE =
+  'כשהיחידות שבתדריך אינן באף גיליון שנשלח, התאם את דברי הבעלים על מיקומן לקומות האלה, אמור באילו מהן הן כנראה נמצאות, ובקש את הגיליונות שלהן.';
+
 /** At most this many lines of one kind; the rest are counted in one more. */
 const MAX_LINES = 20;
 /** Labels named beside a colour. */
@@ -161,7 +171,7 @@ const WORDS = {
     unchecked: (list: string) =>
       `Tag series ${list} are on sheets whose legend was not read: not checked against one.`,
     floors: (ranges: string, sheets: string) =>
-      `Levels no sent sheet covers: ${ranges}, as the level list on ${sheets} names them; no floor of the bill and no sheet's title covers them. Ask the owner for their sheets, or whether they hold none of this work; where the owner's words place work (upper floors, ground floor, basements), say which of these levels it is most likely on.`,
+      `Levels no sent sheet covers: ${ranges}, as the level list on ${sheets} names them; no floor of the bill and no sheet's title covers them. Ask the owner for their sheets, or whether they hold none of this work; where the owner's words place work (upper floors, ground floor, basements), say which of these levels it is most likely on. ${UNITS_EN}`,
     noLevel: (floors: string) =>
       `${floors}: the floor's name holds no level number, so the level list is not matched to it; the floors listed may include it.`,
     noList:
@@ -235,7 +245,7 @@ const WORDS = {
     unchecked: (list: string) =>
       `סדרות התגים ${list} נמצאו בגיליונות שהמקרא שלהם לא נקרא: לא נבדקו מולו.`,
     floors: (ranges: string, sheets: string) =>
-      `מפלסים שאף גיליון שנשלח אינו מכסה: ${ranges}, כפי שרשימת המפלסים ב-${sheets} מונה אותם; אף קומה בכתב הכמויות ואף כותרת גיליון אינן מכסות אותם. לבקש מהבעלים את הגיליונות שלהם, או לברר שאין בהם עבודה זו; כשדברי הבעלים ממקמים עבודה (קומות עליונות, קומת קרקע, מרתפים), לומר באילו מהמפלסים האלה היא כנראה נמצאת.`,
+      `מפלסים שאף גיליון שנשלח אינו מכסה: ${ranges}, כפי שרשימת המפלסים ב-${sheets} מונה אותם; אף קומה בכתב הכמויות ואף כותרת גיליון אינן מכסות אותם. לבקש מהבעלים את הגיליונות שלהם, או לברר שאין בהם עבודה זו; כשדברי הבעלים ממקמים עבודה (קומות עליונות, קומת קרקע, מרתפים), לומר באילו מהמפלסים האלה היא כנראה נמצאת. ${UNITS_HE}`,
     noLevel: (floors: string) =>
       `${floors}: בשם הקומה אין מספר מפלס, ולכן רשימת המפלסים לא הותאמה לה; ייתכן שהיא בין הקומות שנמנו.`,
     noList:
