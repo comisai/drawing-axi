@@ -181,6 +181,142 @@ describe('bill and an asked system', () => {
     }
   });
 
+  // `--assign` of the held colour would take the run into a total without
+  // the owner's word: refused, under the system or under another, until
+  // --confirm names it.
+  const held = (
+    target: string,
+    confirmed: boolean,
+    key = WORDED_COLOURS.oneRun,
+  ) =>
+    new RegExp(
+      `^--assign 1 files ${key.replace(/[()]/g, '\\$&')} under ${target}, but Cold extension is held for the owner \\(labels on 1 of its runs, a colour the legend does not list\\): its ${WORDED_M.oneRun} m stay out of the totals until the owner answers\\. Ask in the answer; pass --confirm 'Cold extension' ${confirmed ? 'only after the owner says it is that pipe' : `with this --assign only after the owner says it is ${target}`}\\.$`,
+    );
+  /** Each way --assign names the colour, and how the refusal writes it. */
+  const ONE_KEYS = [
+    [WORDED_COLOURS.oneRun, WORDED_COLOURS.oneRun],
+    [WORDED_COLOURS.oneRun.slice(1).toUpperCase(), WORDED_COLOURS.oneRun],
+    [
+      `(no layer)@${WORDED_COLOURS.oneRun}`,
+      `(no layer)@${WORDED_COLOURS.oneRun}`,
+    ],
+  ];
+
+  for (const script of ['latin', 'hebrew'] as const) {
+    it(`refuses --assign of its colour without --confirm (${script})`, async () => {
+      for (const [i, [key, shown]] of ONE_KEYS.entries()) {
+        const r = await run(
+          'bill',
+          `F1=a-${script}.json`,
+          '--xlsx',
+          `a-${script}-held-${i}.xlsx`,
+          '--assign',
+          `${key}=Cold extension`,
+        );
+        assert.equal(r.code, 2, r.stdout);
+        assert.match(
+          String(body(r.stdout).message),
+          held('Cold extension', true, shown),
+        );
+      }
+    });
+
+    it(`refuses --assign of its colour under another system (${script})`, async () => {
+      const r = await run(
+        'bill',
+        `F1=a-${script}.json`,
+        '--xlsx',
+        `a-${script}-other.xlsx`,
+        '--assign',
+        `${WORDED_COLOURS.oneRun}=Cold branch`,
+      );
+      assert.equal(r.code, 2, r.stdout);
+      assert.match(String(body(r.stdout).message), held('Cold branch', false));
+    });
+
+    it(`takes --assign of its colour with --confirm, as --confirm alone (${script})`, async () => {
+      const doc = await ok(
+        'bill',
+        `F1=a-${script}.json`,
+        '--xlsx',
+        `a-${script}-ac.xlsx`,
+        '--assign',
+        `${WORDED_COLOURS.oneRun}=Cold extension`,
+        '--confirm',
+        'Cold extension',
+      );
+      const floor = rowsOf(doc, 'floors')[0];
+      assert.equal(floor?.length_m, LEGEND_M + WORDED_M.cold + WORDED_M.oneRun);
+      assert.equal(floor?.unassigned_m, WORDED_M.mixed);
+      assert.match(String(doc.confirmed), /^Cold extension: taken in/);
+      assert.ok(
+        !rowsOf(doc, 'answer').some((l) => l.code === WORDED_COLOURS.oneRun),
+      );
+    });
+
+    it(`files its run under another system with --confirm and that --assign (${script})`, async () => {
+      const doc = await ok(
+        'bill',
+        `F1=a-${script}.json`,
+        '--xlsx',
+        `a-${script}-ao.xlsx`,
+        '--assign',
+        `${WORDED_COLOURS.oneRun}=Cold branch`,
+        '--confirm',
+        'Cold extension',
+      );
+      const floor = rowsOf(doc, 'floors')[0];
+      assert.equal(floor?.length_m, LEGEND_M + WORDED_M.cold + WORDED_M.oneRun);
+      assert.equal(floor?.unassigned_m, WORDED_M.mixed);
+      assert.equal(doc.confirmed, undefined);
+      const total = (rowsOf(doc, 'checks') as Json[]).find(
+        (c) => c.check === 'bill total',
+      );
+      assert.match(
+        String(total?.detail),
+        new RegExp(`plus ${WORDED_M.oneRun} m filed with --assign`),
+      );
+      assert.ok(
+        !rowsOf(doc, 'answer').some((l) => l.code === WORDED_COLOURS.oneRun),
+      );
+    });
+
+    it(`still files an unheld colour with --assign, and still asks about the held one (${script})`, async () => {
+      const doc = await ok(
+        'bill',
+        `F1=a-${script}.json`,
+        '--xlsx',
+        `a-${script}-mixed.xlsx`,
+        '--assign',
+        `${WORDED_COLOURS.mixed}=Mixed`,
+      );
+      const floor = rowsOf(doc, 'floors')[0];
+      assert.equal(floor?.length_m, LEGEND_M + WORDED_M.cold + WORDED_M.mixed);
+      assert.equal(floor?.unassigned_m, WORDED_M.oneRun);
+      const ask = rowsOf(doc, 'answer').find(
+        (l) => l.code === WORDED_COLOURS.oneRun,
+      );
+      assert.equal(ask?.kind, 'ask');
+    });
+  }
+
+  it('files a colour with --assign on the sheet lacking labels, which holds nothing', async () => {
+    const doc = await ok(
+      'bill',
+      'F1=a-bare.json',
+      '--xlsx',
+      'a-bare-mixed.xlsx',
+      '--assign',
+      `${WORDED_COLOURS.mixed}=Mixed`,
+    );
+    const floor = rowsOf(doc, 'floors')[0];
+    assert.equal(
+      floor?.length_m,
+      LEGEND_M + WORDED_M.cold + WORDED_M.oneRun + WORDED_M.mixed,
+    );
+    assert.equal(floor?.unassigned_m, 0);
+  });
+
   it('bills the sheet lacking labels as before', async () => {
     const doc = await ok('bill', 'F1=a-bare.json', '--xlsx', 'a-bare.xlsx');
     assert.equal(
