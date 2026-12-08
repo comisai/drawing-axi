@@ -484,21 +484,21 @@ export const COMMANDS: readonly CommandSpec[] = [
         multiple: true,
         value: "'<#rrggbb|selector>=<system>'",
         summary:
-          'File an unassigned colour, or a layer as measure --group names it, under a system; one whose labels all give one code or name one legend row is filed by them',
+          'File an unassigned colour, or a layer as measure --group names it, as a system',
       },
       storeys: {
         type: 'string',
         multiple: true,
         value: "'<floor>=<n>'",
         summary:
-          'A typical floor standing for n storeys: its rows stay per storey; a Summary sheet counts the building. A floor named as a range, such as 6-9, counts each storey, no fewer',
+          'A typical floor standing for n storeys: rows stay per storey, Summary counts the building; a range floor (6-9) counts each storey',
       },
       sheet: {
         type: 'string',
         multiple: true,
         value: "'<title>=<sheet.csv>'",
         summary:
-          'Another sheet the owner asks for, such as risks, from a CSV whose first line is its headers; it keeps its title',
+          'Another sheet the owner asks for, from a CSV with a header line; it keeps its title',
       },
       'own-title': {
         type: 'string',
@@ -510,7 +510,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       rooms: {
         type: 'boolean',
         summary:
-          'A Rooms sheet: each room name the summaries read, per floor and for the building; written whenever a summary names a room',
+          'A Rooms sheet: the room names read, per floor and for the building; written whenever a summary names one',
       },
       'no-rooms': {
         type: 'boolean',
@@ -604,6 +604,13 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<min>-<max>',
         summary: 'Pipe metres per head; outside is a gap, default 2-5',
       },
+      'not-symbol': {
+        type: 'string',
+        multiple: true,
+        value: "'<title|view>=<word>'",
+        summary:
+          'Title words alone, or a view word opening it, make a caption no symbol',
+      },
       units: {
         ...UNITS_FLAG,
         summary:
@@ -618,7 +625,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         alone: true,
         value: '<file.xlsx>',
         summary:
-          'On its own: pass if every cell is as bill or summary --xlsx wrote it, else which sheet differs (exit 1)',
+          'On its own: pass if each cell is as bill or summary --xlsx wrote it, else which sheet differs (exit 1)',
       },
       full: FULL_FLAG,
     },
