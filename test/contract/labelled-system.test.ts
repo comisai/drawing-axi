@@ -110,9 +110,10 @@ describe('summary and a system labelled on its own runs', () => {
       const doc = body(r.stdout);
       assert.equal(doc.code, 'usage');
       assert.match(String(doc.message), EMPTIES_REFUSED(nameOf(labels)));
-      assert.match(
-        String(doc.message),
-        labels === 'tags' ? /\(SW-1, SW-2, SWØ75 UP\)/ : /\(Ø75\)/,
+      const named = /\(([^)]+)\);/.exec(String(doc.message))?.[1] ?? '';
+      assert.deepEqual(
+        named.split(', ').sort(),
+        labels === 'tags' ? ['SW-1', 'SW-2', 'SWØ75 UP'] : ['Ø75'],
       );
     });
 

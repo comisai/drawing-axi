@@ -123,16 +123,16 @@ export const COMMANDS: readonly CommandSpec[] = [
       risers: {
         type: 'string',
         value: '<words>',
-        summary: 'Riser direction words, default UP|DN|DOWN',
+        summary: 'Riser words, default UP|DN|DOWN',
       },
       xlsx: {
         type: 'string',
         value: '<file.xlsx>',
-        summary: 'Also write every table to a workbook',
+        summary: 'Also write a workbook',
       },
       exclude: {
         ...AREA_FLAGS.exclude,
-        summary: 'Leave this box out, such as a title block',
+        summary: 'Leave this box out',
       },
       'main-view': {
         type: 'string',
@@ -142,7 +142,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'storey-box': {
         type: 'string',
         value: '<x0,y0,x1,y1>',
-        summary: 'Read storeys only in this box',
+        summary: 'Storeys only in this box',
       },
       'storey-word': {
         type: 'string',
@@ -154,7 +154,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<layer>',
-        summary: 'List a grey/black layer as unassigned',
+        summary: 'List a grey layer as unassigned',
       },
       legend: {
         type: 'string',
@@ -175,7 +175,12 @@ export const COMMANDS: readonly CommandSpec[] = [
       'part-mm': {
         type: 'string',
         value: '<mm>',
-        summary: 'Plan part box size both ways, default 50',
+        summary: 'Plan part box mm, default 50',
+      },
+      'cut-share': {
+        type: 'string',
+        value: '<percent>',
+        summary: 'Labelled system % a box may cut, default 50',
       },
       force: {
         type: 'boolean',

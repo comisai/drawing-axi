@@ -260,6 +260,84 @@ const SAME_NAME_PLACE = 72 / 25.4;
 const PART_MM = 50;
 
 /**
+ * Boxes left out inside the main view, other than a part of the plan, may
+ * take less than this share of a system's length in the plan, in percent,
+ * when the system's runs carry labels of their own: a labelled run or band
+ * is that system's pipe whatever its drawn width. `summary --cut-share`
+ * sets it [default].
+ */
+const CUT_SHARE = 50;
+
+/** Own labels a refusal names, the first ones. */
+const OWN_LABELS_SHOWN = 3;
+
+/**
+ * The code a legend caption starts with before a spaced dash, colon or
+ * equals sign: SW in "SW - Storm water". A code joined to what follows
+ * ("SP-3") is the whole name, not a code.
+ */
+const captionCode = (name: string): string | null =>
+  /^([\p{L}\p{N}][\p{L}\p{N}.]{0,5})\s*[-–—:=]\s+\S/u.exec(name.trim())?.[1] ??
+  null;
+
+/**
+ * How long a label's text starts with a name, as a word: DB-12, DB 24 and
+ * DBØ75 UP start with DB, DBL does not. A diameter sign may follow the name
+ * directly. Case aside. 0 for no.
+ */
+const startsWithName = (text: string, name: string): number => {
+  const t = text.trim().toLowerCase();
+  const n = name.trim().toLowerCase();
+  if (!n || !t.startsWith(n)) return 0;
+  const next = t.slice(n.length, n.length + 1);
+  return next === '' || !/\p{L}/u.test(next) || /[øØ⌀∅]/u.test(next)
+    ? n.length
+    : 0;
+};
+
+/**
+ * The share of a straight run from `a` to `b` that lies in any of the
+ * boxes, from 0 to 1: each box's stretch of it (clipped as Liang-Barsky
+ * does), overlaps counted once.
+ */
+const shareInBoxes = (a: number[], b: number[], boxes: Box[]): number => {
+  const x0 = a[0] ?? 0;
+  const y0 = a[1] ?? 0;
+  const dx = (b[0] ?? 0) - x0;
+  const dy = (b[1] ?? 0) - y0;
+  const spans: Array<[number, number]> = [];
+  for (const box of boxes) {
+    let t0 = 0;
+    let t1 = 1;
+    let ok = true;
+    for (const [p, q] of [
+      [-dx, x0 - box.x0],
+      [dx, box.x1 - x0],
+      [-dy, y0 - box.y0],
+      [dy, box.y1 - y0],
+    ] as Array<[number, number]>) {
+      if (p === 0) {
+        if (q < 0) ok = false;
+      } else {
+        const r = q / p;
+        if (p < 0) t0 = Math.max(t0, r);
+        else t1 = Math.min(t1, r);
+      }
+    }
+    if (ok && t1 > t0) spans.push([t0, t1]);
+  }
+  spans.sort((s, t) => s[0] - t[0]);
+  let share = 0;
+  let end = 0;
+  for (const [s, t] of spans) {
+    if (t <= end) continue;
+    share += t - Math.max(s, end);
+    end = t;
+  }
+  return share;
+};
+
+/**
  * Every place the sheet writes the name of a room `area` closed: walls that
  * do not meet round one copy of a room leave it named all the same. Labels
  * in a box left out, the legend or a detail view are not places; one name
@@ -933,6 +1011,12 @@ export async function summary(input: CommandInput): Promise<string> {
   if (!Number.isFinite(partMm) || partMm <= 0)
     throw usage(
       `--part-mm takes a size in mm on paper, above 0: a box at least that wide both ways is a part of the plan, default ${PART_MM}`,
+    );
+  const cutFlag = str(input.values, 'cut-share');
+  const cutShare = cutFlag === undefined ? CUT_SHARE : Number(cutFlag);
+  if (!Number.isFinite(cutShare) || cutShare < 1 || cutShare > 100)
+    throw usage(
+      `--cut-share takes a percent from 1 to 100: boxes inside the main view may leave out less than that share of a system labelled on its own runs, default ${CUT_SHARE}`,
     );
   const keyFlag = str(input.values, 'key');
   const keyGiven = keyFlag === undefined ? null : parseBox(keyFlag, 'key');
@@ -2677,7 +2761,10 @@ export async function summary(input: CommandInput): Promise<string> {
     // strip, margin, legend or key, however far they reach.
     const inPlan = (x: number, y: number): boolean =>
       (!view || inBox(view.box, x, y)) && !areas.some((a) => inBox(a, x, y));
-    const planBy = new Map<string, Array<{ from: number[]; to: number[] }>>();
+    const planBy = new Map<
+      string,
+      Array<{ from: number[]; to: number[]; length_m: number }>
+    >();
     for (const r of rows(wholeDoc, 'runs')) {
       const from = r.from as number[] | undefined;
       const to = r.to as number[] | undefined;
@@ -2686,7 +2773,10 @@ export async function summary(input: CommandInput): Promise<string> {
       const y = ((from[1] ?? 0) + (to[1] ?? 0)) / 2;
       if (!inPlan(x, y) || num(r.length_m) <= 0) continue;
       const g = text(r.group);
-      planBy.set(g, [...(planBy.get(g) ?? []), { from, to }]);
+      planBy.set(g, [
+        ...(planBy.get(g) ?? []),
+        { from, to, length_m: num(r.length_m) },
+      ]);
     }
     // A box at least --part-mm wide both ways on paper, within the main
     // view, splits off a part of the plan, such as the flats or a public
@@ -2721,6 +2811,59 @@ export async function summary(input: CommandInput): Promise<string> {
       throw usage(
         `--empties ${unknown.join(', ')} ${unknown.length === 1 ? 'names no system' : 'name no systems'} of this sheet: give a system as the systems line writes it`,
       );
+    // A system's own labels on the sheet: the labels in the plan that start
+    // with its name, or with the code its legend caption starts with (DB-12,
+    // DBØ75 UP), each going to the system with the longest such name; and
+    // the size labels `measure` places along its runs, without the boxes
+    // (the reach that gives labelled_m). Either says the runs are its pipe.
+    const systemNames = [...byGroup(wholeDoc).keys()].filter(isAssigned);
+    const byName = new Map<string, Array<{ text: string; x: number }>>();
+    for (const l of labels) {
+      const x = (l.x0 + l.x1) / 2;
+      const y = (l.y0 + l.y1) / 2;
+      if (!inPlan(x, y)) continue;
+      let best = '';
+      let reach = 0;
+      for (const g of systemNames) {
+        const code = captionCode(g);
+        const n = Math.max(
+          startsWithName(l.text, g),
+          code ? startsWithName(l.text, code) : 0,
+        );
+        if (n > reach) {
+          best = g;
+          reach = n;
+        }
+      }
+      if (best)
+        byName.set(best, [...(byName.get(best) ?? []), { text: l.text, x }]);
+    }
+    const ownLabels = (g: string): { count: number; text: string } => {
+      const ofName = (byName.get(g) ?? []).map((l) => l.text.trim());
+      const along = rows(wholeDoc, 'run_labels').filter(
+        (l) => text(l.group) === g && !ofName.includes(text(l.label).trim()),
+      );
+      const count =
+        ofName.length + along.reduce((t, l) => t + num(l.labels), 0);
+      const texts = [
+        ...new Set([...ofName, ...along.map((l) => text(l.label).trim())]),
+      ];
+      const more = texts.length - OWN_LABELS_SHOWN;
+      return {
+        count,
+        text: `${texts.slice(0, OWN_LABELS_SHOWN).join(', ')}${more > 0 ? ` and ${more} more` : ''}`,
+      };
+    };
+    const ownCount = (n: number): string =>
+      `${n} of its own label${n === 1 ? '' : 's'}`;
+    const labelled = `a labelled run or band is that system's pipe whatever its drawn width`;
+    for (const g of systemNames.filter(named)) {
+      const own = ownLabels(g);
+      if (own.count)
+        throw usage(
+          `${g} carries ${ownCount(own.count)} on this sheet (${own.text}); ${labelled}. File doubts as a question; --empties takes only a system with no labels of its own.`,
+        );
+    }
     if (gone.length) {
       const lost = gone.filter(([g, m]) => {
         const plan = planBy.get(g) ?? [];
@@ -2760,6 +2903,47 @@ export async function summary(input: CommandInput): Promise<string> {
             )} on this sheet. Exclude only a legend, key plan or title area; file a false run with --assign.${view ? '' : " No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken."} If the sheet draws none of it as pipe, only as a symbol or fill in its colour, name it with --empties '<system>'.`,
         );
     }
+    // Boxes inside the main view, other than a part of the plan, that leave
+    // out --cut-share or more of a labelled system's length in the plan:
+    // each run's stretch inside them, a fill or symbol in its colour aside.
+    const cutBoxes = excluded
+      .map((b) =>
+        view
+          ? {
+              x0: Math.max(b.x0, view.box.x0),
+              y0: Math.max(b.y0, view.box.y0),
+              x1: Math.min(b.x1, view.box.x1),
+              y1: Math.min(b.y1, view.box.y1),
+            }
+          : b,
+      )
+      .filter(
+        (b) =>
+          b.x1 > b.x0 &&
+          b.y1 > b.y0 &&
+          !(b.x1 - b.x0 >= part && b.y1 - b.y0 >= part),
+      );
+    if (cutBoxes.length)
+      for (const g of systemNames) {
+        const plan = planBy.get(g) ?? [];
+        const total = plan.reduce((t, r) => t + r.length_m, 0);
+        if (!total) continue;
+        const cut = plan.map((r) => ({
+          ...r,
+          share: shareInBoxes(r.from, r.to, cutBoxes),
+        }));
+        const taken = cut.filter((r) => r.share >= 0.5);
+        const fill = isFill(taken);
+        const out = cut
+          .filter((r) => !(fill && r.share >= 0.5))
+          .reduce((t, r) => t + r.length_m * r.share, 0);
+        if ((out / total) * 100 < cutShare) continue;
+        const own = ownLabels(g);
+        if (!own.count) continue;
+        throw usage(
+          `The boxes leave out ${Math.round((out / total) * 100)}% of ${g} (${round(out, 2)} of ${round(total, 2)} m) in the plan, and it carries ${ownCount(own.count)} on this sheet (${own.text}); ${labelled}. Exclude only a legend, key plan or title area, or a part of the plan at least ${partMm} mm across both ways; file doubts as a question.${view ? '' : " No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken."} --cut-share <percent> sets the share, default ${CUT_SHARE}.`,
+        );
+      }
   }
 
   const shown = await picture({ labels: true, grid: true });
