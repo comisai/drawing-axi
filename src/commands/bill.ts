@@ -709,6 +709,107 @@ function readSheets(input: CommandInput): SheetIn[] {
   });
 }
 
+/** A system a summary asks about, moved to the sheet's unassigned colours. */
+interface AskedSystem {
+  system: string;
+  key: string;
+  labels: string[];
+  length: number;
+  labelledPct: number | null;
+}
+
+/**
+ * The systems the summaries mark `asked` (a colour the legend does not list,
+ * named by --system, whose labels lie on fewer of its runs than bill files a
+ * colour by) go back among each sheet's unassigned colours, out of every
+ * total, unless --confirm names them: the owner is asked first, as about
+ * such a colour no one named. The saved summaries stay as sealed; only the
+ * copy read here changes.
+ */
+function askedApart(input: CommandInput, sheets: SheetIn[]): AskedSystem[] {
+  const confirm = list(input.values, 'confirm').map((c) => c.trim());
+  const askedNames = [
+    ...new Set(
+      sheets.flatMap((s) =>
+        rows(s.doc, 'systems')
+          .filter((y) => text(y.asked))
+          .map((y) => text(y.system)),
+      ),
+    ),
+  ];
+  const same = (a: string, b: string) =>
+    a.trim().toLowerCase() === b.trim().toLowerCase();
+  const unknown = confirm.filter((c) => !askedNames.some((n) => same(n, c)));
+  if (unknown.length)
+    throw usage(
+      `--confirm ${unknown.join(', ')} ${unknown.length === 1 ? 'names no asked system' : 'name no asked systems'}: the summaries ask about ${askedNames.length ? askedNames.join(', ') : 'none'}. Give a system as a summary's systems line writes it, after the owner says it is that pipe.`,
+    );
+  const out = new Map<string, AskedSystem>();
+  for (const s of sheets) {
+    const asked = rows(s.doc, 'systems').filter(
+      (y) => text(y.asked) && !confirm.some((c) => same(c, text(y.system))),
+    );
+    if (!asked.length) continue;
+    const names = new Set(asked.map((y) => text(y.system)));
+    const length = asked.reduce((t, y) => t + num(y.length_m), 0);
+    const totals = s.doc.totals as Json | null | undefined;
+    const measured = num(totals?.assigned) + num(totals?.unassigned) || length;
+    s.doc = {
+      ...s.doc,
+      systems: rows(s.doc, 'systems').filter((y) => !names.has(text(y.system))),
+      sizes: rows(s.doc, 'sizes').filter((z) => !names.has(text(z.group))),
+      runs: rows(s.doc, 'runs').filter((r) => !names.has(text(r.group))),
+      ...(totals && typeof totals === 'object'
+        ? {
+            totals: {
+              ...totals,
+              assigned: round(num(totals.assigned) - length, 2),
+              unassigned: round(num(totals.unassigned) + length, 2),
+            },
+          }
+        : {}),
+      unassigned: [
+        ...rows(s.doc, 'unassigned'),
+        ...asked.map((y) => ({
+          selector: text(y.selector),
+          length_m: num(y.length_m),
+          runs: num(y.runs),
+          share_pct: Math.round((num(y.length_m) / measured) * 100),
+          labels: text(y.labels) || '-',
+          labels_name: text(y.labels_name) || '-',
+          legend: false,
+          labelled_m: num(y.labelled_m),
+          run_labels: Array.isArray(y.run_labels) ? y.run_labels : [],
+          label_runs: Array.isArray(y.label_runs) ? y.label_runs : [],
+          asked_as: text(y.system),
+        })),
+      ],
+    };
+    s.assigned = round(s.assigned - length, 2);
+    s.unassignedM = round(s.unassignedM + length, 2);
+    for (const y of asked) {
+      const key = rowKey(y);
+      const e = out.get(key) ?? {
+        system: text(y.system),
+        key,
+        labels: [],
+        length: 0,
+        labelledPct: null,
+      };
+      out.set(key, e);
+      e.length += num(y.length_m);
+      for (const l of Array.isArray(y.run_labels)
+        ? (y.run_labels as Json[])
+        : [])
+        if (text(l.label) && !e.labels.includes(text(l.label)))
+          e.labels.push(text(l.label));
+      e.labelledPct =
+        e.length > 0 ? round((num(y.labelled_m) / e.length) * 100, 1) : null;
+    }
+  }
+  return [...out.values()];
+}
+
 function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
   const byKey = new Map(sheets.map((s) => [s.key, s] as const));
   const taken = new Map<string, number>();
@@ -2242,6 +2343,16 @@ export async function bill(input: CommandInput): Promise<string> {
   const extraSheets = readExtraSheets(input, w, rtl);
   const askOver = askOverOf(input.values);
   const sheets = readSheets(input);
+  const askedSystems = askedApart(input, sheets);
+  const confirmed = [
+    ...new Set(
+      sheets.flatMap((s) =>
+        rows(s.doc, 'systems')
+          .filter((y) => text(y.asked))
+          .map((y) => text(y.system)),
+      ),
+    ),
+  ];
   const overlaps = readOverlaps(input, sheets);
   const counts = readCounts(input, sheets, w);
   const counted = countLines(counts, overlaps);
@@ -2277,6 +2388,23 @@ export async function bill(input: CommandInput): Promise<string> {
     assign,
     rules,
   );
+  // An asked system is a question with its metres whatever its labels
+  // file, as a colour labelled on too few runs is.
+  for (const a of askedSystems)
+    if (
+      !labelled.questions.some((q) => q.key === a.key && q.reason === 'run') &&
+      !labelled.filings.some((f) => f.key === a.key)
+    ) {
+      labelled.questions = labelled.questions.filter((q) => q.key !== a.key);
+      labelled.questions.push({
+        key: a.key,
+        reason: 'run',
+        rows: [a.system],
+        labels: a.labels,
+        length: a.length,
+        labelledPct: a.labelledPct,
+      });
+    }
   const byLabels = labelled.lines;
 
   const floors: string[] = [];
@@ -3609,6 +3737,11 @@ export async function bill(input: CommandInput): Promise<string> {
       ...(byLabels.length
         ? {
             assigned_by_labels: `${byLabels.join('; ')}: each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.`,
+          }
+        : {}),
+      ...(confirmed.length
+        ? {
+            confirmed: `${confirmed.join(', ')}: taken in with --confirm, a colour the legend does not list labelled on too few of its runs, on the owner's word`,
           }
         : {}),
       ...(atScale.length
