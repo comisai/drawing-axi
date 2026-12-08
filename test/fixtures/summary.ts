@@ -2,7 +2,7 @@
 // plan, a flat whose rooms carry no written areas, and a sprinkler plan in
 // zones. Every line, label and number here is invented.
 
-import { buildPdf, Content } from './pdf.ts';
+import { buildPdf, type Comment, Content } from './pdf.ts';
 import { swatchKey } from './sample.ts';
 
 /** Points per metre at 1:100 and at 1:50. */
@@ -119,6 +119,8 @@ function round2(n: number): number {
  * above the hot run's last metres, as a dimension would be. With
  * `titleStrip`, the sheet has a frame and a title strip (TITLE_STRIP); with
  * `keyPlan` too and a bottom strip, the key plan is drawn in that strip.
+ * With `edgeLabels`, the drainage's middle run carries one size label, on
+ * its upper edge, or two: each edge one of its own.
  */
 export function plumbingSheet({
   singleSample = false,
@@ -127,14 +129,24 @@ export function plumbingSheet({
   dimension = '',
   titleStrip,
   extra,
+  comments = [],
+  edgeLabels,
 }: {
   singleSample?: boolean;
+  /**
+   * Size labels on the drainage's long middle run: one, on its upper edge,
+   * as one pipe carries; or two, each edge its own, one on each side, as two
+   * pipes side by side do.
+   */
+  edgeLabels?: [string] | [string, string];
   keyPlan?: boolean;
   titleStrip?: 'right' | 'bottom';
   lone?: string;
   dimension?: string;
   /** More to draw on the sheet, such as a level list or tags. */
   extra?: (c: Content) => void;
+  /** Text as stroke-font comments, as CAD writes Hebrew. */
+  comments?: Comment[];
 } = {}): Buffer {
   const c = new Content();
   const ox = 60;
@@ -194,6 +206,9 @@ export function plumbingSheet({
   c.text('HW 20', ...pt(3.3, 6), 7);
   c.pen(0x008c33, 1);
   c.text('D 110', ...pt(6.5, 8.6), 7);
+  const [above, below] = edgeLabels ?? [];
+  if (above) c.text(above, ...pt(8.5, 8.8), 7);
+  if (below) c.text(below, ...pt(12.5, 9.42), 7);
   if (lone) {
     c.pen(0x0040d9, 1);
     c.text(lone, ...pt(18, 8.95), 7);
@@ -271,7 +286,7 @@ export function plumbingSheet({
     c.text('KEY PLAN', 920, 520, 9);
   }
   extra?.(c);
-  return buildPdf([{ ...A3, content: c }]);
+  return buildPdf([{ ...A3, content: c, comments }]);
 }
 
 /** What the flat holds: rooms to the wall centre lines, in square metres. */

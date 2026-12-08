@@ -63,7 +63,7 @@ describe('summary storeys and tag series', () => {
     );
     assert.match(
       String(doc.storeys),
-      /^00-04, B1, 5 Roof: 7 storeys at .* \(a level list, by its storey words\); no elevation written beside them$/,
+      /^00-04, B1, 5 Roof: 7 storeys at .* \(a level list, by its storey words\); no elevation written beside them; this sheet: no title names its floors/,
     );
     const saved = JSON.parse(readFileSync(join(dir, 'marked.json'), 'utf8'));
     assert.deepEqual(
@@ -77,7 +77,7 @@ describe('summary storeys and tag series', () => {
     const doc = await ok('summary', 'used.pdf', '--save', 'used.json');
     assert.match(
       String(doc.storeys),
-      /^00-04, B1, 5 Roof: 7 storeys at .*; no elevation written beside them; beside the entries: 03-04: LOFTS; 02: SHOPS$/,
+      /^00-04, B1, 5 Roof: 7 storeys at .*; no elevation written beside them; beside the entries: 03-04: LOFTS; 02: SHOPS; this sheet: no title names its floors/,
     );
     const saved = JSON.parse(readFileSync(join(dir, 'used.json'), 'utf8'));
     assert.deepEqual(

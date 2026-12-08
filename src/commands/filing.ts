@@ -97,6 +97,28 @@ export function legendRowsOf(docs: readonly Json[]): LegendRow[] {
   return [...out.values()].filter((r) => r.keys.length);
 }
 
+/**
+ * The words common to a sheet's legend, over every sheet: those more than
+ * COMMON_SHARE of a legend's rows carry, such as "pipe". They are the
+ * sheet's own word for pipe: a label carrying one names a pipe.
+ */
+export function legendCommonWords(docs: readonly Json[]): Set<string> {
+  const out = new Set<string>();
+  for (const doc of docs) {
+    const captions = rows(doc, 'systems')
+      .filter((s) => s.legend === true || text(s.in_legend) === 'yes')
+      .map((s) => new Set(text(s.system).split(' / ').flatMap(wordsOf)));
+    if (captions.length < 2) continue;
+    const seen = new Map<string, number>();
+    for (const c of captions)
+      for (const w of c) seen.set(w, (seen.get(w) ?? 0) + 1);
+    for (const [w, n] of seen)
+      if (n > captions.length * COMMON_SHARE && /\p{L}{2,}/u.test(w))
+        out.add(w);
+  }
+  return out;
+}
+
 /** Whether `key` is in `words` in order, other words between allowed. */
 function inOrder(key: readonly string[], words: readonly string[]): boolean {
   let i = 0;

@@ -34,6 +34,7 @@ import { type Storey, storeyRanges, storeysOfKey } from '../drawing/storeys.ts';
 import { usage } from '../errors.ts';
 import type { Row } from '../output/views.ts';
 import { NO_LAYER, round, str } from './common.ts';
+import type { NotesDiffer } from './notes.ts';
 
 type Json = Record<string, unknown>;
 type Lang = 'en' | 'he';
@@ -42,6 +43,16 @@ type Lang = 'en' | 'he';
 export const ANSWER_SCHEMA = 1;
 /** The default share of a floor's bill metres over which a colour is asked. */
 export const ASK_OVER = 5;
+/**
+ * What to do when the brief's units are on no sent sheet, after the levels
+ * no sent sheet covers: measured with workers of more than one model, in
+ * Hebrew (the English is the same sentence).
+ */
+export const UNITS_EN =
+  "When the brief's units are on no sent sheet, match the owner's words for where they are to these floors, say which of them they are most likely on, and ask for their sheets.";
+export const UNITS_HE =
+  'כשהיחידות שבתדריך אינן באף גיליון שנשלח, התאם את דברי הבעלים על מיקומן לקומות האלה, אמור באילו מהן הן כנראה נמצאות, ובקש את הגיליונות שלהן.';
+
 /** At most this many lines of one kind; the rest are counted in one more. */
 const MAX_LINES = 20;
 /** Labels named beside a colour. */
@@ -135,6 +146,12 @@ const WORDS = {
     notFiled: (n: number, list: string) =>
       `Not filed: ${n} label ${n === 1 ? 'kind' : 'kinds'} on the sheets ${n === 1 ? 'is' : 'are'} in no row of the bill, no size, system or room: ${list}. Each is a quantity to add, or not a quantity.`,
     notQuantity: (list: string) => `Not counted as quantities: ${list}.`,
+    legendFiled: (code: string, row: string, where: string) =>
+      `${code} is the legend's colour for ${row}: filed under that row, ${where}. Name it with its metres.`,
+    notesDiffer: (note: string, versions: string, words: string) =>
+      `Notes differ between sheets: "${note}": ${versions}. The words that differ: ${words}. Ask the owner which holds: a design question.`,
+    notRelevant: (note: string, reason: string) =>
+      `Notes differ between sheets on "${note}", marked not relevant: ${reason}.`,
     risers: (list: string) =>
       `Riser labels (tags and one-label risers) counted by no tag count, so not in the bill: ${list}.`,
     riserFloor: (floor: string, n: number) =>
@@ -154,13 +171,16 @@ const WORDS = {
     unchecked: (list: string) =>
       `Tag series ${list} are on sheets whose legend was not read: not checked against one.`,
     floors: (ranges: string, sheets: string) =>
-      `The level list on ${sheets} names floors ${ranges}, and no sheet was given for them. Ask the owner for their sheets, or whether they hold none of this work.`,
+      `Levels no sent sheet covers: ${ranges}, as the level list on ${sheets} names them; no floor of the bill and no sheet's title covers them. Ask the owner for their sheets, or whether they hold none of this work; where the owner's words place work (upper floors, ground floor, basements), say which of these levels it is most likely on. ${UNITS_EN}`,
     noLevel: (floors: string) =>
       `${floors}: the floor's name holds no level number, so the level list is not matched to it; the floors listed may include it.`,
     noList:
       'No sheet has a level list, so the floors no sheet was given for are not named.',
     colours: 'colours',
     series: 'tag series',
+    notesWord: 'notes that differ',
+    roomsLeft: (n: number) =>
+      `The summaries read ${n} room labels, and this workbook has no Rooms sheet (--no-rooms): hand them in on another workbook's Rooms sheet, or say in the answer why not.`,
   },
   he: {
     floor: (f: string, m: number, n: number) =>
@@ -198,6 +218,12 @@ const WORDS = {
     notFiled: (n: number, list: string) =>
       `לא שויך: ${n} סוגי תוויות בגיליונות אינם באף שורה של כתב הכמויות, ואינם קוטר, מערכת או חדר: ${list}. כל אחד הוא כמות להוסיף, או אינו כמות.`,
     notQuantity: (list: string) => `לא נספרו ככמויות: ${list}.`,
+    legendFiled: (code: string, row: string, where: string) =>
+      `${code} הוא צבע המקרא של ${row}: שויך לשורה זו, ${where}. לציין אותו עם המטרים שלו.`,
+    notesDiffer: (note: string, versions: string, words: string) =>
+      `הערות שונות בין גיליונות: "${note}": ${versions}. המילים השונות: ${words}. לשאול את הבעלים מה נכון: שאלת תכנון.`,
+    notRelevant: (note: string, reason: string) =>
+      `הערות שונות בין גיליונות על "${note}", סומנו כלא רלוונטיות: ${reason}.`,
     risers: (list: string) =>
       `תוויות זקפים (תגים וזקפים בתווית אחת) שאף ספירת תגים לא ספרה, ולכן אינן בכתב הכמויות: ${list}.`,
     riserFloor: (floor: string, n: number) =>
@@ -219,13 +245,16 @@ const WORDS = {
     unchecked: (list: string) =>
       `סדרות התגים ${list} נמצאו בגיליונות שהמקרא שלהם לא נקרא: לא נבדקו מולו.`,
     floors: (ranges: string, sheets: string) =>
-      `רשימת המפלסים ב-${sheets} מונה את הקומות ${ranges}, ולא ניתן להן גיליון. לבקש מהבעלים את הגיליונות שלהן, או לברר שאין בהן עבודה זו.`,
+      `מפלסים שאף גיליון שנשלח אינו מכסה: ${ranges}, כפי שרשימת המפלסים ב-${sheets} מונה אותם; אף קומה בכתב הכמויות ואף כותרת גיליון אינן מכסות אותם. לבקש מהבעלים את הגיליונות שלהם, או לברר שאין בהם עבודה זו; כשדברי הבעלים ממקמים עבודה (קומות עליונות, קומת קרקע, מרתפים), לומר באילו מהמפלסים האלה היא כנראה נמצאת. ${UNITS_HE}`,
     noLevel: (floors: string) =>
       `${floors}: בשם הקומה אין מספר מפלס, ולכן רשימת המפלסים לא הותאמה לה; ייתכן שהיא בין הקומות שנמנו.`,
     noList:
       'אין בגיליונות רשימת מפלסים, ולכן הקומות שלא ניתן להן גיליון אינן מפורטות.',
     colours: 'צבעים',
     series: 'סדרות תגים',
+    notesWord: 'הערות שונות',
+    roomsLeft: (n: number) =>
+      `הסיכומים קראו ${n} תוויות חדרים, ולחוברת זו אין גיליון חדרים (--no-rooms): להגיש אותם בגיליון החדרים של חוברת אחרת, או לכתוב בתשובה מדוע לא.`,
   },
 } as const;
 
@@ -293,6 +322,22 @@ export interface AnswerInput {
     text: string;
   }>;
   askOver: number;
+  /**
+   * The room labels the summaries read, and whether this workbook has its
+   * Rooms sheet; set whenever a summary names a room.
+   */
+  rooms?: { read: number; sheet: boolean } | undefined;
+  /** Notes that differ between the sheets (bill's notesDiffer). */
+  notesDiffer?: readonly NotesDiffer[];
+  /**
+   * Colours filed under the legend row whose colour they are, with that
+   * row's text and their metres per floor.
+   */
+  legendFiled?: ReadonlyArray<{
+    code: string;
+    row: string;
+    floors: Array<[string, number]>;
+  }>;
   /** The titles of the sheets --sheet added. */
   added: readonly string[];
 }
@@ -489,35 +534,14 @@ export function answerOf(a: AnswerInput): Answer {
       w.unchecked(unchecked.map(([, e]) => e.code).join(', ')),
     );
 
-  // Floors a level list names that no floor of the bill covers.
-  const listed: Storey[] = [];
-  const listSheets: string[] = [];
-  for (const s of a.sheets) {
-    const here = rows(s.doc, 'storeys');
-    if (here.length && !listSheets.includes(s.file)) listSheets.push(s.file);
-    for (const l of here) {
-      const id = text(l.id);
-      if (!id || listed.some((o) => o.id === id)) continue;
-      listed.push({
-        label: text(l.storey) || id,
-        id,
-        elevation: typeof l.elevation === 'number' ? l.elevation : null,
-        x: 0,
-        y: 0,
-      });
-    }
-  }
+  // Levels a level list names that no floor of the bill and no sheet's
+  // title covers.
+  const levels = levelsNotSent(a.sheets, a.floors);
+  const listed = levels?.listed ?? [];
+  const listSheets = levels?.sheets ?? [];
   let unnamed: { ids: string[]; ranges: string[] } | null = null;
-  if (listed.length) {
-    const covered = new Set<string>();
-    const blind: string[] = [];
-    for (const f of a.floors) {
-      const ids = storeysOfKey(f.floor);
-      if (!ids.size) blind.push(f.floor);
-      for (const id of ids) covered.add(id);
-    }
-    const left = listed.filter((l) => !covered.has(l.id));
-    const ranges = storeyRanges(left);
+  if (levels) {
+    const { left, ranges, blind } = levels;
     unnamed = { ids: left.map((l) => l.id), ranges };
     if (left.length) {
       line(
@@ -550,6 +574,41 @@ export function answerOf(a: AnswerInput): Answer {
       ),
     );
   }
+  // Rooms the summaries read that this workbook leaves out.
+  if (a.rooms && !a.rooms.sheet)
+    line('note', 'rooms', w.roomsLeft(a.rooms.read));
+  // Notes that differ between sheets: a design question each, unless
+  // marked not relevant.
+  const notesDiffer = a.notesDiffer ?? [];
+  const short = (t: string) => (t.length > 120 ? `${t.slice(0, 117)}...` : t);
+  for (const n of notesDiffer.slice(0, MAX_LINES))
+    line(
+      n.not_relevant ? 'note' : 'ask',
+      n.words.slice(0, 3).join(' ') || null,
+      n.not_relevant
+        ? w.notRelevant(n.note, n.not_relevant)
+        : w.notesDiffer(
+            n.note,
+            n.versions
+              .map((v) => `${v.sheets.join(', ')}: "${short(v.text)}"`)
+              .join('; '),
+            n.words.join(', '),
+          ),
+    );
+  if (notesDiffer.length > MAX_LINES)
+    line('note', null, w.more(notesDiffer.length - MAX_LINES, w.notesWord));
+  // Colours filed by the legend's colour: always named, any length.
+  const legendFiled = a.legendFiled ?? [];
+  for (const f of legendFiled)
+    line(
+      'note',
+      f.code,
+      w.legendFiled(
+        f.code,
+        f.row,
+        f.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
+      ),
+    );
   const notQuantity = a.notQuantity ?? [];
   if (notQuantity.length)
     line(
@@ -659,6 +718,17 @@ export function answerOf(a: AnswerInput): Answer {
       : {}),
     ...(a.notFiled ? { not_filed: notFiled } : {}),
     ...(notQuantity.length ? { not_quantity: notQuantity } : {}),
+    ...(notesDiffer.length ? { notes_differ: notesDiffer } : {}),
+    ...(a.rooms ? { rooms: a.rooms } : {}),
+    ...(legendFiled.length
+      ? {
+          legend_filed: legendFiled.map((f) => ({
+            code: f.code,
+            legend_row: f.row,
+            floors: floorsJson(f.floors),
+          })),
+        }
+      : {}),
     ...(a.risers?.length ? { risers_uncounted: a.risers } : {}),
     ...(a.near?.length ? { near_uncounted: a.near } : {}),
     ...(a.perHead?.length
@@ -673,4 +743,64 @@ export function answerOf(a: AnswerInput): Answer {
     lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
   });
   return { rows: lines, json, buildingM, mustAsk };
+}
+
+/**
+ * The levels a level list on the sheets names that no floor of the bill
+ * covers by its name and no sheet covers by its title (summary's
+ * sheet_floors), written short; null when no sheet has a level list. The
+ * floors whose name holds no level and whose sheets name none are blind.
+ */
+export function levelsNotSent(
+  sheets: ReadonlyArray<{ floor: string; file: string; doc: Json }>,
+  floors: ReadonlyArray<{ floor: string }>,
+): {
+  listed: Storey[];
+  sheets: string[];
+  left: Storey[];
+  ranges: string[];
+  blind: string[];
+} | null {
+  const listed: Storey[] = [];
+  const listSheets: string[] = [];
+  for (const s of sheets) {
+    const here = rows(s.doc, 'storeys');
+    if (here.length && !listSheets.includes(s.file)) listSheets.push(s.file);
+    for (const l of here) {
+      const id = text(l.id);
+      if (!id || listed.some((o) => o.id === id)) continue;
+      listed.push({
+        label: text(l.storey) || id,
+        id,
+        elevation: typeof l.elevation === 'number' ? l.elevation : null,
+        x: 0,
+        y: 0,
+      });
+    }
+  }
+  if (!listed.length) return null;
+  const covered = new Set<string>();
+  const titled = new Set<string>();
+  for (const s of sheets) {
+    const own = s.doc?.sheet_floors as Json | null | undefined;
+    for (const id of Array.isArray(own?.ids) ? own.ids : [])
+      if (typeof id === 'string') {
+        covered.add(id);
+        titled.add(s.floor);
+      }
+  }
+  const blind: string[] = [];
+  for (const f of floors) {
+    const ids = storeysOfKey(f.floor);
+    if (!ids.size && !titled.has(f.floor)) blind.push(f.floor);
+    for (const id of ids) covered.add(id);
+  }
+  const left = listed.filter((l) => !covered.has(l.id));
+  return {
+    listed,
+    sheets: listSheets,
+    left,
+    ranges: storeyRanges(left),
+    blind,
+  };
 }

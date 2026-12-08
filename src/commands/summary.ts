@@ -23,6 +23,7 @@ import {
 import { LEGEND_CONFIDENCE } from '../drawing/legend.ts';
 import { mainView, outsideParts } from '../drawing/mainview.ts';
 import { isPale, type Label, MM_PER_PT, type Sheet } from '../drawing/model.ts';
+import { notesOf } from '../drawing/notes.ts';
 import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
   asIndicated,
@@ -35,11 +36,16 @@ import {
   viewsApart,
 } from '../drawing/scale.ts';
 import {
+  type SheetFloors,
   type StoreyGroup,
+  sheetFloorsOf,
+  splitListed,
   storeyRanges,
   storeysOf,
+  storeysOfKey,
   storeyUses,
   storeyWords,
+  titleWords,
 } from '../drawing/storeys.ts';
 import {
   findRisers,
@@ -57,6 +63,7 @@ import {
   recordOutput,
 } from '../output/views.ts';
 import type { Cell, Table } from '../output/xlsx.ts';
+import { UNITS_EN } from './answer.ts';
 import { area, wallBandRows } from './area.ts';
 import { LABEL_RUNS, labelFilings, rowKey } from './bill.ts';
 import {
@@ -974,11 +981,16 @@ const SERIES_SHOWN = 6;
 
 /**
  * The storeys line: the storeys the sheet names, as ranges, where and how
- * they were read, and the use words printed beside the level list's
- * entries; or, when --storey-box named a box, that none is there. A sheet
- * that names none says nothing.
+ * they were read, the use words printed beside the level list's entries,
+ * and the listed storeys this sheet covers (by its title or --sheet-floors)
+ * beside those it leaves to other sheets; or, when --storey-box named a
+ * box, that none is there. A sheet that names none says nothing.
  */
-function storeysText(groups: StoreyGroup[], boxGiven: boolean): string | null {
+function storeysText(
+  groups: StoreyGroup[],
+  boxGiven: boolean,
+  own: SheetFloors | null = null,
+): string | null {
   if (!groups.length)
     return boxGiven
       ? 'no storeys in the --storey-box box: no column of at least 3 storey labels (a number, with an optional prefix such as B or L and a suffix letter) and no storey label with an elevation beside it stands there. Give a box round the storey labels'
@@ -1000,7 +1012,24 @@ function storeysText(groups: StoreyGroup[], boxGiven: boolean): string | null {
       .join('; ') +
     (groups.length > 3 ? `; ${groups.length - 3} more places, in --save` : '');
   const uses = storeyUses(groups);
-  return `${storeyRanges(all).join(', ')}: ${plural(all.length, 'storey')} at ${where}; ${elevations.length ? `${plural(elevations.length, 'elevation')}, ${Math.min(...elevations)} to ${Math.max(...elevations)} m` : 'no elevation written beside them'}${uses ? `; beside the entries: ${uses}` : ''}`;
+  return `${storeyRanges(all).join(', ')}: ${plural(all.length, 'storey')} at ${where}; ${elevations.length ? `${plural(elevations.length, 'elevation')}, ${Math.min(...elevations)} to ${Math.max(...elevations)} m` : 'no elevation written beside them'}${uses ? `; beside the entries: ${uses}` : ''}; ${ownFloorsText(groups, own)}`;
+}
+
+/**
+ * The listed storeys this sheet covers and those it leaves to other sheets:
+ * "this sheet: 03-07 (its title: ...); listed elsewhere: 00-02, 08-20".
+ */
+function ownFloorsText(groups: StoreyGroup[], own: SheetFloors | null): string {
+  if (!own)
+    return 'this sheet: no title names its floors, so the listed floors on other sheets are not told apart. Give them with --sheet-floors <floors>, such as 03-07';
+  const { here, elsewhere } = splitListed(groups, own.ids);
+  const from =
+    own.how === 'given'
+      ? 'given with --sheet-floors'
+      : `its title: ${own.text}`;
+  if (!here.length)
+    return `this sheet: ${own.text} (${from}), none of them on the list; listed elsewhere: all of them. ${UNITS_EN}`;
+  return `this sheet: ${here.join(', ')} (${from}); listed elsewhere: ${elsewhere.length ? `${elsewhere.join(', ')}. ${UNITS_EN}` : 'none'}`;
 }
 
 export async function summary(input: CommandInput): Promise<string> {
@@ -1057,6 +1086,17 @@ export async function summary(input: CommandInput): Promise<string> {
   const storeyFlag = str(input.values, 'storey-box');
   const storeyBox =
     storeyFlag === undefined ? null : parseBox(storeyFlag, 'storey-box');
+  // The floors this sheet covers, for a sheet whose title names none.
+  const sheetFloorsFlag = str(input.values, 'sheet-floors');
+  let sheetFloorsGiven: SheetFloors | null = null;
+  if (sheetFloorsFlag !== undefined) {
+    const ids = [...storeysOfKey(sheetFloorsFlag)];
+    if (!ids.length || sheetFloorsFlag.length > 200)
+      throw usage(
+        '--sheet-floors takes the floors this sheet covers, as numbers or ranges such as 03-07 or B1-B2, B3: the storeys line then splits the level list into them and the floors listed elsewhere.',
+      );
+    sheetFloorsGiven = { ids, text: sheetFloorsFlag.trim(), how: 'given' };
+  }
   // A legend on another sheet is read first, so the plan read after it stays
   // the sheet in memory for every command below.
   const legendFrom = legendFromFlag(input);
@@ -2096,8 +2136,9 @@ export async function summary(input: CommandInput): Promise<string> {
       next: 'Run `drawing-axi layers <file.pdf> --by fill` and file each colour under the system its labels name',
     });
   // A pipe drawn as its two edges is measured once, on its centre line. That
-  // passes for a system whose legend sample is drawn as two edges too; any
-  // other pair may be two pipes side by side.
+  // passes for a system whose legend sample is drawn as two edges too, and
+  // for a pair whose edges carry one size label between them, or none; a
+  // pair whose edges each carry their own may be two pipes side by side.
   const pairsOf = (doc: Json | null) =>
     new Map(rows(doc, 'groups').map((g) => [text(g.group), num(g.edge_pairs)]));
   // Of an unassigned colour no pipe is claimed, so none is questioned.
@@ -2132,11 +2173,55 @@ export async function summary(input: CommandInput): Promise<string> {
         result: 'pass',
         detail: `${runsOf(asSampled)} of ${namesOf(asSampled)} drawn as two parallel edges, as the legend sample is, measured once: on the centre line between the edges, carried on to the centre line of each run they meet`,
       });
-    if (unsampled.length)
+    // Of a system whose sample is not drawn so, the size labels tell: a
+    // pair with one label on or between its edges, several along it, or
+    // none is one pipe; a pair whose edges each carry their own size label
+    // may be two pipes side by side.
+    const tallies = new Map(
+      rows(measureDoc, 'groups').map((g) => {
+        const t = (g.edge_pair_labels ?? {}) as Json;
+        return [
+          text(g.group),
+          {
+            none: num(t.none),
+            one: num(t.one),
+            several: num(t.several),
+            each: num(t.each_edge),
+            outlined: num(t.outlined),
+          },
+        ];
+      }),
+    );
+    const sum = (
+      list: Array<[string, number]>,
+      k: 'none' | 'one' | 'several' | 'each' | 'outlined',
+    ) => list.reduce((t, [g]) => t + (tallies.get(g)?.[k] ?? 0), 0);
+    const twoSized = unsampled
+      .map(([g]): [string, number] => [g, tallies.get(g)?.each ?? 0])
+      .filter(([, n]) => n > 0);
+    const onePipe = unsampled
+      .map(([g, n]): [string, number] => [g, n - (tallies.get(g)?.each ?? 0)])
+      .filter(([, n]) => n > 0);
+    if (onePipe.length) {
+      const parts = [
+        [sum(unsampled, 'one'), 'with one size label on or between the edges'],
+        [sum(unsampled, 'several'), 'with several along one pipe'],
+        [sum(unsampled, 'none'), 'with none'],
+        [sum(unsampled, 'outlined'), 'plotted as the outline of one wide line'],
+      ]
+        .filter(([n]) => (n as number) > 0)
+        .map(([n, t]) => `${n} ${t}`);
+      checks.push({
+        check: 'two edges, one pipe',
+        result: 'pass',
+        detail: `one pipe: one label between the edges. ${runsOf(onePipe)} of ${namesOf(onePipe)} drawn as two parallel edges, measured once on the centre line between them: ${parts.join(', ')}; no edge carries a size label of its own`,
+      });
+    }
+    if (twoSized.length)
       checks.push({
         check: 'two edges, one pipe',
         result: 'look',
-        detail: `${runsOf(unsampled)} of ${namesOf(unsampled)} drawn as two parallel edges are measured once, on the centre line between them, but the legend sample is not drawn so: they may be two pipes side by side`,
+        detail: `${runsOf(twoSized)} of ${namesOf(twoSized)} drawn as two parallel edges, each edge with a size label of its own, measured once on the centre line between them; the legend sample is not drawn so: they may be two pipes side by side`,
         next: 'Run `drawing-axi runs <file.pdf> --group <system>=<selector>` and render the longest run to see one pipe or two',
       });
   }
@@ -2716,7 +2801,20 @@ export async function summary(input: CommandInput): Promise<string> {
     storeyBox ? [storeyBox.x0, storeyBox.y0, storeyBox.x1, storeyBox.y1] : null,
   );
   const storeyRows = storeyGroups.flatMap((g) => g.storeys);
-  const storeysLine = storeysText(storeyGroups, storeyBox !== null);
+  // The floors this sheet covers: the ones --sheet-floors gives, else those
+  // its title names.
+  const sheetFloors: SheetFloors | null =
+    sheetFloorsGiven ??
+    sheetFloorsOf(
+      labels,
+      storeyGroups,
+      titleWords(list(input.values, 'storey-word')),
+    );
+  const storeysLine = storeysText(
+    storeyGroups,
+    storeyBox !== null,
+    sheetFloors,
+  );
   // The tag series on the plan, outside the legend and the boxes left
   // out, each with whether a legend label writes it.
   const inLegend = (l: Label, margin: number) => {
@@ -3420,6 +3518,26 @@ export async function summary(input: CommandInput): Promise<string> {
         how: g.how,
         storeys: g.storeys.length,
       })),
+      // The sheet's notes, for bill to compare between the sheets of a set.
+      notes: notesOf(labels, [
+        ...(legendBox ? [legendBox] : []),
+        ...keyBoxes.map(
+          (k) => [k.box.x0, k.box.y0, k.box.x1, k.box.y1] as const,
+        ),
+      ]),
+      sheet_floors: sheetFloors
+        ? {
+            ids: sheetFloors.ids,
+            text: sheetFloors.text,
+            how: sheetFloors.how,
+            ...(storeyGroups.length
+              ? {
+                  listed_elsewhere: splitListed(storeyGroups, sheetFloors.ids)
+                    .elsewhere,
+                }
+              : {}),
+          }
+        : null,
       tag_series: series,
       risers: risers.map((r) => ({
         series: r.series,

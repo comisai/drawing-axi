@@ -33,6 +33,16 @@
 // elevation [default], or the word written just under the storey label.
 // In a --storey-box any word on the storey's line in the box is its use.
 // A storey with no such word has none; nothing is filled in from another.
+// The sheet's own floors [universal]: the storeys its title names, such as
+// "RESIDENTIAL FLOORS 03-07" over a plan, read from the labels that hold a
+// storey word and a storey number or range, outside the level list itself.
+// Of several, the one written in the largest text is the title [default]:
+// a view or sheet title is written larger than a note that names a floor in
+// passing. Only short labels count (TITLE_CHARS) [default], and a number of
+// a scale (1:100) or a date is no storey. Where the sheet has a level list,
+// only the storeys the list names are taken: nothing is guessed. `summary
+// --sheet-floors <floors>` gives them where the title names none, or names
+// them otherwise.
 
 import type { Label } from './model.ts';
 
@@ -83,6 +93,11 @@ export const STOREY_WORDS: Record<string, readonly string[]> = {
     'penthouse',
     'ph',
     'lobby',
+    // Plurals, as a title over typical floors writes them.
+    'floors',
+    'levels',
+    'storeys',
+    'stories',
   ],
   he: [
     'קומה',
@@ -97,6 +112,8 @@ export const STOREY_WORDS: Record<string, readonly string[]> = {
     'לובי',
     'מסד',
     'גלריה',
+    'קומות',
+    'מפלסים',
   ],
 };
 
@@ -557,4 +574,153 @@ export function storeyRanges(storeys: readonly Storey[]): string[] {
     }
   }
   return [...out, ...others];
+}
+
+/** A title that names the sheet's floors has at most this many characters. */
+export const TITLE_CHARS = 60;
+/** Titles within this share of the largest text height count alike. */
+const TITLE_HEIGHTS = 0.9;
+/** A storey number or range written alone: 03-07, L03-L07, B1-B2, 7. */
+const KEY_ALONE =
+  /^[A-Za-z]{0,2}\d{1,3}[A-Za-z]?(?:\s*[-–—]\s*[A-Za-z]{0,2}\d{1,3}[A-Za-z]?)?$/;
+/** A scale (1:100), a date (3/2/2025, 03.02.25) or a time: no storey. */
+const NOT_STOREYS =
+  /\d+\s*:\s*\d+(?::\d+)?|\d{1,4}[/.]\d{1,2}[/.]\d{2,4}|\d{1,2}\/\d{1,2}(?!\d)|[+\-±]?\d{1,3}[.,]\d{2,3}/g;
+
+/**
+ * The words a title naming the sheet's floors carries: floor, level and
+ * storey, in English and Hebrew, singular and plural, and any --storey-word.
+ * A plant room, a roof or a parking area is a storey of the list, but text
+ * naming one (TECHNICAL ROOM 9, PARKING 4) is a room, not the sheet's floors.
+ */
+export const TITLE_WORDS: Record<string, readonly string[]> = {
+  en: [
+    'floor',
+    'floors',
+    'fl',
+    'level',
+    'levels',
+    'lvl',
+    'storey',
+    'storeys',
+    'story',
+    'stories',
+  ],
+  he: ['קומה', 'קומת', 'קומות', 'מפלס', 'מפלסים'],
+};
+
+/** The title words, and the office's own --storey-word. */
+export function titleWords(extra: readonly string[] = []): Set<string> {
+  return new Set(
+    [...Object.values(TITLE_WORDS).flat(), ...extra].map((w) =>
+      w.trim().toLowerCase(),
+    ),
+  );
+}
+
+/** The sheet's own floors, as summary reads them. */
+export interface SheetFloors {
+  /** The storeys, as ids (see Storey.id). */
+  ids: string[];
+  /** Where they come from: the title's text, or the floors given. */
+  text: string;
+  how: 'title' | 'given';
+}
+
+/** Whether a text holds a storey word as one of its words. */
+function worded(t: string, words: ReadonlySet<string>): boolean {
+  return (t.toLowerCase().match(/\p{L}+/gu) ?? []).some((w) => words.has(w));
+}
+
+/**
+ * The floors a sheet's title names: of the labels holding a storey word and
+ * a storey number or range, outside the level lists and sections read, the
+ * ones written in the largest text. With a level list, only storeys it
+ * names count. Null when no label names one.
+ */
+export function sheetFloorsOf(
+  labels: readonly Label[],
+  groups: readonly StoreyGroup[],
+  words: ReadonlySet<string> = titleWords(),
+): SheetFloors | null {
+  const listed = new Set(groups.flatMap((g) => g.storeys.map((s) => s.id)));
+  const inGroup = (l: Label) => {
+    const { x, y } = middle(l);
+    return groups.some(
+      (g) => x >= g.box[0] && x <= g.box[2] && y >= g.box[1] && y <= g.box[3],
+    );
+  };
+  const usable = (l: Label) =>
+    !l.unreliable && !l.vertical && l.source !== 'note' && !inGroup(l);
+  const clean = (l: Label) => l.text.trim().replace(/\s+/g, ' ');
+  const idsOf = (t: string) =>
+    [...storeysOfKey(t.replace(NOT_STOREYS, ' '))].filter(
+      (id) => !listed.size || listed.has(id),
+    );
+  // Labels that are a storey number or range alone, such as 03-07 under a
+  // title block's "RESIDENTIAL FLOORS".
+  const bare = labels.filter((l) => usable(l) && KEY_ALONE.test(clean(l)));
+  const found: Array<{ text: string; ids: string[]; h: number }> = [];
+  for (const l of labels) {
+    if (!usable(l)) continue;
+    const t = clean(l);
+    if (!t || t.length > TITLE_CHARS || !worded(t, words)) continue;
+    const ids = idsOf(t);
+    if (ids.length) {
+      found.push({ text: t, ids, h: height(l) });
+      continue;
+    }
+    // A title written over two labels: the words, and the storeys on the
+    // line under them or beside them, in text of a like height.
+    const h = height(l);
+    let best: { b: Label; d: number } | null = null;
+    for (const b of bare) {
+      const hb = height(b);
+      if (hb < h * 0.6 || hb > h * 1.6) continue;
+      const down = middle(b).y - middle(l).y;
+      const across = gapAcross(b, l);
+      let d: number;
+      if (Math.abs(down) <= SAME_LINE * h + 0.5 && across <= REACH * h)
+        d = across;
+      else if (down > 0 && down <= STACKED * h && across <= h) d = down;
+      else continue;
+      if (!best || d < best.d) best = { b, d };
+    }
+    if (!best) continue;
+    const joined = idsOf(clean(best.b));
+    if (joined.length)
+      found.push({
+        text: `${t} ${clean(best.b)}`,
+        ids: joined,
+        h: Math.max(h, height(best.b)),
+      });
+  }
+  if (!found.length) return null;
+  const top = Math.max(...found.map((f) => f.h));
+  const titles = found.filter((f) => f.h >= top * TITLE_HEIGHTS);
+  const ids = [...new Set(titles.flatMap((f) => f.ids))];
+  return {
+    ids,
+    text: [...new Set(titles.map((f) => f.text))].join('; '),
+    how: 'title',
+  };
+}
+
+/**
+ * The storeys of a level list a sheet covers and those it leaves to other
+ * sheets, each written short as the list writes them.
+ */
+export function splitListed(
+  groups: readonly StoreyGroup[],
+  ids: readonly string[],
+): { here: string[]; elsewhere: string[] } {
+  const own = new Set(ids);
+  const seen = new Set<string>();
+  const all = groups
+    .flatMap((g) => g.storeys)
+    .filter((s) => !seen.has(s.id) && seen.add(s.id));
+  return {
+    here: storeyRanges(all.filter((s) => own.has(s.id))),
+    elsewhere: storeyRanges(all.filter((s) => !own.has(s.id))),
+  };
 }

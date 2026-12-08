@@ -229,7 +229,7 @@ describe('bill answer', () => {
     assert.ok(
       text.some((t) =>
         t.startsWith(
-          'The level list on typical.pdf names floors 02, 06-08, and no sheet was given for them',
+          'Levels no sent sheet covers: 02, 06-08, as the level list on typical.pdf names them',
         ),
       ),
     );

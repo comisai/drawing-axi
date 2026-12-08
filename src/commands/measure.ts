@@ -23,6 +23,7 @@ import {
   type WidePiece,
 } from '../drawing/runs.ts';
 import {
+  alongFit,
   codeOf,
   followLeaders,
   type GroupedRun,
@@ -312,6 +313,8 @@ interface RunNotes {
    */
   joined: number;
   pairs: number[];
+  /** Per group, its pairs by the size labels on or between their edges. */
+  pairLabels: PairLabels[];
   /** Runs read along the middle of outlines, of all groups. */
   outlined: number;
   /** Band pipe stubs kept below the shortest run, and their length. */
@@ -326,6 +329,26 @@ interface RunNotes {
   /** Fields of short parallel lines left out as hatch, by group and colour. */
   hatch: HatchNote[];
 }
+
+/**
+ * A group's edge pairs by the size labels on or between their edges: none,
+ * one, several (along one pipe), or each edge its own (two pipes side by
+ * side); and the wide lines plotted as outlines, one pipe each.
+ */
+interface PairLabels {
+  none: number;
+  one: number;
+  several: number;
+  each_edge: number;
+  outlined: number;
+}
+const emptyPairLabels = (): PairLabels => ({
+  none: 0,
+  one: 0,
+  several: 0,
+  each_edge: 0,
+  outlined: 0,
+});
 
 interface HatchNote {
   group: number;
@@ -343,6 +366,7 @@ const emptyNotes = (): RunNotes => ({
   shadowPt: 0,
   joined: 0,
   pairs: [],
+  pairLabels: [],
   outlined: 0,
   stubs: 0,
   stubPt: 0,
@@ -352,7 +376,11 @@ const emptyNotes = (): RunNotes => ({
   hatch: [],
 });
 
-export type NamedRun = GroupedRun & { layer: string };
+export type NamedRun = GroupedRun & {
+  layer: string;
+  /** The centre line of a pipe drawn as two edges. */
+  centre?: boolean;
+};
 
 /** The colour each legend row gives its layer. */
 function legendColours(sheet: Sheet): Map<number, number[]> {
@@ -459,6 +487,46 @@ export function runsOf(
       );
     });
   };
+  // The size labels on or between a pair's two edges: one pipe has one
+  // label, or labels along it, or none; two pipes side by side each carry
+  // their own, on the outer side of each edge. A label is the pair's when
+  // its middle lies between the edges, or it is written along either edge
+  // as a size label is (alongFit, within the hatch reach); it is an edge's
+  // own when it lies on the far side of that edge from the other.
+  const pairLabels = (a: Run, b: Run): keyof PairLabels => {
+    sized ??= sizeLabels(labelsIn(sheet, settings.area));
+    const apart = Math.max(
+      distanceToRun((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, a),
+      0.1,
+    );
+    let count = 0;
+    let onA = false;
+    let onB = false;
+    for (const l of sized) {
+      const x = (l.x0 + l.x1) / 2;
+      const y = (l.y0 + l.y1) / 2;
+      const dA = distanceToRun(x, y, a);
+      const dB = distanceToRun(x, y, b);
+      const between = dA <= apart && dB <= apart;
+      if (
+        !between &&
+        alongFit(l, { ...a, group: 0 }, reach) === Infinity &&
+        alongFit(l, { ...b, group: 0 }, reach) === Infinity
+      )
+        continue;
+      count++;
+      if (between) continue;
+      if (dA < dB) onA = true;
+      else onB = true;
+    }
+    return onA && onB
+      ? 'each_edge'
+      : count === 0
+        ? 'none'
+        : count === 1
+          ? 'one'
+          : 'several';
+  };
   // A field of short parallel lines is hatch, left out. The first runs
   // collapseEdgePairs returns are centre lines of two edges: a pipe, never
   // hatch; and a band pipe takes no part.
@@ -555,9 +623,10 @@ export function runsOf(
             y: (first.y0 + first.y1) / 2,
           });
         }
-        for (const { centre: _c, ...run } of hatch.kept) {
+        for (const { centre, ...run } of hatch.kept) {
           out.push({
             ...run,
+            ...(centre ? { centre } : {}),
             group: index,
             layer: pick.name,
             edge: (run.width ?? 0) / 2,
@@ -604,6 +673,10 @@ export function runsOf(
             : 0;
           notes.joined += built.edges.joined;
           notes.outlined += outlined;
+          const tally = notes.pairLabels[index] ?? emptyPairLabels();
+          notes.pairLabels[index] = tally;
+          for (const [a, b] of built.edges.pairs) tally[pairLabels(a, b)]++;
+          tally.outlined += outlined;
           notes.pairs[index] =
             (notes.pairs[index] ?? 0) + built.edges.joined + outlined;
         }
@@ -1257,6 +1330,9 @@ export function measure(input: CommandInput): string {
       ...row,
       layers: (groups[index] as Group).picks.map((p) => p.name),
       edge_pairs: notes.pairs[index] ?? 0,
+      ...(notes.pairs[index]
+        ? { edge_pair_labels: notes.pairLabels[index] ?? emptyPairLabels() }
+        : {}),
       along_m: round(m(alongPt.get(index) ?? 0), 3),
     })),
     // Every size label that found no run, with its place, to look at.
@@ -1275,13 +1351,15 @@ export function measure(input: CommandInput): string {
       group: (groups[r.group] as Group).name,
       labels: r.labels,
     })),
-    runs: sized.map((r: SizedRun & { layer?: string }) => ({
+    runs: sized.map((r: SizedRun & { layer?: string; centre?: boolean }) => ({
       group: (groups[r.group] as Group).name,
       layer: r.layer,
       size: r.size,
       basis: r.basis,
       label: r.label,
       ...(r.width ? { od_mm: Math.round(odMm(r.width)) } : {}),
+      // Measured once, on the centre line between two edges.
+      ...(r.centre ? { edges: 2 } : {}),
       length_m: round(m(r.length), 3),
       from: [round(r.x0, 1), round(r.y0, 1)],
       to: [round(r.x1, 1), round(r.y1, 1)],

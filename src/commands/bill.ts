@@ -30,7 +30,13 @@ import {
   type Row,
 } from '../output/views.ts';
 import type { Cell, Formula, Table } from '../output/xlsx.ts';
-import { answerOf, askOverOf } from './answer.ts';
+import {
+  answerOf,
+  askOverOf,
+  levelsNotSent,
+  UNITS_EN,
+  UNITS_HE,
+} from './answer.ts';
 import {
   filingRules,
   filingText,
@@ -47,13 +53,21 @@ import {
 import {
   list,
   MAX_FILE_BYTES,
+  NO_LAYER,
   resolvePath,
   round,
   sealedOk,
   str,
 } from './common.ts';
-import { legendRowsOf, rowsNamed, rowsSharing } from './filing.ts';
+import {
+  legendCommonWords,
+  legendRowsOf,
+  rowsNamed,
+  rowsSharing,
+  wordsOf,
+} from './filing.ts';
 import { countText } from './labels.ts';
+import { markNotRelevant, notesDiffer } from './notes.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 
 type Json = Record<string, unknown>;
@@ -178,6 +192,9 @@ const WORDS = {
     allSizes: 'all sizes',
     measured: 'measured',
     filed: 'filed by labels',
+    legendBasis: 'filed by legend colour',
+    legendRemark: (key: string, row: string, several: boolean) =>
+      `colour ${key}, the legend's colour for ${row}${several ? ': the row names several systems, so they are one combined row' : ''}`,
     overlapBasis: 'overlap: counted once',
     floorTotal: 'floor total, m',
     setTotal: 'all floors, m',
@@ -312,6 +329,17 @@ const WORDS = {
       `${plural(n, 'label kind')} on the sheet in no row, size, system or room: ${shown}`,
     kindsNext:
       "Count each with labels --count and --counts, add it with --rows, or give --not-quantity '<text>=<reason>'",
+    gapNotes: 'notes that differ between sheets',
+    notesText: (note: string, versions: string, words: string) =>
+      `"${note}": ${versions}; the words that differ: ${words}`,
+    notesNext:
+      "Ask the owner which holds, as a design question; give --not-relevant '<words>=<reason>' for one that is not",
+    notesUnread: (n: number) =>
+      `${plural(n, 'summary', 'summaries')} saved before summaries kept the sheet's notes: their notes are not compared. Run summary again to compare them`,
+    gapLevels: 'levels no sent sheet covers',
+    levelsText: (ranges: string) =>
+      `the level list names ${ranges}, and no floor of the bill and no sheet's title covers them`,
+    levelsNext: `Ask the owner for their sheets; match the owner's words about where the work is (upper floors, ground floor, basements) to these levels. ${UNITS_EN}`,
   },
   he: {
     bill: 'כתב כמויות',
@@ -381,6 +409,9 @@ const WORDS = {
     allSizes: 'כל הקטרים',
     measured: 'נמדד',
     filed: 'שויך לפי תוויות',
+    legendBasis: 'שויך לפי צבע המקרא',
+    legendRemark: (key: string, row: string, several: boolean) =>
+      `צבע ${key}, צבע המקרא של ${row}${several ? ': השורה מונה כמה מערכות, ולכן הן שורה משולבת אחת' : ''}`,
     overlapBasis: 'חפיפה: נספר פעם אחת',
     floorTotal: 'סה"כ קומה (מ\')',
     setTotal: 'סה"כ כל הקומות (מ\')',
@@ -504,6 +535,19 @@ const WORDS = {
       `${n} סוגי תוויות בגיליון שאינם באף שורה, קוטר, מערכת או חדר: ${shown}`,
     kindsNext:
       "לספור כל אחד עם labels --count ו---counts, להוסיף עם --rows, או לתת --not-quantity '<text>=<reason>'",
+    gapNotes: 'הערות שונות בין גיליונות',
+    notesText: (note: string, versions: string, words: string) =>
+      `"${note}": ${versions}; המילים השונות: ${words}`,
+    notesNext:
+      "לשאול את הבעלים מה נכון, כשאלת תכנון; לתת --not-relevant '<words>=<reason>' להערה שאינה רלוונטית",
+    notesUnread: (n: number) =>
+      n === 1
+        ? 'סיכום אחד נשמר לפני שסיכום שמר את הערות הגיליון: ההערות שלו לא הושוו. להריץ summary שוב כדי להשוות אותן'
+        : `${n} סיכומים נשמרו לפני שסיכום שמר את הערות הגיליון: ההערות שלהם לא הושוו. להריץ summary שוב כדי להשוות אותן`,
+    gapLevels: 'מפלסים שאף גיליון שנשלח אינו מכסה',
+    levelsText: (ranges: string) =>
+      `רשימת המפלסים מונה את ${ranges}, ואף קומה בכתב הכמויות ואף כותרת גיליון אינן מכסות אותם`,
+    levelsNext: `לבקש מהבעלים את הגיליונות שלהם; להתאים את דברי הבעלים על מיקום העבודה (קומות עליונות, קרקע, מרתפים) למפלסים האלה. ${UNITS_HE}`,
   },
 } as const;
 
@@ -1196,6 +1240,24 @@ function readCounts(
 export const isRoomName = (name: string): boolean =>
   /\p{L}{3,}/u.test(name) &&
   !/(?:\b(?:DN|NB)\s*\d|[\u00D8\u2300]\s*\d)/iu.test(name);
+
+/**
+ * How many room labels the summaries read: each place of a name
+ * `isRoomName` takes, summed over the sheets. Counted whether or not the
+ * workbook has its Rooms sheet, so the answer says what --no-rooms left out.
+ */
+const roomLabelsRead = (sheets: readonly SheetIn[]): number =>
+  sheets.reduce(
+    (t, s) =>
+      t +
+      rows(s.doc, 'room_names')
+        .filter((r) => isRoomName(countText(text(r.room))))
+        .reduce(
+          (n, r) => n + (Array.isArray(r.places) ? r.places.length : 0),
+          0,
+        ),
+    0,
+  );
 
 /** Whether a summary names a room `isRoomName` takes, at a place. */
 const namesRooms = (doc: Json): boolean =>
@@ -2062,6 +2124,101 @@ export function assignByLabels(
   return { lines, ...found };
 }
 
+/** Captions joined in a system's name. */
+const CAPTION_JOIN = ' / ';
+
+/**
+ * The unassigned colours a legend gives a row, by colour: each filed under
+ * the row's own text, the name a sheet's legend system of that colour and
+ * layer carries, else the legend's captions of it joined. A row naming
+ * several systems (captions with codes of their own, or a name joining
+ * several) is one combined row. A colour on another layer than the legend's
+ * sample, a layer row's grey, a colour --assign files, and a colour two
+ * sheets' legends give different rows stay as they are.
+ */
+function legendColourFilings(
+  sheets: readonly SheetIn[],
+  assign: ReadonlyMap<string, string>,
+): Map<
+  string,
+  { code: string; system: string; row: string; several: boolean }
+> {
+  const out = new Map<
+    string,
+    { code: string; system: string; row: string; several: boolean }
+  >();
+  const clash = new Set<string>();
+  const named = (hex: string, layer: string): string | null => {
+    for (const s of sheets)
+      for (const y of rows(s.doc, 'systems')) {
+        if (!(y.legend === true || text(y.in_legend) === 'yes')) continue;
+        const sel = text(y.selector);
+        if (hexOf(sel) === hex && (layerOf(sel) ?? '') === layer)
+          return text(y.system);
+      }
+    return null;
+  };
+  for (const s of sheets)
+    for (const u of rows(s.doc, 'unassigned')) {
+      const layerRow = text(u.layer);
+      if (layerRow && layerRow !== '-') continue;
+      if (filedRow(assign, u)) continue;
+      const sel = text(u.selector);
+      const hex = hexOf(sel);
+      if (!hex) continue;
+      const layer = layerOf(sel) ?? '';
+      const captions = [
+        ...new Set(
+          rows(s.doc, 'legend')
+            .filter(
+              (l) =>
+                text(l.color).toLowerCase() === hex &&
+                (text(l.layer) || NO_LAYER) === (layer || NO_LAYER),
+            )
+            .map((l) => text(l.text).replace(/\s+/g, ' ').trim())
+            .filter(Boolean),
+        ),
+      ];
+      if (!captions.length) continue;
+      const system = named(hex, layer) ?? captions.join(CAPTION_JOIN);
+      // Keyed by layer and colour: the same colour on another layer is not
+      // the legend's.
+      const key = `${layer || NO_LAYER}@${hex}`;
+      const seen = out.get(key);
+      if (seen && seen.system !== system) clash.add(key);
+      if (seen) continue;
+      out.set(key, {
+        code: hex,
+        system,
+        row: system,
+        several: captions.length > 1 || system.includes(CAPTION_JOIN),
+      });
+    }
+  for (const key of clash) out.delete(key);
+  return out;
+}
+
+/**
+ * The sheet's own words for pipe: --pipe-words '<word>|<word>', none for
+ * none, else the words common to the legends (legendCommonWords).
+ */
+function pipeWordsOf(
+  input: CommandInput,
+  docs: readonly Json[],
+): { words: Set<string>; given: boolean } {
+  const raw = str(input.values, 'pipe-words');
+  if (raw === undefined)
+    return { words: legendCommonWords(docs), given: false };
+  if (raw.trim().toLowerCase() === 'none')
+    return { words: new Set(), given: true };
+  const words = raw.split('|').flatMap(wordsOf);
+  if (!words.length || raw.length > 200)
+    throw usage(
+      "--pipe-words takes the sheet's words for pipe, such as 'pipe|line', or none: a label carrying one names a pipe, and is no --not-quantity. By default they are the words most of the legend's rows share.",
+    );
+  return { words: new Set(words), given: true };
+}
+
 /**
  * --storeys '<floor>=<n>': a typical floor whose sheets stand for n storeys.
  * Its bill rows stay per storey; the Summary counts it n times.
@@ -2286,6 +2443,69 @@ function checkMetreRows(extra: ExtraRow[], sheets: SheetIn[], w: Words): void {
   );
 }
 
+/** A --rows length repeats a run when within this many metres of it. */
+const REPEAT_M = 0.05;
+/** Runs shorter than this, in metres, are too common to call a repeat. */
+const REPEAT_MIN_M = 1;
+
+/**
+ * A --rows row in metres (a riser height, a length written on the sheet)
+ * that repeats a run the floor's summary measured once, on the centre line
+ * between its two edges, is refused: a pipe drawn as two edges is one pipe,
+ * already in the bill, and its second edge is no second pipe. The length
+ * matches when it is a centre-line run's, or all of a system's centre-line
+ * runs' together, within REPEAT_M [default], for runs of REPEAT_MIN_M or
+ * more. --not-repeat <row> takes a row that is another pipe after all.
+ */
+function checkRepeatRows(
+  extra: ExtraRow[],
+  sheets: SheetIn[],
+  w: Words,
+  input: CommandInput,
+): void {
+  const allowed = new Set<number>();
+  for (const a of list(input.values, 'not-repeat'))
+    for (const part of a.split(',')) {
+      if (!/^\s*\d{1,6}\s*$/.test(part))
+        throw usage(
+          '--not-repeat takes the line of a --rows row, as the refusal names it, the header being line 1: --not-repeat 3, or --not-repeat 3,5.',
+        );
+      allowed.add(Number(part));
+    }
+  const byFloor = new Map<string, Array<{ system: string; m: number }>>();
+  for (const s of sheets) {
+    const centre = rows(s.doc, 'runs').filter(
+      (r) => r.edges === 2 && typeof r.length_m === 'number',
+    );
+    if (!centre.length) continue;
+    const list = byFloor.get(floorKey(s.floor)) ?? [];
+    const sums = new Map<string, number>();
+    for (const r of centre) {
+      const m = r.length_m as number;
+      const system = text(r.group);
+      sums.set(system, (sums.get(system) ?? 0) + m);
+      if (m >= REPEAT_MIN_M) list.push({ system, m });
+    }
+    for (const [system, m] of sums)
+      if (m >= REPEAT_MIN_M) list.push({ system, m });
+    byFloor.set(floorKey(s.floor), list);
+  }
+  if (!byFloor.size) return;
+  for (const e of extra) {
+    if (e.to !== 'bill' || allowed.has(e.line)) continue;
+    if (unitOf(e.values.unit ?? '', w) !== w.metre) continue;
+    const q = Number((e.values.quantity ?? '').replace(',', '.'));
+    if (!Number.isFinite(q) || q <= 0) continue;
+    const hit = (byFloor.get(floorKey(e.values.floor ?? '')) ?? []).find(
+      (r) => Math.abs(r.m - q) <= REPEAT_M,
+    );
+    if (!hit) continue;
+    throw usage(
+      `Row ${e.line} of the --rows file gives the length of ${hit.system} that summary measured once, on the centre line between its two edges: a pipe drawn as two edges is one pipe, in the bill already. Leave the row out; the summary's "two edges, one pipe" check says per pair whether each edge carries a size label of its own. If it is another pipe, give --not-repeat ${e.line}.`,
+    );
+  }
+}
+
 /**
  * --storeys may raise the storeys a floor named as a range stands for, but
  * not lower them: a sheet that stands for one storey is named by it.
@@ -2358,6 +2578,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const counted = countLines(counts, overlaps);
   checkAssign(assign, sheets);
   checkMetreRows(extra, sheets, w);
+  checkRepeatRows(extra, sheets, w, input);
   checkStoreys(storeys);
   const roomsIn = readRooms(input, sheets);
   const roomLines = countLines(roomsIn.rooms, overlaps);
@@ -2383,6 +2604,18 @@ export async function bill(input: CommandInput): Promise<string> {
   const kindLabels = kindLabelsOf(input);
   const headWords = headWordsOf(input);
   const headRange = headRangeOf(input);
+  // Notes that differ between the sheets, and those the owner need not be
+  // asked about. A picture page has no text to keep notes of: it is no
+  // summary saved before notes were kept.
+  const notesDiff = notesDiffer(
+    sheets.filter((s) => !s.picture).map((s) => ({ name: s.file, doc: s.doc })),
+  );
+  markNotRelevant(notesDiff.items, list(input.values, 'not-relevant'));
+  // A colour the legend gives a row is that row's, under the row's own
+  // text, even where a --system list named other systems: a legend colour
+  // is never left unassigned.
+  const legendFiled = legendColourFilings(sheets, assign);
+  for (const [key, f] of legendFiled) assign.set(key, f.system);
   const labelled = assignByLabels(
     sheets.map((s) => s.doc),
     assign,
@@ -2627,13 +2860,18 @@ export async function bill(input: CommandInput): Promise<string> {
         own.length > 1
           ? own.map(([s, m]) => `${s} ${r1(m)} m`).join('; ')
           : (own[0]?.[0] ?? null);
+      const byLegend = l.filed ? legendFiled.get(l.filed) : undefined;
       cells[C.basis] = l.filed
-        ? w.filed
+        ? byLegend
+          ? w.legendBasis
+          : w.filed
         : l.size === w.allSizes
           ? w.overlapBasis
           : w.measured;
       cells[C.remarks] = l.filed
-        ? w.filedRemark(l.filed)
+        ? byLegend
+          ? w.legendRemark(byLegend.code, byLegend.row, byLegend.several)
+          : w.filedRemark(l.filed)
         : l.size === w.unsized
           ? w.noSize
           : l.size === w.allSizes
@@ -2960,6 +3198,24 @@ export async function bill(input: CommandInput): Promise<string> {
       throw usage(
         `--not-quantity ${i + 1} names a text no --labels save lists. Name a label kind as the sheet writes it.`,
       );
+  // A label naming a pipe system marks a point to price, however unsure
+  // the count at it: it is no note.
+  const pipeWords = pipeWordsOf(
+    input,
+    sheets.map((s) => s.doc),
+  );
+  for (const [i, n] of notQuantity.entries()) {
+    const named = rowsNamed(n.text, kindIn.legend);
+    const system =
+      named[0] ?? (kindIn.systems.has(kindKey(n.text)) ? 'a system' : null);
+    const word = system
+      ? null
+      : wordsOf(n.text).find((w) => pipeWords.words.has(w));
+    if (!system && !word) continue;
+    throw usage(
+      `--not-quantity ${i + 1} names a label that ${system ? `names the legend system ${system}` : `carries the legend's pipe word ${word}`}: a label naming a system marks a point to price. Count it with labels --count and pass it with --counts (or add it with --rows), and put what is unsure in remarks.${system ? '' : ` --pipe-words sets the pipe words (${pipeWords.given ? 'given' : 'read from the legend'}: ${[...pipeWords.words].join(', ')}), and --pipe-words none reads none.`}`,
+    );
+  }
   const notFiled = labelSaves.flatMap((l) =>
     (kindsOf.get(l.key) ?? []).map((k) => ({
       floor: l.floor,
@@ -3326,6 +3582,42 @@ export async function bill(input: CommandInput): Promise<string> {
         w.kindsNext,
       );
   }
+  // Notes one sheet writes one way and another sheet another way.
+  const quote = (t: string) => (t.length > 160 ? `${t.slice(0, 157)}...` : t);
+  for (const n of notesDiff.items)
+    gap(
+      null,
+      [...new Set(n.versions.flatMap((v) => v.sheets))].join('; '),
+      w.gapNotes,
+      w.notesText(
+        n.note,
+        n.versions
+          .map((v) => `${v.sheets.join(', ')}: "${quote(v.text)}"`)
+          .join('; '),
+        n.words.join(', '),
+      ),
+      n.not_relevant ?? w.notesNext,
+    );
+  if (notesDiff.unread.length && sheets.length > 1)
+    gap(
+      null,
+      notesDiff.unread.join('; '),
+      w.gapNotes,
+      w.notesUnread(notesDiff.unread.length),
+    );
+  // Levels a level list names that no floor and no sheet's title covers.
+  const levels = levelsNotSent(
+    sheets.map((s) => ({ floor: s.floor, file: s.file, doc: s.doc })),
+    floors.map((floor) => ({ floor })),
+  );
+  if (levels?.left.length)
+    gap(
+      null,
+      levels.sheets.join('; '),
+      w.gapLevels,
+      w.levelsText(levels.ranges.join(', ')),
+      w.levelsNext,
+    );
   for (const r of risersUncounted)
     gap(
       r.floor,
@@ -3482,6 +3774,7 @@ export async function bill(input: CommandInput): Promise<string> {
   ];
   // The answer: totals and the questions for the owner, kept in the
   // workbook under its stamp.
+  const roomsRead = roomLabelsRead(sheets);
   const answer = answerOf({
     lang,
     floors: floors.map((floor, i) => ({
@@ -3499,6 +3792,22 @@ export async function bill(input: CommandInput): Promise<string> {
     labelRuns: rules.labelRuns,
     ...(kindsShown ? { notFiled } : {}),
     notQuantity,
+    notesDiffer: notesDiff.items,
+    rooms: roomsRead
+      ? { read: roomsRead, sheet: roomRows.length > 0 }
+      : undefined,
+    legendFiled: [...legendFiled].map(([key, f]) => ({
+      code: f.code,
+      row: f.row,
+      floors: floors
+        .map((floor): [string, number] => [
+          floor,
+          [...(lines.get(floor)?.values() ?? [])]
+            .filter((l) => l.filed === key)
+            .reduce((t, l) => t + Math.max(0, l.length - l.once), 0),
+        ])
+        .filter(([, m]) => m > 0),
+    })),
     risers: risersUncounted.map((r) => ({ floor: r.floor, labels: r.labels })),
     near: nearUncounted.map(({ sheets: _s, ...n }) => n),
     perHead,
@@ -3541,13 +3850,17 @@ export async function bill(input: CommandInput): Promise<string> {
   const billM = floorRows.reduce((a, r) => a + num(r.length_m), 0);
   const expected = assignedAll + filedAll - onceAll;
   const pipeRows = billRows.filter(
-    (r) => r[C.basis] === w.measured || r[C.basis] === w.filed,
+    (r) =>
+      r[C.basis] === w.measured ||
+      r[C.basis] === w.filed ||
+      r[C.basis] === w.legendBasis,
   ).length;
   const measuredBill = billRows
     .filter(
       (r) =>
         r[C.basis] === w.measured ||
         r[C.basis] === w.filed ||
+        r[C.basis] === w.legendBasis ||
         r[C.basis] === w.overlapBasis,
     )
     .reduce((a, r) => a + num(r[C.quantity]), 0);
@@ -3737,6 +4050,15 @@ export async function bill(input: CommandInput): Promise<string> {
       ...(byLabels.length
         ? {
             assigned_by_labels: `${byLabels.join('; ')}: each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.`,
+          }
+        : {}),
+      ...(legendFiled.size
+        ? {
+            filed_by_legend_colour: `${[...legendFiled]
+              .map(([, f]) => `${f.code}=${f.row}`)
+              .join(
+                '; ',
+              )}: the legend gives each this colour; a row naming several systems is one combined row. Give --assign '#rrggbb=<system>' to file one otherwise.`,
           }
         : {}),
       ...(confirmed.length
