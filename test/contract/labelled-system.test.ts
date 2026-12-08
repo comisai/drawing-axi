@@ -6,8 +6,8 @@
 // two runs, 7 m and 4 m, in two labelling conventions: tags that start with
 // the system's code (SW-1, SW-2, SWØ100 UP) and size labels written along the
 // run with no code (Ø75). Each on a sheet with a right and with a bottom
-// title strip; the same system with no labels of its own is still emptied
-// and cut as before.
+// title strip; the same system with no labels of its own is still cut as
+// before, and emptied with a reason, its runs being in its legend style.
 
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
@@ -149,7 +149,9 @@ describe('summary and a system labelled on its own runs', () => {
     );
   });
 
-  it('takes --empties for a system whose code is written alone, with no number or size', async () => {
+  // Its runs are drawn in its legend sample's style: --empties needs a
+  // reason for them, labels or none (test/contract/empties-style.test.ts).
+  it('takes --empties with a reason for a system whose code is written alone, with no number or size', async () => {
     const r = await run(
       'summary',
       'marks-right.pdf',
@@ -158,14 +160,14 @@ describe('summary and a system labelled on its own runs', () => {
       '--exclude',
       SHORT_BOX,
       '--empties',
-      'SW - Storm water',
+      'SW - Storm water=a test reason',
     );
     assert.equal(r.code, 0, r.stdout);
   });
 
   for (const file of ['none-right.pdf', 'none-bottom.pdf'])
-    it(`takes --empties for the same system with no labels of its own (${file})`, async () => {
-      const r = await run(
+    it(`takes --empties with a reason for the same system with no labels of its own (${file})`, async () => {
+      const plain = await run(
         'summary',
         file,
         '--exclude',
@@ -175,10 +177,25 @@ describe('summary and a system labelled on its own runs', () => {
         '--empties',
         'Storm water',
       );
+      assert.equal(plain.code, 2, plain.stdout);
+      assert.match(
+        String(body(plain.stdout).message),
+        /^Storm water is drawn in its legend style here \(11 m in 2 runs/,
+      );
+      const r = await run(
+        'summary',
+        file,
+        '--exclude',
+        LONG_BOX,
+        '--exclude',
+        SHORT_BOX,
+        '--empties',
+        'Storm water=a test reason',
+      );
       assert.equal(r.code, 0, r.stdout);
       assert.match(
         String(body(r.stdout).emptied),
-        /^Storm water 11 m \(named by --empties\)/,
+        /^Storm water 11 m \(named by --empties: a test reason\)/,
       );
     });
 

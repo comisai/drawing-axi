@@ -993,3 +993,97 @@ export function layeredSheet({
   c.end();
   return buildPdf([{ ...A3, content: c }]);
 }
+
+/** What the styled-layer sheet holds: a fire main told apart by its dash. */
+export const STYLED = {
+  water_m: 20,
+  /** The fire run in the plan: 2 m along y = 15 m, from x = 14 m. */
+  fire: { x0: 14, x1: 16, y: 15, m: 2 },
+  /** Its dash in points, as drawn in its legend sample. */
+  dash: [6, 3],
+  water: 0x2060c0,
+  fireColour: 0xc03000,
+  gas: 0x109040,
+};
+
+/**
+ * A 1:100 plan whose systems are on layers of their own, each in its
+ * layer's colour and line style, the walls in black: water (W1, solid
+ * 1.2 pt), a fire main (FS, dashed 6-3 at 0.8 pt) and gas (G1, solid
+ * 1.6 pt) in the legend. `fire` is what FS
+ * draws in the plan: a 2 m run in its legend sample's style, the same 2 m
+ * as a thin solid mark (another style of the layer), or nothing. With
+ * `legend: false`, the sheet has no legend at all.
+ */
+export function styledLayerSheet({
+  fire = 'sample',
+  legend = true,
+}: {
+  fire?: 'sample' | 'thin' | 'none';
+  legend?: boolean;
+} = {}): Buffer {
+  const c = new Content();
+  const ox = 60;
+  const oy = 110;
+  const pt = (x: number, y: number): [number, number] => [
+    ox + x * M100,
+    oy + y * M100,
+  ];
+  c.layer('WALLS').grey(0, 0.5);
+  c.polyline([pt(0, 0), pt(26, 0), pt(26, 18), pt(0, 18)], 's');
+  c.polyline([pt(10, 0), pt(10, 8)]);
+  c.end();
+  c.layer('W1').pen(STYLED.water, 1.2);
+  c.polyline([pt(2, 2), pt(2, 12), pt(12, 12)]);
+  c.end();
+  c.layer('G1').pen(STYLED.gas, 1.6);
+  c.polyline([pt(14, 4), pt(24, 4)]);
+  c.end();
+  const { x0, x1, y } = STYLED.fire;
+  if (fire === 'sample') {
+    c.layer('FS').pen(STYLED.fireColour, 0.8).dash(STYLED.dash);
+    c.polyline([pt(x0, y), pt(x1, y)]);
+    c.dash([]).end();
+  } else if (fire === 'thin') {
+    c.layer('FS').pen(STYLED.fireColour, 0.25);
+    c.polyline([pt(x0, y), pt(x1, y)]);
+    c.end();
+  }
+  c.layer('TEXT').grey(0, 1);
+  c.text('STORE', ...pt(3, 16), 9);
+  c.end();
+  if (legend) {
+    const lx = 900;
+    c.layer('TEXT').grey(0, 1).text('LEGEND', lx, 100, 11).end();
+    c.layer('W1')
+      .pen(STYLED.water, 1.2)
+      .line(lx, 140, lx + 50, 140)
+      .end();
+    c.layer('TEXT')
+      .grey(0, 1)
+      .text('Water', lx + 60, 143, 9)
+      .end();
+    c.layer('FS').pen(STYLED.fireColour, 0.8).dash(STYLED.dash);
+    c.line(lx, 166, lx + 50, 166);
+    c.dash([]).end();
+    c.layer('TEXT')
+      .grey(0, 1)
+      .text('Fire main', lx + 60, 169, 9)
+      .end();
+    c.layer('G1')
+      .pen(STYLED.gas, 1.6)
+      .line(lx, 192, lx + 50, 192)
+      .end();
+    c.layer('TEXT')
+      .grey(0, 1)
+      .text('Gas supply', lx + 60, 195, 9)
+      .end();
+  }
+  c.layer('TITLE').grey(0, 1);
+  box(c, 890, 640, 280, 110);
+  c.text('FIRST FLOOR FIRE AND WATER PLAN', 900, 670, 11);
+  c.text('Scale 1:100 at A3', 900, 690, 9);
+  cellBar(c, 900, 600, 5, M100, 5);
+  c.end();
+  return buildPdf([{ ...A3, content: c }]);
+}
