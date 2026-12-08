@@ -69,11 +69,9 @@ const shx = (text: string, x: number, y: number, size = 7): Comment => ({
 });
 /** The Hebrew sheets: right aligned lines, as Hebrew is written. */
 const hebrew = (source: string): Comment[] =>
-  [
-    'כל צנרת גלויה בחניון תבודד',
-    source,
-    'כנדרש במפרט הטכני.',
-  ].map((t, i) => shx(t, 500, 560 + i * 10));
+  ['כל צנרת גלויה בחניון תבודד', source, 'כנדרש במפרט הטכני.'].map((t, i) =>
+    shx(t, 500, 560 + i * 10),
+  );
 const HE_A = 'בקצף 25 מ"מ במפלסים 1 עד 9 בלבד';
 const HE_B = 'בצמר סלעים ממפלס 8 ועד העליון';
 
