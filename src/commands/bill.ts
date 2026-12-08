@@ -335,7 +335,7 @@ const WORDS = {
     notesNext:
       "Ask the owner which holds, as a design question; give --not-relevant '<words>=<reason>' for one that is not",
     notesUnread: (n: number) =>
-      `${plural(n, 'summary')} saved before summaries kept the sheet's notes: their notes are not compared. Run summary again to compare them`,
+      `${plural(n, 'summary', 'summaries')} saved before summaries kept the sheet's notes: their notes are not compared. Run summary again to compare them`,
     gapLevels: 'levels no sent sheet covers',
     levelsText: (ranges: string) =>
       `the level list names ${ranges}, and no floor of the bill and no sheet's title covers them`,
@@ -541,7 +541,9 @@ const WORDS = {
     notesNext:
       "לשאול את הבעלים מה נכון, כשאלת תכנון; לתת --not-relevant '<words>=<reason>' להערה שאינה רלוונטית",
     notesUnread: (n: number) =>
-      `${n} סיכומים נשמרו לפני שסיכום שמר את הערות הגיליון: ההערות שלהם לא הושוו. להריץ summary שוב כדי להשוות אותן`,
+      n === 1
+        ? 'סיכום אחד נשמר לפני שסיכום שמר את הערות הגיליון: ההערות שלו לא הושוו. להריץ summary שוב כדי להשוות אותן'
+        : `${n} סיכומים נשמרו לפני שסיכום שמר את הערות הגיליון: ההערות שלהם לא הושוו. להריץ summary שוב כדי להשוות אותן`,
     gapLevels: 'מפלסים שאף גיליון שנשלח אינו מכסה',
     levelsText: (ranges: string) =>
       `רשימת המפלסים מונה את ${ranges}, ואף קומה בכתב הכמויות ואף כותרת גיליון אינן מכסות אותם`,
@@ -2603,9 +2605,10 @@ export async function bill(input: CommandInput): Promise<string> {
   const headWords = headWordsOf(input);
   const headRange = headRangeOf(input);
   // Notes that differ between the sheets, and those the owner need not be
-  // asked about.
+  // asked about. A picture page has no text to keep notes of: it is no
+  // summary saved before notes were kept.
   const notesDiff = notesDiffer(
-    sheets.map((s) => ({ name: s.file, doc: s.doc })),
+    sheets.filter((s) => !s.picture).map((s) => ({ name: s.file, doc: s.doc })),
   );
   markNotRelevant(notesDiff.items, list(input.values, 'not-relevant'));
   // A colour the legend gives a row is that row's, under the row's own
