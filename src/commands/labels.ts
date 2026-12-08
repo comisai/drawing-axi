@@ -1426,11 +1426,12 @@ function namedByLine(sheet: Sheet, entries: LegendEntry[]): string | null {
   return `${plural(named.length, 'row')} whose caption is marked unreliable, named by the whole line the legend writes under or over each: ${places}. \`drawing-axi legend <file.pdf> --level-captions\` leaves them unnamed`;
 }
 
-export function legend(input: CommandInput): string {
-  const { sheet, name } = openSheet(input);
-  const limit = positiveInt(input.values, 'limit', 40);
-  const full = input.values.full === true;
-  const fontTextStatus = fontStatus(sheet);
+/**
+ * The legend `legend` reads with these flags: the rows that pass a legend's
+ * tests, or over the whole sheet, when none does, the rows they passed
+ * over (`passedOver`).
+ */
+function legendRead(input: CommandInput, sheet: Sheet) {
   const { picked, area } = pickLabels(input, sheet.labels);
   const levelCaptions = input.values['level-captions'] === true;
   const tested = legendOf(sheet, picked, area, true, levelCaptions);
@@ -1442,7 +1443,32 @@ export function legend(input: CommandInput): string {
     !tested.length && wholeSheet(area)
       ? legendOf(sheet, picked, area, false, levelCaptions)
       : [];
-  const entries = tested.length ? tested : passedOver;
+  return {
+    picked,
+    area,
+    levelCaptions,
+    tested,
+    passedOver,
+    entries: tested.length ? tested : passedOver,
+  };
+}
+
+/**
+ * The legend rows `legend` lists with these flags, each with its sample's
+ * box: summary reads a system's sample style from them.
+ */
+export const legendEntries = (
+  input: CommandInput,
+  sheet: Sheet,
+): LegendEntry[] => legendRead(input, sheet).entries;
+
+export function legend(input: CommandInput): string {
+  const { sheet, name } = openSheet(input);
+  const limit = positiveInt(input.values, 'limit', 40);
+  const full = input.values.full === true;
+  const fontTextStatus = fontStatus(sheet);
+  const { picked, area, levelCaptions, tested, passedOver, entries } =
+    legendRead(input, sheet);
   const unread = unreadRows(sheet, picked, area, tested, levelCaptions);
   const byLine = namedByLine(sheet, entries);
   const rows: Row[] = entries.map((e) => ({

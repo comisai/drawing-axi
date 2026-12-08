@@ -141,19 +141,21 @@ describe('summary --exclude and whole systems', () => {
     );
   });
 
-  it('takes a box over a system --empties names, says so, and refuses a name of no system', async () => {
+  it('takes a box over a system --empties names with a reason, says so, and refuses a name of no system', async () => {
+    // The Vent run is drawn in its legend sample's style: without a reason
+    // --empties is refused (test/contract/empties-style.test.ts).
     const r = await run(
       'summary',
       'right.pdf',
       '--exclude',
       VENT_BOX,
       '--empties',
-      'vent',
+      'vent=a test reason',
     );
     assert.equal(r.code, 0, r.stdout);
     assert.match(
       String(body(r.stdout).emptied),
-      /^Vent 1\.5 m \(named by --empties\)/,
+      /^Vent 1\.5 m \(named by --empties: a test reason\)/,
     );
     const bad = await run(
       'summary',
