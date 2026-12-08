@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Label } from '../../src/drawing/model.ts';
 import {
+  sheetFloorsOf,
   storeyRanges,
   storeysOf,
   storeysOfKey,
@@ -406,5 +407,130 @@ describe('tagSeriesOf', () => {
 
   it('leaves it unknown, not missing, when no legend was read', () => {
     for (const s of tagSeriesOf(tags, null)) assert.equal(s.legend, null);
+  });
+});
+
+describe('sheetFloorsOf', () => {
+  // A level list in the title strip: 10 Roof, 09 to 00, 05M, B1, B2.
+  const list = column(
+    [
+      '10 Roof',
+      '09',
+      '08',
+      '07',
+      '06',
+      '05M',
+      '05',
+      '04',
+      '03',
+      '02',
+      '01',
+    ].concat(['00', 'B1', 'B2']),
+    20,
+    600,
+  );
+  const view = { x0: 100, y0: 0, x1: 1000, y1: 800 };
+  const floors = (more: Label[], legend: Label[] = []) => {
+    const labels = [...list, ...more];
+    const legendBox = legend.length
+      ? {
+          x0: Math.min(...legend.map((l) => l.x0)) - 1,
+          y0: Math.min(...legend.map((l) => l.y0)) - 1,
+          x1: Math.max(...legend.map((l) => l.x1)) + 1,
+          y1: Math.max(...legend.map((l) => l.y1)) + 1,
+        }
+      : null;
+    return (
+      sheetFloorsOf([...labels, ...legend], storeysOf(labels), undefined, {
+        view,
+        legend: legendBox,
+      })?.ids ?? null
+    );
+  };
+
+  it('reads a storey number written as one with its word, in either language', () => {
+    assert.deepEqual(floors([label('SEWER PLAN LEVEL07', 10, 760, 8)]), ['7']);
+    assert.deepEqual(floors([label('תכנית ביוב קומה07', 10, 760, 8)]), ['7']);
+  });
+
+  it('takes the title block before larger text on the plan', () => {
+    assert.deepEqual(
+      floors([
+        label('WATER FLOOR 05', 10, 760, 6),
+        label('MACHINE ROOM LEVEL 1', 400, 300, 14),
+      ]),
+      ['5'],
+    );
+  });
+
+  it('takes no riser tag, pipe size or legend entry as the title', () => {
+    assert.deepEqual(
+      floors(
+        [label('FLOOR 08', 10, 760, 6), label('RW-2 FLOOR 2', 10, 740, 6)],
+        [label('Riser to floor 9', 10, 500, 6)],
+      ),
+      ['8'],
+    );
+    assert.equal(floors([label('FLOOR 4 100mm', 10, 760, 6)]), null);
+    assert.equal(floors([label('קומה 6 Ø50', 10, 760, 6)]), null);
+  });
+
+  it('reads a range, a list, an ordinal, a part of a floor and a minus sign', () => {
+    assert.deepEqual(floors([label('TYPICAL FLOORS (04-06)', 10, 760, 6)]), [
+      '4',
+      '5',
+      '6',
+    ]);
+    assert.deepEqual(floors([label('קומה טיפוסית 04-05', 10, 760, 6)]), [
+      '4',
+      '5',
+    ]);
+    assert.deepEqual(floors([label('FLOORS 2, 5 & 7', 10, 760, 6)]), [
+      '2',
+      '5',
+      '7',
+    ]);
+    assert.deepEqual(floors([label('3RD FLOOR PLAN', 10, 760, 6)]), ['3']);
+    assert.deepEqual(floors([label('FLOOR 05-M', 10, 760, 6)]), ['5M']);
+    // A part the list does not hold: the floor it is part of.
+    assert.deepEqual(floors([label('FLOOR 06-E', 10, 760, 6)]), ['6']);
+    assert.deepEqual(floors([label('LEVEL -2', 10, 760, 6)]), ['B2']);
+  });
+
+  it('reads a basement and the ground floor as the list writes them', () => {
+    assert.deepEqual(floors([label('BASEMENTS 1-2', 10, 760, 6)]), [
+      'B1',
+      'B2',
+    ]);
+    assert.deepEqual(floors([label('תקרת מרתף2', 10, 760, 6)]), ['B2']);
+    assert.deepEqual(floors([label('GROUND FLOOR', 10, 760, 6)]), ['0']);
+    assert.deepEqual(floors([label('תכנית מפלס קרקע', 10, 760, 6)]), ['0']);
+    // A ground marker alone is no title.
+    assert.equal(floors([label('GF', 10, 760, 6)]), null);
+  });
+
+  it('names no floor where nothing names the sheet’s own', () => {
+    // A fitting named after a floor, a count, and a section's markers
+    // written at several places on the plan.
+    assert.equal(floors([label('FLOOR DRAIN 2', 400, 300, 14)]), null);
+    assert.equal(floors([label('2 FLOOR DRAINS', 400, 300, 14)]), null);
+    assert.equal(
+      floors([
+        label('BASEMENT (-1)', 400, 300, 8),
+        label('BASEMENT (-1)', 700, 300, 8),
+        label('GROUND FLOOR', 400, 200, 8),
+        label('GROUND FLOOR', 700, 200, 8),
+      ]),
+      null,
+    );
+    assert.equal(floors([label('SITE PLAN', 10, 760, 8)]), null);
+  });
+
+  it('reads ground as 0 only where the list holds a 0', () => {
+    const labels = [
+      ...column(['04', '03', '02', '01', 'B1', 'B2'], 20, 600),
+      label('GROUND FLOOR', 10, 760, 6),
+    ];
+    assert.equal(sheetFloorsOf(labels, storeysOf(labels)), null);
   });
 });

@@ -3,7 +3,10 @@
 // them) and splits its level list into them and the floors listed elsewhere;
 // --sheet-floors gives them where no title names them; `bill` merges every
 // sheet's into the levels no sent sheet covers. Two conventions, English and
-// Hebrew, a sheet whose title names no floor and a sheet with no level list.
+// Hebrew, a sheet whose title names no floor and a sheet with no level list;
+// and sheets whose title block stands in a title strip beside a riser's
+// label, a legend entry naming a floor and a plant room's label on the plan,
+// whose title names a range, a basement or the ground floor.
 // Every sheet, label and figure here is made up.
 
 import assert from 'node:assert/strict';
@@ -87,6 +90,37 @@ const ROOMS_HE: Comment[] = [
   shx('חניון 4', 900, 800, 14),
 ];
 
+/**
+ * English, in a title strip: the title names a range; beside it, a riser's
+ * label with its tag and size, as large as the title; a legend entry names a
+ * floor; and on the plan, in larger text, a plant room's label.
+ */
+function stripEnglish(c: Content): void {
+  levelList(c);
+  c.text('DRAINAGE LAYOUT - FLOORS 06-09', 900, 720, 10);
+  c.text('RWP-3 FLOOR 3 2"', 900, 740, 10);
+  c.text('Riser to level 2', 1040, 156, 7);
+  c.text('PUMP ROOM LEVEL 1', 300, 90, 14);
+}
+
+/**
+ * Hebrew, in a title strip: the title's storey word and number written as
+ * one, a riser's label of a tag and a floor beside it, and a plant room's
+ * label on the plan in larger text.
+ */
+const STRIP_HEBREW: Comment[] = [
+  shx('תכנית ביוב קומה07', 900, 720, 10),
+  shx('RW-2 קומה2', 900, 740, 10),
+  shx('חדר מכונות קומה 9', 300, 90, 14),
+];
+
+/** Hebrew, a basement range in the title; English, one basement. */
+const BASEMENTS_HE: Comment[] = [shx('תכנית ביוב מרתפים 1-2', 900, 720, 10)];
+function basementEnglish(c: Content): void {
+  levelList(c);
+  c.text('BASEMENT 2 SPRINKLERS', 900, 720, 10);
+}
+
 /** A title, and no level list. */
 function listless(c: Content): void {
   c.grey(0, 1);
@@ -95,18 +129,26 @@ function listless(c: Content): void {
 
 before(() => {
   dir = realpathSync(fixtureFolder());
-  writeFileSync(join(dir, 'en.pdf'), plumbingSheet({ extra: english }));
-  writeFileSync(
-    join(dir, 'he.pdf'),
-    plumbingSheet({ extra: levelList, comments: HEBREW }),
-  );
-  writeFileSync(join(dir, 'untitled.pdf'), plumbingSheet({ extra: untitled }));
-  writeFileSync(join(dir, 'listless.pdf'), plumbingSheet({ extra: listless }));
-  writeFileSync(join(dir, 'rooms.pdf'), plumbingSheet({ extra: rooms }));
-  writeFileSync(
-    join(dir, 'rooms-he.pdf'),
-    plumbingSheet({ extra: levelList, comments: ROOMS_HE }),
-  );
+  // A title block that names no floor, unless a sheet's own title does.
+  const title = 'PLUMBING PLAN';
+  const sheet = (name: string, o: Parameters<typeof plumbingSheet>[0]) =>
+    writeFileSync(join(dir, name), plumbingSheet({ title, ...o }));
+  sheet('en.pdf', { extra: english });
+  sheet('he.pdf', { extra: levelList, comments: HEBREW });
+  sheet('untitled.pdf', { extra: untitled });
+  sheet('listless.pdf', { extra: listless });
+  sheet('rooms.pdf', { extra: rooms });
+  sheet('rooms-he.pdf', { extra: levelList, comments: ROOMS_HE });
+  sheet('strip-en.pdf', { extra: stripEnglish, titleStrip: 'right' });
+  sheet('strip-he.pdf', {
+    extra: levelList,
+    comments: STRIP_HEBREW,
+    titleStrip: 'right',
+  });
+  sheet('basement-he.pdf', { extra: levelList, comments: BASEMENTS_HE });
+  sheet('basement-en.pdf', { extra: basementEnglish });
+  // The title block's GROUND FLOOR PLUMBING PLAN.
+  writeFileSync(join(dir, 'ground.pdf'), plumbingSheet({ extra: levelList }));
 });
 
 describe('summary: the floors this sheet covers', () => {
@@ -174,6 +216,50 @@ describe('summary: the floors this sheet covers', () => {
     assert.match(
       bad.stdout,
       /--sheet-floors takes the floors this sheet covers/,
+    );
+  });
+
+  it('reads the title block, not a riser, a legend entry or a plant room (en)', async () => {
+    const doc = await ok('summary', 'strip-en.pdf', '--save', 'se.json');
+    assert.match(
+      String(doc.storeys),
+      /; this sheet: 06-09 \(its title: DRAINAGE LAYOUT - FLOORS 06-09\); listed elsewhere: 00-05, B1-B2, 10 Roof\. When the brief's units/,
+    );
+    assert.deepEqual((saved('se.json').sheet_floors as Json).ids, [
+      '6',
+      '7',
+      '8',
+      '9',
+    ]);
+  });
+
+  it('reads a storey number written as one with its word, not a riser or a plant room (he)', async () => {
+    const doc = await ok('summary', 'strip-he.pdf', '--save', 'sh.json');
+    assert.match(
+      String(doc.storeys),
+      /; this sheet: 07 \(its title: תכנית ביוב קומה07\); listed elsewhere: 00-06, 08-09, B1-B2, 10 Roof\./,
+    );
+    assert.deepEqual((saved('sh.json').sheet_floors as Json).ids, ['7']);
+  });
+
+  it('reads a basement, or a range of them, as the level list writes it', async () => {
+    const he = await ok('summary', 'basement-he.pdf');
+    assert.match(
+      String(he.storeys),
+      /; this sheet: B1-B2 \(its title: תכנית ביוב מרתפים 1-2\); listed elsewhere: 00-09, 10 Roof\./,
+    );
+    const en = await ok('summary', 'basement-en.pdf');
+    assert.match(
+      String(en.storeys),
+      /; this sheet: B2 \(its title: BASEMENT 2 SPRINKLERS\); listed elsewhere: 00-09, B1, 10 Roof\./,
+    );
+  });
+
+  it('reads the ground floor as the list’s storey 00', async () => {
+    const doc = await ok('summary', 'ground.pdf');
+    assert.match(
+      String(doc.storeys),
+      /; this sheet: 00 \(its title: GROUND FLOOR PLUMBING PLAN\); listed elsewhere: 01-09, B1-B2, 10 Roof\./,
     );
   });
 
