@@ -157,7 +157,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'sheet-floors': {
         type: 'string',
         value: '<floors>',
-        summary: 'The floors this sheet covers, such as 03-07',
+        summary: "This sheet's own floors",
       },
       'list-layer': {
         type: 'string',
@@ -478,7 +478,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         multiple: true,
         value: "'<floor>=<counts.json>'",
         summary:
-          "A sheet's labels --count --save (a row per text and size) or tags --save (a row per series, size and frame, and per riser), each, netted by --overlap, the legend box left out",
+          "A sheet's labels --count --save or tags --save, netted by --overlap, the legend box left out",
       },
       assign: {
         type: 'string',
@@ -573,15 +573,13 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<words>=<reason>'",
-        summary:
-          'A note that differs between sheets, and why it is no question',
+        summary: 'A differing note that is no question, and why',
       },
       'not-repeat': {
         type: 'string',
         multiple: true,
         value: '<row>[,<row>]',
-        summary:
-          'A --rows row that is another pipe, not a centre-line run again',
+        summary: 'A --rows row that is another pipe',
       },
       'kind-labels': {
         type: 'string',

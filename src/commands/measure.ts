@@ -673,7 +673,8 @@ export function runsOf(
             : 0;
           notes.joined += built.edges.joined;
           notes.outlined += outlined;
-          const tally = (notes.pairLabels[index] ??= emptyPairLabels());
+          const tally = notes.pairLabels[index] ?? emptyPairLabels();
+          notes.pairLabels[index] = tally;
           for (const [a, b] of built.edges.pairs) tally[pairLabels(a, b)]++;
           tally.outlined += outlined;
           notes.pairs[index] =
