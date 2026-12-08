@@ -215,15 +215,16 @@ describe('summary', () => {
     assert.equal(saved.checks.length, checks.length);
   });
 
-  it('asks for a look at paired edges whose legend sample is one line', async () => {
+  it('passes paired edges whose legend sample is one line, and that carry no size label of their own', async () => {
     const doc = body((await run('summary', 'plumbing-single.pdf')).stdout);
-    const check = rowsOf(doc, 'checks').find(
+    const check = rowsOf(doc, 'checks').filter(
       (c) => c.check === 'two edges, one pipe',
     );
-    assert.equal(check?.result, 'look');
+    assert.equal(check.length, 1);
+    assert.equal(check[0]?.result, 'pass');
     assert.match(
-      String(check?.detail),
-      /^3 runs of Drainage .*they may be two pipes side by side$/,
+      String(check[0]?.detail),
+      /^one pipe: one label between the edges\. 3 runs of Drainage .*: 3 with none; no edge carries a size label of its own$/,
     );
   });
 
