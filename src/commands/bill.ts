@@ -830,6 +830,8 @@ interface AskedSystem {
   labels: string[];
   length: number;
   labelledPct: number | null;
+  /** Taken in with --confirm and filed under another system by --assign. */
+  filed: boolean;
 }
 
 /**
@@ -839,8 +841,18 @@ interface AskedSystem {
  * total, unless --confirm names them: the owner is asked first, as about
  * such a colour no one named. The saved summaries stay as sealed; only the
  * copy read here changes.
+ *
+ * An --assign that files such a system's colour (under it or under another
+ * system) is refused unless --confirm names it too: filing the colour would
+ * take the run into a total without the owner's word. With --confirm, an
+ * --assign under the system itself files what --confirm takes in, and one
+ * under another system files the run there, the owner's answer.
  */
-function askedApart(input: CommandInput, sheets: SheetIn[]): AskedSystem[] {
+function askedApart(
+  input: CommandInput,
+  sheets: SheetIn[],
+  assign: ReadonlyMap<string, string>,
+): { asked: AskedSystem[]; confirmedKeys: Set<string> } {
   const confirm = list(input.values, 'confirm').map((c) => c.trim());
   const askedNames = [
     ...new Set(
@@ -858,10 +870,38 @@ function askedApart(input: CommandInput, sheets: SheetIn[]): AskedSystem[] {
     throw usage(
       `--confirm ${unknown.join(', ')} ${unknown.length === 1 ? 'names no asked system' : 'name no asked systems'}: the summaries ask about ${askedNames.length ? askedNames.join(', ') : 'none'}. Give a system as a summary's systems line writes it, after the owner says it is that pipe.`,
     );
+  const confirmedOf = (y: Json) => confirm.some((c) => same(c, text(y.system)));
+  // The --assign entries that file an asked system's colour: refused
+  // without --confirm; with it, one naming another system files the run
+  // there, and one naming the system itself is what --confirm takes in.
+  const assigns = [...assign];
+  const confirmedKeys = new Set<string>();
+  const refiled = new Set<Json>();
+  for (const s of sheets)
+    for (const y of rows(s.doc, 'systems')) {
+      if (!text(y.asked)) continue;
+      const system = text(y.system);
+      const probe = { selector: text(y.selector) };
+      assigns.forEach(([key, target], i) => {
+        if (!filedRow(new Map([[key, target]]), probe)) return;
+        if (!confirmedOf(y)) {
+          const why = text(y.asked).split(': bill asks')[0];
+          const runs = Array.isArray(y.label_runs) ? y.label_runs.length : 0;
+          const reason = runs
+            ? `labels on ${runs} of its runs, a colour the legend does not list`
+            : why;
+          throw usage(
+            `--assign ${i + 1} files ${key} under ${target}, but ${system} is held for the owner (${reason}): its ${num(y.length_m)} m stay out of the totals until the owner answers. Ask in the answer; pass --confirm '${system}' ${same(target, system) ? 'only after the owner says it is that pipe' : `with this --assign only after the owner says it is ${target}`}.`,
+          );
+        }
+        if (same(target, system)) confirmedKeys.add(key);
+        else refiled.add(y);
+      });
+    }
   const out = new Map<string, AskedSystem>();
   for (const s of sheets) {
     const asked = rows(s.doc, 'systems').filter(
-      (y) => text(y.asked) && !confirm.some((c) => same(c, text(y.system))),
+      (y) => text(y.asked) && (!confirmedOf(y) || refiled.has(y)),
     );
     if (!asked.length) continue;
     const names = new Set(asked.map((y) => text(y.system)));
@@ -909,6 +949,7 @@ function askedApart(input: CommandInput, sheets: SheetIn[]): AskedSystem[] {
         labels: [],
         length: 0,
         labelledPct: null,
+        filed: refiled.has(y),
       };
       out.set(key, e);
       e.length += num(y.length_m);
@@ -921,7 +962,7 @@ function askedApart(input: CommandInput, sheets: SheetIn[]): AskedSystem[] {
         e.length > 0 ? round((num(y.labelled_m) / e.length) * 100, 1) : null;
     }
   }
-  return [...out.values()];
+  return { asked: [...out.values()], confirmedKeys };
 }
 
 function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
@@ -2702,14 +2743,17 @@ function checkStoreys(storeys: ReadonlyMap<string, number>): void {
 
 /**
  * Each colour or layer --assign names must be one a summary lists under
- * unassigned: an --assign that files nothing is a mistyped key.
+ * unassigned, or the colour of a system --confirm takes in: an --assign
+ * that files nothing is a mistyped key.
  */
 function checkAssign(
   assign: ReadonlyMap<string, string>,
   sheets: SheetIn[],
+  confirmedKeys: ReadonlySet<string>,
 ): void {
   const all = sheets.flatMap((s) => rows(s.doc, 'unassigned'));
   [...assign].forEach(([key, system], i) => {
+    if (confirmedKeys.has(key)) return;
     if (!all.some((u) => filedRow(new Map([[key, system]]), u)))
       throw usage(
         `--assign ${i + 1} names a ${key.startsWith('#') ? 'colour' : 'layer'} that no summary given lists under unassigned. File a colour or layer a summary lists: its selector, its layer, or its #rrggbb.`,
@@ -2756,7 +2800,11 @@ export async function bill(input: CommandInput): Promise<string> {
   const askOver = askOverOf(input.values);
   const notSymbolWords = notSymbolWordsOf(input);
   const sheets = readSheets(input);
-  const askedSystems = askedApart(input, sheets);
+  const { asked: askedSystems, confirmedKeys } = askedApart(
+    input,
+    sheets,
+    assign,
+  );
   const confirmed = [
     ...new Set(
       sheets.flatMap((s) =>
@@ -2769,7 +2817,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const overlaps = readOverlaps(input, sheets);
   const counts = readCounts(input, sheets, w);
   const counted = countLines(counts, overlaps);
-  checkAssign(assign, sheets);
+  checkAssign(assign, sheets, confirmedKeys);
   checkMetreRows(extra, sheets, w);
   checkRepeatRows(extra, sheets, w, input);
   checkStoreys(storeys);
@@ -2818,6 +2866,7 @@ export async function bill(input: CommandInput): Promise<string> {
   // file, as a colour labelled on too few runs is.
   for (const a of askedSystems)
     if (
+      !a.filed &&
       !labelled.questions.some((q) => q.key === a.key && q.reason === 'run') &&
       !labelled.filings.some((f) => f.key === a.key)
     ) {
