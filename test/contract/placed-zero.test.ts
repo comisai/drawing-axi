@@ -85,6 +85,15 @@ before(async () => {
     'en-both',
   ])
     await ok('summary', `${f}.pdf`, '--save', `${f}.json`);
+  // The key left out of the plan's area by --exclude, as a worker may.
+  await ok(
+    'summary',
+    'key.pdf',
+    '--exclude',
+    KEY.box,
+    '--save',
+    'key-out.json',
+  );
 });
 
 describe('bill: the floors where a counted legend symbol is placed nowhere', () => {
@@ -119,6 +128,17 @@ describe('bill: the floors where a counted legend symbol is placed nowhere', () 
     assert.equal(
       (zero[0]?.others_at as Record<string, string> | undefined)?.sheet,
       'key.pdf',
+    );
+  });
+
+  it('names it where --exclude left the key out of the plan', async () => {
+    await ok('bill', 'K1=key-out.json', '--xlsx', 'c2.xlsx');
+    const zero = answerIn('c2.xlsx').placed_zero as
+      | Array<Record<string, unknown>>
+      | undefined;
+    assert.deepEqual(
+      zero?.map((z) => [z.floor, z.caption, z.others]),
+      [['K1', KEY.captions[2], KEY.redSquares]],
     );
   });
 
