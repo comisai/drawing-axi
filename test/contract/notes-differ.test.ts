@@ -3,7 +3,8 @@
 // `bill` lists those one sheet writes one way and another sheet another way
 // on its Gaps sheet and in the answer, as design questions; --not-relevant
 // marks one that is not. A plot time, a room tag caught beside a note, and a
-// floor's number after a title make no difference. Two conventions, English
+// floor's number after a title make no difference, and two notes of other
+// topics that share only common words are not one note. Two conventions, English
 // and Hebrew, and a set whose notes agree. Every sheet, note and figure here
 // is made up.
 
@@ -46,17 +47,21 @@ const lines = (c: Content, x: number, y: number, list: string[]) => {
 
 /** The English sheets: the note's middle line is what differs. */
 const english =
-  (source: string, time: string, tag = 545) =>
+  (source: string, time: string, tag = 545, aside = ASIDE_A) =>
   (c: Content) => {
     lines(c, 300, 560, [
       'INSULATION: every exposed pipe in the car park is',
       source,
       'as the specification requires.',
     ]);
+    // Another note, of another topic, sharing only common words.
+    c.text(aside, 300, 700, 7);
     c.text('FLAT 3', 300, tag, 7);
     c.text(`Plotted on the office printer at ${time} 8/6/2026`, 600, 800, 6);
   };
 const EN_A = 'wrapped in 25 mm foam on levels 1 to 9,';
+const ASIDE_A = 'CONTRACTOR TO VERIFY ALL THE LOCATION OF FIXTURES';
+const ASIDE_B = 'ALL THE LOCATION OF EXISTING PIPES TO BE KEPT';
 const EN_B = 'wrapped in mineral wool on levels 8 to the top,';
 
 /** Stroke-font text, as CAD writes Hebrew. */
@@ -83,7 +88,7 @@ before(() => {
   );
   writeFileSync(
     join(dir, 'en-b.pdf'),
-    plumbingSheet({ extra: english(EN_B, '12:24:30') }),
+    plumbingSheet({ extra: english(EN_B, '12:24:30', 545, ASIDE_B) }),
   );
   writeFileSync(
     join(dir, 'en-a2.pdf'),
