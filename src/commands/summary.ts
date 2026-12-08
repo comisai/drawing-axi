@@ -45,6 +45,7 @@ import {
   storeysOfKey,
   storeyUses,
   storeyWords,
+  titleWords,
 } from '../drawing/storeys.ts';
 import {
   findRisers,
@@ -2807,7 +2808,7 @@ export async function summary(input: CommandInput): Promise<string> {
     sheetFloorsOf(
       labels,
       storeyGroups,
-      storeyWords(list(input.values, 'storey-word')),
+      titleWords(list(input.values, 'storey-word')),
     );
   const storeysLine = storeysText(
     storeyGroups,

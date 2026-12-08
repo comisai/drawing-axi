@@ -585,7 +585,38 @@ const KEY_ALONE =
   /^[A-Za-z]{0,2}\d{1,3}[A-Za-z]?(?:\s*[-–—]\s*[A-Za-z]{0,2}\d{1,3}[A-Za-z]?)?$/;
 /** A scale (1:100), a date (8/6/2026, 05.12.24) or a time: no storey. */
 const NOT_STOREYS =
-  /\d+\s*:\s*\d+(?::\d+)?|\d{1,4}[/.]\d{1,2}[/.]\d{2,4}|\d{1,2}\/\d{1,2}(?!\d)/g;
+  /\d+\s*:\s*\d+(?::\d+)?|\d{1,4}[/.]\d{1,2}[/.]\d{2,4}|\d{1,2}\/\d{1,2}(?!\d)|[+\-±]?\d{1,3}[.,]\d{2,3}/g;
+
+/**
+ * The words a title naming the sheet's floors carries: floor, level and
+ * storey, in English and Hebrew, singular and plural, and any --storey-word.
+ * A plant room, a roof or a parking area is a storey of the list, but text
+ * naming one (TECHNICAL ROOM 9, PARKING 4) is a room, not the sheet's floors.
+ */
+export const TITLE_WORDS: Record<string, readonly string[]> = {
+  en: [
+    'floor',
+    'floors',
+    'fl',
+    'level',
+    'levels',
+    'lvl',
+    'storey',
+    'storeys',
+    'story',
+    'stories',
+  ],
+  he: ['קומה', 'קומת', 'קומות', 'מפלס', 'מפלסים'],
+};
+
+/** The title words, and the office's own --storey-word. */
+export function titleWords(extra: readonly string[] = []): Set<string> {
+  return new Set(
+    [...Object.values(TITLE_WORDS).flat(), ...extra].map((w) =>
+      w.trim().toLowerCase(),
+    ),
+  );
+}
 
 /** The sheet's own floors, as summary reads them. */
 export interface SheetFloors {
@@ -610,7 +641,7 @@ function worded(t: string, words: ReadonlySet<string>): boolean {
 export function sheetFloorsOf(
   labels: readonly Label[],
   groups: readonly StoreyGroup[],
-  words: ReadonlySet<string> = storeyWords(),
+  words: ReadonlySet<string> = titleWords(),
 ): SheetFloors | null {
   const listed = new Set(groups.flatMap((g) => g.storeys.map((s) => s.id)));
   const inGroup = (l: Label) => {
