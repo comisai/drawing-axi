@@ -1307,6 +1307,52 @@ function barCells(ink: InkIndex, a: Edge, b: Edge): number {
   return 0;
 }
 
+// A written length, in any of the ways a sheet writes one. Feet and inches,
+// as 12'-6", 12' 6 1/2" or 12'; feet as 12 ft; a number with a unit of
+// length or area, as 3.2 m, 320 cm, 1200 mm, 12.5 m², or in Hebrew 3.20 מ'
+// and 320 ס"מ; or a label that is only numbers of two digits or more, or
+// with decimals, as 3.20, 3,20 or 3200, which is how most dimension text is
+// written. A pipe size in inches alone (4"), a diameter (Ø110, DN100), a
+// level with its sign (+3.20) and a grid number of one digit are none.
+const FEET_LENGTH =
+  /(?<![\d./])\d{1,5}(?:\.\d{1,3})?\s*(?:['’′׳]|ft\b\.?|feet\b|foot\b)/i;
+const UNIT_LENGTH =
+  /(?<![\d./])\d{1,7}(?:[.,]\d{1,3})?\s*(?:mm|cm|m|metres?|meters?|sq\s*m|sqm|מ["״]מ|ס["״]מ|מ["״]ר|מ['׳])(?![a-z])/i;
+const UNIT_BEFORE = /(?:מ['׳]|מ["״]ר)\s*\d/;
+const NUMBER = String.raw`(?:\d{2,5}|\d{1,4}[.,]\d{1,3})`;
+const NUMBERS_ONLY = new RegExp(`^${NUMBER}(?:\\s+${NUMBER})*$`);
+
+/**
+ * Whether a label can be read as a written length, once any ratio, scale or
+ * slope it states is taken out: the caption "1/8" = 1'-0"" is no dimension.
+ */
+export function writesLength(text: string): boolean {
+  const rest = text
+    .replace(SLOPE_RATIO, ' ')
+    .replace(new RegExp(IMPERIAL.source, 'g'), ' ')
+    .replace(new RegExp(RATIO.source, 'g'), ' ')
+    .trim();
+  return (
+    FEET_LENGTH.test(rest) ||
+    UNIT_LENGTH.test(rest) ||
+    UNIT_BEFORE.test(rest) ||
+    NUMBERS_ONLY.test(rest)
+  );
+}
+
+/**
+ * Whether the sheet gives nothing a stated scale could be checked against:
+ * no label reads as a written length (`writesLength`), and every label was
+ * read. Text that could not be read, a label marked unreliable, or a
+ * picture over `pictured` of the sheet may hold a dimension, so such a
+ * sheet is never said to have none.
+ */
+export function noWrittenLength(sheet: Sheet, pictured: number): boolean {
+  if (sheet.unreadableText > 0 || sheet.pictureShare >= pictured) return false;
+  if (sheet.labels.some((l) => l.unreliable)) return false;
+  return !sheet.labels.some((l) => writesLength(l.text));
+}
+
 /** Whether a caption states this ratio in feet and inches, as 1/4" = 1'-0". */
 function statesImperial(sheet: Sheet, ratio: number): boolean {
   return sheet.labels.some((l) => {

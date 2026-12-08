@@ -28,6 +28,7 @@ import {
   asIndicated,
   NO_TEXT,
   nominalPtPerM,
+  noWrittenLength,
   readableText,
   type Scale,
   type ViewApart,
@@ -70,6 +71,7 @@ import {
   NO_LAYER,
   NOT_IN_LEGEND,
   openSheet,
+  PICTURE_NOTE,
   PICTURED,
   parseBox,
   percent,
@@ -531,14 +533,26 @@ const viewRole = (view: ViewApart): string =>
     : 'in the total';
 
 /**
+ * Whether the sheet holds anything a stated scale could be checked against,
+ * besides a scale bar: a label that reads as a written length or area
+ * (`noWrittenLength`). Text that could not be read, or a picture over a
+ * twentieth of the sheet, may hold one.
+ */
+const dimensionWritten = (sheet: Sheet): boolean =>
+  !noWrittenLength(sheet, PICTURE_NOTE);
+
+/**
  * How the scale stands up, and what to do when it does not. `apart` holds
  * the views at another ratio when they account for every other ratio the
- * sheet states.
+ * sheet states. `written` says whether the sheet holds a dimension to check
+ * a stated ratio against; `measured` names what rests on the scale.
  */
 function scaleChecks(
   scale: Scale,
   coverM: number,
   apart: ViewApart[] | null,
+  written: boolean,
+  measured = 'lengths',
 ): Check[] {
   const out: Check[] = [];
   const bar = scale.bar;
@@ -560,6 +574,12 @@ function scaleChecks(
       check: 'scale',
       result: 'pass',
       detail: `1:${scale.ratio} as given; the sheet has no scale bar to check it against`,
+    });
+  else if (!written)
+    out.push({
+      check: 'scale',
+      result: 'pass',
+      detail: `1:${scale.ratio} as the sheet states it, taken as true: the sheet has no scale bar and no written dimension to check it against, so the ${measured} rest on the stated ratio. Give them on that basis; nothing more on this sheet can check it`,
     });
   else
     out.push({
@@ -694,8 +714,12 @@ const noScaleCheck = (sheet: Sheet): Check =>
       : NO_SCALE_CHECK;
 
 /** The scale checks, with next steps that need no stroked line. */
-function filledScaleChecks(scale: Scale, coverM: number): Check[] {
-  return scaleChecks(scale, coverM, null).map((c) => {
+function filledScaleChecks(
+  scale: Scale,
+  coverM: number,
+  written: boolean,
+): Check[] {
+  return scaleChecks(scale, coverM, null, written, 'floor areas').map((c) => {
     if (c.check === 'one scale')
       return {
         ...c,
@@ -770,7 +794,11 @@ async function filledSummary(
   const checks: Check[] = [
     lines,
     ...(scale
-      ? filledScaleChecks(scale, sheet.width / scale.ptPerM)
+      ? filledScaleChecks(
+          scale,
+          sheet.width / scale.ptPerM,
+          dimensionWritten(sheet),
+        )
       : [noScaleCheck(sheet)]),
     ...roomAreasCheck(areaDoc),
   ];
@@ -1205,7 +1233,15 @@ export async function summary(input: CommandInput): Promise<string> {
       ),
   );
   const viewBoxes = apart.map((v) => boxFlag(v.box));
-  if (scale) checks.push(...scaleChecks(scale, coverM, told ? apart : null));
+  if (scale)
+    checks.push(
+      ...scaleChecks(
+        scale,
+        coverM,
+        told ? apart : null,
+        dimensionWritten(sheet),
+      ),
+    );
 
   // The legend, and every colour that carries runs. A legend found over the
   // whole sheet that its score does not confirm makes no system: its lines
