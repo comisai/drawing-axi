@@ -54,7 +54,14 @@ describe('summary of a sheet drawn with filled shapes', () => {
     const doc = await ok('summary', 'rooms.pdf');
     assert.equal(
       doc.summary,
-      '1:200; no stroked lines, walls drawn as filled shapes: 2 knock-out walls; area measures gross 338 m², 1 room; checks: 0 pass, 2 open',
+      '1:200; no stroked lines, walls drawn as filled shapes: 2 knock-out walls; area measures gross 338 m², 1 room; checks: 1 pass, 1 open',
+    );
+    // No bar and no written dimension or area: the floor area rests on the
+    // stated ratio, and no check the sheet cannot give is asked for.
+    assert.equal(checkOf(doc, 'scale')?.result, 'pass');
+    assert.match(
+      String(checkOf(doc, 'scale')?.detail),
+      /no written dimension to check it against, so the floor areas rest on the stated ratio/,
     );
     assert.doesNotMatch(JSON.stringify(doc), /no lines|holds no lines/);
     assert.deepEqual(rowsOf(doc, 'knockout_walls'), [
@@ -141,7 +148,7 @@ describe('summary of a sheet drawn with filled shapes', () => {
     const doc = await ok('summary', 'chambers.pdf');
     assert.equal(
       doc.summary,
-      '1:100; no stroked lines, drawn with filled shapes: none reads as a wall; checks: 0 pass, 2 open',
+      '1:100; no stroked lines, drawn with filled shapes: none reads as a wall; checks: 1 pass, 1 open',
     );
     assert.equal(doc.area, undefined);
     assert.match(helpOf(doc), /drawing-axi render/);

@@ -262,9 +262,14 @@ describe('summary', () => {
         new RegExp(`^${heads} circle with rays`),
       );
     }
-    // No legend and no bar: both are said, not passed.
+    // No legend is said, not passed. No bar and no written dimension: the
+    // lengths rest on the stated ratio, which nothing on the sheet can check.
     const checks = rowsOf(doc, 'checks');
-    assert.equal(checks.find((c) => c.check === 'scale')?.result, 'unchecked');
+    assert.equal(checks.find((c) => c.check === 'scale')?.result, 'pass');
+    assert.match(
+      String(checks.find((c) => c.check === 'scale')?.detail),
+      /no scale bar and no written dimension/,
+    );
     assert.equal(checks.find((c) => c.check === 'legend')?.result, 'unchecked');
   });
 
