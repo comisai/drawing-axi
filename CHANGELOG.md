@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.18
 
 - `summary --exclude` reads every symbol from the whole sheet and leaves a box's marks out by their middle, as `measure --exclude` leaves out a run: a mark whose middle lies in a box is not counted (a legend's or key's sample there is still read as one), and a mark whose middle lies outside every box is counted whole. So each mark is classed and grouped as the plain summary classes it, every kind the plain summary names is named the same with the boxes, and each `legend_placed` row and `legend_samples` entry is the plain summary's.
   - Before, the plan's marks were read from the sheet with the boxes cut out, and a legend or key in a box was read again from the box alone. A box's edge left pieces of the marks it ran through, each counted as a mark of another shape (a ring cut by the edge was 3 unnamed polygons, or 3 small marks inside the box); pieces beside a key column could hide the column; a legend sample just outside a box drawn tight round the legend was read as a piece of another shape. And an area read on its own can class marks otherwise than the whole sheet: `symbols --by style` puts a colour's fills in that colour's line style when the area holds one line style of the colour, so a filled key sample in a box took its outline's style, and a small fill inside a ring took the ring into one filled shape. A kind the plain summary names could then be unnamed (`legend -`) or renamed with the box, even when no box edge cut the key.
