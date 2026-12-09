@@ -36,6 +36,14 @@ import {
   usageLine,
 } from './table.ts';
 
+/** How near a colour must lie to one legend swatch to resemble it. */
+const RESEMBLE_FLAG = {
+  type: 'string',
+  value: '<d>',
+  summary:
+    'Print resembles: the one legend system a colour outside the legend lies within this colour distance of, default 30; --save keeps it without the flag; 0 for off',
+} as const;
+
 const UNITS_FLAG = {
   type: 'string',
   value: '<m|ft>',
@@ -122,7 +130,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       out: {
         type: 'string',
         value: '<file.png|file.svg>',
-        summary: 'Also draw it, labelled, on a grid',
+        summary: 'Also draw it, labelled',
       },
       risers: {
         type: 'string',
@@ -163,7 +171,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<layer>',
-        summary: 'Grey layer to list unassigned',
+        summary: 'Grey layer to list',
       },
       legend: {
         type: 'string',
@@ -186,6 +194,10 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<m>',
         summary: 'Legend-style m, default 0.5',
       },
+      'resemble-within': {
+        ...RESEMBLE_FLAG,
+        summary: 'Show; default 30; 0 off',
+      },
       'part-mm': {
         type: 'string',
         value: '<mm>',
@@ -198,7 +210,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       force: {
         type: 'boolean',
-        summary: 'Replace an --out or --xlsx file',
+        summary: 'Overwrite --out, --xlsx',
       },
       system: {
         type: 'string',
@@ -250,6 +262,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'boolean',
         summary: 'Leave out layers of referenced files, whose names hold a bar',
       },
+      'resemble-within': RESEMBLE_FLAG,
       gap: GAP,
       min: MIN,
       ...AREA_FLAGS,

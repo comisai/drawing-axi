@@ -86,6 +86,7 @@ import {
   knockoutsOf,
   list,
   NO_LAYER,
+  NO_RESEMBLANCE,
   NOT_IN_LEGEND,
   openSheet,
   PICTURE_NOTE,
@@ -93,6 +94,10 @@ import {
   parseBox,
   percent,
   pickLayers,
+  type Resemblance,
+  resemblance,
+  resemblanceText,
+  resembleWithin,
   resolvePath,
   round,
   save,
@@ -1945,10 +1950,42 @@ export async function summary(input: CommandInput): Promise<string> {
   const layerOfGroup = (group: string): string | undefined =>
     named.get(group)?.layer;
   const byLayer = apartGroups.some((g) => layerOfGroup(text(g.group)));
+  // The legend systems by colour, as this summary names them: a colour
+  // outside the legend resembles the one whose swatch lies near it.
+  const legendByColour = new Map<number, string>();
+  for (const sys of systems)
+    if (sys.in_legend === 'yes')
+      for (const m of text(sys.selector).matchAll(/#([0-9a-f]{6})\b/gi))
+        legendByColour.set(
+          Number.parseInt(m[1] as string, 16),
+          text(sys.system),
+        );
+  for (const r of legendRows) {
+    const hex = /^#([0-9a-f]{6})$/i.exec(text(r.color))?.[1];
+    const colour = hex ? Number.parseInt(hex, 16) : null;
+    if (colour !== null && !legendByColour.has(colour) && text(r.text))
+      legendByColour.set(colour, text(r.text));
+  }
+  const resembleD = resembleWithin(input.values);
+  const resembleOn = resembleD > 0 && legendByColour.size > 0;
+  const resembleShown = str(input.values, 'resemble-within') !== undefined;
+  const resembled: Array<{ color: string; resemblance: Resemblance }> = [];
+  /** The rows a swatch lies near, for the save's own resembles list. */
+  const likeOf = new Map<Row, Resemblance>();
   const unassigned: Row[] = apartGroups
     .map((g) => {
       const selector = selectorOf(text(g.group));
       const along = alongOf(text(g.group), selector);
+      // A layer row is filed by its layer, not its colour.
+      const hex = layerOfGroup(text(g.group))
+        ? null
+        : /@#([0-9a-f]{6})\b/i.exec(selector)?.[1];
+      const like: Resemblance =
+        resembleOn && hex
+          ? resemblance(Number.parseInt(hex, 16), legendByColour, resembleD)
+          : { system: null, near: [] };
+      if (resembleOn && hex)
+        resembled.push({ color: `#${hex.toLowerCase()}`, resemblance: like });
       const row: Row = {
         selector,
         length_m: round(num(g.length_m), 2),
@@ -1956,6 +1993,11 @@ export async function summary(input: CommandInput): Promise<string> {
         share_pct: shareOf(num(g.length_m)),
         labels: labelsOf(text(g.group), selector),
         labels_name: labelsNameOf(selector),
+        // Printed only when --resemble-within is given, so that the output
+        // read without it is as it was; --save always keeps it.
+        ...(resembleOn && resembleShown
+          ? { resembles: like.system ?? '-' }
+          : {}),
         // A layer row's grey is no legend colour of note.
         ...(sharesColour
           ? {
@@ -1972,13 +2014,34 @@ export async function summary(input: CommandInput): Promise<string> {
         run_labels: along,
         label_runs: labelRunsOf(text(g.group), along),
       });
+      if (resembleOn && like.near.length) likeOf.set(row, like);
       return row;
     })
     .sort((a, b) => num(b.length_m) - num(a.length_m));
-  const savedUnassigned = unassigned.map((u) => ({
+  const resembleLine = resembleOn
+    ? resemblanceText(resembled, resembleD)
+    : resembleD > 0 && resembleShown && apartGroups.length
+      ? NO_RESEMBLANCE
+      : null;
+  const savedUnassigned = unassigned.map(({ resembles: _, ...u }, i) => ({
     ...u,
-    ...evidence.get(u),
+    ...evidence.get(unassigned[i] as Row),
   }));
+  // Saved apart from the rows, at the end of the file, and only for the rows
+  // a swatch lies within the distance of, so that the rows read as they did.
+  const savedResembles = unassigned.flatMap((u) => {
+    const like = likeOf.get(u);
+    return like
+      ? [
+          {
+            selector: u.selector,
+            resembles: like.system ?? '-',
+            within: resembleD,
+            near: like.near.map((n) => ({ ...n })),
+          },
+        ]
+      : [];
+  });
   // Each total is the sum of the rows listed under it, to the centimetre.
   const totals = measureDoc
     ? {
@@ -3616,6 +3679,7 @@ export async function summary(input: CommandInput): Promise<string> {
       .join('; '),
     unassigned_note: unassignedNote,
     outside_view: bare ? null : outsideText,
+    resemblance: resembleShown ? resembleLine : null,
     file: name,
     page: `${sheet.page} of ${sheet.pages}`,
     scale: scale ? scaleLine(scale) : 'not stated',
@@ -3896,6 +3960,8 @@ export async function summary(input: CommandInput): Promise<string> {
       size_labels: text(measureDoc?.size_labels) || null,
       checks,
       not_read: notRead,
+      ...(savedResembles.length ? { resembles: savedResembles } : {}),
+      ...(resembleLine ? { resemblance: resembleLine } : {}),
     }),
   );
   const help = [
@@ -3935,6 +4001,7 @@ export async function summary(input: CommandInput): Promise<string> {
       [
         ...(unassigned.length || outside.length ? ['summary'] : []),
         ...(unassigned.length ? ['unassigned_note'] : []),
+        ...(resembleLine ? ['resemblance'] : []),
         ...(excludedM ? ['excluded_pipe'] : []),
         ...(outside.length && !bare ? ['outside_view'] : []),
       ],
@@ -4103,6 +4170,7 @@ function workbookTables(t: {
           'share_pct',
           'labels',
           'labels_name',
+          ...('resembles' in (t.unassigned[0] as Row) ? ['resembles'] : []),
           ...('legend_colour_of' in (t.unassigned[0] as Row)
             ? ['legend_colour_of']
             : []),
