@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.20
 
 - `bill --assign` of a colour `bill` itself would hold for the owner is refused until `--confirm` names the system the `--assign` files it under. Such a colour is one the legend does not list whose labels name a system but lie on fewer than `--min-label-runs` of its runs: without the `--assign`, `bill` keeps it out of every total and asks (`One labelled run: ... Include it in <system>?`). Before, only a colour a summary named with `--system` and marked `asked` was guarded, so a summary with no `--system` let an `--assign` file the run into a total without the owner's word.
   - Generality: the rule is `bill`'s own label filing, run without the caller's `--assign` entries; no colour, label, code or system is built in. `--min-label-runs` (default 2) stays the override for an office that labels every short run. A colour with no labels, one whose labels file it, and a layer are filed with `--assign` as before.
