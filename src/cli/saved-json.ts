@@ -61,7 +61,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'Line is {color, dash: string, width_pt: number, from, to: string, points: number}. Arrow is {color, from, to: string, length_pt, width_pt: number, filled: boolean}: to is the tip, and the head points from from to to. where is the box or the cloud polygon. summary is "none" when nothing in that place changed. A removed label has new "none"; an added label has old "none". outside holds changes that fall in no named region or cloud.',
   ],
   area: [
-    '{file: string, page: number, scale, settings: {opening_m, min_void_m2, cell_pt, turn_deg: number, region, exclude}, lines: string[],',
+    '{file: string, page: number, scale, settings: {opening_m, min_void_m2, cell_pt, turn_deg: number, view: auto|plan|section, region, exclude}, lines: string[],',
     ' outline: {how: string, polygon: P, perimeter_m, on_line: number, openings: {width_m, x, y: number}[]}, gross_m2, net_m2, outline_m2, precision_m2: number, walls?: string,',
     ' voids: {kind, basis: string, area_m2, stated_m2: number | null, label: string | null, x, y: number, polygon: P | null}[],',
     ' rooms: {room: string | null, label: string, stated_m2: number, measured_m2: number | null, x, y: number}[], rooms_stated_m2, rooms_matched: number, stated_gross: {text: string, stated: number}[],',

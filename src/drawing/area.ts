@@ -65,6 +65,16 @@ export interface Face {
   polygon: () => number[];
 }
 
+/** A space on the floor that runs across it from one side to the other. */
+export interface Strip {
+  /** The space's number, as `Face.id`. */
+  id: number;
+  /** Square points. */
+  area: number;
+  /** The grid axis it runs along: 'u' along the walls' rows, 'v' across them. */
+  axis: 'u' | 'v';
+}
+
 export interface Pocket extends Piece {
   /** The corners of the pocket's outline, in sheet points. */
   polygon: number[];
@@ -111,6 +121,14 @@ export interface Outline {
    * first.
    */
   attached: (minTouch: number, minWidth: number) => Pocket[];
+  /**
+   * Spaces on the floor that run across it from side to side: along one grid
+   * axis each spans at least `minShare` of the floor's own extent over the
+   * rows it holds, and is at least `minRatio` times as long as it is thick
+   * (its area over its length). A section's storeys, cut by level lines that
+   * run the whole width, are such strips; so is a corridor across a plan.
+   */
+  strips: (minShare: number, minRatio: number) => Strip[];
 }
 
 /**
@@ -1097,6 +1115,67 @@ export function outlineOf(
     faceAt,
     pockets,
     polygonWithout: (without) => ringOf(floorWithout(without)),
+    strips: (minShare, minRatio) => {
+      // The floor's extent along each row and column, and each space's box.
+      const rowLo = new Int32Array(h).fill(w);
+      const rowHi = new Int32Array(h).fill(-1);
+      const colLo = new Int32Array(w).fill(h);
+      const colHi = new Int32Array(w).fill(-1);
+      const iLo = new Int32Array(labels).fill(w);
+      const iHi = new Int32Array(labels).fill(-1);
+      const jLo = new Int32Array(labels).fill(h);
+      const jHi = new Int32Array(labels).fill(-1);
+      for (let index = 0; index < n; index++) {
+        if (!inMain(index)) continue;
+        const i = index % w;
+        const j = (index - i) / w;
+        if (i < (rowLo[j] as number)) rowLo[j] = i;
+        if (i > (rowHi[j] as number)) rowHi[j] = i;
+        if (j < (colLo[i] as number)) colLo[i] = j;
+        if (j > (colHi[i] as number)) colHi[i] = j;
+        const g = grown[index] as number;
+        if (g < 2) continue;
+        if (i < (iLo[g] as number)) iLo[g] = i;
+        if (i > (iHi[g] as number)) iHi[g] = i;
+        if (j < (jLo[g] as number)) jLo[g] = j;
+        if (j > (jHi[g] as number)) jHi[g] = j;
+      }
+      // The floor's extent over a run of rows (or columns): its widest reach.
+      const reach = (
+        lo: Int32Array,
+        hi: Int32Array,
+        from: number,
+        to: number,
+      ) => {
+        let a = Infinity;
+        let b = -Infinity;
+        for (let k = from; k <= to; k++) {
+          if ((hi[k] as number) < 0) continue;
+          a = Math.min(a, lo[k] as number);
+          b = Math.max(b, hi[k] as number);
+        }
+        return b >= a ? b - a + 1 : 0;
+      };
+      const { roomCells: cells } = rooms();
+      const out: Strip[] = [];
+      for (let g = 2; g < labels; g++) {
+        const count = cells[g] as number;
+        if (!count || (iHi[g] as number) < 0) continue;
+        const along = (iHi[g] as number) - (iLo[g] as number) + 1;
+        const across = (jHi[g] as number) - (jLo[g] as number) + 1;
+        const floorU = reach(rowLo, rowHi, jLo[g] as number, jHi[g] as number);
+        const floorV = reach(colLo, colHi, iLo[g] as number, iHi[g] as number);
+        const area = count * c2;
+        if (along >= floorU * minShare && along >= (count / along) * minRatio)
+          out.push({ id: g, area, axis: 'u' });
+        else if (
+          across >= floorV * minShare &&
+          across >= (count / across) * minRatio
+        )
+          out.push({ id: g, area, axis: 'v' });
+      }
+      return out;
+    },
     attached: (minTouch, minWidth) => {
       const touch = new Float64Array(labels);
       const wide = new Uint8Array(labels);

@@ -83,6 +83,21 @@ const FRAME_SHARE = 0.9;
 const ATTACHED_M = 1;
 /** Attached spaces are taken off only while they are at most this share of the outline. */
 const ATTACHED_SHARE = 0.25;
+/**
+ * A storey band: a space that runs across the whole outline, at least this
+ * share of the floor's own reach over its rows [default].
+ */
+const STRIP_SPAN = 0.9;
+/** And at least this many times as long as it is thick [default]. */
+const STRIP_RATIO = 4;
+/**
+ * At least this many such strips along one axis, one over another, make the
+ * outline a section or a riser diagram [default]: a plan has a corridor or
+ * two across it, not a stack.
+ */
+const MIN_STACK = 3;
+/** What --view takes: auto reads the sheet's own strips. */
+const VIEWS = ['auto', 'plan', 'section'] as const;
 /** A void's stated area is used when the lines round it close a space this far from it. */
 const STATED_SHARE = 0.1;
 /** A floor chosen without --layer covers at least this share of the sheet. */
@@ -464,6 +479,12 @@ export function area(input: CommandInput): string {
   const minVoid = positiveNumber(input.values, 'min-void', MIN_VOID_M2, 1e6);
   const limit = positiveInt(input.values, 'limit', 10);
   const full = input.values.full === true;
+  const viewFlag = str(input.values, 'view') ?? 'auto';
+  if (!(VIEWS as readonly string[]).includes(viewFlag))
+    throw usage(
+      '--view takes auto, plan or section: plan takes every marked void off, section takes none off in a strip across the outline.',
+    );
+  const view = viewFlag as (typeof VIEWS)[number];
   const area = areaOf(input.values);
   const voidPoints = list(input.values, 'void').map((text) => {
     const parts = text.split(',').map((p) => p.trim());
@@ -828,10 +849,33 @@ export function area(input: CommandInput): string {
   for (const p of voidPoints)
     markers.push({ kind: 'named', x: p.x, y: p.y, label: null, stated: null });
 
+  // Storey bands: spaces that run across the whole outline. A stack of them
+  // along one axis is a section's or a riser diagram's storeys, cut by level
+  // lines that run the whole width: no void marked in one is taken off. A
+  // lone strip, such as a corridor across a plan, is not told from a void,
+  // so a word in it takes nothing off either; its own cross still does.
+  // --view plan reads none; --view section takes any strip for a storey.
+  const strips =
+    view === 'plan'
+      ? []
+      : outline
+          .strips(STRIP_SPAN, view === 'section' ? 1 : STRIP_RATIO)
+          .filter((st) => st.area <= outline.area * ROOM_SHARE);
+  const along = { u: 0, v: 0 };
+  for (const st of strips) along[st.axis]++;
+  const stackAxis: 'u' | 'v' = along.v > along.u ? 'v' : 'u';
+  const stack = along[stackAxis];
+  const section = view === 'section' ? stack > 0 : stack >= MIN_STACK;
+  const stripOf = new Map(strips.map((st) => [st.id, st]));
+  const bandBasis = `not taken off: a storey band, a strip across the whole outline, one of ${stack} one over another as the storeys of a section are`;
+  const stripBasis =
+    'not taken off: the space round it is a strip across the whole outline, as a corridor or a storey of a section is, and these lines do not tell it from a void. Name it with --void to take it off';
+
   // Each void is the space round its mark; one space is one void.
   const reach = 0.6 * ptPerM;
   const voids: VoidRow[] = [];
   const faces = new Map<number, VoidRow>();
+  const bands = new Map<number, VoidRow>();
   let smallVoids = 0;
   let namedOutside = 0;
   for (const mk of markers) {
@@ -840,21 +884,55 @@ export function area(input: CommandInput): string {
       continue;
     }
     const face = outline.faceAt(mk.x, mk.y, mk.kind === 'cross' ? 0 : reach);
+    // A space named with --void is the caller's.
+    const strip =
+      mk.kind !== 'named' && face !== null ? stripOf.get(face.id) : undefined;
+    if (strip && section && strip.axis === stackAxis) {
+      // One band, one row, as one closed space is one void.
+      const had = bands.get(strip.id);
+      if (had) {
+        if (!had.label && mk.label) had.label = mk.label;
+        if (had.stated_m2 === null && mk.stated !== null)
+          had.stated_m2 = mk.stated;
+        if (had.kind === 'cross' && mk.kind !== 'cross') had.kind = mk.kind;
+        continue;
+      }
+      const row: VoidRow = {
+        kind: mk.kind,
+        area_m2: null,
+        basis: bandBasis,
+        label: mk.label,
+        x: Math.round(mk.x),
+        y: Math.round(mk.y),
+        stated_m2: mk.stated,
+        polygon: null,
+      };
+      bands.set(strip.id, row);
+      voids.push(row);
+      continue;
+    }
     // A space that also holds a room's stated area is that room's: the lines
-    // round the void's mark do not close the void itself. A space named with
-    // --void is the caller's.
+    // round the void's mark do not close the void itself.
     const roomsSpace =
       mk.kind !== 'named' &&
       face !== null &&
       rooms.some((r) => outline.faceAt(r.x, r.y, reach)?.id === face.id);
+    // A lone strip is not told from a void by a word in it; a cross whose
+    // corners fit it marks it.
+    const lone = strip !== undefined && mk.kind !== 'cross' && !roomsSpace;
     const enclosed =
-      face !== null && face.area <= outline.area * ROOM_SHARE && !roomsSpace
+      face !== null &&
+      face.area <= outline.area * ROOM_SHARE &&
+      !roomsSpace &&
+      !lone
         ? face
         : null;
     let areaM2: number | null = null;
     let basis = roomsSpace
       ? "not closed by these lines: the space round it holds a room's stated area"
-      : 'not closed by these lines';
+      : lone
+        ? stripBasis
+        : 'not closed by these lines';
     let polygon: number[] | null = null;
     if (enclosed) {
       const measured = m2(enclosed.area);
@@ -1115,6 +1193,10 @@ export function area(input: CommandInput): string {
       `Only ${Math.round(outline.onLine * 100)}% of the outline runs on a drawn line: openings close most of it. Check the picture with --out, or name the walls with --layer`,
     );
   if (implied) warnings.push(implied);
+  if (section && view === 'auto')
+    warnings.push(
+      `The outline is cut into ${stack} strips that each run across the whole outline, one over another, as the storeys of a section or a riser diagram do: a section has no floor area, so no void marked in them is taken off. If this is a floor plan, pass --view plan`,
+    );
 
   // The picture: the lines in grey, the outline in red, voids in blue and
   // notches in orange.
@@ -1204,6 +1286,7 @@ export function area(input: CommandInput): string {
     settings: {
       opening_m: openingM,
       min_void_m2: minVoid,
+      view,
       cell_pt: round(outline.cell, 3),
       turn_deg: round(outline.turn, 2),
       region: area.region,
@@ -1281,7 +1364,10 @@ export function area(input: CommandInput): string {
     centre_m2: r.centre_m2 ?? '-',
     at: at(r.x, r.y),
   }));
-  const summary = `gross ${round(gross, 1)} m²${voids.length ? `, net ${round(net, 1)} m² after ${plural(voids.length, 'void')}` : ', no voids marked'}${recesses.length ? `; ${plural(recesses.length, 'recess', 'recesses')} left out` : ''}`;
+  // Voids with no area are listed, not taken off: the summary says so.
+  const taken = voids.filter((v) => v.area_m2 !== null).length;
+  const notTaken = voids.length - taken;
+  const summary = `gross ${round(gross, 1)} m²${voids.length ? `, net ${round(net, 1)} m²${taken ? ` after ${plural(taken, 'void')}` : ''}` : ', no voids marked'}${notTaken ? `; ${plural(notTaken, 'marked void')} not taken off, basis says why` : ''}${recesses.length ? `; ${plural(recesses.length, 'recess', 'recesses')} left out` : ''}`;
   const doc: Row = {
     summary,
     file: name,
