@@ -727,6 +727,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<x,y>',
         summary: 'Space round this point is a void',
       },
+      view: {
+        type: 'string',
+        value: '<auto|plan|section>',
+        summary:
+          'auto: a stack of strips across the outline is a section, and no void marked in one is taken off; plan: none is; section: any strip is a storey. Default auto',
+      },
       ...AREA_FLAGS,
       ...SCALE_FLAGS,
       out: {
