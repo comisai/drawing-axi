@@ -10,6 +10,7 @@ import { isFill } from '../drawing/hatch.ts';
 import {
   captionBeside,
   cutBoxes,
+  edgeCuts,
   GAP_LINES,
   gapCrossings,
   type KeyItem,
@@ -20,7 +21,6 @@ import {
   standsAlone,
   styleFamily,
   symbolLike,
-  underSample,
 } from '../drawing/key.ts';
 import { LEGEND_CONFIDENCE, type LegendEntry } from '../drawing/legend.ts';
 import { mainView, outsideParts } from '../drawing/mainview.ts';
@@ -2369,62 +2369,24 @@ export async function summary(input: CommandInput): Promise<string> {
     keyed: boolean;
   }
   const sampled: Sample[] = [];
-  // A legend in a box left out still gives its samples: they are read
-  // round the legend, and only a sample beside its caption is taken.
+  // With --exclude boxes, every mark is read from the sheet read as without
+  // them (the plain summary's own symbol read), and a mark whose middle lies
+  // in a box is left out of the counts, as measure --exclude leaves out a run
+  // by its middle. Such a mark is key_only: a legend's or key's sample there
+  // is still read as a sample, and nothing in a box is counted. So each mark
+  // is classed and grouped as the plain summary classes it, and every kind
+  // the plain summary names is named the same: a box read on its own, or the
+  // sheet read with the boxes cut out, would class some otherwise (a fill
+  // joins its colour's one line style where the area read holds one, and a
+  // box's edge leaves pieces of the marks it runs through).
   const leftOut = (p: Json) =>
     excluded.some((b) => inBox(b, num(p.x), num(p.y)));
-  const keyPlaces =
-    legendBox && excluded.length
-      ? rows(
-          await run(
-            symbols,
-            {
-              by: 'style',
-              region: [
-                legendBox[0] - LEGEND_MARGIN,
-                legendBox[1] - LEGEND_MARGIN,
-                legendBox[2] + LEGEND_MARGIN,
-                legendBox[3] + LEGEND_MARGIN,
-              ].join(','),
-            },
-            'legend symbols',
-          ),
-          'places',
-        )
-          .filter(leftOut)
-          .map((p): Json => ({ ...p, key_only: true }))
-      : [];
-  // A symbol key in a box left out still gives its samples, as a legend
-  // there does: each box is read again for the key search alone. Its places
-  // are key_only, so none is counted as placed, and only those a key column
-  // takes are kept, as samples. What the legend's own re-reading holds is
-  // left to it.
-  const keyLeftOut: Json[] = [];
-  if (!keyGiven)
-    for (const [i, b] of excluded.entries()) {
-      const key = `key symbols ${i + 1}`;
-      try {
-        await symbols({
-          values: { ...shared, by: 'style', region: boxText(b), save: key },
-          positionals: [file],
-          tokens: [],
-          io,
-        });
-      } catch (error) {
-        if (!(error instanceof AxiError) || error.code === 'timed_out')
-          throw error;
-        continue;
-      }
-      for (const p of rows(
-        (kept.get(key) as Json | undefined) ?? null,
+  const sheetRead: Json[] = excluded.length
+    ? rows(
+        await run(symbols, { by: 'style', exclude: viewBoxes }, 'key symbols'),
         'places',
-      ))
-        if (inBox(b, num(p.x), num(p.y)) && !nearLegend(num(p.x), num(p.y)))
-          keyLeftOut.push({ ...p, key_only: true });
-    }
-  // A second plan's symbols are sized at its own scale, so a drain there
-  // is the same kind as one on the plan.
-  const places = [...keyPlaces, ...rows(symbolDoc, 'places'), ...planPlaces];
+      ).map((p): Json => (leftOut(p) ? { ...p, key_only: true } : p))
+    : rows(symbolDoc, 'places');
   // A sample's size on the sheet: from metres at the place's scale, or as
   // drawn on paper on a sheet with no scale, for a sample in the legend's
   // box or a key. With no scale and no legend box, a symbol beside a word
@@ -2439,6 +2401,9 @@ export async function summary(input: CommandInput): Promise<string> {
     const placePtPerM = num(p.pt_per_m) || ptPerM;
     return placePtPerM ? sizeMetres(size) * placePtPerM : 0;
   };
+  // A second plan's symbols are sized at its own scale, so a drain there
+  // is the same kind as one on the plan.
+  const places = [...sheetRead, ...planPlaces];
   // The symbol key: the box --key gives, where each captioned symbol is a
   // sample and every other is the key's; or each column of captioned
   // samples apart from the legend (keyColumns), captions on either side.
@@ -2449,7 +2414,7 @@ export async function summary(input: CommandInput): Promise<string> {
   if (keyGiven) {
     keyBoxes.push({ box: keyGiven, how: 'given' });
     for (const p of places) {
-      if (p.key_only || !inBox(keyGiven, num(p.x), num(p.y))) continue;
+      if (!inBox(keyGiven, num(p.x), num(p.y))) continue;
       const sizePt = sizePtOf(p);
       keyed.set(
         p,
@@ -2539,63 +2504,16 @@ export async function summary(input: CommandInput): Promise<string> {
         column.map((i) => found[i] as KeyRow),
       );
     };
-    const planMarks = rows(symbolDoc, 'places');
-    const sheetPlaces = [...planMarks, ...keyLeftOut];
-    let columns = columnsOf(sheetPlaces);
-    // A column whose samples an --exclude edge cuts (cutBoxes) has them
-    // read whole: the sheet is read again as without the boxes, and each
-    // place there that the edge runs through, in the column's strip, stands
-    // for what was read under it: the pieces the box made, inside and out.
-    // The rest of the column is read as before.
     const markOf = (p: Json) => ({
       x: num(p.x),
       y: num(p.y),
       sizePt: sizePtOf(p),
     });
-    const cut = excluded.length
-      ? columns
-          .map((column) => {
-            const samples = column.map((m) => m.item);
-            return {
-              samples,
-              boxes: cutBoxes(samples, excluded, sheetPlaces.map(markOf)),
-            };
-          })
-          .filter((c) => c.boxes.length)
-      : [];
-    const wholePlaces = new Set<Json>();
-    if (cut.length) {
-      const key = 'key read whole';
-      try {
-        await symbols({
-          values: { ...shared, by: 'style', exclude: viewBoxes, save: key },
-          positionals: [file],
-          tokens: [],
-          io,
-        });
-      } catch (error) {
-        if (!(error instanceof AxiError) || error.code === 'timed_out')
-          throw error;
-      }
-      for (const p of rows(
-        (kept.get(key) as Json | undefined) ?? null,
-        'places',
-      ))
-        if (cut.some((c) => cutBoxes(c.samples, c.boxes, [markOf(p)]).length))
-          wholePlaces.add({ ...p, key_only: true });
-    }
-    const underWhole = (p: Json) =>
-      [...wholePlaces].some((w) => underSample(markOf(w), num(p.x), num(p.y)));
-    if (wholePlaces.size)
-      columns = columnsOf([
-        ...sheetPlaces.filter((p) => !underWhole(p)),
-        ...wholePlaces,
-      ]);
+    const columns = columnsOf(sheetRead);
     for (const members of columns) {
       for (const m of members)
         for (const p of m.ps) {
           keyed.set(p, m.caption);
-          if (p.key_only) places.push(p);
         }
       keyBoxes.push({
         box: {
@@ -2635,27 +2553,25 @@ export async function summary(input: CommandInput): Promise<string> {
         how: 'column',
       });
     }
-    // A plan mark under a sample read whole is that sample's: a piece of
-    // it, or the same part read before. Each sample a box cuts is named in
-    // a check.
-    const wholeSamples = [...keyed].filter(
-      ([w, label]) => label && wholePlaces.has(w),
-    ) as Array<[Json, Label]>;
-    for (const p of planMarks)
-      if (
-        !keyed.has(p) &&
-        wholeSamples.some(([w]) => underSample(markOf(w), num(p.x), num(p.y)))
-      )
-        keyed.set(p, null);
-    for (const [w, label] of wholeSamples) {
-      const box = excluded.find(
-        (b) => cutBoxes([markOf(w)], [b], [markOf(w)]).length,
-      );
-      if (box)
-        cutSamples.add(
-          `${label.text.trim()} at ${Math.round(num(w.x))},${Math.round(num(w.y))} (--exclude ${boxText(box)})`,
+    // A key column whose samples an --exclude edge runs through (cutBoxes)
+    // is read whole, as every mark is with boxes; the check names each
+    // sample the edge cuts, with its box.
+    if (excluded.length)
+      for (const members of columns) {
+        const boxes = cutBoxes(
+          members.map((m) => m.item),
+          excluded,
+          sheetRead.map(markOf),
         );
-    }
+        for (const m of members)
+          for (const p of m.ps) {
+            const box = boxes.find((b) => edgeCuts(b, markOf(p)));
+            if (box)
+              cutSamples.add(
+                `${m.caption.text.trim()} at ${Math.round(num(p.x))},${Math.round(num(p.y))} (--exclude ${boxText(box)})`,
+              );
+          }
+      }
   }
   for (const p of places) {
     const x = num(p.x);

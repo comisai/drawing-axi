@@ -88,6 +88,11 @@ function squareOf(m: Mark): Box {
   return { x0: m.x - h, y0: m.y - h, x1: m.x + h, y1: m.y + h };
 }
 
+/** Whether a box's edge runs through a mark's square (grown by CUT_EDGE): part of it in the box, part out. */
+export function edgeCuts(box: Box, m: Mark): boolean {
+  return edgeThrough(box, squareOf(m));
+}
+
 /**
  * The boxes whose edge cuts a key column's samples: the edge runs through
  * the strip the column's samples fill and through a mark whose middle stands
