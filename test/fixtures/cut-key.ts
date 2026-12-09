@@ -25,6 +25,11 @@ export const CUT_KEY = {
   cut: '30,30,330,136',
   /** An --exclude box that holds the whole key. */
   whole: '30,30,330,210',
+  /**
+   * An --exclude box that holds every row but the last, whose lower edge
+   * cuts the square sample of the end row.
+   */
+  end: '30,30,330,162',
   /** Placed on the plan, of each sample's kind (without `near`). */
   placed: { disc: 4, ring: 3, rayed: 3, square: 2 },
 } as const;

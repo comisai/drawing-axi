@@ -137,6 +137,23 @@ describe('summary --exclude round a whole key', () => {
     });
   }
 
+  it("counts a plan mark a box's edge runs through by its middle", async () => {
+    // As measure --exclude leaves a run out by its middle: a ring whose
+    // middle is outside the box is counted whole, of the plain summary's
+    // kind and name, and one whose middle is inside is not counted; no
+    // piece the edge leaves is a mark of its own.
+    const ring = (k: string) => k.startsWith('circle 0.4 x 0.4 m');
+    const plain = await summary('en.pdf');
+    const out = await summary('en.pdf', '--exclude', BOXED_KEY.ringsOut);
+    assert.deepEqual(named(out), named(plain));
+    const inside = await summary('en.pdf', '--exclude', BOXED_KEY.ringsIn);
+    assert.deepEqual(
+      named(inside),
+      named(plain).filter((k) => !ring(k)),
+    );
+    assert.ok(named(plain).some(ring), named(plain).join('; '));
+  });
+
   it('reads no key from the box on a sheet with none', async () => {
     const plain = await summary('none.pdf');
     const boxed = await summary('none.pdf', '--exclude', BOXED_KEY.key);

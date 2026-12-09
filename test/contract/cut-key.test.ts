@@ -95,6 +95,18 @@ describe('summary --exclude across a key sample', () => {
       assert.equal(cutCheck(plain), undefined);
     });
 
+    it(`reads the end row a box cuts, the other rows inside it (${lang})`, async () => {
+      const plain = await summary(file);
+      const end = await summary(file, '--exclude', CUT_KEY.end);
+      assert.deepEqual(counts(end), counts(plain));
+      assert.deepEqual(named(end), named(plain));
+      // Each key row whole, its sample's shape, size and style too.
+      assert.deepEqual(end.legend_placed, plain.legend_placed);
+      const check = cutCheck(end);
+      assert.equal(check?.result, 'pass');
+      assert.match(check?.detail ?? '', new RegExp(CUT_KEY_CAPTIONS[lang][3]));
+    });
+
     it(`reads a box that holds the whole key as before (${lang})`, async () => {
       const plain = await summary(file);
       const whole = await summary(file, '--exclude', CUT_KEY.whole);

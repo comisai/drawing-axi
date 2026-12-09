@@ -37,6 +37,12 @@ export const BOXED_KEY = {
    * middle stays outside.
    */
   tight: '885,85,1105,187',
+  /**
+   * --exclude boxes whose lower edge runs through the plan's row of rings
+   * (their middles at y 486.8): above the middles, and below them.
+   */
+  ringsOut: '100,420,700,485',
+  ringsIn: '100,420,700,489',
   /** An --exclude box round the title block, clear of the key. */
   title: '885,635,1175,755',
   /** Placed on the plan, of each sample's kind. */
