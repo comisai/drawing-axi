@@ -384,3 +384,201 @@ describe('summary --system and a colour whose own tags name it', () => {
     );
   });
 });
+
+// A colour the legend does not list, whose labels name a system but lie on
+// fewer runs than --min-label-runs, with no `summary --system` naming it:
+// the bill itself keeps it out of the totals and asks. An --assign that
+// files it is refused the same way until --confirm names the system it
+// files it under; the owner's answer. Two conventions of the same labels
+// (Latin font and Hebrew stroke-font words), a colour tagged by a code on
+// one run, and the sheet lacking labels, which holds nothing.
+describe('bill --assign of a colour the bill holds for the owner', () => {
+  before(async () => {
+    dir ??= fixtureFolder();
+    for (const script of ['latin', 'hebrew'] as const)
+      writeFileSync(
+        join(dir, `a-${script}.pdf`),
+        wordedSheet(script, { oneRun: true }),
+      );
+    writeFileSync(
+      join(dir, 'a-bare.pdf'),
+      wordedSheet('latin', { labels: false, oneRun: true }),
+    );
+    for (const f of ['a-latin', 'a-hebrew', 'a-bare'])
+      await ok('summary', `${f}.pdf`, '--save', `${f}-plain.json`);
+    // A third convention: pipe labels of a code and a DN size, both on the
+    // long run of the two.
+    writeFileSync(
+      join(dir, 't-coded.pdf'),
+      plumbingSheet({
+        titleStrip: 'right',
+        extra: (c: Content) => {
+          c.pen(0x00a0a0, 1.2);
+          c.line(LONG.x0, LONG.y, LONG.x1, LONG.y);
+          c.line(SHORT.x, SHORT.y0, SHORT.x, SHORT.y1);
+          c.grey(0, 1);
+          c.text('SW-1 DN50', LONG.x0 + 20, LONG.y - 1.5, 7);
+          c.text('SW-1 DN65', LONG.x0 + 120, LONG.y - 1.5, 7);
+        },
+      }),
+    );
+    await ok('summary', 't-coded.pdf', '--save', 't-coded-plain.json');
+  });
+
+  const heldBy = (key: string, target: string, named: string, metres: number) =>
+    new RegExp(
+      `^--assign 1 files ${key.replace(/[()]/g, '\\$&')} under ${target}, but bill holds ${WORDED_COLOURS.oneRun.replace(/[()]/g, '\\$&')} for the owner \\(its labels name ${named} but lie on fewer than 2 of its runs, a colour the legend does not list\\): its ${metres} m stay out of the totals until the owner answers\\. Ask in the answer; pass --confirm '${target}' with this --assign only after the owner says it is ${target}\\.$`,
+    );
+
+  for (const script of ['latin', 'hebrew'] as const) {
+    const row = WORDED[script].legend[0];
+    const file = `F1=a-${script}-plain.json`;
+
+    it(`asks about it with no --assign (${script})`, async () => {
+      const doc = await ok('bill', file, '--xlsx', `p-${script}.xlsx`);
+      const ask = rowsOf(doc, 'answer').find(
+        (l) => l.code === WORDED_COLOURS.oneRun,
+      );
+      assert.equal(ask?.kind, 'ask');
+      assert.match(String(ask?.text), /One labelled run/);
+    });
+
+    it(`refuses --assign of it, under its labels' system or another (${script})`, async () => {
+      for (const [i, [key, target]] of [
+        [WORDED_COLOURS.oneRun, row],
+        [`(no layer)@${WORDED_COLOURS.oneRun}`, row],
+        [WORDED_COLOURS.oneRun, 'Cold extension'],
+      ].entries()) {
+        const r = await run(
+          'bill',
+          file,
+          '--xlsx',
+          `p-${script}-held-${i}.xlsx`,
+          '--assign',
+          `${key}=${target}`,
+        );
+        assert.equal(r.code, 2, r.stdout);
+        assert.match(
+          String(body(r.stdout).message),
+          heldBy(key as string, target as string, row, WORDED_M.oneRun),
+        );
+      }
+    });
+
+    it(`files it with --assign and --confirm of that system (${script})`, async () => {
+      const doc = await ok(
+        'bill',
+        file,
+        '--xlsx',
+        `p-${script}-ok.xlsx`,
+        '--assign',
+        `${WORDED_COLOURS.oneRun}=Cold extension`,
+        '--confirm',
+        'cold extension',
+      );
+      const floor = rowsOf(doc, 'floors')[0];
+      assert.equal(floor?.length_m, LEGEND_M + WORDED_M.cold + WORDED_M.oneRun);
+      assert.equal(floor?.unassigned_m, WORDED_M.mixed);
+      assert.ok(
+        !rowsOf(doc, 'answer').some((l) => l.code === WORDED_COLOURS.oneRun),
+      );
+    });
+
+    it(`still files a colour it does not hold with --assign (${script})`, async () => {
+      const doc = await ok(
+        'bill',
+        file,
+        '--xlsx',
+        `p-${script}-mixed.xlsx`,
+        '--assign',
+        `${WORDED_COLOURS.mixed}=Mixed`,
+      );
+      const ask = rowsOf(doc, 'answer').find(
+        (l) => l.code === WORDED_COLOURS.oneRun,
+      );
+      assert.equal(ask?.kind, 'ask');
+    });
+
+    it(`files it with --assign where --min-label-runs 1 files it by its labels (${script})`, async () => {
+      await ok(
+        'bill',
+        file,
+        '--xlsx',
+        `p-${script}-runs1.xlsx`,
+        '--min-label-runs',
+        '1',
+        '--assign',
+        `${WORDED_COLOURS.oneRun}=Cold extension`,
+      );
+    });
+  }
+
+  it('refuses --confirm that names no held --assign', async () => {
+    const r = await run(
+      'bill',
+      'F1=a-latin-plain.json',
+      '--xlsx',
+      'p-bad.xlsx',
+      '--assign',
+      `${WORDED_COLOURS.oneRun}=Cold extension`,
+      '--confirm',
+      'Cold extension',
+      '--confirm',
+      'Steam',
+    );
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(
+      String(body(r.stdout).message),
+      /^--confirm Steam names no asked system/,
+    );
+  });
+
+  it('refuses --assign of a colour whose code labels lie on one run', async () => {
+    const doc = await ok(
+      'bill',
+      'F1=t-coded-plain.json',
+      '--xlsx',
+      't-coded.xlsx',
+    );
+    const ask = rowsOf(doc, 'answer').find((l) => l.code === TEAL);
+    assert.equal(ask?.kind, 'ask', JSON.stringify(rowsOf(doc, 'answer')));
+    for (const target of ['SW-1', 'Storm']) {
+      const r = await run(
+        'bill',
+        'F1=t-coded-plain.json',
+        '--xlsx',
+        `t-coded-${target}.xlsx`,
+        '--assign',
+        `${TEAL}=${target}`,
+      );
+      assert.equal(r.code, 2, r.stdout);
+      assert.match(
+        String(body(r.stdout).message),
+        new RegExp(
+          `^--assign 1 files ${TEAL} under ${target}, but bill holds ${TEAL} for the owner \\(its labels name SW-1 but lie on fewer than 2 of its runs`,
+        ),
+      );
+    }
+    await ok(
+      'bill',
+      'F1=t-coded-plain.json',
+      '--xlsx',
+      't-coded-ok.xlsx',
+      '--assign',
+      `${TEAL}=Storm`,
+      '--confirm',
+      'Storm',
+    );
+  });
+
+  it('files a colour with --assign on the sheet lacking labels, which holds nothing', async () => {
+    await ok(
+      'bill',
+      'F1=a-bare-plain.json',
+      '--xlsx',
+      'p-bare.xlsx',
+      '--assign',
+      `${WORDED_COLOURS.oneRun}=Cold extension`,
+    );
+  });
+});
