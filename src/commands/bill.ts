@@ -193,6 +193,9 @@ const WORDS = {
     measured: 'measured',
     filed: 'filed by labels',
     legendBasis: 'filed by legend colour',
+    resembledBasis: 'filed by resemblance',
+    resembledRemark: (key: string, system: string, d: number, within: number) =>
+      `colour ${key}, not in the legend: it resembles ${system}'s swatch (${d}, within ${within}) and no other, and no label names it`,
     legendRemark: (key: string, row: string, several: boolean) =>
       `colour ${key}, the legend's colour for ${row}${several ? ': the row names several systems, so they are one combined row' : ''}`,
     overlapBasis: 'overlap: counted once',
@@ -410,6 +413,9 @@ const WORDS = {
     measured: 'נמדד',
     filed: 'שויך לפי תוויות',
     legendBasis: 'שויך לפי צבע המקרא',
+    resembledBasis: 'שויך לפי דמיון',
+    resembledRemark: (key: string, system: string, d: number, within: number) =>
+      `צבע ${key}, לא במקרא: דומה לדוגמת ${system} (${d}, בתוך ${within}) ולא לאחרת, ואין תווית שמציינת אותו`,
     legendRemark: (key: string, row: string, several: boolean) =>
       `צבע ${key}, צבע המקרא של ${row}${several ? ': השורה מונה כמה מערכות, ולכן הן שורה משולבת אחת' : ''}`,
     overlapBasis: 'חפיפה: נספר פעם אחת',
@@ -2944,6 +2950,10 @@ export async function bill(input: CommandInput): Promise<string> {
   // A colour the legend gives a row is that row's, under the row's own
   // text, even where a --system list named other systems: a legend colour
   // is never left unassigned.
+  // The caller's own --assign entries, before the legend and labels add to
+  // them: one that files a colour under the system it resembles is filed
+  // by resemblance.
+  const given = new Map(assign);
   const legendFiled = legendColourFilings(sheets, assign);
   for (const [key, f] of legendFiled) assign.set(key, f.system);
   const labelled = assignByLabels(
@@ -3024,6 +3034,41 @@ export async function bill(input: CommandInput): Promise<string> {
     }
     return line;
   };
+  // An --assign that files a colour under the one legend system its summary
+  // says it resembles (resembles), where no label names a system, is filed
+  // by resemblance: so says its basis. Every row the key files must say so.
+  const resembledKeys = new Map<
+    string,
+    { system: string; distance: number; within: number } | null
+  >();
+  const noteResembled = (
+    filed: { system: string; key: string },
+    u: Json,
+    doc: Json,
+  ) => {
+    // The summary saves what each unassigned colour resembles apart from
+    // its rows, under resembles, by selector.
+    const like = rows(doc, 'resembles').find(
+      (r) => text(r.selector) === text(u.selector),
+    );
+    const near = like?.near;
+    const first = Array.isArray(near)
+      ? (near[0] as Json | undefined)
+      : undefined;
+    const by =
+      like &&
+      given.get(filed.key) === filed.system &&
+      !legendFiled.has(filed.key) &&
+      text(like.resembles) === filed.system &&
+      (!text(u.labels_name) || text(u.labels_name) === '-')
+        ? {
+            system: filed.system,
+            distance: num(first?.distance),
+            within: num(like.within),
+          }
+        : null;
+    if (!resembledKeys.has(filed.key) || !by) resembledKeys.set(filed.key, by);
+  };
   const sumFails: string[] = [];
   for (const s of sheets) {
     if (!s.measured) continue;
@@ -3053,6 +3098,7 @@ export async function bill(input: CommandInput): Promise<string> {
     for (const u of rows(s.doc, 'unassigned')) {
       const filed = filedRow(assign, u);
       if (!filed) continue;
+      noteResembled(filed, u, s.doc);
       const line = lineOf(s.floor, filed.system, w.unsized, filed.key);
       line.length += num(u.length_m);
       line.sheets.set(s.file, (line.sheets.get(s.file) ?? 0) + num(u.length_m));
@@ -3192,17 +3238,27 @@ export async function bill(input: CommandInput): Promise<string> {
           ? own.map(([s, m]) => `${s} ${r1(m)} m`).join('; ')
           : (own[0]?.[0] ?? null);
       const byLegend = l.filed ? legendFiled.get(l.filed) : undefined;
+      const resembled = l.filed ? resembledKeys.get(l.filed) : undefined;
       cells[C.basis] = l.filed
         ? byLegend
           ? w.legendBasis
-          : w.filed
+          : resembled
+            ? w.resembledBasis
+            : w.filed
         : l.size === w.allSizes
           ? w.overlapBasis
           : w.measured;
       cells[C.remarks] = l.filed
         ? byLegend
           ? w.legendRemark(byLegend.code, byLegend.row, byLegend.several)
-          : w.filedRemark(l.filed)
+          : resembled
+            ? w.resembledRemark(
+                l.filed,
+                resembled.system,
+                resembled.distance,
+                resembled.within,
+              )
+            : w.filedRemark(l.filed)
         : l.size === w.unsized
           ? w.noSize
           : l.size === w.allSizes
@@ -4138,6 +4194,26 @@ export async function bill(input: CommandInput): Promise<string> {
     rooms: roomsRead
       ? { read: roomsRead, sheet: roomRows.length > 0 }
       : undefined,
+    resembled: [...resembledKeys].flatMap(([key, r]) =>
+      r
+        ? [
+            {
+              code: key,
+              system: r.system,
+              distance: r.distance,
+              within: r.within,
+              floors: floors
+                .map((floor): [string, number] => [
+                  floor,
+                  [...(lines.get(floor)?.values() ?? [])]
+                    .filter((l) => l.filed === key)
+                    .reduce((t, l) => t + Math.max(0, l.length - l.once), 0),
+                ])
+                .filter(([, m]) => m > 0),
+            },
+          ]
+        : [],
+    ),
     legendFiled: [...legendFiled].map(([key, f]) => ({
       code: f.code,
       row: f.row,
@@ -4195,7 +4271,8 @@ export async function bill(input: CommandInput): Promise<string> {
     (r) =>
       r[C.basis] === w.measured ||
       r[C.basis] === w.filed ||
-      r[C.basis] === w.legendBasis,
+      r[C.basis] === w.legendBasis ||
+      r[C.basis] === w.resembledBasis,
   ).length;
   const measuredBill = billRows
     .filter(
@@ -4203,6 +4280,7 @@ export async function bill(input: CommandInput): Promise<string> {
         r[C.basis] === w.measured ||
         r[C.basis] === w.filed ||
         r[C.basis] === w.legendBasis ||
+        r[C.basis] === w.resembledBasis ||
         r[C.basis] === w.overlapBasis,
     )
     .reduce((a, r) => a + num(r[C.quantity]), 0);
@@ -4392,6 +4470,19 @@ export async function bill(input: CommandInput): Promise<string> {
       ...(byLabels.length
         ? {
             assigned_by_labels: `${byLabels.join('; ')}: each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.`,
+          }
+        : {}),
+      ...([...resembledKeys.values()].some(Boolean)
+        ? {
+            filed_by_resemblance: `${[...resembledKeys]
+              .flatMap(([key, r]) =>
+                r
+                  ? [`${key}=${r.system} (${r.distance}, within ${r.within})`]
+                  : [],
+              )
+              .join(
+                '; ',
+              )}: each --assign files a colour under the one legend system its summary says it resembles, and no label names it. Say in the answer that it is filed by resemblance.`,
           }
         : {}),
       ...(legendFiled.size
