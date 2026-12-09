@@ -34,6 +34,7 @@ import {
   legendSystems,
   linetypeLetters,
   NO_LAYER,
+  NO_RESEMBLANCE,
   NOT_IN_LEGEND,
   namedByLabels,
   nearestSwatch,
@@ -43,6 +44,10 @@ import {
   pipeLabelsOn,
   positiveInt,
   positiveNumber,
+  type Resemblance,
+  resemblance,
+  resemblanceText,
+  resembleWithin,
   round,
   runsWithText,
   STYLE_SPLIT,
@@ -202,14 +207,26 @@ export function layers(input: CommandInput): string {
   const unlisted: Row[] = [];
   /** The same rows as --save writes them: sizes and labels as lists. */
   const unlistedSaved: Row[] = [];
+  /** What each unlisted colour resembles, for the line that says why. */
+  const resembled: Array<{ color: string; resemblance: Resemblance }> = [];
+  /** What --save keeps of it, apart from the rows. */
+  const resemblesSaved: Row[] = [];
+  let resembleLine: string | null = null;
+  // Printed only when --resemble-within is given, so that the output read
+  // without it is as it was; --save always keeps it.
+  const resembleShown = str(input.values, 'resemble-within') !== undefined;
   if (byFill && rows.length) {
     const entries = swatchLegend(sheet);
     const names = swatchNames(entries);
+    const resembleD = resembleWithin(input.values);
+    // Resemblance needs a legend's swatches to resemble.
+    const resembleOn = resembleD > 0 && names.size > 0;
     const pending = new Map<
       string,
       {
         row: Row;
         color: number;
+        resembles: Resemblance;
         length: number;
         runs: GroupedRun[];
         /** Length by the band's diameter in mm; null when unknown. */
@@ -228,6 +245,7 @@ export function layers(input: CommandInput): string {
       row.legend = names.size ? (names.get(color) ?? NOT_IN_LEGEND) : null;
       if (row.legend !== NOT_IN_LEGEND || !row._sort) continue;
       const key = `${row._layer}|${color}`;
+      const resembles = resemblance(color, names, resembleD);
       const had = pending.get(key) ?? {
         row: {
           ...(row._layer === -1
@@ -237,6 +255,7 @@ export function layers(input: CommandInput): string {
           nearest: nearestSwatch(color, names),
         },
         color,
+        resembles,
         length: 0,
         runs: [],
         sizes: new Map<number | null, number>(),
@@ -291,7 +310,7 @@ export function layers(input: CommandInput): string {
       const answer = systemOfLabels(placed.get(color) ?? [], systems);
       if (answer) addSystem(answer, runs);
     }
-    for (const { row, color, length, runs, sizes } of [
+    for (const { row, color, resembles, length, runs, sizes } of [
       ...pending.values(),
     ].sort((a, b) => b.length - a.length)) {
       const on = placed.get(color) ?? [];
@@ -334,7 +353,23 @@ export function layers(input: CommandInput): string {
               })),
             ),
       };
-      unlisted.push(shown);
+      // Saved apart from the rows, at the end of the file, and only where a
+      // swatch lies within the distance, so that the rows read as they did.
+      if (resembleOn && resembles.near.length)
+        resemblesSaved.push({
+          ...(row.layer === undefined ? {} : { layer: row.layer }),
+          color: row.color,
+          resembles: resembles.system ?? '-',
+          within: resembleD,
+          near: resembles.near.map((n) => ({ ...n })),
+        });
+      unlisted.push({
+        ...shown,
+        ...(resembleOn && resembleShown
+          ? { resembles: resembles.system ?? '-' }
+          : {}),
+      });
+      resembled.push({ color: colorHex(color), resemblance: resembles });
       unlistedSaved.push({
         ...shown,
         sizes: bySize,
@@ -343,6 +378,8 @@ export function layers(input: CommandInput): string {
           .map(([text, count]) => ({ text, count })),
       });
     }
+    if (resembleOn) resembleLine = resemblanceText(resembled, resembleD);
+    else if (resembleD > 0 && resembleShown) resembleLine = NO_RESEMBLANCE;
   }
   // Split by colour, on a sheet whose legend is filled swatches: what the
   // legend calls each colour, or that it does not show it; a grey is blank.
@@ -377,6 +414,7 @@ export function layers(input: CommandInput): string {
     'run_m',
     'sizes',
     'nearest',
+    ...(unlisted.some((r) => r.resembles !== undefined) ? ['resembles'] : []),
     'labels_on',
     'named',
     ...(unlisted.some((r) => r.runs_with) ? ['runs_with'] : []),
@@ -421,6 +459,8 @@ export function layers(input: CommandInput): string {
     ),
     ...(unlisted.length ? { not_in_legend: unlistedSaved } : {}),
     ...(knockouts.length ? { knockout_walls: knockouts } : {}),
+    ...(resemblesSaved.length ? { resembles: resemblesSaved } : {}),
+    ...(resembleLine ? { resemblance: resembleLine } : {}),
   });
   const shown = input.values.full === true ? rows : rows.slice(0, limit);
   const what = byFill
@@ -451,6 +491,7 @@ export function layers(input: CommandInput): string {
       scale: scaleText,
       ink: inkNote,
       unlisted: unlistedLine,
+      resemblance: resembleShown ? resembleLine : null,
       walls: knockoutLine(knockouts),
       saved,
     },

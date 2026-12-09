@@ -155,6 +155,16 @@ const WORDS = {
     notQuantity: (list: string) => `Not counted as quantities: ${list}.`,
     legendFiled: (code: string, row: string, where: string) =>
       `${code} is the legend's colour for ${row}: filed under that row, ${where}. Name it with its metres.`,
+    open: (name: string, m: number, systems: string, sheets: string) =>
+      `${name} is pipe whose building or floor is open: ${m} m${systems ? ` (${systems})` : ''}, measured on ${sheets}, counted once and in no total. Ask the owner which building or floor it belongs to.`,
+    resembled: (
+      code: string,
+      system: string,
+      d: number,
+      within: number,
+      where: string,
+    ) =>
+      `${code} is filed under ${system} by resemblance: no label names it, and its colour lies within ${within} of that system's swatch (${d}) and of no other, ${where}. Say so with its metres.`,
     emptied: (code: string, where: string, reasons: string) =>
       `${code} is left out of the bill: ${where}, emptied with --empties, the reason given: ${reasons}. Name it with its metres, and ask the owner whether it is not ${code} pipe.`,
     notesDiffer: (note: string, versions: string, words: string) =>
@@ -235,6 +245,16 @@ const WORDS = {
     notQuantity: (list: string) => `לא נספרו ככמויות: ${list}.`,
     legendFiled: (code: string, row: string, where: string) =>
       `${code} הוא צבע המקרא של ${row}: שויך לשורה זו, ${where}. לציין אותו עם המטרים שלו.`,
+    open: (name: string, m: number, systems: string, sheets: string) =>
+      `${name} היא צנרת שהבניין או הקומה שלה פתוחים: ${m} מ'${systems ? ` (${systems})` : ''}, נמדדה ב-${sheets}, נספרת פעם אחת ומחוץ לכל סיכום. לשאול את הבעלים לאיזה בניין או קומה היא שייכת.`,
+    resembled: (
+      code: string,
+      system: string,
+      d: number,
+      within: number,
+      where: string,
+    ) =>
+      `${code} שויך ל-${system} לפי דמיון: אין תווית שמציינת אותו, וצבעו בתוך ${within} מדוגמת המערכת הזו (${d}) ולא מאחרת, ${where}. לציין זאת עם המטרים שלו.`,
     emptied: (code: string, where: string, reasons: string) =>
       `${code} הוצא מכתב הכמויות: ${where}, הוסר עם --empties, בנימוק: ${reasons}. לציין אותו עם המטרים שלו, ולשאול את הבעלים אם אינו צנרת ${code}.`,
     notesDiffer: (note: string, versions: string, words: string) =>
@@ -359,6 +379,28 @@ export interface AnswerInput {
   legendFiled?: ReadonlyArray<{
     code: string;
     row: string;
+    floors: Array<[string, number]>;
+  }>;
+  /**
+   * Pipe in the summaries' --open boxes, each name once: its metres by
+   * system, the sheets that draw it and their floors.
+   */
+  open?: ReadonlyArray<{
+    name: string;
+    length: number;
+    systems: ReadonlyArray<{ system: string; length: number }>;
+    sheets: readonly string[];
+    floors: readonly string[];
+  }>;
+  /**
+   * Colours an --assign filed under the one legend system they resemble,
+   * with its distance and the setting, and their metres per floor.
+   */
+  resembled?: ReadonlyArray<{
+    code: string;
+    system: string;
+    distance: number;
+    within: number;
     floors: Array<[string, number]>;
   }>;
   /** The titles of the sheets --sheet added. */
@@ -647,6 +689,40 @@ export function answerOf(a: AnswerInput): Answer {
         f.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
       ),
     );
+  // Pipe whose building or floor is open: each name once, always asked.
+  const open = a.open ?? [];
+  for (const o of open) {
+    line(
+      'ask',
+      o.name,
+      w.open(
+        o.name,
+        r1(o.length),
+        o.systems
+          .map(
+            (y) =>
+              `${y.system} ${r1(y.length)} ${a.lang === 'he' ? "מ'" : 'm'}`,
+          )
+          .join('; '),
+        o.sheets.join(', '),
+      ),
+    );
+    mustAsk.push(o.name);
+  }
+  // Colours filed by resemblance: always named, any length.
+  const resembled = a.resembled ?? [];
+  for (const f of resembled)
+    line(
+      'note',
+      f.code,
+      w.resembled(
+        f.code,
+        f.system,
+        f.distance,
+        f.within,
+        f.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
+      ),
+    );
   // Systems a summary emptied with a reason (--empties '<system>=<reason>'):
   // runs the boxes left out that may be its pipe, asked with their metres.
   const emptiedBy = new Map<
@@ -820,6 +896,31 @@ export function answerOf(a: AnswerInput): Answer {
     ...(notQuantity.length ? { not_quantity: notQuantity } : {}),
     ...(notesDiffer.length ? { notes_differ: notesDiffer } : {}),
     ...(a.rooms ? { rooms: a.rooms } : {}),
+    ...(open.length
+      ? {
+          open: open.map((o) => ({
+            name: o.name,
+            length_m: r1(o.length),
+            systems: o.systems.map((y) => ({
+              system: y.system,
+              length_m: r1(y.length),
+            })),
+            sheets: [...o.sheets],
+            floors: [...o.floors],
+          })),
+        }
+      : {}),
+    ...(resembled.length
+      ? {
+          resembled: resembled.map((f) => ({
+            code: f.code,
+            system: f.system,
+            distance: f.distance,
+            within: f.within,
+            floors: floorsJson(f.floors),
+          })),
+        }
+      : {}),
     ...(legendFiled.length
       ? {
           legend_filed: legendFiled.map((f) => ({

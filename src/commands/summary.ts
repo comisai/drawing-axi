@@ -86,6 +86,7 @@ import {
   knockoutsOf,
   list,
   NO_LAYER,
+  NO_RESEMBLANCE,
   NOT_IN_LEGEND,
   openSheet,
   PICTURE_NOTE,
@@ -93,6 +94,10 @@ import {
   parseBox,
   percent,
   pickLayers,
+  type Resemblance,
+  resemblance,
+  resemblanceText,
+  resembleWithin,
   resolvePath,
   round,
   save,
@@ -518,9 +523,28 @@ const boxFlag = (b: ViewApart['box']): string =>
     ',',
   );
 
-/** The boxes --exclude leaves out, as given, each as x0,y0,x1,y1. */
-const excludedOf = (values: Values): Box[] =>
-  list(values, 'exclude').map((e) => parseBox(e, 'exclude'));
+/**
+ * --open '<name>=<x0,y0,x1,y1>': pipe whose building or floor is open, such
+ * as a link drawn on two buildings' sheets. Its box is left out as an
+ * --exclude box is, and its pipe is measured apart, by system, under the
+ * name; bill counts each name once, in no total, and asks whose it is.
+ */
+export const openOf = (values: Values): Array<{ name: string; box: Box }> =>
+  list(values, 'open').map((o) => {
+    const m = /^(.{1,60}?)=([^=]+)$/.exec(o.trim());
+    const name = (m?.[1] ?? '').trim();
+    if (!m || !name || /^-?[\d.]+(,|$)/.test(name))
+      throw usage(
+        "--open takes a name for the open pipe and its box: --open 'link=x0,y0,x1,y1'. Give the same name on each sheet that draws it, and bill counts it once.",
+      );
+    return { name, box: parseBox(m[2] as string, 'open') };
+  });
+
+/** The boxes --exclude and --open leave out, as given, each as x0,y0,x1,y1. */
+const excludedOf = (values: Values): Box[] => [
+  ...list(values, 'exclude').map((e) => parseBox(e, 'exclude')),
+  ...openOf(values).map((o) => o.box),
+];
 
 const boxText = (b: Box): string => [b.x0, b.y0, b.x1, b.y1].join(',');
 
@@ -529,6 +553,28 @@ const excludedLine = (boxes: Box[]): string | null =>
   boxes.length
     ? `${plural(boxes.length, 'box', 'boxes')} left out of every length, symbol and area: ${boxes.map(boxText).join('; ')}`
     : null;
+
+/** The line for the pipe in --open boxes. */
+const openLine = (
+  opened: ReadonlyArray<{
+    name: string;
+    box: number[];
+    length_m: number | null;
+    systems: ReadonlyArray<{ system: string; length_m: number }>;
+  }>,
+): string =>
+  `${opened
+    .map(
+      (o) =>
+        `${o.name}: ${
+          o.length_m === null
+            ? 'not measured, no scale'
+            : `${round(o.length_m, 1)} m${o.systems.length ? ` (${o.systems.map((y) => `${y.system} ${round(y.length_m, 1)} m`).join('; ')})` : ''}`
+        } in --open ${o.box.join(',')}`,
+    )
+    .join(
+      '; ',
+    )}: pipe whose building or floor is open, left out of every total here. Hand this summary to bill: it counts each name once, in no total, and asks the owner whose it is; once the owner says, run summary again without --open on the sheet of that floor.`;
 
 /** Whether boxes left out all of a sheet's measured pipe. */
 const allOut = (m: { out: number; whole: number }): boolean =>
@@ -1629,6 +1675,32 @@ export async function summary(input: CommandInput): Promise<string> {
         whole: round(wholeM, 2),
       };
   }
+  // Pipe in each --open box: measured on its own, by system, with the
+  // legend, the views apart and the --exclude boxes left out, and in no
+  // total. bill counts each name once and asks whose it is.
+  const openDocs: Array<{ name: string; box: Box; doc: Json | null }> = [];
+  for (const o of openOf(input.values))
+    openDocs.push({
+      ...o,
+      doc:
+        scale && (groups.length || hasBands)
+          ? await run(
+              measure,
+              {
+                group: groups,
+                bands: hasBands,
+                region: boxText(o.box),
+                exclude: [
+                  ...(legendBox ? [legendBox.join(',')] : []),
+                  ...list(input.values, 'exclude'),
+                  ...viewBoxes,
+                ],
+                ...sizing,
+              },
+              'open measure',
+            )
+          : null,
+    });
   // Pipe outside the main view: measured runs whose middle lies in the
   // title strip or the margin, such as a key plan's colours. They stay in
   // every total; the caller excludes their box or confirms it is drawing.
@@ -1847,6 +1919,26 @@ export async function summary(input: CommandInput): Promise<string> {
   const apartGroups = allGroups.filter(
     (g) => !isAssigned(text(g.group)) && num(g.length_m) > 0,
   );
+  // Each --open box's pipe by system: a legend system by its name, any other
+  // colour by its selector.
+  const opened = openDocs.map(({ name, box, doc }) => {
+    const bySystem = rows(doc, 'groups')
+      .filter((g) => num(g.length_m) > 0)
+      .map((g) => ({
+        system: isAssigned(text(g.group))
+          ? text(g.group)
+          : selectorOf(text(g.group)),
+        length_m: round(num(g.length_m), 2),
+        in_legend: isAssigned(text(g.group)),
+      }))
+      .sort((a, b) => b.length_m - a.length_m);
+    return {
+      name,
+      box: [box.x0, box.y0, box.x1, box.y1],
+      length_m: doc ? lengthOf(bySystem) : null,
+      systems: bySystem,
+    };
+  });
   const measuredM = lengthOf(assigned(allGroups)) + lengthOf(apartGroups);
   const shareOf = (m: number): number =>
     measuredM ? Math.round((m / measuredM) * 100) : 0;
@@ -1945,10 +2037,42 @@ export async function summary(input: CommandInput): Promise<string> {
   const layerOfGroup = (group: string): string | undefined =>
     named.get(group)?.layer;
   const byLayer = apartGroups.some((g) => layerOfGroup(text(g.group)));
+  // The legend systems by colour, as this summary names them: a colour
+  // outside the legend resembles the one whose swatch lies near it.
+  const legendByColour = new Map<number, string>();
+  for (const sys of systems)
+    if (sys.in_legend === 'yes')
+      for (const m of text(sys.selector).matchAll(/#([0-9a-f]{6})\b/gi))
+        legendByColour.set(
+          Number.parseInt(m[1] as string, 16),
+          text(sys.system),
+        );
+  for (const r of legendRows) {
+    const hex = /^#([0-9a-f]{6})$/i.exec(text(r.color))?.[1];
+    const colour = hex ? Number.parseInt(hex, 16) : null;
+    if (colour !== null && !legendByColour.has(colour) && text(r.text))
+      legendByColour.set(colour, text(r.text));
+  }
+  const resembleD = resembleWithin(input.values);
+  const resembleOn = resembleD > 0 && legendByColour.size > 0;
+  const resembleShown = str(input.values, 'resemble-within') !== undefined;
+  const resembled: Array<{ color: string; resemblance: Resemblance }> = [];
+  /** The rows a swatch lies near, for the save's own resembles list. */
+  const likeOf = new Map<Row, Resemblance>();
   const unassigned: Row[] = apartGroups
     .map((g) => {
       const selector = selectorOf(text(g.group));
       const along = alongOf(text(g.group), selector);
+      // A layer row is filed by its layer, not its colour.
+      const hex = layerOfGroup(text(g.group))
+        ? null
+        : /@#([0-9a-f]{6})\b/i.exec(selector)?.[1];
+      const like: Resemblance =
+        resembleOn && hex
+          ? resemblance(Number.parseInt(hex, 16), legendByColour, resembleD)
+          : { system: null, near: [] };
+      if (resembleOn && hex)
+        resembled.push({ color: `#${hex.toLowerCase()}`, resemblance: like });
       const row: Row = {
         selector,
         length_m: round(num(g.length_m), 2),
@@ -1956,6 +2080,11 @@ export async function summary(input: CommandInput): Promise<string> {
         share_pct: shareOf(num(g.length_m)),
         labels: labelsOf(text(g.group), selector),
         labels_name: labelsNameOf(selector),
+        // Printed only when --resemble-within is given, so that the output
+        // read without it is as it was; --save always keeps it.
+        ...(resembleOn && resembleShown
+          ? { resembles: like.system ?? '-' }
+          : {}),
         // A layer row's grey is no legend colour of note.
         ...(sharesColour
           ? {
@@ -1972,13 +2101,34 @@ export async function summary(input: CommandInput): Promise<string> {
         run_labels: along,
         label_runs: labelRunsOf(text(g.group), along),
       });
+      if (resembleOn && like.near.length) likeOf.set(row, like);
       return row;
     })
     .sort((a, b) => num(b.length_m) - num(a.length_m));
-  const savedUnassigned = unassigned.map((u) => ({
+  const resembleLine = resembleOn
+    ? resemblanceText(resembled, resembleD)
+    : resembleD > 0 && resembleShown && apartGroups.length
+      ? NO_RESEMBLANCE
+      : null;
+  const savedUnassigned = unassigned.map(({ resembles: _, ...u }, i) => ({
     ...u,
-    ...evidence.get(u),
+    ...evidence.get(unassigned[i] as Row),
   }));
+  // Saved apart from the rows, at the end of the file, and only for the rows
+  // a swatch lies within the distance of, so that the rows read as they did.
+  const savedResembles = unassigned.flatMap((u) => {
+    const like = likeOf.get(u);
+    return like
+      ? [
+          {
+            selector: u.selector,
+            resembles: like.system ?? '-',
+            within: resembleD,
+            near: like.near.map((n) => ({ ...n })),
+          },
+        ]
+      : [];
+  });
   // Each total is the sum of the rows listed under it, to the centimetre.
   const totals = measureDoc
     ? {
@@ -3616,6 +3766,7 @@ export async function summary(input: CommandInput): Promise<string> {
       .join('; '),
     unassigned_note: unassignedNote,
     outside_view: bare ? null : outsideText,
+    resemblance: resembleShown ? resembleLine : null,
     file: name,
     page: `${sheet.page} of ${sheet.pages}`,
     scale: scale ? scaleLine(scale) : 'not stated',
@@ -3633,6 +3784,7 @@ export async function summary(input: CommandInput): Promise<string> {
       : {}),
     excluded: excludedLine(excluded),
     excluded_pipe: excludedM ? excludedPipe(excludedM) : null,
+    open_pipe: opened.length ? openLine(opened) : null,
     emptied: emptied.length
       ? [emptied.filter((e) => !e.bySystem), emptied.filter((e) => e.bySystem)]
           .filter((list) => list.length)
@@ -3745,6 +3897,7 @@ export async function summary(input: CommandInput): Promise<string> {
         ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
         : {}),
       ...(excludedM ? { excluded_m: excludedM.out } : {}),
+      ...(opened.length ? { open: opened, open_pipe: openLine(opened) } : {}),
       ...(emptied.length ? { emptied } : {}),
       main_view: view
         ? {
@@ -3896,6 +4049,8 @@ export async function summary(input: CommandInput): Promise<string> {
       size_labels: text(measureDoc?.size_labels) || null,
       checks,
       not_read: notRead,
+      ...(savedResembles.length ? { resembles: savedResembles } : {}),
+      ...(resembleLine ? { resemblance: resembleLine } : {}),
     }),
   );
   const help = [
@@ -3935,7 +4090,9 @@ export async function summary(input: CommandInput): Promise<string> {
       [
         ...(unassigned.length || outside.length ? ['summary'] : []),
         ...(unassigned.length ? ['unassigned_note'] : []),
+        ...(resembleLine ? ['resemblance'] : []),
         ...(excludedM ? ['excluded_pipe'] : []),
+        ...(opened.length ? ['open_pipe'] : []),
         ...(outside.length && !bare ? ['outside_view'] : []),
       ],
       READ_OVER,
@@ -4103,6 +4260,7 @@ function workbookTables(t: {
           'share_pct',
           'labels',
           'labels_name',
+          ...('resembles' in (t.unassigned[0] as Row) ? ['resembles'] : []),
           ...('legend_colour_of' in (t.unassigned[0] as Row)
             ? ['legend_colour_of']
             : []),

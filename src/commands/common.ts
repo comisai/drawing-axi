@@ -1131,6 +1131,93 @@ export function nearestSwatch(
     : first.name;
 }
 
+/**
+ * How near a colour must lie to a legend swatch to resemble it, by
+ * colourDistance: degrees of hue, plus 60 for each unit of saturation and 15
+ * for each unit of brightness apart. 30 takes a lighter or darker shade of a
+ * hue, or a hue a twelfth of the wheel away (red and a red-orange), and not
+ * the next hue a legend uses (red and orange, blue and cyan, 60 apart).
+ * `--resemble-within` sets it; 0 turns resemblance off.
+ */
+export const RESEMBLE_WITHIN = 30;
+
+/** --resemble-within <d>: the distance, default RESEMBLE_WITHIN. */
+export function resembleWithin(values: Values): number {
+  const given = str(values, 'resemble-within');
+  if (given === undefined) return RESEMBLE_WITHIN;
+  if (!/^\d{1,3}(\.\d+)?$/.test(given.trim()) || Number(given) > 360)
+    throw usage(
+      `--resemble-within takes a colour distance from 0 to 360: degrees of hue, plus 60 a unit of saturation and 15 a unit of brightness apart, default ${RESEMBLE_WITHIN}; 0 turns resemblance off.`,
+    );
+  return Number(given);
+}
+
+/** The legend systems a colour lies within the distance of. */
+export interface Resemblance {
+  /** The one system within the distance; null for none, or two or more. */
+  system: string | null;
+  /** Each system within the distance, nearest first, with its distance. */
+  near: Array<{ system: string; distance: number }>;
+}
+
+/**
+ * The legend system a colour outside the legend resembles: the one whose
+ * swatch lies within `within` of it, by colourDistance. None when no swatch
+ * does, when swatches of two or more systems do (which, is the owner's
+ * question), or when the colour is a grey or black, which has no hue to
+ * resemble. A suggestion with its basis, as nearestSwatch is: whoever files
+ * the colour by it says so.
+ */
+export function resemblance(
+  color: number,
+  names: ReadonlyMap<number, string>,
+  within: number,
+): Resemblance {
+  if (!(within > 0) || isGrey(color)) return { system: null, near: [] };
+  const best = new Map<string, number>();
+  for (const [swatch, name] of names) {
+    const d = colourDistance(color, swatch);
+    if (d <= within && d < (best.get(name) ?? Infinity)) best.set(name, d);
+  }
+  const near = [...best]
+    .map(([system, d]) => ({ system, distance: Math.round(d * 10) / 10 }))
+    .sort(
+      (a, b) => a.distance - b.distance || a.system.localeCompare(b.system),
+    );
+  return { system: near.length === 1 ? (near[0]?.system ?? null) : null, near };
+}
+
+/**
+ * The line that says what `resembles` rests on, for the rows that carry it;
+ * null when resemblance is off.
+ */
+export function resemblanceText(
+  rows: ReadonlyArray<{ color: string; resemblance: Resemblance }>,
+  within: number,
+): string | null {
+  if (!(within > 0) || !rows.length) return null;
+  const one = rows.filter((r) => r.resemblance.system).length;
+  const two = rows.filter((r) => r.resemblance.near.length > 1);
+  const shown = two
+    .slice(0, 3)
+    .map(
+      (r) =>
+        `${r.color} (${r.resemblance.near
+          .slice(0, 3)
+          .map((n) => `${n.system} ${n.distance}`)
+          .join(', ')})`,
+    )
+    .join('; ');
+  return `resembles: the one legend system whose swatch lies within ${within} of the colour (degrees of hue, plus 60 a unit of saturation and 15 of brightness; --resemble-within), else -: none within, two or more within, or a grey. ${plural(one, 'colour')} resemble${one === 1 ? 's' : ''} one system${two.length ? `; ${two.length} lie${two.length === 1 ? 's' : ''} within ${within} of two or more, so ask the owner: ${shown}${two.length > 3 ? ` and ${two.length - 3} more` : ''}` : ''}. A suggestion, not a label: bill --assign files it as filed by resemblance.`;
+}
+
+/**
+ * Said when --resemble-within is given on a sheet with no legend colour to
+ * resemble: nothing is guessed in its place.
+ */
+export const NO_RESEMBLANCE =
+  'resembles: no legend colour was read on this sheet, so no colour resembles one. Read the legend first (legend --region <box>, or --legend <box>), or name the systems with --system.';
+
 /** A system the legend shows by swatch: a pipe label may name it. */
 export interface LegendSystem {
   /** The legend's name for it: its code, or its caption. */

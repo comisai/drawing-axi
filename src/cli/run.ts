@@ -36,6 +36,14 @@ import {
   usageLine,
 } from './table.ts';
 
+/** How near a colour must lie to one legend swatch to resemble it. */
+const RESEMBLE_FLAG = {
+  type: 'string',
+  value: '<d>',
+  summary:
+    'Print resembles: the one legend system a colour outside the legend lies within this colour distance of, default 30; --save keeps it without the flag; 0 for off',
+} as const;
+
 const UNITS_FLAG = {
   type: 'string',
   value: '<m|ft>',
@@ -117,12 +125,12 @@ export const COMMANDS: readonly CommandSpec[] = [
       ...SCALE_FLAGS,
       'pt-per-m': {
         ...SCALE_FLAGS['pt-per-m'],
-        summary: 'Points per metre, overrides --scale',
+        summary: 'Points per metre',
       },
       out: {
         type: 'string',
         value: '<file.png|file.svg>',
-        summary: 'Also draw it, labelled, on a grid',
+        summary: 'Also draw it, labelled',
       },
       risers: {
         type: 'string',
@@ -136,7 +144,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       exclude: {
         ...AREA_FLAGS.exclude,
-        summary: 'Leave this box out',
+        summary: 'Leave a box out',
       },
       'main-view': {
         type: 'string',
@@ -163,7 +171,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<layer>',
-        summary: 'Grey layer to list unassigned',
+        summary: 'Grey layer to list',
       },
       legend: {
         type: 'string',
@@ -174,6 +182,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: '<x0,y0,x1,y1>',
         summary: "The symbol key's box",
+      },
+      open: {
+        type: 'string',
+        multiple: true,
+        value: '<name>=<box>',
+        summary: 'Measured apart',
       },
       empties: {
         type: 'string',
@@ -186,6 +200,10 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<m>',
         summary: 'Legend-style m, default 0.5',
       },
+      'resemble-within': {
+        ...RESEMBLE_FLAG,
+        summary: 'Show; default 30; 0 off',
+      },
       'part-mm': {
         type: 'string',
         value: '<mm>',
@@ -194,11 +212,11 @@ export const COMMANDS: readonly CommandSpec[] = [
       'cut-share': {
         type: 'string',
         value: '<percent>',
-        summary: 'Labelled % boxes may cut, default 50',
+        summary: 'Labelled % cut, default 50',
       },
       force: {
         type: 'boolean',
-        summary: 'Replace an --out or --xlsx file',
+        summary: 'Overwrite files',
       },
       system: {
         type: 'string',
@@ -211,7 +229,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<pdf[:page]>',
         summary: 'Legend on another sheet',
       },
-      units: UNITS_FLAG,
+      units: { ...UNITS_FLAG, summary: 'Feet; saves stay in metres' },
       page: PAGE_FLAG,
       full: FULL_FLAG,
       save: SAVE_FLAG,
@@ -250,6 +268,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'boolean',
         summary: 'Leave out layers of referenced files, whose names hold a bar',
       },
+      'resemble-within': RESEMBLE_FLAG,
       gap: GAP,
       min: MIN,
       ...AREA_FLAGS,

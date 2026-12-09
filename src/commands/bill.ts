@@ -193,6 +193,9 @@ const WORDS = {
     measured: 'measured',
     filed: 'filed by labels',
     legendBasis: 'filed by legend colour',
+    resembledBasis: 'filed by resemblance',
+    resembledRemark: (key: string, system: string, d: number, within: number) =>
+      `colour ${key}, not in the legend: it resembles ${system}'s swatch (${d}, within ${within}) and no other, and no label names it`,
     legendRemark: (key: string, row: string, several: boolean) =>
       `colour ${key}, the legend's colour for ${row}${several ? ': the row names several systems, so they are one combined row' : ''}`,
     overlapBasis: 'overlap: counted once',
@@ -244,7 +247,12 @@ const WORDS = {
       notMeasured: 'not measured',
       sums: 'sizes add up',
       counts: 'counted labels',
+      open: 'open pipe',
     },
+    openText: (name: string, m: number, systems: string, sheets: string) =>
+      `${name}: ${m} m${systems ? ` (${systems})` : ''}, measured on ${sheets}: pipe whose building or floor is open, counted once and in no floor or building total`,
+    openNext:
+      "Ask the owner whose it is; then run summary again without --open on that floor's sheet",
     unsizedText: (s: string, m: number) => `${s}: ${m} m with no size`,
     unassignedText: (m: number, n: number) =>
       `${m} m in ${plural(n, 'colour')} the legend does not name, in no total: ask the owner once`,
@@ -410,6 +418,9 @@ const WORDS = {
     measured: 'נמדד',
     filed: 'שויך לפי תוויות',
     legendBasis: 'שויך לפי צבע המקרא',
+    resembledBasis: 'שויך לפי דמיון',
+    resembledRemark: (key: string, system: string, d: number, within: number) =>
+      `צבע ${key}, לא במקרא: דומה לדוגמת ${system} (${d}, בתוך ${within}) ולא לאחרת, ואין תווית שמציינת אותו`,
     legendRemark: (key: string, row: string, several: boolean) =>
       `צבע ${key}, צבע המקרא של ${row}${several ? ': השורה מונה כמה מערכות, ולכן הן שורה משולבת אחת' : ''}`,
     overlapBasis: 'חפיפה: נספר פעם אחת',
@@ -460,7 +471,12 @@ const WORDS = {
       notMeasured: 'לא נמדד',
       sums: 'סכום הקטרים',
       counts: 'ספירת תוויות',
+      open: 'צנרת פתוחה',
     },
+    openText: (name: string, m: number, systems: string, sheets: string) =>
+      `${name}: ${m} מ'${systems ? ` (${systems})` : ''}, נמדד ב-${sheets}: צנרת שהבניין או הקומה שלה פתוחים, נספרת פעם אחת ומחוץ לכל סיכום קומה או בניין`,
+    openNext:
+      'לשאול את הבעלים של מי היא; אחר כך להריץ summary שוב בלי --open על הגיליון של הקומה הזו',
     unsizedText: (s: string, m: number) => `${s}: ${m} מ' ללא קוטר`,
     unassignedText: (m: number, n: number) =>
       `${m} מ' ב-${n} צבעים שאינם במקרא, מחוץ לכל סיכום: לשאול את הבעלים פעם אחת`,
@@ -2632,10 +2648,37 @@ function readExtraSheets(
   return { tables, titles, retitled };
 }
 
+/**
+ * Spellings of metres a --rows unit may carry, in English, Hebrew, Russian
+ * and Arabic: m, metre, lm and l.m. (linear metre), rm (running metre);
+ * מ', מטר, מ"א; м, п.м., пог. м; م, متر, م.ط. An area or a volume (m², מ"ר)
+ * is none of them.
+ */
+const METRE_UNIT =
+  /^(m|metres?|meters?|l\.? ?m\.?|r\.? ?m\.?|מ['׳]?|מטר|מ["״]א|מ\.א\.?|м\.?|п\.? ?м\.?|пог\.? ?м\.?|м\.? ?п\.?|م|متر|م\.? ?ط\.?)$/u;
+/** Words a length unit may carry beside its metres: m net, מ' נטו. */
+const METRE_WORD =
+  /^(net|nett|gross|run|running|linear|lineal|length|total|נטו|ברוטו|אורך|нетто|брутто|صافي)$/u;
+
+/**
+ * A --rows unit that is a length in metres, however it is spelt: "m",
+ * "m net", "net m", "m (net)", "lm", "מ' נטו", "п.м.", "م". Words such as
+ * "net" or "gross" say how it was taken, not what it is.
+ */
+export function isMetreUnit(unit: string): boolean {
+  const words = unit
+    .trim()
+    .toLowerCase()
+    .replace(/[(),;:[\]]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t && !METRE_WORD.test(t));
+  return words.length > 0 && METRE_UNIT.test(words.join(' '));
+}
+
 /** A unit as the bill writes it: metres and each in the bill's language. */
 function unitOf(unit: string, w: Words): string {
   const u = unit.trim().toLowerCase();
-  if (/^(m|metres?|meters?|מ['׳]?|מטר)$/.test(u)) return w.metre;
+  if (isMetreUnit(u)) return w.metre;
   if (/^(each|ea|pcs?|no\.?|יח['׳]?|יחידה)$/.test(u)) return w.each;
   return unit.trim();
 }
@@ -2681,6 +2724,57 @@ const floorKey = (floor: string): string =>
  * sheet (stated), in English or Hebrew.
  */
 const OWN_METRES = /^\s*(vertical|stated|אנכי|נקוב)(?![\p{L}\p{N}])/iu;
+
+/**
+ * Pipe in the summaries' --open boxes, by name: a name given on several
+ * sheets, such as a link drawn on two buildings' sheets, is one item,
+ * counted once at its longest measure, with each sheet and floor that
+ * draws it. It is in no total: the summaries left it out.
+ */
+export function openPipe(
+  sheets: readonly SheetIn[],
+  nameOf: (s: SheetIn) => string,
+): Array<{
+  name: string;
+  length: number;
+  systems: Array<{ system: string; length: number }>;
+  sheet: string;
+  sheets: string[];
+  floors: string[];
+}> {
+  const byName = new Map<
+    string,
+    { name: string; drawn: Array<{ s: SheetIn; o: Json }> }
+  >();
+  for (const s of sheets)
+    for (const o of rows(s.doc, 'open')) {
+      const name = text(o.name).trim();
+      if (!name) continue;
+      const key = name.toLowerCase().replace(/\s+/g, ' ');
+      const had = byName.get(key) ?? { name, drawn: [] };
+      had.drawn.push({ s, o });
+      byName.set(key, had);
+    }
+  return [...byName.values()].map(({ name, drawn }) => {
+    const longest = drawn.reduce((a, b) =>
+      num(b.o.length_m) > num(a.o.length_m) ? b : a,
+    );
+    const systems = Array.isArray(longest.o.systems)
+      ? (longest.o.systems as Json[]).map((y) => ({
+          system: text(y.system),
+          length: num(y.length_m),
+        }))
+      : [];
+    return {
+      name,
+      length: num(longest.o.length_m),
+      systems,
+      sheet: nameOf(longest.s),
+      sheets: [...new Set(drawn.map((d) => nameOf(d.s)))],
+      floors: [...new Set(drawn.map((d) => d.s.floor))],
+    };
+  });
+}
 
 /**
  * Lengths of a floor come from its summaries: a --rows row in metres for a
@@ -2917,6 +3011,10 @@ export async function bill(input: CommandInput): Promise<string> {
   // A colour the legend gives a row is that row's, under the row's own
   // text, even where a --system list named other systems: a legend colour
   // is never left unassigned.
+  // The caller's own --assign entries, before the legend and labels add to
+  // them: one that files a colour under the system it resembles is filed
+  // by resemblance.
+  const given = new Map(assign);
   const legendFiled = legendColourFilings(sheets, assign);
   for (const [key, f] of legendFiled) assign.set(key, f.system);
   const labelled = assignByLabels(
@@ -2965,6 +3063,7 @@ export async function bill(input: CommandInput): Promise<string> {
     s.page > 1 || sheets.some((o) => o !== s && o.file === s.file)
       ? `${s.file} page ${s.page}`
       : s.file;
+  const openItems = openPipe(sheets, nameOf);
 
   // Lengths by floor, system and size, from each sheet's sizes.
   const lines = new Map<string, Map<string, Line>>();
@@ -2997,6 +3096,41 @@ export async function bill(input: CommandInput): Promise<string> {
     }
     return line;
   };
+  // An --assign that files a colour under the one legend system its summary
+  // says it resembles (resembles), where no label names a system, is filed
+  // by resemblance: so says its basis. Every row the key files must say so.
+  const resembledKeys = new Map<
+    string,
+    { system: string; distance: number; within: number } | null
+  >();
+  const noteResembled = (
+    filed: { system: string; key: string },
+    u: Json,
+    doc: Json,
+  ) => {
+    // The summary saves what each unassigned colour resembles apart from
+    // its rows, under resembles, by selector.
+    const like = rows(doc, 'resembles').find(
+      (r) => text(r.selector) === text(u.selector),
+    );
+    const near = like?.near;
+    const first = Array.isArray(near)
+      ? (near[0] as Json | undefined)
+      : undefined;
+    const by =
+      like &&
+      given.get(filed.key) === filed.system &&
+      !legendFiled.has(filed.key) &&
+      text(like.resembles) === filed.system &&
+      (!text(u.labels_name) || text(u.labels_name) === '-')
+        ? {
+            system: filed.system,
+            distance: num(first?.distance),
+            within: num(like.within),
+          }
+        : null;
+    if (!resembledKeys.has(filed.key) || !by) resembledKeys.set(filed.key, by);
+  };
   const sumFails: string[] = [];
   for (const s of sheets) {
     if (!s.measured) continue;
@@ -3026,6 +3160,7 @@ export async function bill(input: CommandInput): Promise<string> {
     for (const u of rows(s.doc, 'unassigned')) {
       const filed = filedRow(assign, u);
       if (!filed) continue;
+      noteResembled(filed, u, s.doc);
       const line = lineOf(s.floor, filed.system, w.unsized, filed.key);
       line.length += num(u.length_m);
       line.sheets.set(s.file, (line.sheets.get(s.file) ?? 0) + num(u.length_m));
@@ -3165,17 +3300,27 @@ export async function bill(input: CommandInput): Promise<string> {
           ? own.map(([s, m]) => `${s} ${r1(m)} m`).join('; ')
           : (own[0]?.[0] ?? null);
       const byLegend = l.filed ? legendFiled.get(l.filed) : undefined;
+      const resembled = l.filed ? resembledKeys.get(l.filed) : undefined;
       cells[C.basis] = l.filed
         ? byLegend
           ? w.legendBasis
-          : w.filed
+          : resembled
+            ? w.resembledBasis
+            : w.filed
         : l.size === w.allSizes
           ? w.overlapBasis
           : w.measured;
       cells[C.remarks] = l.filed
         ? byLegend
           ? w.legendRemark(byLegend.code, byLegend.row, byLegend.several)
-          : w.filedRemark(l.filed)
+          : resembled
+            ? w.resembledRemark(
+                l.filed,
+                resembled.system,
+                resembled.distance,
+                resembled.within,
+              )
+            : w.filedRemark(l.filed)
         : l.size === w.unsized
           ? w.noSize
           : l.size === w.allSizes
@@ -3850,6 +3995,21 @@ export async function bill(input: CommandInput): Promise<string> {
   }
   for (const s of sumFails) gap(null, null, w.gap.sums, s);
   for (const u of unsizedGaps) gap(u.floor, null, w.gap.unsized, u.text);
+  for (const o of openItems)
+    gap(
+      o.floors.join('; '),
+      o.sheet,
+      w.gap.open,
+      w.openText(
+        o.name,
+        r1(o.length),
+        o.systems
+          .map((y) => `${y.system} ${r1(y.length)} ${w.metre}`)
+          .join('; '),
+        o.sheets.join(', '),
+      ),
+      w.openNext,
+    );
   for (const floor of floors) {
     const here = sheetsOf(floor);
     const m = unassignedOf(floor);
@@ -4111,6 +4271,33 @@ export async function bill(input: CommandInput): Promise<string> {
     rooms: roomsRead
       ? { read: roomsRead, sheet: roomRows.length > 0 }
       : undefined,
+    open: openItems.map((o) => ({
+      name: o.name,
+      length: o.length,
+      systems: o.systems,
+      sheets: o.sheets,
+      floors: o.floors,
+    })),
+    resembled: [...resembledKeys].flatMap(([key, r]) =>
+      r
+        ? [
+            {
+              code: key,
+              system: r.system,
+              distance: r.distance,
+              within: r.within,
+              floors: floors
+                .map((floor): [string, number] => [
+                  floor,
+                  [...(lines.get(floor)?.values() ?? [])]
+                    .filter((l) => l.filed === key)
+                    .reduce((t, l) => t + Math.max(0, l.length - l.once), 0),
+                ])
+                .filter(([, m]) => m > 0),
+            },
+          ]
+        : [],
+    ),
     legendFiled: [...legendFiled].map(([key, f]) => ({
       code: f.code,
       row: f.row,
@@ -4168,7 +4355,8 @@ export async function bill(input: CommandInput): Promise<string> {
     (r) =>
       r[C.basis] === w.measured ||
       r[C.basis] === w.filed ||
-      r[C.basis] === w.legendBasis,
+      r[C.basis] === w.legendBasis ||
+      r[C.basis] === w.resembledBasis,
   ).length;
   const measuredBill = billRows
     .filter(
@@ -4176,6 +4364,7 @@ export async function bill(input: CommandInput): Promise<string> {
         r[C.basis] === w.measured ||
         r[C.basis] === w.filed ||
         r[C.basis] === w.legendBasis ||
+        r[C.basis] === w.resembledBasis ||
         r[C.basis] === w.overlapBasis,
     )
     .reduce((a, r) => a + num(r[C.quantity]), 0);
@@ -4365,6 +4554,30 @@ export async function bill(input: CommandInput): Promise<string> {
       ...(byLabels.length
         ? {
             assigned_by_labels: `${byLabels.join('; ')}: each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.`,
+          }
+        : {}),
+      ...(openItems.length
+        ? {
+            open_pipe: `${openItems
+              .map(
+                (o) => `${o.name} ${r1(o.length)} m on ${o.sheets.join(', ')}`,
+              )
+              .join(
+                '; ',
+              )}: pipe in --open boxes, whose building or floor is open: each name counted once, at its longest measure, and in no floor or building total. The answer asks whose it is; Gaps lists it.`,
+          }
+        : {}),
+      ...([...resembledKeys.values()].some(Boolean)
+        ? {
+            filed_by_resemblance: `${[...resembledKeys]
+              .flatMap(([key, r]) =>
+                r
+                  ? [`${key}=${r.system} (${r.distance}, within ${r.within})`]
+                  : [],
+              )
+              .join(
+                '; ',
+              )}: each --assign files a colour under the one legend system its summary says it resembles, and no label names it. Say in the answer that it is filed by resemblance.`,
           }
         : {}),
       ...(legendFiled.size
