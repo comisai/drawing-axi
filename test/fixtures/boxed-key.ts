@@ -27,6 +27,8 @@ export const BOXED_KEY_CAPTIONS = {
 export const BOXED_KEY = {
   /** An --exclude box that holds the whole key. */
   key: '30,30,330,180',
+  /** An --exclude box that holds the key and more of the field round it. */
+  keyWide: '25,25,400,240',
   /** An --exclude box that holds the line legend, with `inLegend`. */
   legend: '885,80,1175,250',
   /** The line legend's box, as --legend gives it, with `inLegend`. */

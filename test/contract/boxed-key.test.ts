@@ -128,6 +128,32 @@ describe('summary --exclude round a whole key', () => {
       assert.deepEqual(samplesOf(tight), samplesOf(plain));
     });
 
+    it(`keeps a given --key's samples and rows in an --exclude box (${lang})`, async () => {
+      // The key given with --key, inside the worker's own --exclude box
+      // (the same box, and a larger one): the samples are read from the
+      // whole sheet, as with the key found by search, so every row and
+      // sample is the plain --key summary's, and none is counted.
+      const file = `${lang}.pdf`;
+      const given = ['--key', BOXED_KEY.key];
+      const plain = await summary(file, ...given);
+      assert.equal(plain.legend_placed?.length, 3, rowsOf(plain).join('; '));
+      for (const box of [BOXED_KEY.key, BOXED_KEY.keyWide]) {
+        const boxed = await summary(file, ...given, '--exclude', box);
+        assert.deepEqual(rowsOf(boxed), rowsOf(plain), box);
+        assert.deepEqual(samplesOf(boxed), samplesOf(plain), box);
+        assert.deepEqual(named(boxed), named(plain), box);
+        assert.equal(
+          boxed.checks.find((c) => /--key box/.test(c.detail)),
+          undefined,
+          box,
+        );
+        const disc = boxed.legend_placed?.find(
+          (p) => p.caption === discCaption,
+        );
+        assert.equal(disc?.placed, BOXED_KEY.placed.disc, box);
+      }
+    });
+
     it(`changes nothing with a box clear of the key (${lang})`, async () => {
       const file = `${lang}.pdf`;
       const plain = await summary(file);

@@ -436,3 +436,122 @@ describe('--empties with a reason, in the answer', () => {
     assert.ok(!(answer.must_ask as string[]).includes('Sprinkler main'));
   });
 });
+
+// A --system whose selector takes a legend row's colour leaves that row to
+// it. One that measures under --legend-style-m (0.5 m) where the legend
+// system's runs are drawn in its own sample's style drops that pipe from
+// every system: refused as --empties is, with the same message shape.
+// The colour sheet (no layers, solid sample) with a `band` selector, the
+// layered sheet with a thin-style selector under its dashed fire main; the
+// same selectors where the legend system draws nothing in its style
+// (lacking the feature), and on the sheet with no legend.
+const BY_SYSTEM = (system: string, m: string, style: string, flag: string) =>
+  new RegExp(
+    `^${system} is drawn in its legend style here \\(${m} m in 1 run, ${style}, the longest from \\d+,\\d+ to \\d+,\\d+\\), and --system ${flag} measures 0 m of its colour: a run in a legend system's own style is that system's pipe\\. Keep it \\(drop or widen the --system\\), and ask in the answer if it puzzles you; or pass --empties '<system>=<reason a render shows>', and the answer names it with its metres\\. --legend-style-m <m> sets the least length refused, default 0\\.5\\.$`,
+  );
+const MAIN_BAND = '(no layer)@#a000a0 band';
+const FM_THIN = 'FS@#c03000 w0.25 solid';
+
+describe('summary --system that takes a legend colour and measures none of it', () => {
+  it('refuses a band selector over a legend run drawn as a line (colours)', async () => {
+    const message = await refused(
+      'summary',
+      'none.pdf',
+      '--system',
+      `Main=${MAIN_BAND}`,
+    );
+    assert.match(
+      message,
+      BY_SYSTEM('Sprinkler main', '2', 'w1.00 solid', 'Main'),
+    );
+  });
+
+  it('refuses a thin-style selector over a dashed legend run on its own layer (layers)', async () => {
+    const message = await refused(
+      'summary',
+      'fire.pdf',
+      '--system',
+      `FM=${FM_THIN}`,
+    );
+    assert.match(message, BY_SYSTEM('Fire main', '2', 'w0.80 dash6-3', 'FM'));
+  });
+
+  it('takes a selector that measures the runs (colours)', async () => {
+    const doc = await ok(
+      'summary',
+      'none.pdf',
+      '--system',
+      'Main=(no layer)@#a000a0',
+    );
+    assert.equal(
+      rowsOf(doc, 'systems').find((s) => s.system === 'Main')?.length_m,
+      2,
+    );
+  });
+
+  it('takes the selector where the legend system draws nothing in its style (layers, colours)', async () => {
+    await ok(
+      'summary',
+      'fire-thin.pdf',
+      '--system',
+      `FM=${FM_THIN.replace('w0.25', 'w0.80')}`,
+    );
+    await ok('summary', 'mark.pdf', '--system', `Main=${MAIN_BAND}`);
+  });
+
+  it('takes it on a sheet with no legend: no sample to check', async () => {
+    await ok('summary', 'fire-no-legend.pdf', '--system', `FM=${FM_THIN}`);
+  });
+
+  it('takes a stub in its style shorter than --legend-style-m, and refuses it with a lower one', async () => {
+    const args = [
+      'summary',
+      'stub.pdf',
+      '--scale',
+      '1:50',
+      '--system',
+      `Main=${MAIN_BAND}`,
+    ];
+    await ok(...args);
+    assert.match(
+      await refused(...args, '--legend-style-m', '0.3'),
+      BY_SYSTEM('Sprinkler main', '0.4', 'w1.00 solid', 'Main'),
+    );
+  });
+
+  it('takes it with --empties and a reason, and bill asks about it with its metres', async () => {
+    const reason = 'the render shows a sleeve, not pipe';
+    await ok(
+      'summary',
+      'none.pdf',
+      '--system',
+      `Main=${MAIN_BAND}`,
+      '--empties',
+      `Sprinkler main=${reason}`,
+      '--save',
+      'by-system.json',
+    );
+    const saved = JSON.parse(
+      readFileSync(join(dir, 'by-system.json'), 'utf8'),
+    ) as Json;
+    const emptied = saved.emptied as Json[];
+    assert.equal(emptied[0]?.system, 'Sprinkler main');
+    assert.equal(emptied[0]?.length_m, 2);
+    assert.equal(emptied[0]?.reason, reason);
+    await ok('bill', '1=by-system.json', '--xlsx', 'by-system.xlsx');
+    const answer = answerIn('by-system.xlsx');
+    assert.ok((answer.must_ask as string[]).includes('Sprinkler main'));
+  });
+
+  it('refuses it with --empties and no reason', async () => {
+    const message = await refused(
+      'summary',
+      'none.pdf',
+      '--system',
+      `Main=${MAIN_BAND}`,
+      '--empties',
+      'Sprinkler main',
+    );
+    assert.match(message, /^Sprinkler main is drawn in its legend style here/);
+  });
+});

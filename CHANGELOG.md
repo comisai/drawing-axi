@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `bill --assign` of a colour `bill` itself would hold for the owner is refused until `--confirm` names the system the `--assign` files it under. Such a colour is one the legend does not list whose labels name a system but lie on fewer than `--min-label-runs` of its runs: without the `--assign`, `bill` keeps it out of every total and asks (`One labelled run: ... Include it in <system>?`). Before, only a colour a summary named with `--system` and marked `asked` was guarded, so a summary with no `--system` let an `--assign` file the run into a total without the owner's word.
+  - Generality: the rule is `bill`'s own label filing, run without the caller's `--assign` entries; no colour, label, code or system is built in. `--min-label-runs` (default 2) stays the override for an office that labels every short run. A colour with no labels, one whose labels file it, and a layer are filed with `--assign` as before.
+  - Output that changes: `bill` with such an `--assign` and no matching `--confirm` stops with a `usage` error naming the colour, its labels' system and its metres; `--confirm` may now name an `--assign`'s system for such a colour.
+- `summary --system` whose selector takes a legend row's colour and measures under `--legend-style-m` metres (default 0.5) is refused when that legend system's runs in the plan are drawn in its own sample's style, that much or more of them, with the message shape of the `--empties` refusal. Such a selector (a `band` or style selector over a pipe drawn as a thinner line, say) took the legend row and measured none of it, so the legend system's pipe went into no system and no total. `--empties '<legend system>=<reason>'` takes it, named in the `emptied` line and in `bill`'s answer with its metres.
+  - Generality: the style is the sheet's own legend sample and plan ink, as for `--empties`; no layer, colour, width, dash or caption is built in. 0.5 m is the documented `--legend-style-m` default. A selector that measures the runs, a legend system with no runs in its style, a sample on no row of the sheet's legend, and a sheet with no legend are taken as before.
+  - Output that changes: only `summary` with such a `--system`: a `usage` error, or with a reasoned `--empties` the `emptied` line and save.
+- Test: a symbol key given with `--key` inside the caller's own `--exclude` box keeps its samples, rows and `placed_zero` input (`legend_placed`), in English and Hebrew captions. 0.3.18 read no captioned symbol in such a box; the whole-sheet symbol read of `summary --exclude` (0.3.19) already fixes it, and the test holds it.
+
 ## 0.3.19
 
 - `summary --exclude` reads every symbol from the whole sheet and leaves a box's marks out by their middle, as `measure --exclude` leaves out a run: a mark whose middle lies in a box is not counted (a legend's or key's sample there is still read as one), and a mark whose middle lies outside every box is counted whole. So each mark is classed and grouped as the plain summary classes it, every kind the plain summary names is named the same with the boxes, and each `legend_placed` row and `legend_samples` entry is the plain summary's.

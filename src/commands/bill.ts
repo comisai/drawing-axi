@@ -852,6 +852,7 @@ function askedApart(
   input: CommandInput,
   sheets: SheetIn[],
   assign: ReadonlyMap<string, string>,
+  heldTargets: readonly string[] = [],
 ): { asked: AskedSystem[]; confirmedKeys: Set<string> } {
   const confirm = list(input.values, 'confirm').map((c) => c.trim());
   const askedNames = [
@@ -865,7 +866,13 @@ function askedApart(
   ];
   const same = (a: string, b: string) =>
     a.trim().toLowerCase() === b.trim().toLowerCase();
-  const unknown = confirm.filter((c) => !askedNames.some((n) => same(n, c)));
+  // A --confirm may also name the system an --assign files a held colour
+  // under (heldAssigns): the owner's answer to the bill's own question.
+  const unknown = confirm.filter(
+    (c) =>
+      !askedNames.some((n) => same(n, c)) &&
+      !heldTargets.some((n) => same(n, c)),
+  );
   if (unknown.length)
     throw usage(
       `--confirm ${unknown.join(', ')} ${unknown.length === 1 ? 'names no asked system' : 'name no asked systems'}: the summaries ask about ${askedNames.length ? askedNames.join(', ') : 'none'}. Give a system as a summary's systems line writes it, after the owner says it is that pipe.`,
@@ -963,6 +970,59 @@ function askedApart(
     }
   }
   return { asked: [...out.values()], confirmedKeys };
+}
+
+/**
+ * An --assign that files a colour the bill would itself hold for the owner:
+ * without that --assign, the colour's labels would file it, but they lie on
+ * fewer of its runs than --min-label-runs (a `run` question, labelEvidence),
+ * so the bill keeps it out of every total and asks. Filing it with --assign
+ * would take the run into a total without the owner's word, as filing an
+ * asked system's colour would (askedApart). Each is refused unless --confirm
+ * names the system the --assign files it under, given only after the owner
+ * says the run is that pipe. The colours the legend files are filed first,
+ * as bill files them; a colour whose labels the bill files, or does not ask
+ * about on its runs, is not held. Returns the --assign systems --confirm
+ * may name.
+ */
+function heldAssigns(
+  input: CommandInput,
+  sheets: readonly SheetIn[],
+  assign: ReadonlyMap<string, string>,
+  rules: FilingRules,
+): string[] {
+  if (!assign.size) return [];
+  const base = new Map<string, string>();
+  for (const [key, f] of legendColourFilings(sheets, base))
+    base.set(key, f.system);
+  const held = labelEvidence(
+    sheets.map((s) => s.doc),
+    base,
+    rules,
+  ).questions.filter((q) => q.reason === 'run');
+  if (!held.length) return [];
+  const confirm = list(input.values, 'confirm').map((c) =>
+    c.trim().toLowerCase(),
+  );
+  const targets: string[] = [];
+  const minRuns = rules.labelRuns ?? LABEL_RUNS;
+  [...assign].forEach(([key, target], i) => {
+    const one = new Map([[key, target]]);
+    const q = held.find((h) =>
+      sheets.some((s) =>
+        rows(s.doc, 'unassigned').some(
+          (u) => rowKey(u) === h.key && filedRow(one, u),
+        ),
+      ),
+    );
+    if (!q) return;
+    targets.push(target);
+    if (confirm.includes(target.trim().toLowerCase())) return;
+    throw usage(
+      `--assign ${i + 1} files ${key} under ${target}, but bill holds ${q.key} for the owner (its labels${q.rows.length ? ` name ${q.rows.join('; ')} but` : ''} lie on fewer than ${minRuns} of its runs, a colour the legend does not list): its ${round(q.length, 2)} m stay out of the totals until the owner answers. Ask in the answer; pass --confirm '${target}' with this --assign only after the owner says it is ${target}.`,
+    );
+  });
+  return targets;
 }
 
 function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
@@ -2800,10 +2860,13 @@ export async function bill(input: CommandInput): Promise<string> {
   const askOver = askOverOf(input.values);
   const notSymbolWords = notSymbolWordsOf(input);
   const sheets = readSheets(input);
+  const rules = filingRulesOf(input);
+  const heldTargets = heldAssigns(input, sheets, assign, rules);
   const { asked: askedSystems, confirmedKeys } = askedApart(
     input,
     sheets,
     assign,
+    heldTargets,
   );
   const confirmed = [
     ...new Set(
@@ -2826,7 +2889,6 @@ export async function bill(input: CommandInput): Promise<string> {
   const roomsAsked =
     input.values.rooms === true ||
     str(input.values, 'room-names') !== undefined;
-  const rules = filingRulesOf(input);
   const rulesUsed = filingRules(rules, {
     ...FILING_DEFAULTS,
     labelRuns: LABEL_RUNS,

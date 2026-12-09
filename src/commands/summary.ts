@@ -3105,7 +3105,126 @@ export async function summary(input: CommandInput): Promise<string> {
     length_m: number;
     why: string;
     reason?: string;
+    /** Emptied by a --system that takes its colour, not by the boxes. */
+    bySystem?: boolean;
   }> = [];
+  // A --system that takes a legend row's colour leaves that row to it: the
+  // legend system is measured only as the --system's selector takes it. A
+  // selector that measures under --legend-style-m metres, where the legend
+  // system's runs in the plan are drawn in its own sample's style, at least
+  // that many metres of them, drops the legend system's pipe from every
+  // system and total (a `band` or style selector over a line drawn thinner,
+  // say). Refused as --empties is for such runs: that pipe is the legend
+  // system's, unless --empties '<legend system>=<reason a render shows>'
+  // says why not, and the answer names it with its metres.
+  const heldByFlag: string[] = [];
+  if (scale && legendRows.length) {
+    const measuredOf = (g: string): number =>
+      num(
+        rows(wholeDoc ?? measureDoc, 'groups').find((x) => text(x.group) === g)
+          ?.length_m,
+      );
+    const flaggedGroups = [...named].filter(([, n]) => n.basis === 'flag');
+    let flagEntries: LegendEntry[] | null = null;
+    const flagEmpties = emptiesOf(
+      emptiesGiven,
+      legendRows.map((r) => captionName(text(r.text))),
+    );
+    const ownStyle: string[] = [];
+    for (const [g, n] of flaggedGroups) {
+      const m = measuredOf(g);
+      if (m >= legendStyleM) continue;
+      const picks = namedSystems.find((f) => f.spec === n.selector)?.picks;
+      if (!picks) continue;
+      for (const r of legendRows) {
+        const pick = colourPick(text(r.layer), text(r.color));
+        if (!picks.some((b) => picksOverlap(pick, b))) continue;
+        const selector = `${text(r.layer)}@${text(r.color)}`;
+        const system = captionName(text(r.text));
+        flagEntries ??= legendEntries(
+          {
+            values: {
+              ...shared,
+              ...(legendGiven ? { region: legendGiven } : {}),
+            },
+            positionals: [file],
+            tokens: [],
+            io,
+          },
+          sheet,
+        );
+        const styles = flagEntries
+          .filter(
+            (e) =>
+              `${sheet.layers[e.layer]?.name ?? NO_LAYER}@${colorHex(e.color)}` ===
+              selector,
+          )
+          .flatMap((e) => sampleStyle(sheet.strokes, e));
+        if (!styles.length) continue;
+        let strokes: Stroke[] = [];
+        try {
+          const own = pickLayers(sheet, selector);
+          strokes = sheet.strokes.filter((s) => own.some((p) => takes(p, s)));
+        } catch {
+          continue;
+        }
+        const doc = await run(
+          measure,
+          {
+            group: [`legend=${selector}`],
+            exclude: [
+              ...(legendBox ? [legendBox.join(',')] : []),
+              ...viewBoxes,
+            ],
+          },
+          `legend style ${heldByFlag.length + ownStyle.length + 1}`,
+        );
+        const plan: MeasuredRun[] = rows(doc, 'runs').flatMap((x) => {
+          const from = x.from as number[] | undefined;
+          const to = x.to as number[] | undefined;
+          if (!from || !to || num(x.length_m) <= 0) return [];
+          const mx = ((from[0] ?? 0) + (to[0] ?? 0)) / 2;
+          const my = ((from[1] ?? 0) + (to[1] ?? 0)) / 2;
+          return inPlan(mx, my)
+            ? [
+                {
+                  from,
+                  to,
+                  length_m: num(x.length_m),
+                  ...(num(x.edges) ? { edges: num(x.edges) } : {}),
+                },
+              ]
+            : [];
+        });
+        const inStyle = runsInStyle(strokes, plan, styles);
+        const styleM = inStyle.reduce((t, x) => t + x.length_m, 0);
+        if (styleM < legendStyleM) continue;
+        const given = flagEmpties.named.find((e) => e.system === system);
+        if (given?.reason) {
+          heldByFlag.push(system);
+          emptied.push({
+            system,
+            length_m: round(styleM, 2),
+            why: `named by --empties: ${given.reason}; --system ${g} takes its colour and measures ${round(m, 2)} m`,
+            reason: given.reason,
+            bySystem: true,
+          });
+          continue;
+        }
+        const longest = [...inStyle].sort((a, b) => b.length_m - a.length_m)[0];
+        const at = (q: number[]) =>
+          `${Math.round(q[0] ?? 0)},${Math.round(q[1] ?? 0)}`;
+        const words = [...new Set(styles.map(styleWords))].join(' or ');
+        ownStyle.push(
+          `${system} is drawn in its legend style here (${round(styleM, 2)} m in ${plural(inStyle.length, 'run')}, ${words}${longest ? `, the longest from ${at(longest.from)} to ${at(longest.to)}` : ''}), and --system ${g} measures ${round(m, 2)} m of its colour`,
+        );
+      }
+    }
+    if (ownStyle.length)
+      throw usage(
+        `${ownStyle.join('; ')}: a run in a legend system's own style is that system's pipe. Keep it (drop or widen the --system), and ask in the answer if it puzzles you; or pass --empties '<system>=<reason a render shows>', and the answer names it with its metres. --legend-style-m <m> sets the least length refused, default ${LEGEND_STYLE_M}.`,
+      );
+  }
   if (wholeDoc && !(excludedM && allOut(excludedM))) {
     const byGroup = (doc: Json | null) =>
       new Map(rows(doc, 'groups').map((g) => [text(g.group), num(g.length_m)]));
@@ -3157,7 +3276,10 @@ export async function summary(input: CommandInput): Promise<string> {
           : b,
       )
       .filter((b) => b.x1 - b.x0 >= part && b.y1 - b.y0 >= part);
-    const empties = emptiesOf(emptiesGiven, [...byGroup(wholeDoc).keys()]);
+    const empties = emptiesOf(emptiesGiven, [
+      ...byGroup(wholeDoc).keys(),
+      ...heldByFlag,
+    ]);
     const { unknown } = empties;
     if (unknown.length)
       throw usage(
@@ -3512,7 +3634,13 @@ export async function summary(input: CommandInput): Promise<string> {
     excluded: excludedLine(excluded),
     excluded_pipe: excludedM ? excludedPipe(excludedM) : null,
     emptied: emptied.length
-      ? `${emptied.map((e) => `${e.system} ${e.length_m} m (${e.why})`).join('; ')}: the boxes leave out all of ${emptied.length === 1 ? 'it' : 'them'} on this sheet`
+      ? [emptied.filter((e) => !e.bySystem), emptied.filter((e) => e.bySystem)]
+          .filter((list) => list.length)
+          .map(
+            (list) =>
+              `${list.map((e) => `${e.system} ${e.length_m} m (${e.why})`).join('; ')}: ${list[0]?.bySystem ? `in no system or total on this sheet` : `the boxes leave out all of ${list.length === 1 ? 'it' : 'them'} on this sheet`}`,
+          )
+          .join('; ')
       : null,
     totals,
     systems: systems.length ? systems.slice(0, systemsShown) : null,
