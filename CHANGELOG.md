@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.21
 
 - `bill --rows` reads a length unit however an office spells metres: `m`, `metres`, `lm`, `l.m.`, `rm`, `מ'`, `מטר`, `מ"א`, `м`, `п.м.`, `пог. м`, `م`, `متر`, `م.ط`, with or without a word saying how it was taken (`m net`, `net m`, `m (net)`, `מ' נטו`, `м нетто`). Such a row is a row in metres: it is written as `m` (`מ'` with `--lang he`), joins its floor's total on a floor no summary measures, and on a floor a summary measures is refused as a row in `m` is, unless its basis is `vertical` or `stated`. Before, a row in `m net` or `lm` kept its own unit, stayed out of the floor's total and passed the metre-row check, so a second net of a floor's pipe could sit beside the measured rows.
   - Generality: the spellings are the metre's in the bill's own languages and in Russian and Arabic, and the words are ones that qualify a quantity (`net`, `gross`, `running`, `linear`, `length`, `total` and their Hebrew, Russian and Arabic forms); no office's unit is built in. An area or volume (`m²`, `m2`, `m3`, `sqm`, `מ"ר`, `מ"ק`), `ml` and every other unit keep their own text, as before.
