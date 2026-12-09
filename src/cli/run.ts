@@ -559,8 +559,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<system>',
-        summary:
-          'Take in a system a summary asks about, or a held colour an --assign files, once the owner says so',
+        summary: "Take in an asked system or held colour, on the owner's word",
       },
       labels: {
         type: 'string',
