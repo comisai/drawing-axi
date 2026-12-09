@@ -189,7 +189,7 @@ drawing-axi labels plan.pdf --sizes
 
 `--full` adds the text as the file stores it, wherever decoding changed it.
 
-If `text_status` says font text is unreadable, some or all font labels on that page are missing from the results. Readable labels still appear. Ask for a PDF re-exported with selectable text before relying on a missing label or size.
+If `text_status` says font text is unreadable, some or all font labels on that page are missing from the results. Readable labels still appear. `summary` says how many under `not_read` (`font text: ...`), and a legend row whose caption is among them is not named. Ask for a PDF re-exported with selectable text before relying on a missing label or size.
 
 If `text_status` says the character map is unreliable, the letters that did decode may be the wrong letters. `labels --each --full` marks each of them with `stored` `unreliable`. `tags` and `legend` leave those labels out of a series name. Ask for a PDF re-exported with selectable text before counting a series or a legend row from that page.
 

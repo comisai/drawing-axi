@@ -61,6 +61,11 @@ export interface PdfOptions {
   font?: string;
   /** A character map stream for the test font. */
   toUnicode?: string;
+  /**
+   * Streams the test font refers to, such as an embedded font program: each
+   * `@name` in `font` becomes a reference to the stream of that name.
+   */
+  fontStreams?: Record<string, Uint8Array>;
 }
 
 type Point = [number, number];
@@ -392,9 +397,13 @@ export function buildPdf(pages: PageSpec[], options: PdfOptions = {}): Buffer {
     toUnicode = ` /ToUnicode ${next} 0 R`;
     objects.set(next++, { dict: `<< /Length ${data.length} >>`, data });
   }
-  const font =
+  let font =
     options.font ??
     '/Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding';
+  for (const [name, data] of Object.entries(options.fontStreams ?? {})) {
+    font = font.replaceAll(`@${name}`, `${next} 0 R`);
+    objects.set(next++, { dict: `<< /Length ${data.length} >>`, data });
+  }
   objects.set(3, `<< /Type /Font ${font}${toUnicode} >>`);
 
   const size = next;
