@@ -24,9 +24,17 @@
 //   within SAMPLE_SIZE_SHARE, in the sample's line style, or else in its
 //   layer and colour: a key is often drawn with another pen width than the
 //   plan, and its fill alone may carry the colour [universal]. A symbol of
-//   the sample's shape and size in another colour is named, never counted.
+//   the sample's shape and size in another colour is named, never counted;
+// - an --exclude box whose edge runs through a key column's samples cuts
+//   them in two, and the piece outside the box would read as a symbol of
+//   the plan. Where the edge runs through the column's strip of samples and
+//   through a mark standing in that strip, within CUT_EDGE of it, the column
+//   is read again whole, and a plan mark whose middle lies under one of its
+//   samples is that sample's, not a placed symbol [universal: a box cuts
+//   whatever it crosses; CUT_EDGE is a default, as a cut piece can end short
+//   of the edge].
 
-import type { Label } from './model.ts';
+import type { Box, Label } from './model.ts';
 
 /** A placed symbol and a sample are one kind within this share of size. */
 export const SAMPLE_SIZE_SHARE = 0.3;
@@ -48,6 +56,75 @@ export const GAP_LINES = 1;
 const CAPTION_LETTERS = 3;
 /** A caption starts within this many sample sizes of the sample, or 40 pt. */
 const CAPTION_REACH = 6;
+
+/**
+ * A mark this close to an --exclude box's edge, in points (1 mm on paper),
+ * touches it: a box cuts a line where the middle of one of its pieces falls,
+ * so a cut piece can end short of the edge.
+ */
+export const CUT_EDGE = 72 / 25.4;
+
+/** A mark on the sheet: its middle and its largest side, in points. */
+export interface Mark {
+  x: number;
+  y: number;
+  sizePt: number;
+}
+
+/** Whether a box's edge runs through `r` grown by CUT_EDGE: part in the box, part out. */
+function edgeThrough(box: Box, r: Box): boolean {
+  const x0 = r.x0 - CUT_EDGE;
+  const y0 = r.y0 - CUT_EDGE;
+  const x1 = r.x1 + CUT_EDGE;
+  const y1 = r.y1 + CUT_EDGE;
+  const meets = x1 >= box.x0 && x0 <= box.x1 && y1 >= box.y0 && y0 <= box.y1;
+  const inside = x0 >= box.x0 && x1 <= box.x1 && y0 >= box.y0 && y1 <= box.y1;
+  return meets && !inside;
+}
+
+/** A mark's square, its largest side across. */
+function squareOf(m: Mark): Box {
+  const h = m.sizePt / 2;
+  return { x0: m.x - h, y0: m.y - h, x1: m.x + h, y1: m.y + h };
+}
+
+/**
+ * The boxes whose edge cuts a key column's samples: the edge runs through
+ * the strip the column's samples fill and through a mark whose middle stands
+ * in that strip. An edge that passes between rows, through no mark, cuts
+ * nothing.
+ */
+export function cutBoxes(
+  samples: readonly Mark[],
+  boxes: readonly Box[],
+  marks: readonly Mark[],
+): Box[] {
+  if (!samples.length) return [];
+  const squares = samples.map(squareOf);
+  const strip: Box = {
+    x0: Math.min(...squares.map((s) => s.x0)),
+    y0: Math.min(...squares.map((s) => s.y0)),
+    x1: Math.max(...squares.map((s) => s.x1)),
+    y1: Math.max(...squares.map((s) => s.y1)),
+  };
+  const inStrip = marks.filter(
+    (m) =>
+      m.x >= strip.x0 - CUT_EDGE &&
+      m.x <= strip.x1 + CUT_EDGE &&
+      m.y >= strip.y0 - CUT_EDGE &&
+      m.y <= strip.y1 + CUT_EDGE,
+  );
+  return boxes.filter(
+    (b) =>
+      edgeThrough(b, strip) && inStrip.some((m) => edgeThrough(b, squareOf(m))),
+  );
+}
+
+/** Whether x, y lies under a sample: within half its size of its middle, both ways. */
+export function underSample(sample: Mark, x: number, y: number): boolean {
+  const h = sample.sizePt / 2;
+  return Math.abs(x - sample.x) <= h && Math.abs(y - sample.y) <= h;
+}
 
 /** The layer and colour of a line style, `LAYER@#rrggbb`, without its width or dash. */
 export function styleFamily(style: string): string {
