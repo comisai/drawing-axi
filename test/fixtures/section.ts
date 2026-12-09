@@ -195,3 +195,64 @@ export function houseSection(): Buffer {
   c.text('SCALE 1:100', 1150, 870, 10);
   return buildPdf([{ width: 1300, height: 900, content: c }]);
 }
+
+/** The ring plan: a 40 x 24 m building 2.5 m inside a 45 x 29 m site line. */
+export const RING_PLAN = { gross: 45 * 29, shaft: 1.5 * 1.5 };
+
+/**
+ * A plan drawn inside its site line, so a ring of yard runs round the
+ * building, with two corridors across the building and a shaft closed by
+ * its own lines. The ring spans the outline both ways and the corridors are
+ * two: no stack of storeys.
+ */
+export function ringPlan(): Buffer {
+  const c = new Content();
+  c.grey(0.4, 0.7);
+  const rect = (x0: number, y0: number, x1: number, y1: number) =>
+    c.polyline(
+      [
+        [X(x0), Y(y0)],
+        [X(x1), Y(y0)],
+        [X(x1), Y(y1)],
+        [X(x0), Y(y1)],
+      ],
+      's',
+    );
+  rect(0, 0, 45, 29);
+  rect(2.5, 2.5, 42.5, 26.5);
+  for (const ym of [9.5, 11.5, 17.5, 19.5])
+    c.line(X(2.5), Y(ym), X(42.5), Y(ym));
+  for (const xm of [15, 30]) {
+    c.line(X(xm), Y(2.5), X(xm), Y(9.5));
+    c.line(X(xm), Y(11.5), X(xm), Y(17.5));
+    c.line(X(xm), Y(19.5), X(xm), Y(26.5));
+  }
+  rect(5, 5, 6.5, 6.5);
+  c.text('SHAFT', X(5.75) - 11, Y(5.9), 8);
+  c.text('SCALE 1:100', 1450, 1070, 10);
+  return buildPdf([{ width: 1600, height: 1100, content: c }]);
+}
+
+/**
+ * Terraces of a site plan drawn as strips across the outline between a
+ * level line and a sloped one: wedges, one over another, not storeys. A
+ * void word stands in one, closed by its lines.
+ */
+export function wedgePlan(): Buffer {
+  const c = new Content();
+  c.grey(0.4, 0.7);
+  c.polyline(
+    [
+      [X(0), Y(0)],
+      [X(30), Y(0)],
+      [X(30), Y(15)],
+      [X(0), Y(15)],
+    ],
+    's',
+  );
+  for (let k = 1; k < 5; k++) c.line(X(0), Y(k * 3), X(30), Y(k * 3));
+  for (let k = 0; k < 5; k++) c.line(X(0), Y(k * 3), X(30), Y(k * 3 + 2.5));
+  c.text('VOID', X(25) - 9, Y(4), 8);
+  c.text('SCALE 1:100', 1150, 870, 10);
+  return buildPdf([{ width: 1300, height: 900, content: c }]);
+}

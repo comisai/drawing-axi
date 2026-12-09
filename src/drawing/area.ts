@@ -14,6 +14,9 @@
 /** A space drawn against the outside meets it along this share of its edge. */
 const TOUCH_SHARE = 0.25;
 
+/** A strip's box is at most this many times its mean thickness: its sides are level. */
+const LEVEL_SLACK = 1.25;
+
 /** A notch is open along at most this share of its edge. */
 const NOTCH_MOUTH = 0.38;
 
@@ -125,8 +128,11 @@ export interface Outline {
    * Spaces on the floor that run across it from side to side: along one grid
    * axis each spans at least `minShare` of the floor's own extent over the
    * rows it holds, and is at least `minRatio` times as long as it is thick
-   * (its area over its length). A section's storeys, cut by level lines that
-   * run the whole width, are such strips; so is a corridor across a plan.
+   * (its area over its length). Its sides along that axis are level: its box
+   * across is at most a quarter more than its mean thickness, so a wedge
+   * between a level line and a sloped one, or a ring round the floor, is no
+   * strip. A section's storeys, cut by level lines that run the whole width,
+   * are such strips; so is a corridor across a plan.
    */
   strips: (minShare: number, minRatio: number) => Strip[];
 }
@@ -1166,12 +1172,17 @@ export function outlineOf(
         const floorU = reach(rowLo, rowHi, jLo[g] as number, jHi[g] as number);
         const floorV = reach(colLo, colHi, iLo[g] as number, iHi[g] as number);
         const area = count * c2;
-        if (along >= floorU * minShare && along >= (count / along) * minRatio)
-          out.push({ id: g, area, axis: 'u' });
-        else if (
-          across >= floorV * minShare &&
-          across >= (count / across) * minRatio
-        )
+        // Long, thin and level along one axis.
+        const strip = (length: number, box: number, floor: number) => {
+          const thick = count / length;
+          return (
+            length >= floor * minShare &&
+            length >= thick * minRatio &&
+            box <= thick * LEVEL_SLACK + 2
+          );
+        };
+        if (strip(along, across, floorU)) out.push({ id: g, area, axis: 'u' });
+        else if (strip(across, along, floorV))
           out.push({ id: g, area, axis: 'v' });
       }
       return out;

@@ -8,11 +8,14 @@ import { before, describe, it } from 'node:test';
 import {
   HOUSE,
   houseSection,
+  RING_PLAN,
+  ringPlan,
   SECTION,
   SECTION_WALLS,
   STRIP_PLAN,
   sectionSheet,
   stripPlan,
+  wedgePlan,
 } from '../fixtures/section.ts';
 import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
@@ -33,6 +36,8 @@ before(() => {
   writeFileSync(join(dir, 'plan-en.pdf'), stripPlan('en'));
   writeFileSync(join(dir, 'plan-he.pdf'), stripPlan('he'));
   writeFileSync(join(dir, 'house.pdf'), houseSection());
+  writeFileSync(join(dir, 'ring.pdf'), ringPlan());
+  writeFileSync(join(dir, 'wedge.pdf'), wedgePlan());
 });
 
 describe('area on a section', () => {
@@ -133,6 +138,30 @@ describe('area on a plan', () => {
       STRIP_PLAN.gross - STRIP_PLAN.shaft - STRIP_PLAN.corridor,
       1.2,
     );
+  });
+});
+
+describe('area on a plan with no storeys', () => {
+  const noSection = (doc: Record<string, unknown>) =>
+    assert.doesNotMatch(
+      ((doc.warnings as string[] | undefined) ?? []).join('\n'),
+      /strips that each run across/,
+    );
+
+  it('reads a plan inside its site line as a plan', async () => {
+    const doc = body((await run('ring.pdf')).stdout);
+    near(doc.gross_m2, RING_PLAN.gross, 1);
+    noSection(doc);
+    near(doc.net_m2, RING_PLAN.gross - RING_PLAN.shaft, 1);
+    assert.equal(rowsOf(doc, 'voids')[0]?.basis, 'closed by the lines');
+  });
+
+  it('takes no wedge between a level line and a sloped one for a storey', async () => {
+    const doc = body((await run('wedge.pdf')).stdout);
+    noSection(doc);
+    const voids = rowsOf(doc, 'voids');
+    assert.equal(voids[0]?.basis, 'closed by the lines');
+    assert.equal(typeof voids[0]?.area_m2, 'number');
   });
 });
 
