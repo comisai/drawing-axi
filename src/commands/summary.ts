@@ -2369,59 +2369,41 @@ export async function summary(input: CommandInput): Promise<string> {
     keyed: boolean;
   }
   const sampled: Sample[] = [];
-  // A legend in a box left out still gives its samples: they are read
-  // round the legend, and only a sample beside its caption is taken.
+  // A legend or symbol key in a box left out still gives its samples. They
+  // are taken from the sheet read as without the boxes, the plain summary's
+  // own symbol read, so each sample is classed as the plain summary classes
+  // it. A box read on its own would class some otherwise: a fill joins its
+  // colour's one line style there, where on the whole sheet it stands apart,
+  // and a sample's kind, and the plan kinds it names, would change.
+  let wholeSymbols: Json | null | undefined;
+  const wholePlacesOf = async (): Promise<Json[]> => {
+    if (wholeSymbols === undefined)
+      wholeSymbols = await run(
+        symbols,
+        { by: 'style', exclude: viewBoxes },
+        'key symbols',
+      );
+    return rows(wholeSymbols, 'places');
+  };
   const leftOut = (p: Json) =>
     excluded.some((b) => inBox(b, num(p.x), num(p.y)));
+  // A legend's samples in a box left out: only one beside its caption is
+  // taken.
   const keyPlaces =
     legendBox && excluded.length
-      ? rows(
-          await run(
-            symbols,
-            {
-              by: 'style',
-              region: [
-                legendBox[0] - LEGEND_MARGIN,
-                legendBox[1] - LEGEND_MARGIN,
-                legendBox[2] + LEGEND_MARGIN,
-                legendBox[3] + LEGEND_MARGIN,
-              ].join(','),
-            },
-            'legend symbols',
-          ),
-          'places',
-        )
-          .filter(leftOut)
+      ? (await wholePlacesOf())
+          .filter((p) => nearLegend(num(p.x), num(p.y)) && leftOut(p))
           .map((p): Json => ({ ...p, key_only: true }))
       : [];
-  // A symbol key in a box left out still gives its samples, as a legend
-  // there does: each box is read again for the key search alone. Its places
-  // are key_only, so none is counted as placed, and only those a key column
-  // takes are kept, as samples. What the legend's own re-reading holds is
-  // left to it.
-  const keyLeftOut: Json[] = [];
-  if (!keyGiven)
-    for (const [i, b] of excluded.entries()) {
-      const key = `key symbols ${i + 1}`;
-      try {
-        await symbols({
-          values: { ...shared, by: 'style', region: boxText(b), save: key },
-          positionals: [file],
-          tokens: [],
-          io,
-        });
-      } catch (error) {
-        if (!(error instanceof AxiError) || error.code === 'timed_out')
-          throw error;
-        continue;
-      }
-      for (const p of rows(
-        (kept.get(key) as Json | undefined) ?? null,
-        'places',
-      ))
-        if (inBox(b, num(p.x), num(p.y)) && !nearLegend(num(p.x), num(p.y)))
-          keyLeftOut.push({ ...p, key_only: true });
-    }
+  // A symbol key's: they are key_only, so none is counted as placed, and
+  // only those a key column takes are kept, as samples. What the legend's
+  // own re-reading holds is left to it.
+  const keyLeftOut: Json[] =
+    !keyGiven && excluded.length
+      ? (await wholePlacesOf())
+          .filter((p) => leftOut(p) && !nearLegend(num(p.x), num(p.y)))
+          .map((p): Json => ({ ...p, key_only: true }))
+      : [];
   // A second plan's symbols are sized at its own scale, so a drain there
   // is the same kind as one on the plan.
   const places = [...keyPlaces, ...rows(symbolDoc, 'places'), ...planPlaces];
@@ -2564,26 +2546,10 @@ export async function summary(input: CommandInput): Promise<string> {
           .filter((c) => c.boxes.length)
       : [];
     const wholePlaces = new Set<Json>();
-    if (cut.length) {
-      const key = 'key read whole';
-      try {
-        await symbols({
-          values: { ...shared, by: 'style', exclude: viewBoxes, save: key },
-          positionals: [file],
-          tokens: [],
-          io,
-        });
-      } catch (error) {
-        if (!(error instanceof AxiError) || error.code === 'timed_out')
-          throw error;
-      }
-      for (const p of rows(
-        (kept.get(key) as Json | undefined) ?? null,
-        'places',
-      ))
+    if (cut.length)
+      for (const p of await wholePlacesOf())
         if (cut.some((c) => cutBoxes(c.samples, c.boxes, [markOf(p)]).length))
           wholePlaces.add({ ...p, key_only: true });
-    }
     const underWhole = (p: Json) =>
       [...wholePlaces].some((w) => underSample(markOf(w), num(p.x), num(p.y)));
     if (wholePlaces.size)

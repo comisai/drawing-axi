@@ -30,7 +30,7 @@ export const CUT_KEY = {
 } as const;
 
 /** A circle of radius r as four curves, stroked. */
-function circle(c: Content, cx: number, cy: number, r: number): void {
+export function circle(c: Content, cx: number, cy: number, r: number): void {
   const k = 0.5523 * r;
   c.bezier(cx + r, cy, cx + r, cy + k, cx + k, cy + r, cx, cy + r);
   c.bezier(cx, cy + r, cx - k, cy + r, cx - r, cy + k, cx - r, cy);
@@ -51,7 +51,7 @@ function rayed(c: Content, cx: number, cy: number, r: number): void {
 }
 
 /** A disc: a circle filled. */
-function disc(c: Content, cx: number, cy: number, r: number): void {
+export function disc(c: Content, cx: number, cy: number, r: number): void {
   const n = 16;
   const pts: Array<[number, number]> = [];
   for (let i = 0; i < n; i++) {
