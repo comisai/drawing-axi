@@ -9,6 +9,7 @@ import type { CommandInput, Values } from '../cli/table.ts';
 import { isFill } from '../drawing/hatch.ts';
 import {
   captionBeside,
+  cutBoxes,
   GAP_LINES,
   gapCrossings,
   type KeyItem,
@@ -19,6 +20,7 @@ import {
   standsAlone,
   styleFamily,
   symbolLike,
+  underSample,
 } from '../drawing/key.ts';
 import { LEGEND_CONFIDENCE, type LegendEntry } from '../drawing/legend.ts';
 import { mainView, outsideParts } from '../drawing/mainview.ts';
@@ -2442,6 +2444,8 @@ export async function summary(input: CommandInput): Promise<string> {
   // samples apart from the legend (keyColumns), captions on either side.
   const keyed = new Map<Json, Label | null>();
   const keyBoxes: Array<{ box: Box; how: 'given' | 'column' }> = [];
+  /** The key samples an --exclude edge cuts, read whole. */
+  const cutSamples = new Set<string>();
   if (keyGiven) {
     keyBoxes.push({ box: keyGiven, how: 'given' });
     for (const p of places) {
@@ -2458,78 +2462,136 @@ export async function summary(input: CommandInput): Promise<string> {
   } else {
     // The parts of one sample at one place, beside one caption, are one
     // row of a column.
-    const found: Array<{ ps: Json[]; caption: Label; item: KeyItem }> = [];
-    const sheetPlaces = [...rows(symbolDoc, 'places'), ...keyLeftOut];
-    // Each place's middle, by its row of the sheet, to find what stands on
-    // a sample's line.
-    const ROW = 20;
-    const byRow = new Map<number, Array<{ x: number; y: number }>>();
-    for (const p of sheetPlaces) {
-      const pt = { x: num(p.x), y: num(p.y) };
-      const r = Math.floor(pt.y / ROW);
-      const list = byRow.get(r);
-      if (list) list.push(pt);
-      else byRow.set(r, [pt]);
-    }
-    const onLine = (y: number, sizePt: number) => {
-      const out: Array<{ x: number; y: number }> = [];
-      const r0 = Math.floor((y - sizePt) / ROW);
-      const r1 = Math.floor((y + sizePt) / ROW);
-      for (let r = r0; r <= r1; r++) out.push(...(byRow.get(r) ?? []));
-      return out;
-    };
-    for (const p of sheetPlaces) {
-      const x = num(p.x);
-      const y = num(p.y);
-      if (text(p.shape) === 'line' || nearLegend(x, y) || inBar(x, y)) continue;
-      const sizePt = sizePtOf(p);
-      if (!sizePt || !symbolLike(text(p.size))) continue;
-      const caption = captionBeside(labels, x, y, sizePt, true);
-      if (!caption) continue;
-      if (!standsAlone(onLine(y, sizePt), x, y, sizePt)) continue;
-      const same = found.find(
-        (f) =>
-          f.caption === caption.label &&
-          Math.hypot(f.item.x - x, f.item.y - y) <=
-            Math.max(f.item.sizePt, sizePt),
-      );
-      if (same) {
-        same.ps.push(p);
-        same.item.kind += `+${text(p.shape)}|${text(p.size)}`;
-        same.item.sizePt = Math.max(same.item.sizePt, sizePt);
-      } else
-        found.push({
-          ps: [p],
-          caption: caption.label,
-          item: {
-            x,
-            y,
-            sizePt,
-            kind: `${text(p.shape)}|${text(p.size)}`,
-            caption: {
-              x0: caption.label.x0,
-              x1: caption.label.x1,
-              text: caption.label.text,
-              height: caption.label.y1 - caption.label.y0,
+    type KeyRow = { ps: Json[]; caption: Label; item: KeyItem };
+    // The key columns the places of a sheet make, each as its rows.
+    const columnsOf = (sheetPlaces: Json[]): KeyRow[][] => {
+      const found: KeyRow[] = [];
+      // Each place's middle, by its row of the sheet, to find what stands on
+      // a sample's line.
+      const ROW = 20;
+      const byRow = new Map<number, Array<{ x: number; y: number }>>();
+      for (const p of sheetPlaces) {
+        const pt = { x: num(p.x), y: num(p.y) };
+        const r = Math.floor(pt.y / ROW);
+        const list = byRow.get(r);
+        if (list) list.push(pt);
+        else byRow.set(r, [pt]);
+      }
+      const onLine = (y: number, sizePt: number) => {
+        const out: Array<{ x: number; y: number }> = [];
+        const r0 = Math.floor((y - sizePt) / ROW);
+        const r1 = Math.floor((y + sizePt) / ROW);
+        for (let r = r0; r <= r1; r++) out.push(...(byRow.get(r) ?? []));
+        return out;
+      };
+      for (const p of sheetPlaces) {
+        const x = num(p.x);
+        const y = num(p.y);
+        if (text(p.shape) === 'line' || nearLegend(x, y) || inBar(x, y))
+          continue;
+        const sizePt = sizePtOf(p);
+        if (!sizePt || !symbolLike(text(p.size))) continue;
+        const caption = captionBeside(labels, x, y, sizePt, true);
+        if (!caption) continue;
+        if (!standsAlone(onLine(y, sizePt), x, y, sizePt)) continue;
+        const same = found.find(
+          (f) =>
+            f.caption === caption.label &&
+            Math.hypot(f.item.x - x, f.item.y - y) <=
+              Math.max(f.item.sizePt, sizePt),
+        );
+        if (same) {
+          same.ps.push(p);
+          same.item.kind += `+${text(p.shape)}|${text(p.size)}`;
+          same.item.sizePt = Math.max(same.item.sizePt, sizePt);
+        } else
+          found.push({
+            ps: [p],
+            caption: caption.label,
+            item: {
+              x,
+              y,
+              sizePt,
+              kind: `${text(p.shape)}|${text(p.size)}`,
+              caption: {
+                x0: caption.label.x0,
+                x1: caption.label.x1,
+                text: caption.label.text,
+                height: caption.label.y1 - caption.label.y0,
+              },
             },
-          },
+          });
+      }
+      // A caption reads beside its sample across a clear gap (GAP_LINES).
+      const crossings = gapCrossings(
+        sheet.strokes,
+        found.map((f) => {
+          const half = f.item.sizePt / 2;
+          const right = f.caption.x0 >= f.item.x;
+          return right
+            ? { x0: f.item.x + half + 1, x1: f.caption.x0 - 1, y: f.item.y }
+            : { x0: f.caption.x1 + 1, x1: f.item.x - half - 1, y: f.item.y };
+        }),
+      );
+      const clear = found.filter((_, i) => (crossings[i] ?? 0) <= GAP_LINES);
+      found.splice(0, found.length, ...clear);
+      return keyColumns(found.map((f) => f.item)).map((column) =>
+        column.map((i) => found[i] as KeyRow),
+      );
+    };
+    const planMarks = rows(symbolDoc, 'places');
+    const sheetPlaces = [...planMarks, ...keyLeftOut];
+    let columns = columnsOf(sheetPlaces);
+    // A column whose samples an --exclude edge cuts (cutBoxes) has them
+    // read whole: the sheet is read again as without the boxes, and each
+    // place there that the edge runs through, in the column's strip, stands
+    // for what was read under it: the pieces the box made, inside and out.
+    // The rest of the column is read as before.
+    const markOf = (p: Json) => ({
+      x: num(p.x),
+      y: num(p.y),
+      sizePt: sizePtOf(p),
+    });
+    const cut = excluded.length
+      ? columns
+          .map((column) => {
+            const samples = column.map((m) => m.item);
+            return {
+              samples,
+              boxes: cutBoxes(samples, excluded, sheetPlaces.map(markOf)),
+            };
+          })
+          .filter((c) => c.boxes.length)
+      : [];
+    const wholePlaces = new Set<Json>();
+    if (cut.length) {
+      const key = 'key read whole';
+      try {
+        await symbols({
+          values: { ...shared, by: 'style', exclude: viewBoxes, save: key },
+          positionals: [file],
+          tokens: [],
+          io,
         });
+      } catch (error) {
+        if (!(error instanceof AxiError) || error.code === 'timed_out')
+          throw error;
+      }
+      for (const p of rows(
+        (kept.get(key) as Json | undefined) ?? null,
+        'places',
+      ))
+        if (cut.some((c) => cutBoxes(c.samples, c.boxes, [markOf(p)]).length))
+          wholePlaces.add({ ...p, key_only: true });
     }
-    // A caption reads beside its sample across a clear gap (GAP_LINES).
-    const crossings = gapCrossings(
-      sheet.strokes,
-      found.map((f) => {
-        const half = f.item.sizePt / 2;
-        const right = f.caption.x0 >= f.item.x;
-        return right
-          ? { x0: f.item.x + half + 1, x1: f.caption.x0 - 1, y: f.item.y }
-          : { x0: f.caption.x1 + 1, x1: f.item.x - half - 1, y: f.item.y };
-      }),
-    );
-    const clear = found.filter((_, i) => (crossings[i] ?? 0) <= GAP_LINES);
-    found.splice(0, found.length, ...clear);
-    for (const column of keyColumns(found.map((f) => f.item))) {
-      const members = column.map((i) => found[i] as (typeof found)[number]);
+    const underWhole = (p: Json) =>
+      [...wholePlaces].some((w) => underSample(markOf(w), num(p.x), num(p.y)));
+    if (wholePlaces.size)
+      columns = columnsOf([
+        ...sheetPlaces.filter((p) => !underWhole(p)),
+        ...wholePlaces,
+      ]);
+    for (const members of columns) {
       for (const m of members)
         for (const p of m.ps) {
           keyed.set(p, m.caption);
@@ -2572,6 +2634,27 @@ export async function summary(input: CommandInput): Promise<string> {
         },
         how: 'column',
       });
+    }
+    // A plan mark under a sample read whole is that sample's: a piece of
+    // it, or the same part read before. Each sample a box cuts is named in
+    // a check.
+    const wholeSamples = [...keyed].filter(
+      ([w, label]) => label && wholePlaces.has(w),
+    ) as Array<[Json, Label]>;
+    for (const p of planMarks)
+      if (
+        !keyed.has(p) &&
+        wholeSamples.some(([w]) => underSample(markOf(w), num(p.x), num(p.y)))
+      )
+        keyed.set(p, null);
+    for (const [w, label] of wholeSamples) {
+      const box = excluded.find(
+        (b) => cutBoxes([markOf(w)], [b], [markOf(w)]).length,
+      );
+      if (box)
+        cutSamples.add(
+          `${label.text.trim()} at ${Math.round(num(w.x))},${Math.round(num(w.y))} (--exclude ${boxText(box)})`,
+        );
     }
   }
   for (const p of places) {
@@ -2816,6 +2899,13 @@ export async function summary(input: CommandInput): Promise<string> {
       result: 'look',
       detail: `${plural(candidates.length, 'group')} of a kind's shape at another size were not counted: ${candidates.map((c) => `${num(c.count)} ${text(c.shape)} ${text(c.size)} at ${text(c.first_at)}`).join('; ')}`,
       next: 'Run `drawing-axi render <file.pdf> --region <box round first_at> --out kind.png` for each, and add those the crop shows to be the same symbol',
+    });
+
+  if (cutSamples.size)
+    checks.push({
+      check: 'key cut by --exclude',
+      result: 'pass',
+      detail: `an --exclude edge cuts the key's ${cutSamples.size === 1 ? 'sample' : 'samples'} ${[...cutSamples].join('; ')}: each is read whole, as without the box, and its pieces are the sample's, not placed symbols`,
     });
 
   // Rooms: the spaces named on the sheet, and the symbols in each.

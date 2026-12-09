@@ -6,7 +6,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  CUT_EDGE,
   captionBeside,
+  cutBoxes,
   gapCrossings,
   KEY_ROWS,
   keyColumns,
@@ -16,6 +18,7 @@ import {
   standsAlone,
   styleFamily,
   symbolLike,
+  underSample,
 } from '../../src/drawing/key.ts';
 import type { Label } from '../../src/drawing/model.ts';
 
@@ -273,5 +276,79 @@ describe('gapCrossings', () => {
       { pts: [50, 150, 50, 250] },
     ];
     assert.deepEqual(gapCrossings(strokes, gaps), [2, 1]);
+  });
+});
+
+describe('cutBoxes', () => {
+  // A key column of three samples 20 points across, at x 100, 30 points
+  // apart, and the marks read round it.
+  const samples = [
+    { x: 100, y: 100, sizePt: 20 },
+    { x: 100, y: 130, sizePt: 20 },
+    { x: 100, y: 160, sizePt: 20 },
+  ];
+  const box = (x0: number, y0: number, x1: number, y1: number) => ({
+    x0,
+    y0,
+    x1,
+    y1,
+  });
+
+  it('finds a box whose lower edge cuts a sample, through the piece left outside', () => {
+    const edge = box(0, 0, 300, 127);
+    const piece = { x: 100, y: 133, sizePt: 12 };
+    assert.deepEqual(cutBoxes(samples, [edge], [piece]), [edge]);
+  });
+
+  it('finds a box whose side cuts the column, as a key beside a title block is cut', () => {
+    const side = box(105, 0, 400, 400);
+    const piece = { x: 97.5, y: 130, sizePt: 15 };
+    assert.deepEqual(cutBoxes(samples, [side], [piece]), [side]);
+  });
+
+  it('takes a piece that ends short of the edge, within CUT_EDGE', () => {
+    const edge = box(0, 0, 300, 127);
+    const short = { x: 100, y: 127 + CUT_EDGE + 3, sizePt: 8 };
+    assert.deepEqual(cutBoxes(samples, [edge], [short]), [edge]);
+    const clear = { x: 100, y: 127 + 2 * CUT_EDGE + 5, sizePt: 8 };
+    assert.deepEqual(cutBoxes(samples, [edge], [clear]), []);
+  });
+
+  it('finds no cut where the edge passes between rows, through no mark', () => {
+    const between = box(0, 0, 300, 115);
+    const marks = samples.map((s) => ({ ...s, sizePt: 8 }));
+    assert.deepEqual(cutBoxes(samples, [between], marks), []);
+  });
+
+  it('finds no cut where the box holds the whole column, or none of it', () => {
+    const marks = [{ x: 100, y: 133, sizePt: 12 }];
+    assert.deepEqual(cutBoxes(samples, [box(0, 0, 300, 300)], marks), []);
+    assert.deepEqual(cutBoxes(samples, [box(500, 500, 600, 600)], marks), []);
+  });
+
+  it('finds no cut through a mark beside the column, clear of its strip', () => {
+    // A placed symbol across the edge, 40 points left of the samples.
+    const edge = box(0, 0, 300, 127);
+    const beside = { x: 50, y: 127, sizePt: 10 };
+    assert.deepEqual(cutBoxes(samples, [edge], [beside]), []);
+  });
+
+  it('finds nothing for a sheet with no key column', () => {
+    assert.deepEqual(
+      cutBoxes([], [box(0, 0, 300, 127)], [{ x: 100, y: 133, sizePt: 12 }]),
+      [],
+    );
+  });
+});
+
+describe('underSample', () => {
+  const sample = { x: 100, y: 130, sizePt: 20 };
+  it('takes a middle within half the sample both ways', () => {
+    assert.equal(underSample(sample, 100, 133), true);
+    assert.equal(underSample(sample, 110, 140), true);
+  });
+  it('leaves a symbol beside the sample, clear of it', () => {
+    assert.equal(underSample(sample, 72, 144), false);
+    assert.equal(underSample(sample, 100, 156), false);
   });
 });
