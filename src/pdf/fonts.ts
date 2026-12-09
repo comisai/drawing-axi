@@ -1,7 +1,16 @@
 // Just enough of PDF fonts to turn shown strings into text and to estimate
 // how far they advance: ToUnicode maps, one- or two-byte codes, and widths.
+//
+// A code's text comes from, in order: the ToUnicode map; the encoding (its
+// Differences glyph names, then its base encoding); the embedded TrueType
+// program's own character maps and glyph names. Where the font itself names
+// the glyph a code draws (a standard glyph name in Differences, or the
+// embedded program's maps) and the ToUnicode map gives a different letter or
+// digit of the same script, the map is wrong and the drawn glyph is read.
+// A code nothing maps is unreadable, never guessed.
 
 import type { PdfDocument } from './document.ts';
+import { glyphNameText } from './glyph-names.ts';
 import {
   type Dict,
   Keyword,
@@ -10,6 +19,7 @@ import {
   PdfString,
   Stream,
 } from './objects.ts';
+import { readTrueType, type TrueTypeProgram } from './truetype.ts';
 
 export interface Font {
   /** Bytes per character code. */
@@ -28,6 +38,11 @@ export interface Font {
    * so text from this font is not safe to use as a name.
    */
   unreliable: boolean;
+  /**
+   * Codes whose ToUnicode entry named another letter or digit than the glyph
+   * the font draws, read as the drawn glyph instead.
+   */
+  corrected: number;
 }
 
 const hex = (s: PdfString): number => {
@@ -130,11 +145,17 @@ function brokenHebrewMap(
   return false;
 }
 
+/** The characters the font itself gives the glyph a code draws. */
+type Drawn = (code: number) => string[];
+
+const NO_DRAWN: Drawn = () => [];
+
 function simpleEncoding(
   doc: PdfDocument,
   dict: Dict,
   hasUnicodeMap: boolean,
-): Font['fallback'] {
+  program: Drawn,
+): { fallback: Font['fallback']; named: Drawn } {
   const encoding = doc.resolve(dict.get('Encoding') ?? null);
   const encodingDict = doc.dict(encoding);
   const base =
@@ -144,6 +165,7 @@ function simpleEncoding(
   const baseName = base instanceof Name ? base.name : undefined;
   const differences = doc.array(encodingDict?.get('Differences'));
   const glyphs = new Map<number, number | null>();
+  const names = new Map<number, string>();
   let code = -1;
   for (const entry of differences) {
     if (typeof entry === 'number') {
@@ -151,7 +173,9 @@ function simpleEncoding(
     } else if (entry instanceof Name && code >= 0 && code <= 255) {
       const decimal = /^MT(\d{1,3})$/.exec(entry.name);
       const byte = decimal ? Number(decimal[1]) : -1;
-      glyphs.set(code++, byte >= 0 && byte <= 255 ? byte : null);
+      if (decimal) glyphs.set(code, byte >= 0 && byte <= 255 ? byte : null);
+      else names.set(code, entry.name);
+      code++;
     }
   }
   // Some legacy Type 1 subsets name a glyph MT followed by its original
@@ -172,11 +196,22 @@ function simpleEncoding(
       : baseName === 'MacRomanEncoding'
         ? MAC_ROMAN
         : null;
-  return (code) => {
+  // A standard glyph name is the font naming what it draws; a name outside
+  // the list leaves the embedded program's maps to say.
+  const named: Drawn = (code) => {
+    const name = names.get(code);
+    const text = name === undefined ? null : glyphNameText(name);
+    return text ? [text] : [];
+  };
+  const fallback = (code: number): string | null => {
+    if (names.has(code))
+      return bestDrawn(named(code)) ?? bestDrawn(program(code));
     const glyph = glyphs.get(code);
     if (glyph === null) return null;
     if (glyph !== undefined) return numberedEncoding[glyph] ?? null;
     if (decoder) return decoder[code] ?? null;
+    const own = bestDrawn(program(code));
+    if (own) return own;
     // Keep the byte interpretation of ordinary simple fonts with no map.
     // A broken map on an otherwise unknown encoding gives us no such basis.
     if (baseName === undefined && !hasUnicodeMap)
@@ -184,6 +219,179 @@ function simpleEncoding(
     if (baseName === 'StandardEncoding' && code < 0x7f)
       return String.fromCharCode(code);
     return null;
+  };
+  return { fallback, named };
+}
+
+const PRIVATE_USE = /\p{Co}/u;
+const MARKS = /\p{M}/gu;
+const SCRIPTS = [
+  'Latin',
+  'Greek',
+  'Cyrillic',
+  'Armenian',
+  'Hebrew',
+  'Arabic',
+  'Syriac',
+  'Thaana',
+  'Devanagari',
+  'Bengali',
+  'Thai',
+  'Georgian',
+  'Hangul',
+  'Hiragana',
+  'Katakana',
+  'Han',
+].map((name) => new RegExp(`^\\p{Script=${name}}$`, 'u'));
+
+/** A character's text with its marks and compatibility forms set aside. */
+const plain = (s: string): string =>
+  s.normalize('NFKD').replace(MARKS, '').normalize('NFKC');
+
+/** The script a lone letter or digit is written in, or null for any other text. */
+function scriptOf(s: string): number | null {
+  if ([...s].length !== 1) return null;
+  if (/^\p{Nd}$/u.test(s)) return -1;
+  if (!/^\p{L}$/u.test(s)) return null;
+  const at = SCRIPTS.findIndex((re) => re.test(s));
+  return at < 0 ? null : at;
+}
+
+/** The plainest of the characters a glyph draws: a base letter before its presentation forms. */
+function bestDrawn(list: string[]): string | null {
+  let best: string | null = null;
+  for (const s of list) {
+    if (!s || UNREADABLE.test(s) || PRIVATE_USE.test(s)) continue;
+    if (
+      best === null ||
+      (plain(s) === s) > (plain(best) === best) ||
+      ((plain(s) === s) === (plain(best) === best) &&
+        (s.codePointAt(0) as number) < (best.codePointAt(0) as number))
+    )
+      best = s;
+  }
+  return best;
+}
+
+/** Where a font says what it draws, and whether that may overrule its map. */
+interface Witness {
+  drawn: Drawn;
+  /**
+   * A standard glyph name, or the program of a font embedded whole: the
+   * font's own word. A subset's program may have been renumbered with its old
+   * character map left in, so it only shows the map in doubt.
+   */
+  trusted: boolean;
+}
+
+/**
+ * The ToUnicode map checked against what the font says it draws. An entry is
+ * checked only where both name a lone letter or digit of the same script: a
+ * disagreement across scripts (an old character map left in a renumbered
+ * subset) leaves the map as it is. A trusted witness's glyph replaces the
+ * entry; an untrusted one's disagreement is counted, and marks the font's
+ * text unreliable rather than guessing which is right.
+ */
+function checkedMap(
+  toUnicode: Map<number, string> | null,
+  witnesses: Witness[],
+): {
+  map: Map<number, string> | null;
+  corrected: number;
+  contradicted: number;
+} {
+  if (!toUnicode) return { map: null, corrected: 0, contradicted: 0 };
+  let corrected = 0;
+  let contradicted = 0;
+  let map = toUnicode;
+  for (const [code, mapped] of toUnicode) {
+    if (!mapped || UNREADABLE.test(mapped)) continue;
+    let own: string[] = [];
+    let trusted = false;
+    for (const w of witnesses) {
+      own = w
+        .drawn(code)
+        .filter((s) => s && !UNREADABLE.test(s) && !PRIVATE_USE.test(s));
+      trusted = w.trusted;
+      if (own.length) break;
+    }
+    if (!own.length || own.some((s) => plain(s) === plain(mapped))) continue;
+    const script = scriptOf(plain(mapped));
+    if (script === null) continue;
+    const pick = bestDrawn(own.filter((s) => scriptOf(plain(s)) === script));
+    if (!pick) continue;
+    if (!trusted) {
+      contradicted++;
+      continue;
+    }
+    if (map === toUnicode) map = new Map(toUnicode);
+    map.set(code, plain(pick));
+    corrected++;
+  }
+  return { map, corrected, contradicted };
+}
+
+/** A subset's name: six capital letters and a plus sign before the font's own. */
+function isSubset(doc: PdfDocument, ...dicts: Array<Dict | null>): boolean {
+  return dicts.some((d) => {
+    const name = doc.resolve(d?.get('BaseFont') ?? null);
+    return name instanceof Name && /^[A-Z]{6}\+/.test(name.name);
+  });
+}
+
+/** The embedded TrueType program of a font descriptor, if it has one. */
+function trueTypeOf(
+  doc: PdfDocument,
+  font: Dict | null,
+): TrueTypeProgram | null {
+  const descriptor = doc.dict(font?.get('FontDescriptor'));
+  const file = doc.resolve(descriptor?.get('FontFile2') ?? null);
+  if (!(file instanceof Stream)) return null;
+  try {
+    return readTrueType(doc.streamBytes(file));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The characters the glyph of a composite font's code draws: CIDs are the
+ * codes (an Identity encoding) and glyphs follow the CIDToGIDMap.
+ */
+function compositeDrawn(
+  doc: PdfDocument,
+  dict: Dict,
+  descendant: Dict | null,
+): Drawn {
+  const encoding = doc.resolve(dict.get('Encoding') ?? null);
+  const subtype = doc.resolve(descendant?.get('Subtype') ?? null);
+  if (
+    !(encoding instanceof Name) ||
+    !['Identity-H', 'Identity-V'].includes(encoding.name) ||
+    !(subtype instanceof Name) ||
+    subtype.name !== 'CIDFontType2'
+  )
+    return NO_DRAWN;
+  const program = trueTypeOf(doc, descendant);
+  if (!program) return NO_DRAWN;
+  const map = doc.resolve(descendant?.get('CIDToGIDMap') ?? null);
+  let gidOf: (cid: number) => number | null = (cid) => cid;
+  if (map instanceof Stream) {
+    let bytes: Uint8Array;
+    try {
+      bytes = doc.streamBytes(map);
+    } catch {
+      return NO_DRAWN;
+    }
+    gidOf = (cid) =>
+      2 * cid + 1 < bytes.length
+        ? ((bytes[2 * cid] as number) << 8) | (bytes[2 * cid + 1] as number)
+        : null;
+  } else if (map !== null && !(map instanceof Name && map.name === 'Identity'))
+    return NO_DRAWN;
+  return (code) => {
+    const gid = gidOf(code);
+    return gid === null ? [] : program.textOf(gid);
   };
 }
 
@@ -223,26 +431,52 @@ export function readFont(doc: PdfDocument, dict: Dict): Font {
         i += 3;
       }
     }
-    const fallbackEncoding = () => null;
+    const drawn = compositeDrawn(doc, dict, descendant);
+    const fallbackEncoding = (code: number) => bestDrawn(drawn(code));
+    const checked = checkedMap(toUnicode, [
+      { drawn, trusted: !isSubset(doc, dict, descendant) },
+    ]);
     return {
       bytes: 2,
-      toUnicode,
+      toUnicode: checked.map,
       fallback: fallbackEncoding,
       width: (code) => widths.get(code) ?? fallback,
-      unreliable: brokenHebrewMap(toUnicode, fallbackEncoding),
+      unreliable:
+        checked.contradicted > 0 ||
+        brokenHebrewMap(checked.map, fallbackEncoding),
+      corrected: checked.corrected,
     };
   }
   const firstChar = doc.resolve(dict.get('FirstChar') ?? null);
   const widths = doc.numbers(dict.get('Widths'));
   const first = typeof firstChar === 'number' ? firstChar : 0;
-  const fallback = simpleEncoding(doc, dict, toUnicode !== null);
+  const isTrueType = subtype instanceof Name && subtype.name === 'TrueType';
+  const program = isTrueType ? trueTypeOf(doc, dict) : null;
+  const programDrawn: Drawn = program
+    ? (code) => {
+        const gid = program.simpleGlyph(code);
+        return gid === null ? [] : program.textOf(gid);
+      }
+    : NO_DRAWN;
+  const { fallback, named } = simpleEncoding(
+    doc,
+    dict,
+    toUnicode !== null,
+    programDrawn,
+  );
+  const checked = checkedMap(toUnicode, [
+    { drawn: named, trusted: true },
+    { drawn: programDrawn, trusted: !isSubset(doc, dict) },
+  ]);
   return {
     bytes: 1,
-    toUnicode,
+    toUnicode: checked.map,
     fallback,
     width: (code) => widths[code - first] || 500,
     ...(widths.length ? {} : { guessed: true }),
-    unreliable: brokenHebrewMap(toUnicode, fallback),
+    unreliable:
+      checked.contradicted > 0 || brokenHebrewMap(checked.map, fallback),
+    corrected: checked.corrected,
   };
 }
 

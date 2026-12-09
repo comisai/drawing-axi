@@ -253,6 +253,28 @@ async function pipeLayers(
 }
 
 /** "2 colours" or "2 colours and 1 layer": rows with `layer` set are layers. */
+/**
+ * Font text summary could not read, said in not_read: labels in a font no
+ * map reads are left out, never guessed, and labels from a font whose map
+ * contradicts its encoding are marked unreliable and name nothing.
+ */
+function unreadText(sheet: Sheet): string[] {
+  const out: string[] = [];
+  const lost = sheet.unreadableText;
+  if (lost)
+    out.push(
+      `font text: ${plural(lost, 'label')} on this page ${lost === 1 ? 'is' : 'are'} in a font whose codes no character map, encoding or glyph name reads, left out rather than guessed; a legend caption, size or tag among them is not read. Ask for a PDF re-exported with selectable text`,
+    );
+  const doubtful = sheet.labels.filter(
+    (l) => l.unreliable && l.source === 'text',
+  ).length;
+  if (doubtful)
+    out.push(
+      `font text: ${plural(doubtful, 'label')} on this page ${doubtful === 1 ? 'is' : 'are'} from a font whose character map contradicts its encoding, marked unreliable; no system or symbol is named from ${doubtful === 1 ? 'it' : 'them'}. Ask for a PDF re-exported with selectable text`,
+    );
+  return out;
+}
+
 function unlistedText(list: readonly Row[]): string {
   const layers = list.filter(
     (u) => u.layer === true || (typeof u.layer === 'string' && u.layer !== '-'),
@@ -894,6 +916,7 @@ async function filledSummary(
         : resolvePath(input.io, str(input.values, 'out') as string),
     ...written,
   };
+  const notRead = [...gaps, ...unreadText(sheet)];
   const saved = save(
     input.io,
     str(input.values, 'save'),
@@ -931,7 +954,7 @@ async function filledSummary(
           }
         : null,
       checks,
-      not_read: gaps,
+      not_read: notRead,
       ...tail,
     }),
   );
@@ -965,7 +988,7 @@ async function filledSummary(
         ? areaDoc?.warnings
         : null,
       checks: checks.map(({ next: _n, ...c }) => c),
-      not_read: gaps.length ? gaps : null,
+      not_read: notRead.length ? notRead : null,
       ...tail,
     };
     if (saved) record.saved = saved;
@@ -3422,6 +3445,7 @@ export async function summary(input: CommandInput): Promise<string> {
             ],
           }),
         );
+  const notRead = [...gaps, ...unreadText(sheet)];
   // The rows shown, fewest symbol kinds and systems first given up, so no
   // field is cut; --save and --full hold every row.
   const recordOf = (
@@ -3551,7 +3575,7 @@ export async function summary(input: CommandInput): Promise<string> {
             }
           : c,
       ),
-    not_read: gaps.length ? gaps : null,
+    not_read: notRead.length ? notRead : null,
     // Last, so every line an answer shows before it keeps its place when a
     // reader cuts the answer short.
     legend_placed: placedLine,
@@ -3737,7 +3761,7 @@ export async function summary(input: CommandInput): Promise<string> {
       measured: text(measureDoc?.settings_text) || null,
       size_labels: text(measureDoc?.size_labels) || null,
       checks,
-      not_read: gaps,
+      not_read: notRead,
     }),
   );
   const help = [

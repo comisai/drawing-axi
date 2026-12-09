@@ -24,6 +24,8 @@ const near = (actual: unknown, expected: number, within: number) =>
 before(() => {
   dir = tempDir();
   writeFileSync(join(dir, 'floor.pdf'), areaPlan());
+  writeFileSync(join(dir, 'lift.pdf'), areaPlan('LIFT SHAFT'));
+  writeFileSync(join(dir, 'lift-he.pdf'), areaPlan('\u05e4\u05d9\u05e8'));
   writeFileSync(join(dir, 'filled.pdf'), filledWallPlan());
   writeFileSync(join(dir, 'coloured.pdf'), colouredWallPlan());
 });
@@ -50,6 +52,32 @@ describe('area', () => {
     near(voids[1]?.area_m2, PLAN_AREAS.shaft, 0.1);
     assert.equal(voids[0]?.basis, 'closed by the lines');
   });
+
+  for (const [name, file] of [
+    ['English', 'lift.pdf'],
+    ['Hebrew', 'lift-he.pdf'],
+  ] as const)
+    it(`takes no room's space for a shaft word in ${name} written in it`, async () => {
+      const r = await run('area', file, '--layer', PLAN_AREAS.walls);
+      assert.equal(r.code, 0, r.stdout);
+      const doc = body(r.stdout);
+      near(doc.net_m2, PLAN_AREAS.net, 1.2);
+      const voids = rowsOf(doc, 'voids');
+      const inRoom = voids.find(
+        (v) => v.kind === 'shaft' && v.area_m2 === 'unknown',
+      );
+      assert.ok(inRoom, JSON.stringify(voids));
+      assert.equal(
+        inRoom.basis,
+        "not closed by these lines: the space round it holds a room's stated area",
+      );
+      near(
+        voids.find((v) => v.kind === 'shaft' && v.area_m2 !== 'unknown')
+          ?.area_m2,
+        PLAN_AREAS.shaft,
+        0.1,
+      );
+    });
 
   it('lists the notch with what the floor would be with it', async () => {
     const doc = body(

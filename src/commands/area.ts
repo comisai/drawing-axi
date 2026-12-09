@@ -840,10 +840,21 @@ export function area(input: CommandInput): string {
       continue;
     }
     const face = outline.faceAt(mk.x, mk.y, mk.kind === 'cross' ? 0 : reach);
+    // A space that also holds a room's stated area is that room's: the lines
+    // round the void's mark do not close the void itself. A space named with
+    // --void is the caller's.
+    const roomsSpace =
+      mk.kind !== 'named' &&
+      face !== null &&
+      rooms.some((r) => outline.faceAt(r.x, r.y, reach)?.id === face.id);
     const enclosed =
-      face !== null && face.area <= outline.area * ROOM_SHARE ? face : null;
+      face !== null && face.area <= outline.area * ROOM_SHARE && !roomsSpace
+        ? face
+        : null;
     let areaM2: number | null = null;
-    let basis = 'not closed by these lines';
+    let basis = roomsSpace
+      ? "not closed by these lines: the space round it holds a room's stated area"
+      : 'not closed by these lines';
     let polygon: number[] | null = null;
     if (enclosed) {
       const measured = m2(enclosed.area);
