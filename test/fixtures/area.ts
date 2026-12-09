@@ -95,7 +95,12 @@ function room(
   c.line(X(door[1]), Y(y1), X(x1), Y(y1));
 }
 
-export function areaPlan(): Buffer {
+/**
+ * The plan; with `shaftInRoom`, that shaft word is also written inside the
+ * office, a closed space whose own label states its area, as a riser or a
+ * lift marked in a room's space is.
+ */
+export function areaPlan(shaftInRoom?: string): Buffer {
   const c = new Content();
   const t = 0.3;
   // The frame round the sheet, in thin black.
@@ -174,9 +179,16 @@ export function areaPlan(): Buffer {
   label('6.00 m²', 8, 3.7);
   label('COURTYARD', 15, 6.5);
   label('SHAFT', 24.75, 3.75);
+  // Latin text is font text; Hebrew comes as a CAD stroke-font comment.
+  const latin = shaftInRoom !== undefined && /^[\x20-\x7e]+$/.test(shaftInRoom);
+  if (shaftInRoom && latin) label(shaftInRoom, 4, 4.4);
   label('GROSS AREA 520.00 m2', 2, 25);
   c.text('SCALE 1:100', 1150, 870, 10);
-  return buildPdf([{ width: 1300, height: 900, content: c }]);
+  const comments =
+    shaftInRoom && !latin
+      ? [{ text: shaftInRoom, x0: X(3.6), y0: Y(4.1), x1: X(4.4), y1: Y(4.5) }]
+      : [];
+  return buildPdf([{ width: 1300, height: 900, content: c, comments }]);
 }
 
 /**
