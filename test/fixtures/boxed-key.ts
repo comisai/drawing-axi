@@ -6,8 +6,9 @@
 // sheet holds several black line styles and the key's box holds one: a box
 // read on its own would take the samples' fills into their outline's style.
 // Captions are in English on the right, or in Hebrew on the left as CAD
-// writes it (stroke-font text kept as comments). Every line, label and
-// number here is invented.
+// writes it (stroke-font text kept as comments). With `inLegend`, the
+// samples are rows of the line legend instead, under its hot and cold water
+// rows. Every line, label and number here is invented.
 
 import { circle, disc } from './cut-key.ts';
 import { buildPdf, type Comment, Content } from './pdf.ts';
@@ -28,6 +29,14 @@ export const BOXED_KEY = {
   key: '30,30,330,180',
   /** An --exclude box that holds the line legend, with `inLegend`. */
   legend: '885,80,1175,250',
+  /** The line legend's box, as --legend gives it, with `inLegend`. */
+  legendGiven: '890,90,1100,180',
+  /**
+   * An --exclude box drawn tight round the legend, with `inLegend`: its
+   * lower edge runs through the ring sample, below the legend's box, whose
+   * middle stays outside.
+   */
+  tight: '885,85,1105,187',
   /** An --exclude box round the title block, clear of the key. */
   title: '885,635,1175,755',
   /** Placed on the plan, of each sample's kind. */
@@ -124,6 +133,12 @@ export function boxedKeySheet({
     ringed(c, ...pt(4 + 4 * i, 12), r);
   if (!key) return buildPdf([{ ...A3, content: c, comments }]);
   if (inLegend) {
+    // A hot water run and its legend row, so the legend is read as one.
+    c.pen(0xd91a1a, 1.2);
+    c.polyline([pt(3, 3), pt(3, 15), pt(11, 15)]);
+    c.line(900, 120, 950, 120);
+    c.grey(0, 1);
+    write(lang === 'he' ? 'מים חמים' : 'Hot water', 960, 123, 9);
     // The samples as legend rows, with one heavier pen.
     c.pen(0x000000, 0.5);
     disc(c, 925, 165, r);

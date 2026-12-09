@@ -9,6 +9,7 @@ import {
   CUT_EDGE,
   captionBeside,
   cutBoxes,
+  edgeCuts,
   gapCrossings,
   KEY_ROWS,
   keyColumns,
@@ -350,5 +351,29 @@ describe('underSample', () => {
   it('leaves a symbol beside the sample, clear of it', () => {
     assert.equal(underSample(sample, 72, 144), false);
     assert.equal(underSample(sample, 100, 156), false);
+  });
+});
+
+describe('edgeCuts', () => {
+  // A mark 20 points across at 100,130.
+  const mark = { x: 100, y: 130, sizePt: 20 };
+  const box = (x0: number, y0: number, x1: number, y1: number) => ({
+    x0,
+    y0,
+    x1,
+    y1,
+  });
+  it('finds an edge through the mark, its middle in the box or out', () => {
+    assert.equal(edgeCuts(box(0, 0, 300, 125), mark), true);
+    assert.equal(edgeCuts(box(0, 0, 300, 135), mark), true);
+    assert.equal(edgeCuts(box(95, 0, 300, 300), mark), true);
+  });
+  it('finds an edge that ends short of the mark within CUT_EDGE', () => {
+    assert.equal(edgeCuts(box(0, 0, 300, 120 - CUT_EDGE / 2), mark), true);
+    assert.equal(edgeCuts(box(0, 0, 300, 120 - 2 * CUT_EDGE), mark), false);
+  });
+  it('leaves a mark wholly inside a box, or clear of it', () => {
+    assert.equal(edgeCuts(box(0, 0, 300, 300), mark), false);
+    assert.equal(edgeCuts(box(200, 0, 300, 300), mark), false);
   });
 });

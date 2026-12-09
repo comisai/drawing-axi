@@ -10,6 +10,7 @@ import { isFill } from '../drawing/hatch.ts';
 import {
   captionBeside,
   cutBoxes,
+  edgeCuts,
   GAP_LINES,
   gapCrossings,
   type KeyItem,
@@ -2387,26 +2388,28 @@ export async function summary(input: CommandInput): Promise<string> {
   };
   const leftOut = (p: Json) =>
     excluded.some((b) => inBox(b, num(p.x), num(p.y)));
-  // A legend's samples in a box left out: only one beside its caption is
-  // taken.
-  const keyPlaces =
+  // The legend's surroundings, where its samples are read (captionOf), are
+  // read as without the boxes, in the whole read's order, so each sample
+  // there and the parts it is read in are the plain summary's. A place there
+  // in a box left out is key_only: only one beside its caption is taken, as
+  // a sample. One outside every box is the whole sheet's mark, not the piece
+  // a box's edge leaves of it.
+  const legendZone: Json[] =
     legendBox && excluded.length
       ? (await wholePlacesOf())
-          .filter((p) => nearLegend(num(p.x), num(p.y)) && leftOut(p))
-          .map((p): Json => ({ ...p, key_only: true }))
+          .filter((p) => nearLegend(num(p.x), num(p.y)))
+          .map((p): Json => (leftOut(p) ? { ...p, key_only: true } : p))
       : [];
-  // A symbol key's: they are key_only, so none is counted as placed, and
-  // only those a key column takes are kept, as samples. What the legend's
-  // own re-reading holds is left to it.
+  // A symbol key's, and every other place in a box left out: they are
+  // key_only, so none is counted as placed; a key column takes its samples,
+  // and any other is a sample only where a caption stands beside it, as on
+  // the plain sheet. The legend's surroundings are left to legendZone.
   const keyLeftOut: Json[] =
     !keyGiven && excluded.length
       ? (await wholePlacesOf())
           .filter((p) => leftOut(p) && !nearLegend(num(p.x), num(p.y)))
           .map((p): Json => ({ ...p, key_only: true }))
       : [];
-  // A second plan's symbols are sized at its own scale, so a drain there
-  // is the same kind as one on the plan.
-  const places = [...keyPlaces, ...rows(symbolDoc, 'places'), ...planPlaces];
   // A sample's size on the sheet: from metres at the place's scale, or as
   // drawn on paper on a sheet with no scale, for a sample in the legend's
   // box or a key. With no scale and no legend box, a symbol beside a word
@@ -2421,6 +2424,23 @@ export async function summary(input: CommandInput): Promise<string> {
     const placePtPerM = num(p.pt_per_m) || ptPerM;
     return placePtPerM ? sizeMetres(size) * placePtPerM : 0;
   };
+  // The pieces the boxes made of a mark there whose edge cuts it are that
+  // mark's, not marks of their own, wherever their middle falls.
+  const cutInZone = legendZone
+    .map((p) => ({ x: num(p.x), y: num(p.y), sizePt: sizePtOf(p) }))
+    .filter((m) => excluded.some((b) => edgeCuts(b, m)));
+  const planRead = rows(symbolDoc, 'places').filter(
+    (p) =>
+      !(
+        legendBox &&
+        excluded.length &&
+        (nearLegend(num(p.x), num(p.y)) ||
+          cutInZone.some((m) => underSample(m, num(p.x), num(p.y))))
+      ),
+  );
+  // A second plan's symbols are sized at its own scale, so a drain there
+  // is the same kind as one on the plan.
+  const places = [...planRead, ...legendZone, ...planPlaces];
   // The symbol key: the box --key gives, where each captioned symbol is a
   // sample and every other is the key's; or each column of captioned
   // samples apart from the legend (keyColumns), captions on either side.
@@ -2601,6 +2621,11 @@ export async function summary(input: CommandInput): Promise<string> {
         how: 'column',
       });
     }
+    // The box's other places: a piece under a sample read whole is the
+    // sample's, and is left out with it.
+    const taken = new Set(places);
+    for (const p of keyLeftOut)
+      if (!taken.has(p) && !underWhole(p)) places.push(p);
     // A plan mark under a sample read whole is that sample's: a piece of
     // it, or the same part read before. Each sample a box cuts is named in
     // a check.

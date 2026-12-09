@@ -1,7 +1,8 @@
 // `summary --exclude` with a box that holds a whole symbol key, or the line
-// legend's sample rows: each sample is classed as the plain summary classes
-// it, so every kind the plain summary names is named the same, and each key
-// row is the plain summary's. Made-up sheets (test/fixtures/boxed-key.ts) in
+// legend's sample rows, or a box drawn tight round the legend whose edge
+// runs through a sample: each sample is classed as the plain summary
+// classes it, so every kind the plain summary names is named the same, and
+// each key row and sample is the plain summary's. Made-up sheets (test/fixtures/boxed-key.ts) in
 // two conventions, English captions on the right and Hebrew stroke-font
 // captions on the left; a box clear of the key, which changes nothing; and a
 // sheet with no key.
@@ -28,6 +29,7 @@ interface Saved {
     legend: string;
   }>;
   legend_placed?: Array<Record<string, unknown>>;
+  legend_samples?: Array<Record<string, unknown>>;
   checks: Array<{ check: string; result: string; detail: string }>;
 }
 
@@ -47,6 +49,10 @@ const named = (s: Saved) =>
 /** Each key row whole: caption, shape, size, style, place and count. */
 const rowsOf = (s: Saved) =>
   (s.legend_placed ?? []).map((p) => JSON.stringify(p)).sort();
+
+/** Every legend and key sample: caption, shape, size and style. */
+const samplesOf = (s: Saved) =>
+  (s.legend_samples ?? []).map((p) => JSON.stringify(p)).sort();
 
 /** The kind a sample names, by its shape and size. */
 const legendOf = (s: Saved, shape: string, size: string) =>
@@ -81,6 +87,7 @@ describe('summary --exclude round a whole key', () => {
       // Each key row, its style too, is the plain summary's: the filled
       // disc's sample is read in its fill's style, not its outline's.
       assert.deepEqual(rowsOf(boxed), rowsOf(plain));
+      assert.deepEqual(samplesOf(boxed), samplesOf(plain));
       const disc = boxed.legend_placed?.find((p) => p.caption === discCaption);
       assert.equal(disc?.placed, BOXED_KEY.placed.disc);
       assert.equal(disc?.style, '(no layer)@#000000');
@@ -101,6 +108,24 @@ describe('summary --exclude round a whole key', () => {
       );
       assert.deepEqual(named(boxed), named(plain));
       assert.deepEqual(rowsOf(boxed), rowsOf(plain));
+      assert.deepEqual(samplesOf(boxed), samplesOf(plain));
+    });
+
+    it(`reads whole a legend sample a tight box's edge cuts (${lang})`, async () => {
+      // The legend's box given, and a box drawn tight round it whose edge
+      // runs through a sample below that box: the sample is read whole, as
+      // on the plain sheet, and the pieces the edge leaves are not marks.
+      const file = `${lang}-legend.pdf`;
+      const given = ['--legend', BOXED_KEY.legendGiven];
+      const plain = await summary(file, ...given);
+      const tight = await summary(file, ...given, '--exclude', BOXED_KEY.tight);
+      assert.equal(
+        legendOf(plain, 'circle', '0.4 x 0.4 m'),
+        BOXED_KEY_CAPTIONS[lang][1],
+      );
+      assert.deepEqual(named(tight), named(plain));
+      assert.deepEqual(rowsOf(tight), rowsOf(plain));
+      assert.deepEqual(samplesOf(tight), samplesOf(plain));
     });
 
     it(`changes nothing with a box clear of the key (${lang})`, async () => {
