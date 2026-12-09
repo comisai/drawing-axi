@@ -125,7 +125,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       ...SCALE_FLAGS,
       'pt-per-m': {
         ...SCALE_FLAGS['pt-per-m'],
-        summary: 'Points per metre, overrides --scale',
+        summary: 'Points per metre',
       },
       out: {
         type: 'string',
@@ -144,7 +144,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       exclude: {
         ...AREA_FLAGS.exclude,
-        summary: 'Leave this box out',
+        summary: 'Leave a box out',
       },
       'main-view': {
         type: 'string',
@@ -183,6 +183,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<x0,y0,x1,y1>',
         summary: "The symbol key's box",
       },
+      open: {
+        type: 'string',
+        multiple: true,
+        value: '<name>=<box>',
+        summary: 'Measured apart',
+      },
       empties: {
         type: 'string',
         multiple: true,
@@ -206,11 +212,11 @@ export const COMMANDS: readonly CommandSpec[] = [
       'cut-share': {
         type: 'string',
         value: '<percent>',
-        summary: 'Labelled % boxes may cut, default 50',
+        summary: 'Labelled % cut, default 50',
       },
       force: {
         type: 'boolean',
-        summary: 'Overwrite --out, --xlsx',
+        summary: 'Overwrite files',
       },
       system: {
         type: 'string',
@@ -223,7 +229,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<pdf[:page]>',
         summary: 'Legend on another sheet',
       },
-      units: UNITS_FLAG,
+      units: { ...UNITS_FLAG, summary: 'Feet; saves stay in metres' },
       page: PAGE_FLAG,
       full: FULL_FLAG,
       save: SAVE_FLAG,

@@ -523,9 +523,28 @@ const boxFlag = (b: ViewApart['box']): string =>
     ',',
   );
 
-/** The boxes --exclude leaves out, as given, each as x0,y0,x1,y1. */
-const excludedOf = (values: Values): Box[] =>
-  list(values, 'exclude').map((e) => parseBox(e, 'exclude'));
+/**
+ * --open '<name>=<x0,y0,x1,y1>': pipe whose building or floor is open, such
+ * as a link drawn on two buildings' sheets. Its box is left out as an
+ * --exclude box is, and its pipe is measured apart, by system, under the
+ * name; bill counts each name once, in no total, and asks whose it is.
+ */
+export const openOf = (values: Values): Array<{ name: string; box: Box }> =>
+  list(values, 'open').map((o) => {
+    const m = /^(.{1,60}?)=([^=]+)$/.exec(o.trim());
+    const name = (m?.[1] ?? '').trim();
+    if (!m || !name || /^-?[\d.]+(,|$)/.test(name))
+      throw usage(
+        "--open takes a name for the open pipe and its box: --open 'link=x0,y0,x1,y1'. Give the same name on each sheet that draws it, and bill counts it once.",
+      );
+    return { name, box: parseBox(m[2] as string, 'open') };
+  });
+
+/** The boxes --exclude and --open leave out, as given, each as x0,y0,x1,y1. */
+const excludedOf = (values: Values): Box[] => [
+  ...list(values, 'exclude').map((e) => parseBox(e, 'exclude')),
+  ...openOf(values).map((o) => o.box),
+];
 
 const boxText = (b: Box): string => [b.x0, b.y0, b.x1, b.y1].join(',');
 
@@ -534,6 +553,28 @@ const excludedLine = (boxes: Box[]): string | null =>
   boxes.length
     ? `${plural(boxes.length, 'box', 'boxes')} left out of every length, symbol and area: ${boxes.map(boxText).join('; ')}`
     : null;
+
+/** The line for the pipe in --open boxes. */
+const openLine = (
+  opened: ReadonlyArray<{
+    name: string;
+    box: number[];
+    length_m: number | null;
+    systems: ReadonlyArray<{ system: string; length_m: number }>;
+  }>,
+): string =>
+  `${opened
+    .map(
+      (o) =>
+        `${o.name}: ${
+          o.length_m === null
+            ? 'not measured, no scale'
+            : `${round(o.length_m, 1)} m${o.systems.length ? ` (${o.systems.map((y) => `${y.system} ${round(y.length_m, 1)} m`).join('; ')})` : ''}`
+        } in --open ${o.box.join(',')}`,
+    )
+    .join(
+      '; ',
+    )}: pipe whose building or floor is open, left out of every total here. Hand this summary to bill: it counts each name once, in no total, and asks the owner whose it is; once the owner says, run summary again without --open on the sheet of that floor.`;
 
 /** Whether boxes left out all of a sheet's measured pipe. */
 const allOut = (m: { out: number; whole: number }): boolean =>
@@ -1634,6 +1675,32 @@ export async function summary(input: CommandInput): Promise<string> {
         whole: round(wholeM, 2),
       };
   }
+  // Pipe in each --open box: measured on its own, by system, with the
+  // legend, the views apart and the --exclude boxes left out, and in no
+  // total. bill counts each name once and asks whose it is.
+  const openDocs: Array<{ name: string; box: Box; doc: Json | null }> = [];
+  for (const o of openOf(input.values))
+    openDocs.push({
+      ...o,
+      doc:
+        scale && (groups.length || hasBands)
+          ? await run(
+              measure,
+              {
+                group: groups,
+                bands: hasBands,
+                region: boxText(o.box),
+                exclude: [
+                  ...(legendBox ? [legendBox.join(',')] : []),
+                  ...list(input.values, 'exclude'),
+                  ...viewBoxes,
+                ],
+                ...sizing,
+              },
+              'open measure',
+            )
+          : null,
+    });
   // Pipe outside the main view: measured runs whose middle lies in the
   // title strip or the margin, such as a key plan's colours. They stay in
   // every total; the caller excludes their box or confirms it is drawing.
@@ -1852,6 +1919,26 @@ export async function summary(input: CommandInput): Promise<string> {
   const apartGroups = allGroups.filter(
     (g) => !isAssigned(text(g.group)) && num(g.length_m) > 0,
   );
+  // Each --open box's pipe by system: a legend system by its name, any other
+  // colour by its selector.
+  const opened = openDocs.map(({ name, box, doc }) => {
+    const bySystem = rows(doc, 'groups')
+      .filter((g) => num(g.length_m) > 0)
+      .map((g) => ({
+        system: isAssigned(text(g.group))
+          ? text(g.group)
+          : selectorOf(text(g.group)),
+        length_m: round(num(g.length_m), 2),
+        in_legend: isAssigned(text(g.group)),
+      }))
+      .sort((a, b) => b.length_m - a.length_m);
+    return {
+      name,
+      box: [box.x0, box.y0, box.x1, box.y1],
+      length_m: doc ? lengthOf(bySystem) : null,
+      systems: bySystem,
+    };
+  });
   const measuredM = lengthOf(assigned(allGroups)) + lengthOf(apartGroups);
   const shareOf = (m: number): number =>
     measuredM ? Math.round((m / measuredM) * 100) : 0;
@@ -3697,6 +3784,7 @@ export async function summary(input: CommandInput): Promise<string> {
       : {}),
     excluded: excludedLine(excluded),
     excluded_pipe: excludedM ? excludedPipe(excludedM) : null,
+    open_pipe: opened.length ? openLine(opened) : null,
     emptied: emptied.length
       ? [emptied.filter((e) => !e.bySystem), emptied.filter((e) => e.bySystem)]
           .filter((list) => list.length)
@@ -3809,6 +3897,7 @@ export async function summary(input: CommandInput): Promise<string> {
         ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
         : {}),
       ...(excludedM ? { excluded_m: excludedM.out } : {}),
+      ...(opened.length ? { open: opened, open_pipe: openLine(opened) } : {}),
       ...(emptied.length ? { emptied } : {}),
       main_view: view
         ? {
@@ -4003,6 +4092,7 @@ export async function summary(input: CommandInput): Promise<string> {
         ...(unassigned.length ? ['unassigned_note'] : []),
         ...(resembleLine ? ['resemblance'] : []),
         ...(excludedM ? ['excluded_pipe'] : []),
+        ...(opened.length ? ['open_pipe'] : []),
         ...(outside.length && !bare ? ['outside_view'] : []),
       ],
       READ_OVER,

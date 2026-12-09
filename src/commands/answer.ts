@@ -155,6 +155,8 @@ const WORDS = {
     notQuantity: (list: string) => `Not counted as quantities: ${list}.`,
     legendFiled: (code: string, row: string, where: string) =>
       `${code} is the legend's colour for ${row}: filed under that row, ${where}. Name it with its metres.`,
+    open: (name: string, m: number, systems: string, sheets: string) =>
+      `${name} is pipe whose building or floor is open: ${m} m${systems ? ` (${systems})` : ''}, measured on ${sheets}, counted once and in no total. Ask the owner which building or floor it belongs to.`,
     resembled: (
       code: string,
       system: string,
@@ -243,6 +245,8 @@ const WORDS = {
     notQuantity: (list: string) => `לא נספרו ככמויות: ${list}.`,
     legendFiled: (code: string, row: string, where: string) =>
       `${code} הוא צבע המקרא של ${row}: שויך לשורה זו, ${where}. לציין אותו עם המטרים שלו.`,
+    open: (name: string, m: number, systems: string, sheets: string) =>
+      `${name} היא צנרת שהבניין או הקומה שלה פתוחים: ${m} מ'${systems ? ` (${systems})` : ''}, נמדדה ב-${sheets}, נספרת פעם אחת ומחוץ לכל סיכום. לשאול את הבעלים לאיזה בניין או קומה היא שייכת.`,
     resembled: (
       code: string,
       system: string,
@@ -376,6 +380,17 @@ export interface AnswerInput {
     code: string;
     row: string;
     floors: Array<[string, number]>;
+  }>;
+  /**
+   * Pipe in the summaries' --open boxes, each name once: its metres by
+   * system, the sheets that draw it and their floors.
+   */
+  open?: ReadonlyArray<{
+    name: string;
+    length: number;
+    systems: ReadonlyArray<{ system: string; length: number }>;
+    sheets: readonly string[];
+    floors: readonly string[];
   }>;
   /**
    * Colours an --assign filed under the one legend system they resemble,
@@ -674,6 +689,26 @@ export function answerOf(a: AnswerInput): Answer {
         f.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
       ),
     );
+  // Pipe whose building or floor is open: each name once, always asked.
+  const open = a.open ?? [];
+  for (const o of open) {
+    line(
+      'ask',
+      o.name,
+      w.open(
+        o.name,
+        r1(o.length),
+        o.systems
+          .map(
+            (y) =>
+              `${y.system} ${r1(y.length)} ${a.lang === 'he' ? "מ'" : 'm'}`,
+          )
+          .join('; '),
+        o.sheets.join(', '),
+      ),
+    );
+    mustAsk.push(o.name);
+  }
   // Colours filed by resemblance: always named, any length.
   const resembled = a.resembled ?? [];
   for (const f of resembled)
@@ -861,6 +896,20 @@ export function answerOf(a: AnswerInput): Answer {
     ...(notQuantity.length ? { not_quantity: notQuantity } : {}),
     ...(notesDiffer.length ? { notes_differ: notesDiffer } : {}),
     ...(a.rooms ? { rooms: a.rooms } : {}),
+    ...(open.length
+      ? {
+          open: open.map((o) => ({
+            name: o.name,
+            length_m: r1(o.length),
+            systems: o.systems.map((y) => ({
+              system: y.system,
+              length_m: r1(y.length),
+            })),
+            sheets: [...o.sheets],
+            floors: [...o.floors],
+          })),
+        }
+      : {}),
     ...(resembled.length
       ? {
           resembled: resembled.map((f) => ({

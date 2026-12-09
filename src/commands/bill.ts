@@ -247,7 +247,12 @@ const WORDS = {
       notMeasured: 'not measured',
       sums: 'sizes add up',
       counts: 'counted labels',
+      open: 'open pipe',
     },
+    openText: (name: string, m: number, systems: string, sheets: string) =>
+      `${name}: ${m} m${systems ? ` (${systems})` : ''}, measured on ${sheets}: pipe whose building or floor is open, counted once and in no floor or building total`,
+    openNext:
+      "Ask the owner whose it is; then run summary again without --open on that floor's sheet",
     unsizedText: (s: string, m: number) => `${s}: ${m} m with no size`,
     unassignedText: (m: number, n: number) =>
       `${m} m in ${plural(n, 'colour')} the legend does not name, in no total: ask the owner once`,
@@ -466,7 +471,12 @@ const WORDS = {
       notMeasured: 'לא נמדד',
       sums: 'סכום הקטרים',
       counts: 'ספירת תוויות',
+      open: 'צנרת פתוחה',
     },
+    openText: (name: string, m: number, systems: string, sheets: string) =>
+      `${name}: ${m} מ'${systems ? ` (${systems})` : ''}, נמדד ב-${sheets}: צנרת שהבניין או הקומה שלה פתוחים, נספרת פעם אחת ומחוץ לכל סיכום קומה או בניין`,
+    openNext:
+      'לשאול את הבעלים של מי היא; אחר כך להריץ summary שוב בלי --open על הגיליון של הקומה הזו',
     unsizedText: (s: string, m: number) => `${s}: ${m} מ' ללא קוטר`,
     unassignedText: (m: number, n: number) =>
       `${m} מ' ב-${n} צבעים שאינם במקרא, מחוץ לכל סיכום: לשאול את הבעלים פעם אחת`,
@@ -2716,6 +2726,57 @@ const floorKey = (floor: string): string =>
 const OWN_METRES = /^\s*(vertical|stated|אנכי|נקוב)(?![\p{L}\p{N}])/iu;
 
 /**
+ * Pipe in the summaries' --open boxes, by name: a name given on several
+ * sheets, such as a link drawn on two buildings' sheets, is one item,
+ * counted once at its longest measure, with each sheet and floor that
+ * draws it. It is in no total: the summaries left it out.
+ */
+export function openPipe(
+  sheets: readonly SheetIn[],
+  nameOf: (s: SheetIn) => string,
+): Array<{
+  name: string;
+  length: number;
+  systems: Array<{ system: string; length: number }>;
+  sheet: string;
+  sheets: string[];
+  floors: string[];
+}> {
+  const byName = new Map<
+    string,
+    { name: string; drawn: Array<{ s: SheetIn; o: Json }> }
+  >();
+  for (const s of sheets)
+    for (const o of rows(s.doc, 'open')) {
+      const name = text(o.name).trim();
+      if (!name) continue;
+      const key = name.toLowerCase().replace(/\s+/g, ' ');
+      const had = byName.get(key) ?? { name, drawn: [] };
+      had.drawn.push({ s, o });
+      byName.set(key, had);
+    }
+  return [...byName.values()].map(({ name, drawn }) => {
+    const longest = drawn.reduce((a, b) =>
+      num(b.o.length_m) > num(a.o.length_m) ? b : a,
+    );
+    const systems = Array.isArray(longest.o.systems)
+      ? (longest.o.systems as Json[]).map((y) => ({
+          system: text(y.system),
+          length: num(y.length_m),
+        }))
+      : [];
+    return {
+      name,
+      length: num(longest.o.length_m),
+      systems,
+      sheet: nameOf(longest.s),
+      sheets: [...new Set(drawn.map((d) => nameOf(d.s)))],
+      floors: [...new Set(drawn.map((d) => d.s.floor))],
+    };
+  });
+}
+
+/**
  * Lengths of a floor come from its summaries: a --rows row in metres for a
  * floor a summary measures is refused, unless its basis is vertical or
  * stated. Pipe measured outside the summaries would carry the workbook's
@@ -3002,6 +3063,7 @@ export async function bill(input: CommandInput): Promise<string> {
     s.page > 1 || sheets.some((o) => o !== s && o.file === s.file)
       ? `${s.file} page ${s.page}`
       : s.file;
+  const openItems = openPipe(sheets, nameOf);
 
   // Lengths by floor, system and size, from each sheet's sizes.
   const lines = new Map<string, Map<string, Line>>();
@@ -3933,6 +3995,21 @@ export async function bill(input: CommandInput): Promise<string> {
   }
   for (const s of sumFails) gap(null, null, w.gap.sums, s);
   for (const u of unsizedGaps) gap(u.floor, null, w.gap.unsized, u.text);
+  for (const o of openItems)
+    gap(
+      o.floors.join('; '),
+      o.sheet,
+      w.gap.open,
+      w.openText(
+        o.name,
+        r1(o.length),
+        o.systems
+          .map((y) => `${y.system} ${r1(y.length)} ${w.metre}`)
+          .join('; '),
+        o.sheets.join(', '),
+      ),
+      w.openNext,
+    );
   for (const floor of floors) {
     const here = sheetsOf(floor);
     const m = unassignedOf(floor);
@@ -4194,6 +4271,13 @@ export async function bill(input: CommandInput): Promise<string> {
     rooms: roomsRead
       ? { read: roomsRead, sheet: roomRows.length > 0 }
       : undefined,
+    open: openItems.map((o) => ({
+      name: o.name,
+      length: o.length,
+      systems: o.systems,
+      sheets: o.sheets,
+      floors: o.floors,
+    })),
     resembled: [...resembledKeys].flatMap(([key, r]) =>
       r
         ? [
@@ -4470,6 +4554,17 @@ export async function bill(input: CommandInput): Promise<string> {
       ...(byLabels.length
         ? {
             assigned_by_labels: `${byLabels.join('; ')}: each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.`,
+          }
+        : {}),
+      ...(openItems.length
+        ? {
+            open_pipe: `${openItems
+              .map(
+                (o) => `${o.name} ${r1(o.length)} m on ${o.sheets.join(', ')}`,
+              )
+              .join(
+                '; ',
+              )}: pipe in --open boxes, whose building or floor is open: each name counted once, at its longest measure, and in no floor or building total. The answer asks whose it is; Gaps lists it.`,
           }
         : {}),
       ...([...resembledKeys.values()].some(Boolean)
