@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `bill --rows` reads a length unit however an office spells metres: `m`, `metres`, `lm`, `l.m.`, `rm`, `מ'`, `מטר`, `מ"א`, `м`, `п.м.`, `пог. м`, `م`, `متر`, `م.ط`, with or without a word saying how it was taken (`m net`, `net m`, `m (net)`, `מ' נטו`, `м нетто`). Such a row is a row in metres: it is written as `m` (`מ'` with `--lang he`), joins its floor's total on a floor no summary measures, and on a floor a summary measures is refused as a row in `m` is, unless its basis is `vertical` or `stated`. Before, a row in `m net` or `lm` kept its own unit, stayed out of the floor's total and passed the metre-row check, so a second net of a floor's pipe could sit beside the measured rows.
+  - Generality: the spellings are the metre's in the bill's own languages and in Russian and Arabic, and the words are ones that qualify a quantity (`net`, `gross`, `running`, `linear`, `length`, `total` and their Hebrew, Russian and Arabic forms); no office's unit is built in. An area or volume (`m²`, `m2`, `m3`, `sqm`, `מ"ר`, `מ"ק`), `ml` and every other unit keep their own text, as before.
+  - Output that changes: `bill` with `--rows` rows in such a unit: the unit cell (`m`), the floor's `length_m` and total (a floor no summary measures), and the metre-row refusal, whose message is unchanged (`Row <n> of the --rows file gives metres for floor <floor>, which its summaries measure. ...`).
+
 ## 0.3.20
 
 - `bill --assign` of a colour `bill` itself would hold for the owner is refused until `--confirm` names the system the `--assign` files it under. Such a colour is one the legend does not list whose labels name a system but lie on fewer than `--min-label-runs` of its runs: without the `--assign`, `bill` keeps it out of every total and asks (`One labelled run: ... Include it in <system>?`). Before, only a colour a summary named with `--system` and marked `asked` was guarded, so a summary with no `--system` let an `--assign` file the run into a total without the owner's word.

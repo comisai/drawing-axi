@@ -2632,10 +2632,37 @@ function readExtraSheets(
   return { tables, titles, retitled };
 }
 
+/**
+ * Spellings of metres a --rows unit may carry, in English, Hebrew, Russian
+ * and Arabic: m, metre, lm and l.m. (linear metre), rm (running metre);
+ * מ', מטר, מ"א; м, п.м., пог. м; م, متر, م.ط. An area or a volume (m², מ"ר)
+ * is none of them.
+ */
+const METRE_UNIT =
+  /^(m|metres?|meters?|l\.? ?m\.?|r\.? ?m\.?|מ['׳]?|מטר|מ["״]א|מ\.א\.?|м\.?|п\.? ?м\.?|пог\.? ?м\.?|м\.? ?п\.?|م|متر|م\.? ?ط\.?)$/u;
+/** Words a length unit may carry beside its metres: m net, מ' נטו. */
+const METRE_WORD =
+  /^(net|nett|gross|run|running|linear|lineal|length|total|נטו|ברוטו|אורך|нетто|брутто|صافي)$/u;
+
+/**
+ * A --rows unit that is a length in metres, however it is spelt: "m",
+ * "m net", "net m", "m (net)", "lm", "מ' נטו", "п.м.", "م". Words such as
+ * "net" or "gross" say how it was taken, not what it is.
+ */
+export function isMetreUnit(unit: string): boolean {
+  const words = unit
+    .trim()
+    .toLowerCase()
+    .replace(/[(),;:[\]]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t && !METRE_WORD.test(t));
+  return words.length > 0 && METRE_UNIT.test(words.join(' '));
+}
+
 /** A unit as the bill writes it: metres and each in the bill's language. */
 function unitOf(unit: string, w: Words): string {
   const u = unit.trim().toLowerCase();
-  if (/^(m|metres?|meters?|מ['׳]?|מטר)$/.test(u)) return w.metre;
+  if (isMetreUnit(u)) return w.metre;
   if (/^(each|ea|pcs?|no\.?|יח['׳]?|יחידה)$/.test(u)) return w.each;
   return unit.trim();
 }
