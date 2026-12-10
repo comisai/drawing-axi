@@ -168,6 +168,10 @@ const PLACED_SHOWN = 12;
 const OUTSIDE_SHARE = 0.5;
 /** At most this many symbol kinds are shown; --save keeps them all. */
 const SYMBOL_ROWS = 10;
+/** How many of the cut legend rows drawn in one line are named. */
+const CUT_NAMES = 2;
+/** The check that names them. */
+const CUT_CHECK = 'legend rows left out';
 /** At most this many colours left out of measure are named one by one. */
 const LEFT_ROWS = 12;
 /** Unassigned colours shown unless --full. */
@@ -1413,10 +1417,17 @@ export async function summary(input: CommandInput): Promise<string> {
     : [];
   const entrySelector = (e: LegendEntry): string =>
     `${sheet.layers[e.layer]?.name ?? NO_LAYER}@${colorHex(e.color)}`;
-  // Every box a legend row stands in, left out of each measure.
+  // Every box a legend row stands in, left out of each measure. A cut row
+  // in a box of the caller's is out already.
+  const cutRowBoxes = cutRows
+    .filter(
+      (e) =>
+        !excluded.some((b) => inBox(b, e.x0, e.y0) && inBox(b, e.x1, e.y1)),
+    )
+    .map(boxFlag);
   const legendBoxes = [
     ...(legendBox ? [legendBox.join(',')] : []),
-    ...cutRows.map(boxFlag),
+    ...cutRowBoxes,
   ];
   // Layers of referenced files, whose names hold a bar, are the background
   // drawn by others: walls, furniture and their marks.
@@ -1570,9 +1581,30 @@ export async function summary(input: CommandInput): Promise<string> {
     );
   });
   const cutSelectors = new Set(cutOpen.map(entrySelector));
+  // A line not listed above is listed only where the plan draws it: one drawn
+  // in the legend or in the caller's boxes alone is no pipe of this summary,
+  // and a filled band keeps the name its swatch gives it.
+  const cutNew = [...cutSelectors].filter(
+    (c) => !bySelector.has(c) && (runM.get(c) ?? 0) > 0 && !swatchName(c),
+  );
+  const cutDrawn = new Set<string>();
+  for (let i = 0; scale && i < cutNew.length; i += MAX_GROUPS) {
+    const part = cutNew.slice(i, i + MAX_GROUPS);
+    const doc = await run(
+      measure,
+      {
+        group: part.map((c, k) => `c${k}=${c}`),
+        exclude: [...legendBoxes, ...excludeFlags, ...viewBoxes],
+      },
+      'cut legend rows',
+    );
+    for (const g of rows(doc, 'groups'))
+      if (num(g.length_m) > 0)
+        cutDrawn.add(part[Number(text(g.group).slice(1))] as string);
+  }
   for (const e of cutOpen) {
     const selector = entrySelector(e);
-    if (bySelector.has(selector)) continue;
+    if (bySelector.has(selector) || !cutDrawn.has(selector)) continue;
     const layer = sheet.layers[e.layer]?.name;
     const byLayer = layer !== undefined && isGrey(e.color);
     bySelector.set(selector, {
@@ -2337,16 +2369,21 @@ export async function summary(input: CommandInput): Promise<string> {
     ]);
   const rowsLeftOut = [...cutByLine].flatMap(([selector, captions]) => {
     const m = num(unassigned.find((u) => u.selector === selector)?.length_m);
-    return m > 0 ? [{ text: captions.join(' / '), selector, length_m: m }] : [];
+    const names =
+      captions.length > CUT_NAMES
+        ? [...captions.slice(0, CUT_NAMES), '…']
+        : captions;
+    return m > 0 ? [{ text: names.join(' / '), selector, length_m: m }] : [];
   });
+  let cutCheck: Check | null = null;
   if (rowsLeftOut.length) {
     const n = rowsLeftOut.reduce(
       (t, r) => t + (cutByLine.get(r.selector)?.length ?? 0),
       0,
     );
     const more = rowsLeftOut.length - LEFT_ROWS;
-    checks.push({
-      check: 'legend rows left out',
+    cutCheck = {
+      check: CUT_CHECK,
       result: 'fail',
       detail: `the --legend box leaves out ${plural(n, 'row')} of the sheet's legend: ${rowsLeftOut
         .slice(0, LEFT_ROWS)
@@ -2366,7 +2403,7 @@ export async function summary(input: CommandInput): Promise<string> {
         x1: Math.max(...cutRows.map((e) => e.x1 + 10), legendBox?.[2] ?? 0),
         y1: Math.max(...cutRows.map((e) => e.y1 + 10), legendBox?.[3] ?? 0),
       })}\`, a box round every row of the legend`,
-    });
+    };
   }
   const lostLetters = sheet.labels.some(
     (l) => l.unreliable && l.source === 'shx',
@@ -3735,6 +3772,8 @@ export async function summary(input: CommandInput): Promise<string> {
   }
 
   const shown = await picture({ labels: true, grid: true });
+  // Last of the checks, so every other keeps its place.
+  if (cutCheck) checks.push(cutCheck);
   const passed = checks.filter((c) => c.result === 'pass').length;
   const open = checks.filter((c) => c.result !== 'pass').length;
   const total = systems.reduce((t, s) => t + num(s.length_m), 0);
@@ -3828,8 +3867,8 @@ export async function summary(input: CommandInput): Promise<string> {
     systemsShown: number,
     roomsShown: number,
     sizesShown = sizes.length,
-    // Without the lines for pipe outside the main view, to fit the rest as
-    // it fits without them.
+    // Without the lines for pipe outside the main view and for legend rows
+    // the --legend box leaves out, to fit the rest as it fits without them.
     bare = false,
   ): Row => ({
     summary: [
@@ -3857,7 +3896,7 @@ export async function summary(input: CommandInput): Promise<string> {
         : null,
       plural(kindList.length, 'symbol kind'),
       spaces.length ? plural(spaces.length, 'room') : null,
-      `checks: ${passed} pass, ${bare && outside.length ? open - 1 : open} open`,
+      `checks: ${passed} pass, ${bare ? open - (outside.length ? 1 : 0) - (cutCheck ? 1 : 0) : open} open`,
     ]
       .filter(Boolean)
       .join('; '),
@@ -3946,7 +3985,7 @@ export async function summary(input: CommandInput): Promise<string> {
     // The main view check points at outside_view, which is printed whole, so
     // the room it takes is known and no other field gives way to it.
     checks: checks
-      .filter((c) => !bare || c.check !== 'main view')
+      .filter((c) => !bare || (c.check !== 'main view' && c !== cutCheck))
       .map(({ next: _n, ...c }) =>
         c.check === 'main view'
           ? {
@@ -3967,6 +4006,16 @@ export async function summary(input: CommandInput): Promise<string> {
       : null,
     ...(written ?? {}),
   });
+  // The boxes it counts are the legend's and the caller's, not one a cut row.
+  const measuredText = text(measureDoc?.settings_text).replace(
+    / outside (\d+) excluded box(?:es)?$/,
+    (_, n) => {
+      const own = Number(n) - cutRowBoxes.length;
+      return own
+        ? ` outside ${plural(own, 'excluded box', 'excluded boxes')}`
+        : '';
+    },
+  );
   const saved = save(
     input.io,
     str(input.values, 'save'),
@@ -4142,7 +4191,7 @@ export async function summary(input: CommandInput): Promise<string> {
             warnings: areaDoc.warnings,
           }
         : null,
-      measured: text(measureDoc?.settings_text) || null,
+      measured: measuredText || null,
       size_labels: text(measureDoc?.size_labels) || null,
       checks,
       not_read: notRead,
@@ -4152,12 +4201,15 @@ export async function summary(input: CommandInput): Promise<string> {
     }),
   );
   const help = [
-    ...new Set(checks.flatMap((c) => (c.next ? [c.next] : []))),
+    ...new Set(
+      checks.flatMap((c) => (c.next && c !== cutCheck ? [c.next] : [])),
+    ),
   ].slice(0, 4);
   if (!help.length)
     help.push(
       'Run `drawing-axi measure <file.pdf> --group <name>=<layer> --save <file.json>` to measure again with other groups',
     );
+  const cutHelp = cutCheck?.next ? [cutCheck.next] : [];
   const narrower = 'drawing-axi summary <file.pdf> --save <file.json>';
   const output = (
     symbolsShown: number,
@@ -4184,7 +4236,7 @@ export async function summary(input: CommandInput): Promise<string> {
       inUnits(input, record),
       whole,
       narrower,
-      help,
+      bare ? help : [...help, ...cutHelp],
       [
         ...(unassigned.length || outside.length ? ['summary'] : []),
         ...(unassigned.length ? ['unassigned_note'] : []),
@@ -4213,7 +4265,7 @@ export async function summary(input: CommandInput): Promise<string> {
     ) as Row,
   );
   // The rows are those that fit without the lines for pipe outside the main
-  // view; those lines are printed on top of the bound, as READ_OVER is, so no
+  // view and for cut legend rows; those lines are printed on top of the bound, as READ_OVER is, so no
   // row shown before gives way to them.
   const fits = () =>
     output(symbolsShown, systemsShown, roomsShown, true, sizesShown, true)
@@ -4227,11 +4279,13 @@ export async function summary(input: CommandInput): Promise<string> {
     else if (sizesShown > 0) sizesShown = 0;
     else break;
   }
-  const extra = outside.length
-    ? output(symbolsShown, systemsShown, roomsShown, true, sizesShown).length -
-      output(symbolsShown, systemsShown, roomsShown, true, sizesShown, true)
-        .length
-    : 0;
+  const extra =
+    outside.length || cutCheck
+      ? output(symbolsShown, systemsShown, roomsShown, true, sizesShown)
+          .length -
+        output(symbolsShown, systemsShown, roomsShown, true, sizesShown, true)
+          .length
+      : 0;
   const shownText = output(
     symbolsShown,
     systemsShown,

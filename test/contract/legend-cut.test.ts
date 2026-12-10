@@ -48,6 +48,46 @@ const vent = (c: Content): void => {
   c.text('Vent pipe', 960, 253, 9);
 };
 
+/** Metres of the crowded sheet's overflow line, and how many rows name it. */
+const LINE_M = 3;
+/**
+ * More symbol kinds than one answer prints, and a line whose legend row, if
+ * it has a sample, lies under the others: `rows` rows in that one line.
+ */
+const crowded =
+  (rows: number) =>
+  (c: Content): void => {
+    for (let i = 0; i < 24; i++) {
+      c.pen(0x000000 + (i % 4) * 0x200000, 0.5);
+      const r = 4 + i * 0.7;
+      for (const dy of [0, 45]) {
+        const x = 100 + (i % 12) * 34;
+        const y = 560 + Math.floor(i / 12) * 100 + dy;
+        c.polyline(
+          i % 2
+            ? [
+                [x, y],
+                [x + r, y],
+                [x + r / 2, y + r],
+              ]
+            : [
+                [x, y],
+                [x + r, y],
+                [x + r, y + r],
+                [x, y + r],
+              ],
+          's',
+        );
+      }
+    }
+    c.pen(0xa000a0, 0.7);
+    c.line(400, 470, 400 + LINE_M * M100, 470);
+    for (let i = 0; i < Math.max(1, rows); i++) {
+      if (rows) c.pen(0xa000a0, 0.7).line(900, 250 + i * 18, 950, 250 + i * 18);
+      c.grey(0, 1).text(`Vent pipe ${'ABCDEF'[i]}`, 960, 253 + i * 18, 9);
+    }
+  };
+
 /** Boxes round every row, and round all but the last one drawn. */
 const LAYERS = { all: '890,125,1150,230', cut: '890,125,1150,205' };
 const COLOURS = { all: '890,125,1150,260', cut: '890,125,1150,232' };
@@ -63,6 +103,11 @@ before(() => {
     styledLayerSheet({ rain: true, legend: false }),
   );
   writeFileSync(join(dir, 'colours.pdf'), plumbingSheet({ extra: vent }));
+  for (const n of [0, 1, 5])
+    writeFileSync(
+      join(dir, `crowded-${n}.pdf`),
+      plumbingSheet({ extra: crowded(n) }),
+    );
 });
 
 describe('summary --legend that cuts off a legend row', () => {
@@ -180,6 +225,70 @@ describe('summary --legend that cuts off a legend row', () => {
       assert.ok(detail.includes(`${caption} (`), detail);
     assert.ok(
       rowsOf(doc, 'unassigned').some((u) => u.selector === 'RW@#000000'),
+    );
+  });
+
+  it('shortens the names of many rows drawn in one line (colours)', async () => {
+    const doc = await ok('summary', 'crowded-5.pdf', '--legend', COLOURS.cut);
+    assert.match(
+      String(checkOf(doc)?.detail),
+      /leaves out 5 rows of the sheet's legend: Vent pipe A \/ Vent pipe B \/ … \(\(no layer\)@#a000a0\) 3 m\. Their pipe/,
+    );
+  });
+
+  it('takes no symbol row off a full answer', async () => {
+    const shown = async (file: string) => {
+      const doc = await ok('summary', file, '--legend', COLOURS.cut);
+      return {
+        check: checkOf(doc) !== undefined,
+        more: doc.symbols_more,
+        symbols: rowsOf(doc, 'symbols').length,
+      };
+    };
+    // The same sheet, its line in the plan but no sample in the legend.
+    const plain = await shown('crowded-0.pdf');
+    assert.equal(plain.check, false);
+    assert.ok(plain.more, 'the sheet is not crowded');
+    for (const file of ['crowded-1.pdf', 'crowded-5.pdf'])
+      assert.deepEqual(await shown(file), { ...plain, check: true }, file);
+  });
+
+  // A colour drawn this long is listed, and its excluded pipe counted, with
+  // or without its legend row.
+  for (const [file, cut, where, pipe, out] of [
+    ['layers.pdf', LAYERS.cut, '440,320,670,440', 'layers', 0],
+    ['colours.pdf', COLOURS.cut, '398,466,425,474', 'colours', VENT_M],
+  ] as const)
+    it(`adds no pipe and no box for a cut row whose pipe --exclude leaves out (${pipe})`, async () => {
+      const doc = await ok(
+        'summary',
+        file,
+        '--legend',
+        cut,
+        '--exclude',
+        where,
+        '--save',
+        `out-${pipe}.json`,
+      );
+      assert.equal(checkOf(doc), undefined);
+      const json = saved(`out-${pipe}.json`);
+      assert.equal(json.excluded_m, out);
+      // The legend's box and the caller's own.
+      assert.match(String(json.measured), /outside 2 excluded boxes$/);
+    });
+
+  it('counts the same boxes in measured as without the cut row', async () => {
+    await ok(
+      'summary',
+      'layers.pdf',
+      '--legend',
+      LAYERS.cut,
+      '--save',
+      'boxes.json',
+    );
+    assert.match(
+      String(saved('boxes.json').measured),
+      /outside 1 excluded box$/,
     );
   });
 
