@@ -130,7 +130,7 @@ const WORDS = {
     colour: (code: string, where: string, labels: string[]) =>
       `${code} is in no system and no total: ${where}; ${labels.length ? `labels beside it: ${labels.join(', ')}` : 'no label beside it'}. Ask the owner which system it is, or whether it is not pipe.`,
     leftOut: (rows: string) =>
-      ` Its line is the legend's own row ${rows}, which the summary's --legend box left out: save the summary again with a box round every row, or name it with its metres.`,
+      `In no system because the summary's --legend box left out their legend rows: ${rows}. Save the summary again with a box round every row, or name each with its metres.`,
     rest: (n: number, where: string, pct: number) =>
       `${n} more ${n === 1 ? 'colour holds' : 'colours hold'} ${where}, each under ${pct}% of its floor's bill: on the Unassigned sheet, in no total.`,
     evidence: (
@@ -225,7 +225,7 @@ const WORDS = {
     colour: (code: string, where: string, labels: string[]) =>
       `${code} אינו משויך לאף מערכת ואינו בשום סיכום: ${where}; ${labels.length ? `תוויות לידו: ${labels.join(', ')}` : 'אין תווית לידו'}. לשאול את הבעלים לאיזו מערכת הוא שייך, או אם אינו צנרת.`,
     leftOut: (rows: string) =>
-      ` הקו שלו הוא שורת המקרא ${rows}, שתיבת --legend של הסיכום השאירה בחוץ: לשמור את הסיכום מחדש עם תיבה סביב כל השורות, או לציין אותו עם המטרים שלו.`,
+      `מחוץ לכל מערכת כי תיבת --legend של הסיכום השאירה בחוץ את שורות המקרא שלהם: ${rows}. לשמור את הסיכום מחדש עם תיבה סביב כל השורות, או לציין כל אחד עם המטרים שלו.`,
     evidence: (
       code: string,
       where: string,
@@ -557,11 +557,9 @@ export function answerOf(a: AnswerInput): Answer {
     line(
       'ask',
       c.code,
-      `${
-        c.question
-          ? evidence(c, true)
-          : w.colour(c.code, where(c.floors), c.labels)
-      }${c.leftOut.length ? w.leftOut(c.leftOut.join(' / ')) : ''}`,
+      c.question
+        ? evidence(c, true)
+        : w.colour(c.code, where(c.floors), c.labels),
     );
     mustAsk.push(c.code);
   }
@@ -868,6 +866,21 @@ export function answerOf(a: AnswerInput): Answer {
     a.sheets,
     captionWords(a.titleWords, a.viewWords, a.pipeWords),
   );
+  // Last, so every line before it keeps its place and length.
+  const cut = coloursAll.filter((c) => c.leftOut.length);
+  if (cut.length)
+    line(
+      'note',
+      null,
+      w.leftOut(
+        `${cut
+          .slice(0, MAX_LINES)
+          .map((c) => `${c.code} (${c.leftOut.join(' / ')})`)
+          .join(
+            ', ',
+          )}${cut.length > MAX_LINES ? `, +${cut.length - MAX_LINES}` : ''}`,
+      ),
+    );
   const json = JSON.stringify({
     schema: ANSWER_SCHEMA,
     lang: a.lang,

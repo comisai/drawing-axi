@@ -320,7 +320,7 @@ describe('summary --legend that cuts off a legend row', () => {
 
 describe('bill and a legend row the --legend box cut off', () => {
   for (const lang of ['en', 'he'] as const)
-    it(`asks about its pipe by the row's name, with its metres (${lang})`, async () => {
+    it(`asks about its pipe with its metres, and names the row last (${lang})`, async () => {
       await ok(
         'summary',
         'layers.pdf',
@@ -340,7 +340,12 @@ describe('bill and a legend row the --legend box cut off', () => {
       const ask = rowsOf(doc, 'answer').find((l) => l.code === 'RW');
       assert.equal(ask?.kind, 'ask');
       assert.match(String(ask?.text), /12 (m|מ')/);
-      assert.match(String(ask?.text), /Rainwater/);
-      assert.match(String(ask?.text), /--legend/);
+      // The row's name comes last, in a line of its own: no question before
+      // it is longer or lower for it.
+      assert.doesNotMatch(String(ask?.text), /Rainwater|--legend/);
+      const last = rowsOf(doc, 'answer').at(-1);
+      assert.equal(last?.kind, 'note');
+      assert.match(String(last?.text), /--legend/);
+      assert.match(String(last?.text), /RW \(Rainwater\)/);
     });
 });
