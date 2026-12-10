@@ -27,6 +27,7 @@ import { mainView, outsideParts } from '../drawing/mainview.ts';
 import {
   BAND,
   colorHex,
+  isGrey,
   isPale,
   type Label,
   MM_PER_PT,
@@ -118,7 +119,13 @@ import {
   styleWords,
 } from './empties.ts';
 import { lengthWarning, scaleLine } from './info.ts';
-import { countText, legend, legendEntries, riserWords } from './labels.ts';
+import {
+  countText,
+  legend,
+  legendEntries,
+  legendRowsLeftOut,
+  riserWords,
+} from './labels.ts';
 import { layers } from './layers.ts';
 import { MAX_GROUPS, measure } from './measure.ts';
 import { stampedWorkbook } from './stamp.ts';
@@ -1394,6 +1401,23 @@ export async function summary(input: CommandInput): Promise<string> {
   const legendRows = doubtful ? [] : foundRows;
   const candidateRows = doubtful ? foundRows : [];
   const legendBox = doubtful ? null : boxOf(legendDoc?.box);
+  // Rows of the sheet's legend the --legend box leaves out: their pipe is
+  // still pipe. It is listed under unassigned, a black or short one too, and
+  // a check names the row. Their samples are no pipe, as the legend's are not.
+  const cutRows: LegendEntry[] = legendGiven
+    ? legendRowsLeftOut(
+        { values: shared, positionals: [file], tokens: [], io },
+        sheet,
+        legendGiven,
+      )
+    : [];
+  const entrySelector = (e: LegendEntry): string =>
+    `${sheet.layers[e.layer]?.name ?? NO_LAYER}@${colorHex(e.color)}`;
+  // Every box a legend row stands in, left out of each measure.
+  const legendBoxes = [
+    ...(legendBox ? [legendBox.join(',')] : []),
+    ...cutRows.map(boxFlag),
+  ];
   // Layers of referenced files, whose names hold a bar, are the background
   // drawn by others: walls, furniture and their marks.
   const layerDoc = await run(
@@ -1532,11 +1556,43 @@ export async function summary(input: CommandInput): Promise<string> {
       detail: `--list-layer ${layerRows.missing.join(', ')} ${layerRows.missing.length === 1 ? 'names a layer' : 'name layers'} with no grey or black runs of ${MIN_SYSTEM_M} m or more outside a legend system on this sheet`,
       next: 'Run `drawing-axi layers <file.pdf> --own --split` for the layers this sheet draws',
     });
+  // The pipe of a legend row the --legend box leaves out, where no system
+  // takes its line: measured however short, in black or grey too. On a layer
+  // of its own in black or grey it is filed by that layer, as above.
+  const cutOpen = cutRows.filter((e) => {
+    const selector = entrySelector(e);
+    return (
+      !bySelector.get(selector)?.inLegend &&
+      !takenByNamed(
+        selector.slice(0, selector.lastIndexOf('@')),
+        colorHex(e.color),
+      )
+    );
+  });
+  const cutSelectors = new Set(cutOpen.map(entrySelector));
+  for (const e of cutOpen) {
+    const selector = entrySelector(e);
+    if (bySelector.has(selector)) continue;
+    const layer = sheet.layers[e.layer]?.name;
+    const byLayer = layer !== undefined && isGrey(e.color);
+    bySelector.set(selector, {
+      names: [byLayer ? layer : colorHex(e.color)],
+      inLegend: false,
+      ...(byLayer ? { layer } : {}),
+    });
+    const run_m = runM.get(selector) ?? 0;
+    if (run_m > 0)
+      unlisted.push({
+        colour: selector,
+        run_m,
+        ...(byLayer ? { layer: true } : {}),
+      });
+  }
   // One measure takes so many groups: every legend line first, then the
   // other colours with the longest runs. The rest are named, not dropped.
-  const ranked = [...bySelector].sort(
-    (a, b) => Number(b[1].inLegend) - Number(a[1].inLegend),
-  );
+  const rank = ([selector, g]: [string, { inLegend: boolean }]): number =>
+    g.inLegend ? 2 : cutSelectors.has(selector) ? 1 : 0;
+  const ranked = [...bySelector].sort((a, b) => rank(b) - rank(a));
   const left = ranked.slice(MAX_GROUPS);
   let coloursCheck: Check | null = null;
   if (left.length) {
@@ -1624,10 +1680,7 @@ export async function summary(input: CommandInput): Promise<string> {
       list.reduce((t, g) => t + num(g.length_m), 0),
       2,
     );
-  const exclude = [
-    ...(legendBox ? [legendBox.join(',')] : []),
-    ...excludeFlags,
-  ];
+  const exclude = [...legendBoxes, ...excludeFlags];
   const measureDoc =
     scale && (groups.length || hasBands)
       ? await run(
@@ -1658,10 +1711,7 @@ export async function summary(input: CommandInput): Promise<string> {
             {
               group: groups,
               bands: wholeBands,
-              exclude: [
-                ...(legendBox ? [legendBox.join(',')] : []),
-                ...viewBoxes,
-              ],
+              exclude: [...legendBoxes, ...viewBoxes],
             },
             'whole measure',
           )
@@ -1691,7 +1741,7 @@ export async function summary(input: CommandInput): Promise<string> {
                 bands: hasBands,
                 region: boxText(o.box),
                 exclude: [
-                  ...(legendBox ? [legendBox.join(',')] : []),
+                  ...legendBoxes,
                   ...list(input.values, 'exclude'),
                   ...viewBoxes,
                 ],
@@ -2277,6 +2327,39 @@ export async function summary(input: CommandInput): Promise<string> {
         )}${empty.length > 3 ? ` and ${empty.length - 3} more` : ''}. The pipes may be on other layers or drawn as filled bands`,
       next: 'Run `drawing-axi layers <file.pdf> --own --limit 40`, `layers --split --match <layer>` and `layers --by fill` to find where each system is drawn',
     });
+  // Each legend row the --legend box leaves out whose line is drawn on the
+  // plan, with its metres under unassigned.
+  const rowsLeftOut = cutOpen.flatMap((e) => {
+    const selector = entrySelector(e);
+    const m = num(unassigned.find((u) => u.selector === selector)?.length_m);
+    return m > 0 ? [{ text: captionName(e.text), selector, length_m: m }] : [];
+  });
+  if (rowsLeftOut.length) {
+    const one = rowsLeftOut.length === 1;
+    const more = rowsLeftOut.length - LEFT_ROWS;
+    checks.push({
+      check: 'legend rows left out',
+      result: 'fail',
+      detail: `the --legend box leaves out ${plural(rowsLeftOut.length, 'row')} of the sheet's legend: ${rowsLeftOut
+        .slice(0, LEFT_ROWS)
+        .map((r) => `${r.text} (${r.selector}) ${r.length_m} m`)
+        .join(
+          ', ',
+        )}${more > 0 ? ` and ${more} more` : ''}. ${one ? 'Its' : 'Their'} pipe is in no system and no total, and is listed under unassigned`,
+      next: `Run \`drawing-axi summary <file.pdf> --legend ${boxFlag({
+        x0: Math.min(
+          ...cutRows.map((e) => e.x0 - 10),
+          legendBox?.[0] ?? Infinity,
+        ),
+        y0: Math.min(
+          ...cutRows.map((e) => e.y0 - 10),
+          legendBox?.[1] ?? Infinity,
+        ),
+        x1: Math.max(...cutRows.map((e) => e.x1 + 10), legendBox?.[2] ?? 0),
+        y1: Math.max(...cutRows.map((e) => e.y1 + 10), legendBox?.[3] ?? 0),
+      })}\`, a box round every row of the legend`,
+    });
+  }
   const lostLetters = sheet.labels.some(
     (l) => l.unreliable && l.source === 'shx',
   );
@@ -3129,6 +3212,7 @@ export async function summary(input: CommandInput): Promise<string> {
           },
         ]
       : []),
+    ...cutRows,
     ...keyBoxes.map((k) => k.box),
   ];
   const inPlan = (x: number, y: number): boolean =>
@@ -3322,10 +3406,7 @@ export async function summary(input: CommandInput): Promise<string> {
           measure,
           {
             group: [`legend=${selector}`],
-            exclude: [
-              ...(legendBox ? [legendBox.join(',')] : []),
-              ...viewBoxes,
-            ],
+            exclude: [...legendBoxes, ...viewBoxes],
           },
           `legend style ${heldByFlag.length + ownStyle.length + 1}`,
         );
@@ -4051,6 +4132,7 @@ export async function summary(input: CommandInput): Promise<string> {
       not_read: notRead,
       ...(savedResembles.length ? { resembles: savedResembles } : {}),
       ...(resembleLine ? { resemblance: resembleLine } : {}),
+      ...(rowsLeftOut.length ? { legend_left_out: rowsLeftOut } : {}),
     }),
   );
   const help = [

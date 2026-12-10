@@ -1462,6 +1462,48 @@ export const legendEntries = (
   sheet: Sheet,
 ): LegendEntry[] => legendRead(input, sheet).entries;
 
+/** Two boxes share some of the sheet. */
+const meet = (
+  a: readonly [number, number, number, number],
+  b: readonly [number, number, number, number],
+): boolean => a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+
+/**
+ * The rows of the sheet's own legend, found over the whole sheet, that a box
+ * the caller drew round it (`region`) leaves out: those whose sample, in its
+ * layer and colour, is in no row read inside the box. A legend its score does
+ * not confirm counts only when the box holds one of its rows: the caller
+ * then says that it is the legend.
+ */
+export function legendRowsLeftOut(
+  input: CommandInput,
+  sheet: Sheet,
+  region: string,
+): LegendEntry[] {
+  const { region: _, ...values } = input.values;
+  const whole = legendRead({ ...input, values }, sheet).tested;
+  if (!whole.length) return [];
+  const given = legendRead(
+    { ...input, values: { ...values, region } },
+    sheet,
+  ).entries;
+  const sampleOf = (e: LegendEntry) =>
+    e.sample ?? ([e.x0, e.y0, e.x1, e.y1] as const);
+  const left = whole.filter(
+    (e) =>
+      !given.some(
+        (g) =>
+          g.layer === e.layer &&
+          g.color === e.color &&
+          meet(sampleOf(g), sampleOf(e)),
+      ),
+  );
+  return left.length < whole.length ||
+    legendConfidenceOf(sheet, whole).confirmed
+    ? left
+    : [];
+}
+
 export function legend(input: CommandInput): string {
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 40);

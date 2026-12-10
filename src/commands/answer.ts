@@ -127,6 +127,8 @@ const WORDS = {
     metres: (f: string, m: number) => `${m} m on ${f}`,
     colour: (code: string, where: string, labels: string[]) =>
       `${code} is in no system and no total: ${where}; ${labels.length ? `labels beside it: ${labels.join(', ')}` : 'no label beside it'}. Ask the owner which system it is, or whether it is not pipe.`,
+    leftOut: (rows: string) =>
+      ` Its line is the legend's own row ${rows}, which the summary's --legend box left out: save the summary again with a box round every row, or name it with its metres.`,
     rest: (n: number, where: string, pct: number) =>
       `${n} more ${n === 1 ? 'colour holds' : 'colours hold'} ${where}, each under ${pct}% of its floor's bill: on the Unassigned sheet, in no total.`,
     evidence: (
@@ -218,6 +220,8 @@ const WORDS = {
       `${m} מ' ${worded(f) ? `ב-${f}` : `בקומה ${f}`}`,
     colour: (code: string, where: string, labels: string[]) =>
       `${code} אינו משויך לאף מערכת ואינו בשום סיכום: ${where}; ${labels.length ? `תוויות לידו: ${labels.join(', ')}` : 'אין תווית לידו'}. לשאול את הבעלים לאיזו מערכת הוא שייך, או אם אינו צנרת.`,
+    leftOut: (rows: string) =>
+      ` הקו שלו הוא שורת המקרא ${rows}, שתיבת --legend של הסיכום השאירה בחוץ: לשמור את הסיכום מחדש עם תיבה סביב כל השורות, או לציין אותו עם המטרים שלו.`,
     evidence: (
       code: string,
       where: string,
@@ -453,14 +457,25 @@ export function answerOf(a: AnswerInput): Answer {
   // Colours and layers in no system, per floor.
   const byCode = new Map<
     string,
-    { floors: Map<string, number>; labels: string[]; key: string }
+    {
+      floors: Map<string, number>;
+      labels: string[];
+      key: string;
+      leftOut: string[];
+    }
   >();
   const fresh = (
     key: string,
-  ): { floors: Map<string, number>; labels: string[]; key: string } => ({
+  ): {
+    floors: Map<string, number>;
+    labels: string[];
+    key: string;
+    leftOut: string[];
+  } => ({
     floors: new Map(),
     labels: [],
     key,
+    leftOut: [],
   });
   for (const s of a.sheets)
     for (const u of rows(s.doc, 'unassigned')) {
@@ -472,6 +487,10 @@ export function answerOf(a: AnswerInput): Answer {
       const e = byCode.get(code) ?? fresh(a.keyOf(u));
       byCode.set(code, e);
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
+      // A legend row the summary's --legend box left out draws this line.
+      for (const r of rows(s.doc, 'legend_left_out'))
+        if (text(r.selector) === selector && !e.leftOut.includes(text(r.text)))
+          e.leftOut.push(text(r.text));
       for (const l of text(u.labels)
         .replace(/ and \d+ more$/, '')
         .split(';')) {
@@ -491,6 +510,7 @@ export function answerOf(a: AnswerInput): Answer {
       labels: e.labels.slice(0, LABELS_NAMED),
       total: [...e.floors.values()].reduce((t, m) => t + m, 0),
       question: questionOf.get(e.key) ?? null,
+      leftOut: e.leftOut,
     }))
     .filter((c) => c.floors.length)
     .sort((x, y) => y.total - x.total);
@@ -522,9 +542,11 @@ export function answerOf(a: AnswerInput): Answer {
     line(
       'ask',
       c.code,
-      c.question
-        ? evidence(c, true)
-        : w.colour(c.code, where(c.floors), c.labels),
+      `${
+        c.question
+          ? evidence(c, true)
+          : w.colour(c.code, where(c.floors), c.labels)
+      }${c.leftOut.length ? w.leftOut(c.leftOut.join(' / ')) : ''}`,
     );
     mustAsk.push(c.code);
   }
@@ -842,6 +864,7 @@ export function answerOf(a: AnswerInput): Answer {
       floors: floorsJson(c.floors),
       labels: c.labels,
       ...labelsJson(c),
+      ...(c.leftOut.length ? { legend_rows_left_out: c.leftOut } : {}),
     })),
     ...(noted.length
       ? {

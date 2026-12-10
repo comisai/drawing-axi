@@ -1004,6 +1004,8 @@ export const STYLED = {
   water: 0x2060c0,
   fireColour: 0xc03000,
   gas: 0x109040,
+  /** With `rain`: a black layer of its own, two runs, 7 m and 5 m. */
+  rain_m: 12,
 };
 
 /**
@@ -1013,14 +1015,18 @@ export const STYLED = {
  * 1.6 pt) in the legend. `fire` is what FS
  * draws in the plan: a 2 m run in its legend sample's style, the same 2 m
  * as a thin solid mark (another style of the layer), or nothing. With
- * `legend: false`, the sheet has no legend at all.
+ * `legend: false`, the sheet has no legend at all. With `rain`, a black
+ * layer (RW, solid 0.9 pt, a width no other system draws) is the legend's
+ * last row and 12 m of the plan.
  */
 export function styledLayerSheet({
   fire = 'sample',
   legend = true,
+  rain = false,
 }: {
   fire?: 'sample' | 'thin' | 'none';
   legend?: boolean;
+  rain?: boolean;
 } = {}): Buffer {
   const c = new Content();
   const ox = 60;
@@ -1047,6 +1053,12 @@ export function styledLayerSheet({
   } else if (fire === 'thin') {
     c.layer('FS').pen(STYLED.fireColour, 0.25);
     c.polyline([pt(x0, y), pt(x1, y)]);
+    c.end();
+  }
+  if (rain) {
+    c.layer('RW').grey(0, 0.9);
+    c.polyline([pt(14, 8), pt(21, 8)]);
+    c.polyline([pt(14, 11), pt(19, 11)]);
     c.end();
   }
   c.layer('TEXT').grey(0, 1);
@@ -1078,6 +1090,16 @@ export function styledLayerSheet({
       .grey(0, 1)
       .text('Gas supply', lx + 60, 195, 9)
       .end();
+    if (rain) {
+      c.layer('RW')
+        .grey(0, 0.9)
+        .line(lx, 218, lx + 50, 218)
+        .end();
+      c.layer('TEXT')
+        .grey(0, 1)
+        .text('Rainwater', lx + 60, 221, 9)
+        .end();
+    }
   }
   c.layer('TITLE').grey(0, 1);
   box(c, 890, 640, 280, 110);
