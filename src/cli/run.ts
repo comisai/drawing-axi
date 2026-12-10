@@ -193,7 +193,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<system>[=<why>]',
-        summary: 'A system the boxes or a --system may empty',
+        summary: 'A system the boxes may empty',
       },
       'legend-style-m': {
         type: 'string',

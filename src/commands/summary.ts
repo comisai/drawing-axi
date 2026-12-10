@@ -27,6 +27,7 @@ import { mainView, outsideParts } from '../drawing/mainview.ts';
 import {
   BAND,
   colorHex,
+  isGrey,
   isPale,
   type Label,
   MM_PER_PT,
@@ -118,9 +119,15 @@ import {
   styleWords,
 } from './empties.ts';
 import { lengthWarning, scaleLine } from './info.ts';
-import { countText, legend, legendEntries, riserWords } from './labels.ts';
+import {
+  countText,
+  legend,
+  legendEntries,
+  legendRowsLeftOut,
+  riserWords,
+} from './labels.ts';
 import { layers } from './layers.ts';
-import { MAX_GROUPS, measure } from './measure.ts';
+import { bandGroupName, MAX_GROUPS, measure } from './measure.ts';
 import { stampedWorkbook } from './stamp.ts';
 import { renderCommand, symbols } from './symbols.ts';
 import {
@@ -161,6 +168,10 @@ const PLACED_SHOWN = 12;
 const OUTSIDE_SHARE = 0.5;
 /** At most this many symbol kinds are shown; --save keeps them all. */
 const SYMBOL_ROWS = 10;
+/** How many of the cut legend rows drawn in one line are named. */
+const CUT_NAMES = 2;
+/** The check that names them. */
+const CUT_CHECK = 'legend rows left out';
 /** At most this many colours left out of measure are named one by one. */
 const LEFT_ROWS = 12;
 /** Unassigned colours shown unless --full. */
@@ -1170,7 +1181,7 @@ export async function summary(input: CommandInput): Promise<string> {
     styleFlag === undefined ? LEGEND_STYLE_M : Number(styleFlag);
   if (!Number.isFinite(legendStyleM) || legendStyleM <= 0)
     throw usage(
-      `--legend-style-m takes metres above 0: runs the boxes leave out in a system's own legend style may total less than that before --empties needs a reason, default ${LEGEND_STYLE_M}`,
+      `--legend-style-m takes metres above 0: runs the boxes leave out in a system's own legend style may total less than that before --empties is refused, default ${LEGEND_STYLE_M}`,
     );
   const cutFlag = str(input.values, 'cut-share');
   const cutShare = cutFlag === undefined ? CUT_SHARE : Number(cutFlag);
@@ -1394,6 +1405,30 @@ export async function summary(input: CommandInput): Promise<string> {
   const legendRows = doubtful ? [] : foundRows;
   const candidateRows = doubtful ? foundRows : [];
   const legendBox = doubtful ? null : boxOf(legendDoc?.box);
+  // Rows of the sheet's legend the --legend box leaves out: their pipe is
+  // still pipe. It is listed under unassigned, a black or short one too, and
+  // a check names the row. Their samples are no pipe, as the legend's are not.
+  const cutRows: LegendEntry[] = legendGiven
+    ? legendRowsLeftOut(
+        { values: shared, positionals: [file], tokens: [], io },
+        sheet,
+        legendGiven,
+      )
+    : [];
+  const entrySelector = (e: LegendEntry): string =>
+    `${sheet.layers[e.layer]?.name ?? NO_LAYER}@${colorHex(e.color)}`;
+  // Every box a legend row stands in, left out of each measure. A cut row
+  // in a box of the caller's is out already.
+  const cutRowBoxes = cutRows
+    .filter(
+      (e) =>
+        !excluded.some((b) => inBox(b, e.x0, e.y0) && inBox(b, e.x1, e.y1)),
+    )
+    .map(boxFlag);
+  const legendBoxes = [
+    ...(legendBox ? [legendBox.join(',')] : []),
+    ...cutRowBoxes,
+  ];
   // Layers of referenced files, whose names hold a bar, are the background
   // drawn by others: walls, furniture and their marks.
   const layerDoc = await run(
@@ -1532,11 +1567,95 @@ export async function summary(input: CommandInput): Promise<string> {
       detail: `--list-layer ${layerRows.missing.join(', ')} ${layerRows.missing.length === 1 ? 'names a layer' : 'name layers'} with no grey or black runs of ${MIN_SYSTEM_M} m or more outside a legend system on this sheet`,
       next: 'Run `drawing-axi layers <file.pdf> --own --split` for the layers this sheet draws',
     });
+  // The pipe of a legend row the --legend box leaves out, where no system
+  // takes its line: measured however short, in black or grey too. On a layer
+  // of its own in black or grey it is filed by that layer, as above.
+  const cutOpen = cutRows.filter((e) => {
+    const selector = entrySelector(e);
+    return (
+      !bySelector.get(selector)?.inLegend &&
+      !takenByNamed(
+        selector.slice(0, selector.lastIndexOf('@')),
+        colorHex(e.color),
+      )
+    );
+  });
+  const cutSelectors = new Set(cutOpen.map(entrySelector));
+  // A line not listed above is listed only where the plan draws it: one drawn
+  // in the legend or in the caller's boxes alone is no pipe of this summary.
+  const cutArea = [...legendBoxes, ...excludeFlags, ...viewBoxes];
+  const cutNew = [...cutSelectors].filter((c) => !bySelector.has(c));
+  const cutDrawn = new Set<string>();
+  for (let i = 0; scale && i < cutNew.length; i += MAX_GROUPS) {
+    const part = cutNew.slice(i, i + MAX_GROUPS);
+    const doc = await run(
+      measure,
+      { group: part.map((c, k) => `c${k}=${c}`), exclude: cutArea },
+      'cut legend rows',
+    );
+    for (const g of rows(doc, 'groups'))
+      if (num(g.length_m) > 0)
+        cutDrawn.add(part[Number(text(g.group).slice(1))] as string);
+  }
+  // Band pipe whose colour the sheet's legend names is that system already,
+  // box or none, where `measure --bands` makes a group of it: the groups it
+  // makes beside the ones above say so. It has no room past MAX_GROUPS.
+  if (
+    hasBands &&
+    !doubtful &&
+    cutDrawn.size &&
+    bySelector.size + cutDrawn.size <= MAX_GROUPS
+  ) {
+    const doc = await run(
+      measure,
+      {
+        group: [...bySelector.keys()].map((c, k) => `c${k}=${c}`),
+        bands: true,
+        exclude: cutArea,
+      },
+      'cut legend bands',
+    );
+    const made = new Set(
+      rows(doc, 'groups')
+        .filter((g) => num(g.length_m) > 0)
+        .map((g) => text(g.group)),
+    );
+    for (const r of rows(fillDoc, 'layers')) {
+      const c = [...cutDrawn].find((d) => text(r.layer).startsWith(`${d} `));
+      if (!c || !text(r.legend) || text(r.legend) === NOT_IN_LEGEND) continue;
+      const at = c.lastIndexOf('@');
+      const layer = c.slice(0, at);
+      const name = bandGroupName(
+        layer === NO_LAYER ? null : layer,
+        text(r.legend),
+      );
+      if (made.has(name) || made.has(`${name} ${c.slice(at + 1)}`))
+        cutDrawn.delete(c);
+    }
+  }
+  for (const e of cutOpen) {
+    const selector = entrySelector(e);
+    if (bySelector.has(selector) || !cutDrawn.has(selector)) continue;
+    const layer = sheet.layers[e.layer]?.name;
+    const byLayer = layer !== undefined && isGrey(e.color);
+    bySelector.set(selector, {
+      names: [byLayer ? layer : colorHex(e.color)],
+      inLegend: false,
+      ...(byLayer ? { layer } : {}),
+    });
+    const run_m = runM.get(selector) ?? 0;
+    if (run_m > 0)
+      unlisted.push({
+        colour: selector,
+        run_m,
+        ...(byLayer ? { layer: true } : {}),
+      });
+  }
   // One measure takes so many groups: every legend line first, then the
   // other colours with the longest runs. The rest are named, not dropped.
-  const ranked = [...bySelector].sort(
-    (a, b) => Number(b[1].inLegend) - Number(a[1].inLegend),
-  );
+  const rank = ([selector, g]: [string, { inLegend: boolean }]): number =>
+    g.inLegend ? 2 : cutSelectors.has(selector) ? 1 : 0;
+  const ranked = [...bySelector].sort((a, b) => rank(b) - rank(a));
   const left = ranked.slice(MAX_GROUPS);
   let coloursCheck: Check | null = null;
   if (left.length) {
@@ -1624,10 +1743,7 @@ export async function summary(input: CommandInput): Promise<string> {
       list.reduce((t, g) => t + num(g.length_m), 0),
       2,
     );
-  const exclude = [
-    ...(legendBox ? [legendBox.join(',')] : []),
-    ...excludeFlags,
-  ];
+  const exclude = [...legendBoxes, ...excludeFlags];
   const measureDoc =
     scale && (groups.length || hasBands)
       ? await run(
@@ -1658,10 +1774,7 @@ export async function summary(input: CommandInput): Promise<string> {
             {
               group: groups,
               bands: wholeBands,
-              exclude: [
-                ...(legendBox ? [legendBox.join(',')] : []),
-                ...viewBoxes,
-              ],
+              exclude: [...legendBoxes, ...viewBoxes],
             },
             'whole measure',
           )
@@ -1691,7 +1804,7 @@ export async function summary(input: CommandInput): Promise<string> {
                 bands: hasBands,
                 region: boxText(o.box),
                 exclude: [
-                  ...(legendBox ? [legendBox.join(',')] : []),
+                  ...legendBoxes,
                   ...list(input.values, 'exclude'),
                   ...viewBoxes,
                 ],
@@ -2277,6 +2390,52 @@ export async function summary(input: CommandInput): Promise<string> {
         )}${empty.length > 3 ? ` and ${empty.length - 3} more` : ''}. The pipes may be on other layers or drawn as filled bands`,
       next: 'Run `drawing-axi layers <file.pdf> --own --limit 40`, `layers --split --match <layer>` and `layers --by fill` to find where each system is drawn',
     });
+  // The legend rows the --legend box leaves out whose line is drawn on the
+  // plan, with its metres under unassigned; rows that share a line are one.
+  const cutByLine = new Map<string, string[]>();
+  for (const e of cutOpen)
+    cutByLine.set(entrySelector(e), [
+      ...(cutByLine.get(entrySelector(e)) ?? []),
+      captionName(e.text),
+    ]);
+  const rowsLeftOut = [...cutByLine].flatMap(([selector, captions]) => {
+    const m = num(unassigned.find((u) => u.selector === selector)?.length_m);
+    const names =
+      captions.length > CUT_NAMES
+        ? [...captions.slice(0, CUT_NAMES), '…']
+        : captions;
+    return m > 0 ? [{ text: names.join(' / '), selector, length_m: m }] : [];
+  });
+  let cutCheck: Check | null = null;
+  if (rowsLeftOut.length) {
+    const n = rowsLeftOut.reduce(
+      (t, r) => t + (cutByLine.get(r.selector)?.length ?? 0),
+      0,
+    );
+    const more = rowsLeftOut.length - LEFT_ROWS;
+    cutCheck = {
+      check: CUT_CHECK,
+      result: 'fail',
+      detail: `the --legend box leaves out ${plural(n, 'row')} of the sheet's legend: ${rowsLeftOut
+        .slice(0, LEFT_ROWS)
+        .map((r) => `${r.text} (${r.selector}) ${r.length_m} m`)
+        .join(
+          ', ',
+        )}${more > 0 ? ` and ${more} more` : ''}. ${n === 1 ? 'Its' : 'Their'} pipe is in no system and no total, and is listed under unassigned`,
+      next: `Run \`drawing-axi summary <file.pdf> --legend ${boxFlag({
+        x0: Math.min(
+          ...cutRows.map((e) => e.x0 - 10),
+          legendBox?.[0] ?? Infinity,
+        ),
+        y0: Math.min(
+          ...cutRows.map((e) => e.y0 - 10),
+          legendBox?.[1] ?? Infinity,
+        ),
+        x1: Math.max(...cutRows.map((e) => e.x1 + 10), legendBox?.[2] ?? 0),
+        y1: Math.max(...cutRows.map((e) => e.y1 + 10), legendBox?.[3] ?? 0),
+      })}\`, a box round every row of the legend`,
+    };
+  }
   const lostLetters = sheet.labels.some(
     (l) => l.unreliable && l.source === 'shx',
   );
@@ -3129,6 +3288,7 @@ export async function summary(input: CommandInput): Promise<string> {
           },
         ]
       : []),
+    ...cutRows,
     ...keyBoxes.map((k) => k.box),
   ];
   const inPlan = (x: number, y: number): boolean =>
@@ -3264,10 +3424,14 @@ export async function summary(input: CommandInput): Promise<string> {
   // system's runs in the plan are drawn in its own sample's style, at least
   // that many metres of them, drops the legend system's pipe from every
   // system and total (a `band` or style selector over a line drawn thinner,
-  // say). Refused as --empties is for such runs: that pipe is the legend
-  // system's, unless --empties '<legend system>=<reason a render shows>'
-  // says why not, and the answer names it with its metres.
+  // say). Refused as --empties is for such runs, whatever its reason: that
+  // pipe is the legend system's. A --legend-style-m raised over the default
+  // lets it go, and the answer still asks about it with its metres.
   const heldByFlag: string[] = [];
+  const styleRule = `--empties takes no reason for such a run inside the main view${view ? ` (${boxFlag(view.box)})` : ". No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken"}. --legend-style-m <m> sets the least length refused, default ${LEGEND_STYLE_M}.`;
+  /** The reason saved for own-style runs a raised --legend-style-m lets go. */
+  const letGo = (m: number): string =>
+    `--legend-style-m ${legendStyleM} lets go ${round(m, 2)} m drawn in its legend style`;
   if (scale && legendRows.length) {
     const measuredOf = (g: string): number =>
       num(
@@ -3322,10 +3486,7 @@ export async function summary(input: CommandInput): Promise<string> {
           measure,
           {
             group: [`legend=${selector}`],
-            exclude: [
-              ...(legendBox ? [legendBox.join(',')] : []),
-              ...viewBoxes,
-            ],
+            exclude: [...legendBoxes, ...viewBoxes],
           },
           `legend style ${heldByFlag.length + ownStyle.length + 1}`,
         );
@@ -3348,15 +3509,17 @@ export async function summary(input: CommandInput): Promise<string> {
         });
         const inStyle = runsInStyle(strokes, plan, styles);
         const styleM = inStyle.reduce((t, x) => t + x.length_m, 0);
-        if (styleM < legendStyleM) continue;
-        const given = flagEmpties.named.find((e) => e.system === system);
-        if (given?.reason) {
+        if (styleM < legendStyleM) {
+          if (styleM < LEGEND_STYLE_M) continue;
+          const reason =
+            flagEmpties.named.find((e) => e.system === system)?.reason ??
+            letGo(styleM);
           heldByFlag.push(system);
           emptied.push({
             system,
             length_m: round(styleM, 2),
-            why: `named by --empties: ${given.reason}; --system ${g} takes its colour and measures ${round(m, 2)} m`,
-            reason: given.reason,
+            why: `${reason}; --system ${g} takes its colour and measures ${round(m, 2)} m`,
+            reason,
             bySystem: true,
           });
           continue;
@@ -3372,7 +3535,7 @@ export async function summary(input: CommandInput): Promise<string> {
     }
     if (ownStyle.length)
       throw usage(
-        `${ownStyle.join('; ')}: a run in a legend system's own style is that system's pipe. Keep it (drop or widen the --system), and ask in the answer if it puzzles you; or pass --empties '<system>=<reason a render shows>', and the answer names it with its metres. --legend-style-m <m> sets the least length refused, default ${LEGEND_STYLE_M}.`,
+        `${ownStyle.join('; ')}: a run in a legend system's own style is that system's pipe. Keep it (drop or widen the --system), and ask in the answer if it puzzles you; ${styleRule}`,
       );
   }
   if (wholeDoc && !(excludedM && allOut(excludedM))) {
@@ -3537,6 +3700,17 @@ export async function summary(input: CommandInput): Promise<string> {
         if (!plan.length) return false;
         const given = emptiedOf(g);
         if (given) {
+          // Runs in a legend system's own sample style, in the plan, are its
+          // pipe whatever reason is given. A fill in its colour, or a part
+          // of the plan split off, is not such a run.
+          const style =
+            isFill(plan) ||
+            plan.every((r) => partBoxes.some((b) => inBox(b, ...mid(r))))
+              ? null
+              : legendStyleOf(g, plan);
+          const styleM = style && style !== 'unread' ? style.m : 0;
+          if (style && style !== 'unread' && styleM >= legendStyleM)
+            ownStyle.push(style.text);
           if (given.reason) {
             emptied.push({
               system: g,
@@ -3546,19 +3720,10 @@ export async function summary(input: CommandInput): Promise<string> {
             });
             return false;
           }
-          // Runs in a legend system's own sample style are its pipe: a
-          // reason must say why not. A fill in its colour, or a part of the
-          // plan split off, is not such a run.
-          const style =
-            isFill(plan) ||
-            plan.every((r) => partBoxes.some((b) => inBox(b, ...mid(r))))
-              ? null
-              : legendStyleOf(g, plan);
-          if (style && style !== 'unread' && style.m >= legendStyleM)
-            ownStyle.push(style.text);
           emptied.push({
             system: g,
             length_m: round(m, 2),
+            ...(styleM >= LEGEND_STYLE_M ? { reason: letGo(styleM) } : {}),
             why: `named by --empties${style === 'unread' ? "; its legend sample is on no row of this sheet's legend, so its runs were not checked against the sample's style" : ''}`,
           });
           return false;
@@ -3583,7 +3748,7 @@ export async function summary(input: CommandInput): Promise<string> {
       });
       if (ownStyle.length)
         throw usage(
-          `${ownStyle.join('; ')}: a run in a legend system's own style is that system's pipe. Keep it, and ask in the answer if it puzzles you; or pass --empties '<system>=<reason a render shows>', and the answer names it with its metres. --legend-style-m <m> sets the least length refused, default ${LEGEND_STYLE_M}.`,
+          `${ownStyle.join('; ')}: a run in a legend system's own style is that system's pipe. Keep it, and ask in the answer if it puzzles you; ${styleRule}`,
         );
       if (lost.length)
         throw usage(
@@ -3638,6 +3803,8 @@ export async function summary(input: CommandInput): Promise<string> {
   }
 
   const shown = await picture({ labels: true, grid: true });
+  // Last of the checks, so every other keeps its place.
+  if (cutCheck) checks.push(cutCheck);
   const passed = checks.filter((c) => c.result === 'pass').length;
   const open = checks.filter((c) => c.result !== 'pass').length;
   const total = systems.reduce((t, s) => t + num(s.length_m), 0);
@@ -3731,8 +3898,8 @@ export async function summary(input: CommandInput): Promise<string> {
     systemsShown: number,
     roomsShown: number,
     sizesShown = sizes.length,
-    // Without the lines for pipe outside the main view, to fit the rest as
-    // it fits without them.
+    // Without the lines for pipe outside the main view and for legend rows
+    // the --legend box leaves out, to fit the rest as it fits without them.
     bare = false,
   ): Row => ({
     summary: [
@@ -3760,7 +3927,7 @@ export async function summary(input: CommandInput): Promise<string> {
         : null,
       plural(kindList.length, 'symbol kind'),
       spaces.length ? plural(spaces.length, 'room') : null,
-      `checks: ${passed} pass, ${bare && outside.length ? open - 1 : open} open`,
+      `checks: ${passed} pass, ${bare ? open - (outside.length ? 1 : 0) - (cutCheck ? 1 : 0) : open} open`,
     ]
       .filter(Boolean)
       .join('; '),
@@ -3849,7 +4016,7 @@ export async function summary(input: CommandInput): Promise<string> {
     // The main view check points at outside_view, which is printed whole, so
     // the room it takes is known and no other field gives way to it.
     checks: checks
-      .filter((c) => !bare || c.check !== 'main view')
+      .filter((c) => !bare || (c.check !== 'main view' && c !== cutCheck))
       .map(({ next: _n, ...c }) =>
         c.check === 'main view'
           ? {
@@ -3870,6 +4037,16 @@ export async function summary(input: CommandInput): Promise<string> {
       : null,
     ...(written ?? {}),
   });
+  // The boxes it counts are the legend's and the caller's, not one a cut row.
+  const measuredText = text(measureDoc?.settings_text).replace(
+    / outside (\d+) excluded box(?:es)?$/,
+    (_, n) => {
+      const own = Number(n) - cutRowBoxes.length;
+      return own
+        ? ` outside ${plural(own, 'excluded box', 'excluded boxes')}`
+        : '';
+    },
+  );
   const saved = save(
     input.io,
     str(input.values, 'save'),
@@ -4045,21 +4222,25 @@ export async function summary(input: CommandInput): Promise<string> {
             warnings: areaDoc.warnings,
           }
         : null,
-      measured: text(measureDoc?.settings_text) || null,
+      measured: measuredText || null,
       size_labels: text(measureDoc?.size_labels) || null,
       checks,
       not_read: notRead,
       ...(savedResembles.length ? { resembles: savedResembles } : {}),
       ...(resembleLine ? { resemblance: resembleLine } : {}),
+      ...(rowsLeftOut.length ? { legend_left_out: rowsLeftOut } : {}),
     }),
   );
   const help = [
-    ...new Set(checks.flatMap((c) => (c.next ? [c.next] : []))),
+    ...new Set(
+      checks.flatMap((c) => (c.next && c !== cutCheck ? [c.next] : [])),
+    ),
   ].slice(0, 4);
   if (!help.length)
     help.push(
       'Run `drawing-axi measure <file.pdf> --group <name>=<layer> --save <file.json>` to measure again with other groups',
     );
+  const cutHelp = cutCheck?.next ? [cutCheck.next] : [];
   const narrower = 'drawing-axi summary <file.pdf> --save <file.json>';
   const output = (
     symbolsShown: number,
@@ -4086,7 +4267,7 @@ export async function summary(input: CommandInput): Promise<string> {
       inUnits(input, record),
       whole,
       narrower,
-      help,
+      bare ? help : [...help, ...cutHelp],
       [
         ...(unassigned.length || outside.length ? ['summary'] : []),
         ...(unassigned.length ? ['unassigned_note'] : []),
@@ -4115,7 +4296,7 @@ export async function summary(input: CommandInput): Promise<string> {
     ) as Row,
   );
   // The rows are those that fit without the lines for pipe outside the main
-  // view; those lines are printed on top of the bound, as READ_OVER is, so no
+  // view and for cut legend rows; those lines are printed on top of the bound, as READ_OVER is, so no
   // row shown before gives way to them.
   const fits = () =>
     output(symbolsShown, systemsShown, roomsShown, true, sizesShown, true)
@@ -4129,11 +4310,13 @@ export async function summary(input: CommandInput): Promise<string> {
     else if (sizesShown > 0) sizesShown = 0;
     else break;
   }
-  const extra = outside.length
-    ? output(symbolsShown, systemsShown, roomsShown, true, sizesShown).length -
-      output(symbolsShown, systemsShown, roomsShown, true, sizesShown, true)
-        .length
-    : 0;
+  const extra =
+    outside.length || cutCheck
+      ? output(symbolsShown, systemsShown, roomsShown, true, sizesShown)
+          .length -
+        output(symbolsShown, systemsShown, roomsShown, true, sizesShown, true)
+          .length
+      : 0;
   const shownText = output(
     symbolsShown,
     systemsShown,

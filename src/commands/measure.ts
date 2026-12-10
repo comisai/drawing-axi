@@ -181,6 +181,11 @@ function leftoverBands(
   return out.sort((a, b) => b.pt - a.pt);
 }
 
+/** The name `--bands` gives the group of a colour the legend names. */
+export function bandGroupName(layer: string | null, legend: string): string {
+  return `${layer === null ? '' : `${layer.slice(0, 30)}@`}${[...legend].slice(0, 30).join('')}`;
+}
+
 /**
  * `--bands`: a group for each band pipe colour no group takes. Colours the
  * legend names join under its name; a colour it does not show is a group of
@@ -215,7 +220,7 @@ export function bandGroups(
       });
       continue;
     }
-    let name = `${where}${[...legend].slice(0, 30).join('')}`;
+    let name = bandGroupName(left.layer < 0 ? null : pick.name, legend);
     if (groups.some((g) => g.name === name))
       name = `${name} ${colorHex(left.color)}`;
     const had = named.get(name);

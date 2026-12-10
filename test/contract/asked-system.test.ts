@@ -2,7 +2,9 @@
 // the owner even when `summary --system` names it: the summary marks the
 // system `asked`, and `bill` lists it among the questions with its metres
 // and keeps it out of the totals until `bill --confirm <system>` takes it
-// in. Made-up sheets (test/fixtures/label-filing.ts) in two conventions,
+// in. Each --confirm goes into the answer, which must say that the owner
+// confirmed it and when. A --min-label-runs under the default that files a
+// colour the default holds needs --confirm as an --assign of it does. Made-up sheets (test/fixtures/label-filing.ts) in two conventions,
 // Latin font text and Hebrew stroke-font text, with a colour drawn as one
 // 5 m run that two cold water labels lie on, and a colour labelled along
 // both of its runs; and the same sheet with no labels, which lacks the
@@ -20,6 +22,7 @@ import {
 } from '../fixtures/label-filing.ts';
 import type { Content } from '../fixtures/pdf.ts';
 import { plumbingSheet } from '../fixtures/summary.ts';
+import { readWorkbook } from '../fixtures/xlsx.ts';
 import {
   body,
   fixtureFolder,
@@ -43,6 +46,55 @@ const ONE = `Cold extension=(no layer)@${WORDED_COLOURS.oneRun}`;
 const TWO = `Cold branch=(no layer)@${WORDED_COLOURS.cold}`;
 /** The legend's four colours, 6 m each. */
 const LEGEND_M = 4 * WORDED_M.legend;
+
+/** The answer a workbook keeps, its parts joined, parsed. */
+function answerIn(file: string): Json {
+  const custom =
+    readWorkbook(readFileSync(join(dir, file))).parts.get(
+      'docProps/custom.xml',
+    ) ?? '';
+  const props = new Map<string, string>();
+  for (const m of custom.matchAll(
+    /name="([^"]+)"><vt:lpwstr>([\s\S]*?)<\/vt:lpwstr>/g,
+  ))
+    props.set(
+      m[1] as string,
+      (m[2] as string)
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&'),
+    );
+  const head = props.get('drawing-axi-answer') ?? '';
+  const parts = /^parts (\d+)$/.exec(head);
+  return JSON.parse(
+    parts
+      ? Array.from(
+          { length: Number(parts[1]) },
+          (_, i) => props.get(`drawing-axi-answer-${i + 1}`) ?? '',
+        ).join('')
+      : head,
+  ) as Json;
+}
+
+/** The answer names the system as confirmed, with its 5 m, and must say so. */
+const saysConfirmed = (doc: Json, xlsx: string, system: string) => {
+  const line = rowsOf(doc, 'answer').find(
+    (l) => l.code === system && /--confirm/.test(String(l.text)),
+  );
+  assert.equal(line?.kind, 'ask', JSON.stringify(rowsOf(doc, 'answer')));
+  assert.equal(
+    line?.text,
+    `${system} takes in ${WORDED_COLOURS.oneRun} on the owner's word, given with --confirm: ${WORDED_M.oneRun} m on F1. Say in the answer that the owner confirmed it, and when; if the owner has not, bill again without --confirm and ask.`,
+  );
+  const answer = answerIn(xlsx);
+  assert.ok((answer.must_ask as string[]).includes(system));
+  const [entry] = answer.confirmed as Array<Json & { floors: Json[] }>;
+  assert.equal(entry?.system, system);
+  assert.equal(entry?.code, WORDED_COLOURS.oneRun);
+  assert.equal(entry?.floors[0]?.m, WORDED_M.oneRun);
+};
 
 const systemOf = (doc: Json, name: string): Json | undefined =>
   (doc.systems as Json[]).find((s) => s.system === name);
@@ -159,7 +211,30 @@ describe('bill and an asked system', () => {
       assert.ok(
         !rowsOf(doc, 'answer').some((l) => l.code === WORDED_COLOURS.oneRun),
       );
+      saysConfirmed(doc, `a-${script}-c.xlsx`, 'Cold extension');
     });
+
+  it('writes the confirmed line in Hebrew', async () => {
+    const doc = await ok(
+      'bill',
+      'F1=a-hebrew.json',
+      '--lang',
+      'he',
+      '--xlsx',
+      'a-he-c.xlsx',
+      '--confirm',
+      'Cold extension',
+    );
+    const line = rowsOf(doc, 'answer').find((l) => l.code === 'Cold extension');
+    assert.equal(line?.kind, 'ask');
+    assert.match(String(line?.text), /--confirm/);
+    assert.match(String(line?.text), /5 מ'/);
+  });
+
+  it('keeps no confirmed entry in an answer given no --confirm', async () => {
+    await ok('bill', 'F1=a-latin.json', '--xlsx', 'a-none.xlsx');
+    assert.equal(answerIn('a-none.xlsx').confirmed, undefined);
+  });
 
   it('refuses --confirm for a system no summary asks about', async () => {
     for (const name of ['Cold branch', 'Steam']) {
@@ -249,6 +324,7 @@ describe('bill and an asked system', () => {
       assert.equal(floor?.length_m, LEGEND_M + WORDED_M.cold + WORDED_M.oneRun);
       assert.equal(floor?.unassigned_m, WORDED_M.mixed);
       assert.match(String(doc.confirmed), /^Cold extension: taken in/);
+      saysConfirmed(doc, `a-${script}-ac.xlsx`, 'Cold extension');
       assert.ok(
         !rowsOf(doc, 'answer').some((l) => l.code === WORDED_COLOURS.oneRun),
       );
@@ -269,6 +345,7 @@ describe('bill and an asked system', () => {
       assert.equal(floor?.length_m, LEGEND_M + WORDED_M.cold + WORDED_M.oneRun);
       assert.equal(floor?.unassigned_m, WORDED_M.mixed);
       assert.equal(doc.confirmed, undefined);
+      saysConfirmed(doc, `a-${script}-ao.xlsx`, 'Cold branch');
       const total = (rowsOf(doc, 'checks') as Json[]).find(
         (c) => c.check === 'bill total',
       );
@@ -482,6 +559,7 @@ describe('bill --assign of a colour the bill holds for the owner', () => {
       assert.ok(
         !rowsOf(doc, 'answer').some((l) => l.code === WORDED_COLOURS.oneRun),
       );
+      saysConfirmed(doc, `p-${script}-ok.xlsx`, 'Cold extension');
     });
 
     it(`still files a colour it does not hold with --assign (${script})`, async () => {
@@ -499,19 +577,106 @@ describe('bill --assign of a colour the bill holds for the owner', () => {
       assert.equal(ask?.kind, 'ask');
     });
 
-    it(`files it with --assign where --min-label-runs 1 files it by its labels (${script})`, async () => {
-      await ok(
+    it(`refuses --min-label-runs 1 that files it, with --assign or without (${script})`, async () => {
+      const lowered = [
         'bill',
         file,
         '--xlsx',
         `p-${script}-runs1.xlsx`,
         '--min-label-runs',
         '1',
+      ];
+      const r = await run(...lowered);
+      assert.equal(r.code, 2, r.stdout);
+      assert.equal(
+        String(body(r.stdout).message),
+        `--min-label-runs 1 files ${WORDED_COLOURS.oneRun} under ${row}, but bill holds ${WORDED_COLOURS.oneRun} for the owner (its labels name ${row} but lie on fewer than 2 of its runs, a colour the legend does not list): its ${WORDED_M.oneRun} m stay out of the totals until the owner answers. Ask in the answer; pass --confirm '${row}' with this --min-label-runs only after the owner says it is ${row}.`,
+      );
+      const a = await run(
+        ...lowered,
         '--assign',
         `${WORDED_COLOURS.oneRun}=Cold extension`,
       );
+      assert.equal(a.code, 2, a.stdout);
+      assert.match(
+        String(body(a.stdout).message),
+        heldBy(WORDED_COLOURS.oneRun, 'Cold extension', row, WORDED_M.oneRun),
+      );
+    });
+
+    it(`files it with --min-label-runs 1 and --confirm of the system its labels name (${script})`, async () => {
+      const doc = await ok(
+        'bill',
+        file,
+        '--xlsx',
+        `p-${script}-runs1c.xlsx`,
+        '--min-label-runs',
+        '1',
+        '--confirm',
+        row,
+      );
+      const floor = rowsOf(doc, 'floors')[0];
+      assert.equal(floor?.length_m, LEGEND_M + WORDED_M.cold + WORDED_M.oneRun);
+      saysConfirmed(doc, `p-${script}-runs1c.xlsx`, row);
+    });
+
+    it(`refuses --min-label-runs 1 that files an asked system's colour (${script})`, async () => {
+      await ok(
+        'summary',
+        `a-${script}.pdf`,
+        '--system',
+        ONE,
+        '--save',
+        `n-${script}.json`,
+      );
+      const r = await run(
+        'bill',
+        `F1=n-${script}.json`,
+        '--xlsx',
+        `n-${script}.xlsx`,
+        '--min-label-runs',
+        '1',
+      );
+      assert.equal(r.code, 2, r.stdout);
+      assert.match(
+        String(body(r.stdout).message),
+        /^--min-label-runs 1 files .* pass --confirm 'Cold extension' with this --min-label-runs only after the owner says it is Cold extension\.$/,
+      );
     });
   }
+
+  it('takes --min-label-runs 1 that files nothing the default holds', async () => {
+    await ok(
+      'bill',
+      'F1=a-bare-plain.json',
+      '--xlsx',
+      'p-bare-runs1.xlsx',
+      '--min-label-runs',
+      '1',
+    );
+  });
+
+  it('refuses --min-label-runs 1 for a colour whose code labels lie on one run, until --confirm names the code', async () => {
+    const lowered = [
+      'bill',
+      'F1=t-coded-plain.json',
+      '--min-label-runs',
+      '1',
+      '--xlsx',
+    ];
+    const r = await run(...lowered, 't-coded-1.xlsx');
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(
+      String(body(r.stdout).message),
+      new RegExp(
+        `^--min-label-runs 1 files ${TEAL} under SW-1, but bill holds`,
+      ),
+    );
+    const doc = await ok(...lowered, 't-coded-1c.xlsx', '--confirm', 'sw-1');
+    assert.ok(
+      rowsOf(doc, 'answer').some((l) => l.kind === 'ask' && l.code === 'SW-1'),
+    );
+  });
 
   it('refuses --confirm that names no held --assign', async () => {
     const r = await run(

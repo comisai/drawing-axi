@@ -18,6 +18,8 @@
 // - each system a summary emptied with a reason (summary --empties
 //   '<system>=<reason>'), with its metres per floor and the reason: a
 //   question, since runs in a legend system's own style are its pipe;
+// - each colour --confirm took in on the owner's word, with its system and
+//   its metres per floor: the answer says the owner confirmed it, and when;
 // - the titles of the sheets --sheet added;
 // - each of bill's own sheets it gave another title, because the owner's
 //   --sheet took its title or --own-title gave one: a note;
@@ -127,6 +129,8 @@ const WORDS = {
     metres: (f: string, m: number) => `${m} m on ${f}`,
     colour: (code: string, where: string, labels: string[]) =>
       `${code} is in no system and no total: ${where}; ${labels.length ? `labels beside it: ${labels.join(', ')}` : 'no label beside it'}. Ask the owner which system it is, or whether it is not pipe.`,
+    leftOut: (rows: string) =>
+      `In no system because the summary's --legend box left out their legend rows: ${rows}. Save the summary again with a box round every row, or name each with its metres.`,
     rest: (n: number, where: string, pct: number) =>
       `${n} more ${n === 1 ? 'colour holds' : 'colours hold'} ${where}, each under ${pct}% of its floor's bill: on the Unassigned sheet, in no total.`,
     evidence: (
@@ -167,6 +171,8 @@ const WORDS = {
       `${code} is filed under ${system} by resemblance: no label names it, and its colour lies within ${within} of that system's swatch (${d}) and of no other, ${where}. Say so with its metres.`,
     emptied: (code: string, where: string, reasons: string) =>
       `${code} is left out of the bill: ${where}, emptied with --empties, the reason given: ${reasons}. Name it with its metres, and ask the owner whether it is not ${code} pipe.`,
+    confirmed: (system: string, code: string, where: string) =>
+      `${system} takes in ${code} on the owner's word, given with --confirm: ${where}. Say in the answer that the owner confirmed it, and when; if the owner has not, bill again without --confirm and ask.`,
     notesDiffer: (note: string, versions: string, words: string) =>
       `Notes differ between sheets: "${note}": ${versions}. The words that differ: ${words}. Ask the owner which holds: a design question.`,
     notRelevant: (note: string, reason: string) =>
@@ -218,6 +224,8 @@ const WORDS = {
       `${m} מ' ${worded(f) ? `ב-${f}` : `בקומה ${f}`}`,
     colour: (code: string, where: string, labels: string[]) =>
       `${code} אינו משויך לאף מערכת ואינו בשום סיכום: ${where}; ${labels.length ? `תוויות לידו: ${labels.join(', ')}` : 'אין תווית לידו'}. לשאול את הבעלים לאיזו מערכת הוא שייך, או אם אינו צנרת.`,
+    leftOut: (rows: string) =>
+      `מחוץ לכל מערכת כי תיבת --legend של הסיכום השאירה בחוץ את שורות המקרא שלהם: ${rows}. לשמור את הסיכום מחדש עם תיבה סביב כל השורות, או לציין כל אחד עם המטרים שלו.`,
     evidence: (
       code: string,
       where: string,
@@ -257,6 +265,8 @@ const WORDS = {
       `${code} שויך ל-${system} לפי דמיון: אין תווית שמציינת אותו, וצבעו בתוך ${within} מדוגמת המערכת הזו (${d}) ולא מאחרת, ${where}. לציין זאת עם המטרים שלו.`,
     emptied: (code: string, where: string, reasons: string) =>
       `${code} הוצא מכתב הכמויות: ${where}, הוסר עם --empties, בנימוק: ${reasons}. לציין אותו עם המטרים שלו, ולשאול את הבעלים אם אינו צנרת ${code}.`,
+    confirmed: (system: string, code: string, where: string) =>
+      `${system} כולל את ${code} לפי דברי הבעלים, שנמסרו עם --confirm: ${where}. לציין בתשובה שהבעלים אישר זאת, ומתי; אם הבעלים לא אישר, להפיק את כתב הכמויות מחדש בלי --confirm ולשאול.`,
     notesDiffer: (note: string, versions: string, words: string) =>
       `הערות שונות בין גיליונות: "${note}": ${versions}. המילים השונות: ${words}. לשאול את הבעלים מה נכון: שאלת תכנון.`,
     notRelevant: (note: string, reason: string) =>
@@ -403,6 +413,15 @@ export interface AnswerInput {
     within: number;
     floors: Array<[string, number]>;
   }>;
+  /**
+   * What --confirm took in: the system, the colour or layer, and its metres
+   * per floor.
+   */
+  confirmed?: ReadonlyArray<{
+    system: string;
+    code: string;
+    floors: Array<[string, number]>;
+  }>;
   /** The titles of the sheets --sheet added. */
   added: readonly string[];
   /** --not-symbol title= and view= words: the office's own (placed-zero.ts). */
@@ -453,14 +472,25 @@ export function answerOf(a: AnswerInput): Answer {
   // Colours and layers in no system, per floor.
   const byCode = new Map<
     string,
-    { floors: Map<string, number>; labels: string[]; key: string }
+    {
+      floors: Map<string, number>;
+      labels: string[];
+      key: string;
+      leftOut: string[];
+    }
   >();
   const fresh = (
     key: string,
-  ): { floors: Map<string, number>; labels: string[]; key: string } => ({
+  ): {
+    floors: Map<string, number>;
+    labels: string[];
+    key: string;
+    leftOut: string[];
+  } => ({
     floors: new Map(),
     labels: [],
     key,
+    leftOut: [],
   });
   for (const s of a.sheets)
     for (const u of rows(s.doc, 'unassigned')) {
@@ -472,6 +502,10 @@ export function answerOf(a: AnswerInput): Answer {
       const e = byCode.get(code) ?? fresh(a.keyOf(u));
       byCode.set(code, e);
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
+      // A legend row the summary's --legend box left out draws this line.
+      for (const r of rows(s.doc, 'legend_left_out'))
+        if (text(r.selector) === selector && !e.leftOut.includes(text(r.text)))
+          e.leftOut.push(text(r.text));
       for (const l of text(u.labels)
         .replace(/ and \d+ more$/, '')
         .split(';')) {
@@ -491,6 +525,7 @@ export function answerOf(a: AnswerInput): Answer {
       labels: e.labels.slice(0, LABELS_NAMED),
       total: [...e.floors.values()].reduce((t, m) => t + m, 0),
       question: questionOf.get(e.key) ?? null,
+      leftOut: e.leftOut,
     }))
     .filter((c) => c.floors.length)
     .sort((x, y) => y.total - x.total);
@@ -761,6 +796,12 @@ export function answerOf(a: AnswerInput): Answer {
   }
   if (emptied.length > MAX_LINES)
     line('note', null, w.more(emptied.length - MAX_LINES, w.systemsWord));
+  // What --confirm took in: the answer says whose word it rests on.
+  const confirmed = a.confirmed ?? [];
+  for (const c of confirmed) {
+    line('ask', c.system, w.confirmed(c.system, c.code, where(c.floors)));
+    if (!mustAsk.includes(c.system)) mustAsk.push(c.system);
+  }
   const notQuantity = a.notQuantity ?? [];
   if (notQuantity.length)
     line(
@@ -825,6 +866,21 @@ export function answerOf(a: AnswerInput): Answer {
     a.sheets,
     captionWords(a.titleWords, a.viewWords, a.pipeWords),
   );
+  // Last, so every line before it keeps its place and length.
+  const cut = coloursAll.filter((c) => c.leftOut.length);
+  if (cut.length)
+    line(
+      'note',
+      null,
+      w.leftOut(
+        `${cut
+          .slice(0, MAX_LINES)
+          .map((c) => `${c.code} (${c.leftOut.join(' / ')})`)
+          .join(
+            ', ',
+          )}${cut.length > MAX_LINES ? `, +${cut.length - MAX_LINES}` : ''}`,
+      ),
+    );
   const json = JSON.stringify({
     schema: ANSWER_SCHEMA,
     lang: a.lang,
@@ -842,6 +898,7 @@ export function answerOf(a: AnswerInput): Answer {
       floors: floorsJson(c.floors),
       labels: c.labels,
       ...labelsJson(c),
+      ...(c.leftOut.length ? { legend_rows_left_out: c.leftOut } : {}),
     })),
     ...(noted.length
       ? {
@@ -936,6 +993,15 @@ export function answerOf(a: AnswerInput): Answer {
             code: e.code,
             reasons: e.reasons,
             floors: floorsJson(e.floors),
+          })),
+        }
+      : {}),
+    ...(confirmed.length
+      ? {
+          confirmed: confirmed.map((c) => ({
+            system: c.system,
+            code: c.code,
+            floors: floorsJson(c.floors),
           })),
         }
       : {}),

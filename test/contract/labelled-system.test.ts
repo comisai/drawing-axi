@@ -149,8 +149,8 @@ describe('summary and a system labelled on its own runs', () => {
     );
   });
 
-  // Its runs are drawn in its legend sample's style: --empties needs a
-  // reason for them, labels or none (test/contract/empties-style.test.ts).
+  // Its runs are drawn in its legend sample's style: --empties takes them
+  // only under --legend-style-m (test/contract/empties-style.test.ts).
   it('takes --empties with a reason for a system whose code is written alone, with no number or size', async () => {
     const r = await run(
       'summary',
@@ -161,6 +161,8 @@ describe('summary and a system labelled on its own runs', () => {
       SHORT_BOX,
       '--empties',
       'SW - Storm water=a test reason',
+      '--legend-style-m',
+      '20',
     );
     assert.equal(r.code, 0, r.stdout);
   });
@@ -175,7 +177,7 @@ describe('summary and a system labelled on its own runs', () => {
         '--exclude',
         SHORT_BOX,
         '--empties',
-        'Storm water',
+        'Storm water=a test reason',
       );
       assert.equal(plain.code, 2, plain.stdout);
       assert.match(
@@ -191,6 +193,8 @@ describe('summary and a system labelled on its own runs', () => {
         SHORT_BOX,
         '--empties',
         'Storm water=a test reason',
+        '--legend-style-m',
+        '20',
       );
       assert.equal(r.code, 0, r.stdout);
       assert.match(

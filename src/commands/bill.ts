@@ -869,7 +869,11 @@ function askedApart(
   sheets: SheetIn[],
   assign: ReadonlyMap<string, string>,
   heldTargets: readonly string[] = [],
-): { asked: AskedSystem[]; confirmedKeys: Set<string> } {
+): {
+  asked: AskedSystem[];
+  confirmedKeys: Set<string>;
+  refiled: HeldFiling[];
+} {
   const confirm = list(input.values, 'confirm').map((c) => c.trim());
   const askedNames = [
     ...new Set(
@@ -900,6 +904,7 @@ function askedApart(
   const assigns = [...assign];
   const confirmedKeys = new Set<string>();
   const refiled = new Set<Json>();
+  const refiledKeys = new Map<string, string>();
   for (const s of sheets)
     for (const y of rows(s.doc, 'systems')) {
       if (!text(y.asked)) continue;
@@ -918,7 +923,10 @@ function askedApart(
           );
         }
         if (same(target, system)) confirmedKeys.add(key);
-        else refiled.add(y);
+        else {
+          refiled.add(y);
+          refiledKeys.set(key, target);
+        }
       });
     }
   const out = new Map<string, AskedSystem>();
@@ -985,7 +993,17 @@ function askedApart(
         e.length > 0 ? round((num(y.labelled_m) / e.length) * 100, 1) : null;
     }
   }
-  return { asked: [...out.values()], confirmedKeys };
+  return {
+    asked: [...out.values()],
+    confirmedKeys,
+    refiled: [...refiledKeys].map(([key, system]) => ({ key, system })),
+  };
+}
+
+/** A colour or layer the bill holds for the owner, and the system it is filed under. */
+interface HeldFiling {
+  key: string;
+  system: string;
 }
 
 /**
@@ -998,30 +1016,31 @@ function askedApart(
  * names the system the --assign files it under, given only after the owner
  * says the run is that pipe. The colours the legend files are filed first,
  * as bill files them; a colour whose labels the bill files, or does not ask
- * about on its runs, is not held. Returns the --assign systems --confirm
- * may name.
+ * about on its runs, is not held. A --min-label-runs under the default holds
+ * what the default holds. Returns the held colours --assign files, each with
+ * the system --confirm names.
  */
 function heldAssigns(
   input: CommandInput,
   sheets: readonly SheetIn[],
   assign: ReadonlyMap<string, string>,
   rules: FilingRules,
-): string[] {
+): HeldFiling[] {
   if (!assign.size) return [];
   const base = new Map<string, string>();
   for (const [key, f] of legendColourFilings(sheets, base))
     base.set(key, f.system);
+  const minRuns = Math.max(rules.labelRuns ?? LABEL_RUNS, LABEL_RUNS);
   const held = labelEvidence(
     sheets.map((s) => s.doc),
     base,
-    rules,
+    { ...rules, labelRuns: minRuns },
   ).questions.filter((q) => q.reason === 'run');
   if (!held.length) return [];
   const confirm = list(input.values, 'confirm').map((c) =>
     c.trim().toLowerCase(),
   );
-  const targets: string[] = [];
-  const minRuns = rules.labelRuns ?? LABEL_RUNS;
+  const targets: HeldFiling[] = [];
   [...assign].forEach(([key, target], i) => {
     const one = new Map([[key, target]]);
     const q = held.find((h) =>
@@ -1032,13 +1051,72 @@ function heldAssigns(
       ),
     );
     if (!q) return;
-    targets.push(target);
+    targets.push({ key, system: target });
     if (confirm.includes(target.trim().toLowerCase())) return;
     throw usage(
       `--assign ${i + 1} files ${key} under ${target}, but bill holds ${q.key} for the owner (its labels${q.rows.length ? ` name ${q.rows.join('; ')} but` : ''} lie on fewer than ${minRuns} of its runs, a colour the legend does not list): its ${round(q.length, 2)} m stay out of the totals until the owner answers. Ask in the answer; pass --confirm '${target}' with this --assign only after the owner says it is ${target}.`,
     );
   });
   return targets;
+}
+
+/**
+ * The colours a --min-label-runs under the default files by their labels
+ * where the default holds them for the owner: filing one so is an --assign
+ * of it, and needs --confirm as heldAssigns does. Each with the system
+ * --confirm names: the one its labels name, or the asked system whose colour
+ * it is (askedApart), with the question the default asks.
+ */
+function loweredFilings(
+  sheets: readonly SheetIn[],
+  assign: ReadonlyMap<string, string>,
+  rules: FilingRules,
+): Array<HeldFiling & { confirm: string; question: LabelQuestion }> {
+  if ((rules.labelRuns ?? LABEL_RUNS) >= LABEL_RUNS) return [];
+  const base = new Map(assign);
+  for (const [key, f] of legendColourFilings(sheets, base))
+    base.set(key, f.system);
+  const docs = sheets.map((s) => s.doc);
+  const held = labelEvidence(docs, base, {
+    ...rules,
+    labelRuns: LABEL_RUNS,
+  }).questions.filter((q) => q.reason === 'run');
+  if (!held.length) return [];
+  return labelEvidence(docs, base, rules).filings.flatMap((f) => {
+    const question = held.find((q) => q.key === f.key);
+    if (!question) return [];
+    const asked = docs
+      .flatMap((d) => rows(d, 'unassigned'))
+      .filter((u) => rowKey(u) === f.key)
+      .map((u) => text(u.asked_as))
+      .find(Boolean);
+    return [{ key: f.key, system: f.code, confirm: asked ?? f.code, question }];
+  });
+}
+
+/** Refuses each of loweredFilings that --confirm does not name. */
+function checkLowered(
+  input: CommandInput,
+  lowered: ReturnType<typeof loweredFilings>,
+  rules: FilingRules,
+): void {
+  const confirm = list(input.values, 'confirm').map((c) =>
+    c.trim().toLowerCase(),
+  );
+  const open = lowered.filter(
+    (l) => !confirm.includes(l.confirm.trim().toLowerCase()),
+  );
+  const [first] = open;
+  if (!first) return;
+  const { question: q } = first;
+  const others = open
+    .slice(1)
+    .map(
+      (l) => `${l.key} under ${l.confirm} (${round(l.question.length, 2)} m)`,
+    );
+  throw usage(
+    `--min-label-runs ${rules.labelRuns} files ${first.key} under ${first.system}, but bill holds ${q.key} for the owner (its labels${q.rows.length ? ` name ${q.rows.join('; ')} but` : ''} lie on fewer than ${LABEL_RUNS} of its runs, a colour the legend does not list): its ${round(q.length, 2)} m stay out of the totals until the owner answers. Ask in the answer; pass --confirm '${first.confirm}' with this --min-label-runs only after the owner says it is ${first.confirm}.${others.length ? ` It files ${others.length} more the same way, each needing its own --confirm: ${others.join('; ')}.` : ''}`,
+  );
 }
 
 function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
@@ -2956,12 +3034,16 @@ export async function bill(input: CommandInput): Promise<string> {
   const sheets = readSheets(input);
   const rules = filingRulesOf(input);
   const heldTargets = heldAssigns(input, sheets, assign, rules);
-  const { asked: askedSystems, confirmedKeys } = askedApart(
-    input,
-    sheets,
-    assign,
-    heldTargets,
-  );
+  const {
+    asked: askedSystems,
+    confirmedKeys,
+    refiled,
+  } = askedApart(input, sheets, assign, [
+    ...heldTargets.map((h) => h.system),
+    ...loweredFilings(sheets, assign, rules).map((l) => l.confirm),
+  ]);
+  const lowered = loweredFilings(sheets, assign, rules);
+  checkLowered(input, lowered, rules);
   const confirmed = [
     ...new Set(
       sheets.flatMap((s) =>
@@ -4241,6 +4323,40 @@ export async function bill(input: CommandInput): Promise<string> {
     tables.slice(0, tables.length - extraSheets.length).map((t) => t.name),
   );
   const retitled = owned.retitled.filter((r) => ownWritten.has(r.title));
+  // What --confirm took in: an asked system's own runs, and each held colour
+  // filed under the system the owner said it is.
+  const netOf = (floor: string, of: (l: Line) => boolean): number =>
+    [...(lines.get(floor)?.values() ?? [])]
+      .filter(of)
+      .reduce((t, l) => t + Math.max(0, l.length - l.once), 0);
+  const takenIn = [
+    ...confirmed.map((system) => {
+      const asked = sheets.flatMap((s) =>
+        rows(s.doc, 'systems')
+          .filter((y) => text(y.asked) && text(y.system) === system)
+          .map((y) => ({ floor: s.floor, key: rowKey(y) })),
+      );
+      const on = new Set(asked.map((a) => a.floor));
+      return {
+        system,
+        code: asked[0]?.key ?? system,
+        floors: floors
+          .filter((floor) => on.has(floor))
+          .map((floor): [string, number] => [
+            floor,
+            netOf(floor, (l) => l.system === system && !l.filed),
+          ]),
+      };
+    }),
+    ...[...heldTargets, ...refiled, ...lowered].map(({ key, system }) => ({
+      system,
+      code: hexOf(key) ?? key,
+      floors: floors.map((floor): [string, number] => [
+        floor,
+        netOf(floor, (l) => l.filed === key),
+      ]),
+    })),
+  ].map((t) => ({ ...t, floors: t.floors.filter(([, m]) => m > 0) }));
   // The answer: totals and the questions for the owner, kept in the
   // workbook under its stamp.
   const roomsRead = roomLabelsRead(sheets);
@@ -4278,6 +4394,7 @@ export async function bill(input: CommandInput): Promise<string> {
       sheets: o.sheets,
       floors: o.floors,
     })),
+    confirmed: takenIn.filter((t) => t.floors.length),
     resembled: [...resembledKeys].flatMap(([key, r]) =>
       r
         ? [
