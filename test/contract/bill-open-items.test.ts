@@ -738,7 +738,7 @@ describe('bill: a colour labelled on one run is asked about, not filed', () => {
           `One labelled run: its labels lie on fewer than 2 of its runs\\. Include it in ${words.legend[0]}\\?`,
         ),
       );
-      // --min-label-runs 1 files it, as before.
+      // --min-label-runs 1 files it, once --confirm names the system.
       const one1 = await ok(
         'bill',
         `F1=o-${script}.json`,
@@ -746,6 +746,8 @@ describe('bill: a colour labelled on one run is asked about, not filed', () => {
         `o-${script}-1.xlsx`,
         '--min-label-runs',
         '1',
+        '--confirm',
+        words.legend[0],
       );
       assert.match(
         String(one1.assigned_by_labels),

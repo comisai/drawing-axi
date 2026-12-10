@@ -3,10 +3,10 @@
 // colour, its width and its dash. A run in that style, in the plan, is that
 // system's pipe, whatever labels it carries or lacks; one in another style
 // of its colour may be a symbol, a hatch or a mark. So a system whose runs
-// the boxes leave out are drawn in its own sample's style, at least
-// --legend-style-m metres of them, is emptied only with a reason a picture
-// shows, `--empties '<system>=<reason>'`, and the answer names it with its
-// metres.
+// the boxes leave out are drawn in its own sample's style inside the main
+// view, at least --legend-style-m metres of them, is not emptied, whatever
+// reason `--empties '<system>=<reason>'` gives. A reason given for other
+// runs goes into the answer, which names the system with its metres.
 
 import type { LegendEntry } from '../drawing/legend.ts';
 import { BAND, type Stroke, widthKey } from '../drawing/model.ts';
@@ -14,7 +14,7 @@ import { EDGE_SEPARATION } from '../drawing/runs.ts';
 
 /**
  * Runs the boxes leave out in a system's own legend style may total less
- * than this, in metres, before --empties needs a reason: half a metre is
+ * than this, in metres, before --empties is refused: half a metre is
  * a stub or a symbol's tail, not a run of pipe. `summary --legend-style-m`
  * sets it [default].
  */

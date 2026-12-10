@@ -18,6 +18,8 @@
 // - each system a summary emptied with a reason (summary --empties
 //   '<system>=<reason>'), with its metres per floor and the reason: a
 //   question, since runs in a legend system's own style are its pipe;
+// - each colour --confirm took in on the owner's word, with its system and
+//   its metres per floor: the answer says the owner confirmed it, and when;
 // - the titles of the sheets --sheet added;
 // - each of bill's own sheets it gave another title, because the owner's
 //   --sheet took its title or --own-title gave one: a note;
@@ -169,6 +171,8 @@ const WORDS = {
       `${code} is filed under ${system} by resemblance: no label names it, and its colour lies within ${within} of that system's swatch (${d}) and of no other, ${where}. Say so with its metres.`,
     emptied: (code: string, where: string, reasons: string) =>
       `${code} is left out of the bill: ${where}, emptied with --empties, the reason given: ${reasons}. Name it with its metres, and ask the owner whether it is not ${code} pipe.`,
+    confirmed: (system: string, code: string, where: string) =>
+      `${system} takes in ${code} on the owner's word, given with --confirm: ${where}. Say in the answer that the owner confirmed it, and when; if the owner has not, bill again without --confirm and ask.`,
     notesDiffer: (note: string, versions: string, words: string) =>
       `Notes differ between sheets: "${note}": ${versions}. The words that differ: ${words}. Ask the owner which holds: a design question.`,
     notRelevant: (note: string, reason: string) =>
@@ -261,6 +265,8 @@ const WORDS = {
       `${code} שויך ל-${system} לפי דמיון: אין תווית שמציינת אותו, וצבעו בתוך ${within} מדוגמת המערכת הזו (${d}) ולא מאחרת, ${where}. לציין זאת עם המטרים שלו.`,
     emptied: (code: string, where: string, reasons: string) =>
       `${code} הוצא מכתב הכמויות: ${where}, הוסר עם --empties, בנימוק: ${reasons}. לציין אותו עם המטרים שלו, ולשאול את הבעלים אם אינו צנרת ${code}.`,
+    confirmed: (system: string, code: string, where: string) =>
+      `${system} כולל את ${code} לפי דברי הבעלים, שנמסרו עם --confirm: ${where}. לציין בתשובה שהבעלים אישר זאת, ומתי; אם הבעלים לא אישר, להפיק את כתב הכמויות מחדש בלי --confirm ולשאול.`,
     notesDiffer: (note: string, versions: string, words: string) =>
       `הערות שונות בין גיליונות: "${note}": ${versions}. המילים השונות: ${words}. לשאול את הבעלים מה נכון: שאלת תכנון.`,
     notRelevant: (note: string, reason: string) =>
@@ -405,6 +411,15 @@ export interface AnswerInput {
     system: string;
     distance: number;
     within: number;
+    floors: Array<[string, number]>;
+  }>;
+  /**
+   * What --confirm took in: the system, the colour or layer, and its metres
+   * per floor.
+   */
+  confirmed?: ReadonlyArray<{
+    system: string;
+    code: string;
     floors: Array<[string, number]>;
   }>;
   /** The titles of the sheets --sheet added. */
@@ -783,6 +798,12 @@ export function answerOf(a: AnswerInput): Answer {
   }
   if (emptied.length > MAX_LINES)
     line('note', null, w.more(emptied.length - MAX_LINES, w.systemsWord));
+  // What --confirm took in: the answer says whose word it rests on.
+  const confirmed = a.confirmed ?? [];
+  for (const c of confirmed) {
+    line('ask', c.system, w.confirmed(c.system, c.code, where(c.floors)));
+    if (!mustAsk.includes(c.system)) mustAsk.push(c.system);
+  }
   const notQuantity = a.notQuantity ?? [];
   if (notQuantity.length)
     line(
@@ -959,6 +980,15 @@ export function answerOf(a: AnswerInput): Answer {
             code: e.code,
             reasons: e.reasons,
             floors: floorsJson(e.floors),
+          })),
+        }
+      : {}),
+    ...(confirmed.length
+      ? {
+          confirmed: confirmed.map((c) => ({
+            system: c.system,
+            code: c.code,
+            floors: floorsJson(c.floors),
           })),
         }
       : {}),

@@ -2,10 +2,10 @@
 // dash; a filled sample shows a colour only, so any solid run of it) is that
 // system's pipe, labels or none. `summary --empties <system>`
 // is refused when the runs the boxes leave out of it are drawn in that
-// style and total --legend-style-m (0.5 m) or more; a run of its colour in
-// another style may still be emptied, and `--empties '<system>=<reason>'`
-// empties it with the reason, which `bill`'s answer asks about with its
-// metres. Three drawing conventions, all made up: a sheet on no layers whose
+// style inside the main view and total --legend-style-m (0.5 m) or more,
+// whatever reason `--empties '<system>=<reason>'` gives; a run of its colour
+// in another style may still be emptied, and a reason given for it goes into
+// `bill`'s answer, which asks about it with its metres. Three drawing conventions, all made up: a sheet on no layers whose
 // systems are told apart by colour, with solid samples (test/fixtures/
 // summary.ts plumbingSheet), the same with the system's sample a filled
 // box, and a sheet whose systems are on layers of
@@ -108,6 +108,9 @@ const FIRE_BOX = (() => {
   return `${Math.floor(x(STYLED.fire.x0) - 4)},${Math.floor(y - 3)},${Math.ceil(x(STYLED.fire.x1) + 4)},${Math.ceil(y + 3)}`;
 })();
 
+/** A main view round the plan, for the sheet with no frame. */
+const VIEW = '40,90,870,640';
+
 /** The answer a workbook keeps, its parts joined, parsed. */
 function answerIn(file: string): Json {
   const custom =
@@ -141,7 +144,7 @@ function answerIn(file: string): Json {
 
 const OWN_STYLE = (system: string, m: string, style: string) =>
   new RegExp(
-    `^${system} is drawn in its legend style here \\(${m} m in 1 run, ${style}, the longest from \\d+,\\d+ to \\d+,\\d+\\): a run in a legend system's own style is that system's pipe\\. Keep it, and ask in the answer if it puzzles you; or pass --empties '<system>=<reason a render shows>', and the answer names it with its metres\\. --legend-style-m <m> sets the least length refused, default 0\\.5\\.$`,
+    `^${system} is drawn in its legend style here \\(${m} m in 1 run, ${style}, the longest from \\d+,\\d+ to \\d+,\\d+\\): a run in a legend system's own style is that system's pipe\\. Keep it, and ask in the answer if it puzzles you; --empties takes no reason for such a run inside the main view \\(\\d+,\\d+,\\d+,\\d+\\)\\. --legend-style-m <m> sets the least length refused, default 0\\.5\\.$`,
   );
 
 before(() => {
@@ -212,6 +215,8 @@ describe('summary --empties and a legend system drawn in its own style', () => {
       'fire.pdf',
       '--exclude',
       FIRE_BOX,
+      '--main-view',
+      VIEW,
       '--empties',
       'Fire main',
     );
@@ -336,13 +341,107 @@ describe('summary --empties and a legend system drawn in its own style', () => {
   });
 });
 
-describe('--empties with a reason, in the answer', () => {
-  const REASON = 'a render shows a made-up reason';
+const REASON = 'a render shows a made-up reason';
 
-  it('empties the system with its reason, and bill asks about it with its metres (colours)', async () => {
-    const doc = await ok(
+describe('--empties with a reason over runs in the legend style', () => {
+  it('refuses it inside the main view as it does with no reason (colours, layers)', async () => {
+    assert.match(
+      await refused(
+        'summary',
+        'none.pdf',
+        '--exclude',
+        SPOT,
+        '--empties',
+        `Sprinkler main=${REASON}`,
+      ),
+      OWN_STYLE('Sprinkler main', '2', 'w1.00 solid'),
+    );
+    assert.match(
+      await refused(
+        'summary',
+        'fire.pdf',
+        '--exclude',
+        FIRE_BOX,
+        '--main-view',
+        VIEW,
+        '--empties',
+        `Fire main=${REASON}`,
+      ),
+      OWN_STYLE('Fire main', '2', 'w0.80 dash6-3'),
+    );
+  });
+
+  it('refuses it where no main view is read, and says how to give one (layers)', async () => {
+    assert.match(
+      await refused(
+        'summary',
+        'fire.pdf',
+        '--exclude',
+        FIRE_BOX,
+        '--empties',
+        `Fire main=${REASON}`,
+      ),
+      /^Fire main is drawn in its legend style here .*No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken\./,
+    );
+  });
+
+  it('takes it for runs outside the main view (colours, layers)', async () => {
+    await ok(
       'summary',
       'none.pdf',
+      '--main-view',
+      '40,90,610,640',
+      '--exclude',
+      SPOT,
+      '--empties',
+      `Sprinkler main=${REASON}`,
+    );
+    await ok(
+      'summary',
+      'fire.pdf',
+      '--main-view',
+      '40,90,870,500',
+      '--exclude',
+      FIRE_BOX,
+      '--empties',
+      `Fire main=${REASON}`,
+    );
+  });
+
+  it('with a higher --legend-style-m, empties it and has bill ask about it, reason or none', async () => {
+    for (const [name, given, reason] of [
+      ['raised', `Sprinkler main=${REASON}`, REASON],
+      [
+        'raised-bare',
+        'Sprinkler main',
+        '--legend-style-m 3 lets go 2 m drawn in its legend style',
+      ],
+    ] as const) {
+      await ok(
+        'summary',
+        'none.pdf',
+        '--exclude',
+        SPOT,
+        '--empties',
+        given,
+        '--legend-style-m',
+        '3',
+        '--save',
+        `${name}.json`,
+      );
+      await ok('bill', `1=${name}.json`, '--xlsx', `${name}.xlsx`);
+      const answer = answerIn(`${name}.xlsx`);
+      assert.ok((answer.must_ask as string[]).includes('Sprinkler main'));
+      assert.deepEqual((answer.emptied as Json[])[0]?.reasons, [reason]);
+    }
+  });
+});
+
+describe('--empties with a reason, in the answer', () => {
+  it('empties a run in another style with its reason, and bill asks about it with its metres (colours)', async () => {
+    const doc = await ok(
+      'summary',
+      'filled-dash.pdf',
       '--exclude',
       SPOT,
       '--empties',
@@ -390,7 +489,7 @@ describe('--empties with a reason, in the answer', () => {
   it('does the same on a layered sheet, in Hebrew (layers)', async () => {
     await ok(
       'summary',
-      'fire.pdf',
+      'fire-thin.pdf',
       '--exclude',
       FIRE_BOX,
       '--empties',
@@ -447,7 +546,7 @@ describe('--empties with a reason, in the answer', () => {
 // (lacking the feature), and on the sheet with no legend.
 const BY_SYSTEM = (system: string, m: string, style: string, flag: string) =>
   new RegExp(
-    `^${system} is drawn in its legend style here \\(${m} m in 1 run, ${style}, the longest from \\d+,\\d+ to \\d+,\\d+\\), and --system ${flag} measures 0 m of its colour: a run in a legend system's own style is that system's pipe\\. Keep it \\(drop or widen the --system\\), and ask in the answer if it puzzles you; or pass --empties '<system>=<reason a render shows>', and the answer names it with its metres\\. --legend-style-m <m> sets the least length refused, default 0\\.5\\.$`,
+    `^${system} is drawn in its legend style here \\(${m} m in 1 run, ${style}, the longest from \\d+,\\d+ to \\d+,\\d+\\), and --system ${flag} measures 0 m of its colour: a run in a legend system's own style is that system's pipe\\. Keep it \\(drop or widen the --system\\), and ask in the answer if it puzzles you; --empties takes no reason for such a run inside the main view \\(\\d+,\\d+,\\d+,\\d+\\)\\. --legend-style-m <m> sets the least length refused, default 0\\.5\\.$`,
   );
 const MAIN_BAND = '(no layer)@#a000a0 band';
 const FM_THIN = 'FS@#c03000 w0.25 solid';
@@ -470,6 +569,8 @@ describe('summary --system that takes a legend colour and measures none of it', 
     const message = await refused(
       'summary',
       'fire.pdf',
+      '--main-view',
+      VIEW,
       '--system',
       `FM=${FM_THIN}`,
     );
@@ -519,39 +620,38 @@ describe('summary --system that takes a legend colour and measures none of it', 
     );
   });
 
-  it('takes it with --empties and a reason, and bill asks about it with its metres', async () => {
-    const reason = 'the render shows a sleeve, not pipe';
-    await ok(
+  it('refuses it with --empties, with a reason or none', async () => {
+    for (const given of ['Sprinkler main', `Sprinkler main=${REASON}`])
+      assert.match(
+        await refused(
+          'summary',
+          'none.pdf',
+          '--system',
+          `Main=${MAIN_BAND}`,
+          '--empties',
+          given,
+        ),
+        BY_SYSTEM('Sprinkler main', '2', 'w1.00 solid', 'Main'),
+      );
+  });
+
+  it('with a higher --legend-style-m, says the pipe is in no system, and bill asks about it', async () => {
+    const doc = await ok(
       'summary',
       'none.pdf',
       '--system',
       `Main=${MAIN_BAND}`,
-      '--empties',
-      `Sprinkler main=${reason}`,
+      '--legend-style-m',
+      '3',
       '--save',
       'by-system.json',
     );
-    const saved = JSON.parse(
-      readFileSync(join(dir, 'by-system.json'), 'utf8'),
-    ) as Json;
-    const emptied = saved.emptied as Json[];
-    assert.equal(emptied[0]?.system, 'Sprinkler main');
-    assert.equal(emptied[0]?.length_m, 2);
-    assert.equal(emptied[0]?.reason, reason);
+    assert.match(
+      String(doc.emptied),
+      /^Sprinkler main 2 m .*: in no system or total on this sheet$/,
+    );
     await ok('bill', '1=by-system.json', '--xlsx', 'by-system.xlsx');
     const answer = answerIn('by-system.xlsx');
     assert.ok((answer.must_ask as string[]).includes('Sprinkler main'));
-  });
-
-  it('refuses it with --empties and no reason', async () => {
-    const message = await refused(
-      'summary',
-      'none.pdf',
-      '--system',
-      `Main=${MAIN_BAND}`,
-      '--empties',
-      'Sprinkler main',
-    );
-    assert.match(message, /^Sprinkler main is drawn in its legend style here/);
   });
 });

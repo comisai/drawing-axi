@@ -1177,7 +1177,7 @@ export async function summary(input: CommandInput): Promise<string> {
     styleFlag === undefined ? LEGEND_STYLE_M : Number(styleFlag);
   if (!Number.isFinite(legendStyleM) || legendStyleM <= 0)
     throw usage(
-      `--legend-style-m takes metres above 0: runs the boxes leave out in a system's own legend style may total less than that before --empties needs a reason, default ${LEGEND_STYLE_M}`,
+      `--legend-style-m takes metres above 0: runs the boxes leave out in a system's own legend style may total less than that before --empties is refused, default ${LEGEND_STYLE_M}`,
     );
   const cutFlag = str(input.values, 'cut-share');
   const cutShare = cutFlag === undefined ? CUT_SHARE : Number(cutFlag);
@@ -3348,10 +3348,14 @@ export async function summary(input: CommandInput): Promise<string> {
   // system's runs in the plan are drawn in its own sample's style, at least
   // that many metres of them, drops the legend system's pipe from every
   // system and total (a `band` or style selector over a line drawn thinner,
-  // say). Refused as --empties is for such runs: that pipe is the legend
-  // system's, unless --empties '<legend system>=<reason a render shows>'
-  // says why not, and the answer names it with its metres.
+  // say). Refused as --empties is for such runs, whatever its reason: that
+  // pipe is the legend system's. A --legend-style-m raised over the default
+  // lets it go, and the answer still asks about it with its metres.
   const heldByFlag: string[] = [];
+  const styleRule = `--empties takes no reason for such a run inside the main view${view ? ` (${boxFlag(view.box)})` : ". No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken"}. --legend-style-m <m> sets the least length refused, default ${LEGEND_STYLE_M}.`;
+  /** The reason saved for own-style runs a raised --legend-style-m lets go. */
+  const letGo = (m: number): string =>
+    `--legend-style-m ${legendStyleM} lets go ${round(m, 2)} m drawn in its legend style`;
   if (scale && legendRows.length) {
     const measuredOf = (g: string): number =>
       num(
@@ -3429,15 +3433,17 @@ export async function summary(input: CommandInput): Promise<string> {
         });
         const inStyle = runsInStyle(strokes, plan, styles);
         const styleM = inStyle.reduce((t, x) => t + x.length_m, 0);
-        if (styleM < legendStyleM) continue;
-        const given = flagEmpties.named.find((e) => e.system === system);
-        if (given?.reason) {
+        if (styleM < legendStyleM) {
+          if (styleM < LEGEND_STYLE_M) continue;
+          const reason =
+            flagEmpties.named.find((e) => e.system === system)?.reason ??
+            letGo(styleM);
           heldByFlag.push(system);
           emptied.push({
             system,
             length_m: round(styleM, 2),
-            why: `named by --empties: ${given.reason}; --system ${g} takes its colour and measures ${round(m, 2)} m`,
-            reason: given.reason,
+            why: `${reason}; --system ${g} takes its colour and measures ${round(m, 2)} m`,
+            reason,
             bySystem: true,
           });
           continue;
@@ -3453,7 +3459,7 @@ export async function summary(input: CommandInput): Promise<string> {
     }
     if (ownStyle.length)
       throw usage(
-        `${ownStyle.join('; ')}: a run in a legend system's own style is that system's pipe. Keep it (drop or widen the --system), and ask in the answer if it puzzles you; or pass --empties '<system>=<reason a render shows>', and the answer names it with its metres. --legend-style-m <m> sets the least length refused, default ${LEGEND_STYLE_M}.`,
+        `${ownStyle.join('; ')}: a run in a legend system's own style is that system's pipe. Keep it (drop or widen the --system), and ask in the answer if it puzzles you; ${styleRule}`,
       );
   }
   if (wholeDoc && !(excludedM && allOut(excludedM))) {
@@ -3618,6 +3624,17 @@ export async function summary(input: CommandInput): Promise<string> {
         if (!plan.length) return false;
         const given = emptiedOf(g);
         if (given) {
+          // Runs in a legend system's own sample style, in the plan, are its
+          // pipe whatever reason is given. A fill in its colour, or a part
+          // of the plan split off, is not such a run.
+          const style =
+            isFill(plan) ||
+            plan.every((r) => partBoxes.some((b) => inBox(b, ...mid(r))))
+              ? null
+              : legendStyleOf(g, plan);
+          const styleM = style && style !== 'unread' ? style.m : 0;
+          if (style && style !== 'unread' && styleM >= legendStyleM)
+            ownStyle.push(style.text);
           if (given.reason) {
             emptied.push({
               system: g,
@@ -3627,19 +3644,10 @@ export async function summary(input: CommandInput): Promise<string> {
             });
             return false;
           }
-          // Runs in a legend system's own sample style are its pipe: a
-          // reason must say why not. A fill in its colour, or a part of the
-          // plan split off, is not such a run.
-          const style =
-            isFill(plan) ||
-            plan.every((r) => partBoxes.some((b) => inBox(b, ...mid(r))))
-              ? null
-              : legendStyleOf(g, plan);
-          if (style && style !== 'unread' && style.m >= legendStyleM)
-            ownStyle.push(style.text);
           emptied.push({
             system: g,
             length_m: round(m, 2),
+            ...(styleM >= LEGEND_STYLE_M ? { reason: letGo(styleM) } : {}),
             why: `named by --empties${style === 'unread' ? "; its legend sample is on no row of this sheet's legend, so its runs were not checked against the sample's style" : ''}`,
           });
           return false;
@@ -3664,7 +3672,7 @@ export async function summary(input: CommandInput): Promise<string> {
       });
       if (ownStyle.length)
         throw usage(
-          `${ownStyle.join('; ')}: a run in a legend system's own style is that system's pipe. Keep it, and ask in the answer if it puzzles you; or pass --empties '<system>=<reason a render shows>', and the answer names it with its metres. --legend-style-m <m> sets the least length refused, default ${LEGEND_STYLE_M}.`,
+          `${ownStyle.join('; ')}: a run in a legend system's own style is that system's pipe. Keep it, and ask in the answer if it puzzles you; ${styleRule}`,
         );
       if (lost.length)
         throw usage(
