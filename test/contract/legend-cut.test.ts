@@ -5,14 +5,15 @@
 // made up: systems on layers of their own, the cut row a black layer, as
 // walls are drawn (styledLayerSheet), and systems told apart by colour on no
 // layers, the cut row a colour drawn for under a metre, or drainage
-// (plumbingSheet). Sheets lacking the feature: a box round every row, a sheet
+// (plumbingSheet), and filled bands named by swatches (bandSheet). Sheets lacking the feature: a box round every row, a sheet
 // with no legend, and no --legend at all.
 
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
-import type { Content } from '../fixtures/pdf.ts';
+import { buildPdf, Content } from '../fixtures/pdf.ts';
+import { band } from '../fixtures/sample.ts';
 import {
   PLUMBING,
   plumbingSheet,
@@ -46,6 +47,62 @@ const vent = (c: Content): void => {
   c.line(400, 470, 400 + VENT_M * M100, 470);
   c.grey(0, 1);
   c.text('Vent pipe', 960, 253, 9);
+};
+
+/** The line vent of a 1:50 band sheet, shorter than its own swatch. */
+const LINE_VENT_M = 0.35;
+/** A band stub, too short for `measure --bands` to make a group of. */
+const STUB_M = 0.25;
+/**
+ * A plan with no layers whose pipes are filled bands and whose legend rows
+ * are swatches, the vent's the last: its pipe is under 1 m, a band at 1:100
+ * or, at 1:50, a line or a stub of band. `colours` more lines are in colours no row names.
+ */
+const bandSheet = (vent: 'band' | 'line' | 'stub', colours = 0): Buffer => {
+  const m1 = vent === 'band' ? M100 : 2 * M100;
+  const c = new Content();
+  c.grey(0, 0.5);
+  c.polyline(
+    [
+      [60, 110],
+      [800, 110],
+      [800, 620],
+      [60, 620],
+    ],
+    's',
+  );
+  c.grey(0, 1).text('LEGEND', 900, 100, 11);
+  for (const [i, [colour, name, m]] of (
+    [
+      [0x0040d9, 'Cold water', 10],
+      [0xd91a1a, 'Hot water', 8],
+      [0x008c33, 'Drainage', 6],
+      [
+        0xa000a0,
+        'Vent pipe',
+        { band: VENT_M, line: LINE_VENT_M, stub: STUB_M }[vent],
+      ],
+    ] as const
+  ).entries()) {
+    const y = 200 + i * 60;
+    c.pen(colour, 0.1);
+    // Too short for a run, but for the line's, a run of its own.
+    band(c, 900, 140 + i * 26, vent === 'line' ? 924 : 916, 140 + i * 26, 3);
+    if (i < 3 || vent !== 'line')
+      band(c, 100, y, 100 + m * m1, y, vent === 'stub' ? 2.27 : 3);
+    else c.pen(colour, 0.7).line(100, y, 100 + m * m1, y);
+    c.grey(0, 1).text(name, 960, 143 + i * 26, 9);
+  }
+  for (let i = 0; i < colours; i++)
+    c.pen(0x40a000 + i * 0x020003, 0.7).line(
+      400,
+      130 + i * 7,
+      600,
+      130 + i * 7,
+    );
+  c.grey(0, 1);
+  c.text(`Scale 1:${vent === 'band' ? 100 : 50} at A3`, 900, 690, 9);
+  return buildPdf([{ width: 1190.55, height: 841.89, content: c }]);
 };
 
 /** Metres of the crowded sheet's overflow line, and how many rows name it. */
@@ -91,6 +148,8 @@ const crowded =
 /** Boxes round every row, and round all but the last one drawn. */
 const LAYERS = { all: '890,125,1150,230', cut: '890,125,1150,205' };
 const COLOURS = { all: '890,125,1150,260', cut: '890,125,1150,232' };
+/** All but the band sheet's vent. */
+const BANDS_CUT = '890,125,1150,204';
 /** Cold and hot water only: drainage and the rows under it are cut off. */
 const TWO_ROWS = '890,125,1150,178';
 
@@ -103,6 +162,9 @@ before(() => {
     styledLayerSheet({ rain: true, legend: false }),
   );
   writeFileSync(join(dir, 'colours.pdf'), plumbingSheet({ extra: vent }));
+  for (const vent of ['band', 'line', 'stub'] as const)
+    writeFileSync(join(dir, `bands-${vent}.pdf`), bandSheet(vent));
+  writeFileSync(join(dir, 'bands-full.pdf'), bandSheet('band', 62));
   for (const n of [0, 1, 5])
     writeFileSync(
       join(dir, `crowded-${n}.pdf`),
@@ -195,16 +257,31 @@ describe('summary --legend that cuts off a legend row', () => {
     );
   });
 
-  it('lists the pipe of a colour it cuts off however short (colours)', async () => {
-    const doc = await ok('summary', 'colours.pdf', '--legend', COLOURS.cut);
-    const row = rowsOf(doc, 'unassigned').find(
-      (u) => u.selector === '(no layer)@#a000a0',
+  for (const [file, cut, m] of [
+    ['colours.pdf', COLOURS.cut, VENT_M],
+    ['bands-line.pdf', BANDS_CUT, LINE_VENT_M],
+    ['bands-stub.pdf', BANDS_CUT, STUB_M],
+  ] as const)
+    it(`lists the pipe of a colour it cuts off however short (${file})`, async () => {
+      const doc = await ok('summary', file, '--legend', cut);
+      const row = rowsOf(doc, 'unassigned').find(
+        (u) => u.selector === '(no layer)@#a000a0',
+      );
+      assert.equal(row?.length_m, m);
+      assert.match(
+        String(checkOf(doc)?.detail),
+        /leaves out 1 row of the sheet's legend: Vent pipe \(\(no layer\)@#a000a0\) 0\.\d+ m/,
+      );
+    });
+
+  it('leaves a band its swatch names in its system, cut row or not (bands)', async () => {
+    const doc = await ok('summary', 'bands-band.pdf', '--legend', BANDS_CUT);
+    assert.equal(
+      rowsOf(doc, 'systems').find((s) => s.system === 'Vent pipe')?.length_m,
+      VENT_M,
     );
-    assert.equal(row?.length_m, VENT_M);
-    assert.match(
-      String(checkOf(doc)?.detail),
-      /leaves out 1 row of the sheet's legend: Vent pipe \(\(no layer\)@#a000a0\) 0\.8 m/,
-    );
+    assert.equal(doc.unassigned, undefined);
+    assert.equal(checkOf(doc), undefined);
   });
 
   it('names a coloured row it cuts off, its metres those of the plan (colours)', async () => {
@@ -276,6 +353,39 @@ describe('summary --legend that cuts off a legend row', () => {
       // The legend's box and the caller's own.
       assert.match(String(json.measured), /outside 2 excluded boxes$/);
     });
+
+  it('lists such a band where one measure has no room for its system (bands)', async () => {
+    const doc = await ok(
+      'summary',
+      'bands-full.pdf',
+      '--legend',
+      BANDS_CUT,
+      '--full',
+    );
+    assert.equal(
+      rowsOf(doc, 'unassigned').find((u) => u.selector === '(no layer)@#a000a0')
+        ?.length_m,
+      VENT_M,
+    );
+    assert.match(String(checkOf(doc)?.detail), /Vent pipe/);
+  });
+
+  it('still takes --empties for a band system of a cut row (bands)', async () => {
+    const doc = await ok(
+      'summary',
+      'bands-band.pdf',
+      '--legend',
+      BANDS_CUT,
+      '--exclude',
+      '95,370,130,390',
+      '--main-view',
+      '140,120,790,610',
+      '--empties',
+      'Vent pipe=a key',
+    );
+    assert.match(String(doc.excluded_pipe), /^0\.8 m of /);
+    assert.equal(checkOf(doc), undefined);
+  });
 
   it('counts the same boxes in measured as without the cut row', async () => {
     await ok(

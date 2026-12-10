@@ -127,7 +127,7 @@ import {
   riserWords,
 } from './labels.ts';
 import { layers } from './layers.ts';
-import { MAX_GROUPS, measure } from './measure.ts';
+import { bandGroupName, MAX_GROUPS, measure } from './measure.ts';
 import { stampedWorkbook } from './stamp.ts';
 import { renderCommand, symbols } from './symbols.ts';
 import {
@@ -1582,25 +1582,56 @@ export async function summary(input: CommandInput): Promise<string> {
   });
   const cutSelectors = new Set(cutOpen.map(entrySelector));
   // A line not listed above is listed only where the plan draws it: one drawn
-  // in the legend or in the caller's boxes alone is no pipe of this summary,
-  // and a filled band keeps the name its swatch gives it.
-  const cutNew = [...cutSelectors].filter(
-    (c) => !bySelector.has(c) && (runM.get(c) ?? 0) > 0 && !swatchName(c),
-  );
+  // in the legend or in the caller's boxes alone is no pipe of this summary.
+  const cutArea = [...legendBoxes, ...excludeFlags, ...viewBoxes];
+  const cutNew = [...cutSelectors].filter((c) => !bySelector.has(c));
   const cutDrawn = new Set<string>();
   for (let i = 0; scale && i < cutNew.length; i += MAX_GROUPS) {
     const part = cutNew.slice(i, i + MAX_GROUPS);
     const doc = await run(
       measure,
-      {
-        group: part.map((c, k) => `c${k}=${c}`),
-        exclude: [...legendBoxes, ...excludeFlags, ...viewBoxes],
-      },
+      { group: part.map((c, k) => `c${k}=${c}`), exclude: cutArea },
       'cut legend rows',
     );
     for (const g of rows(doc, 'groups'))
       if (num(g.length_m) > 0)
         cutDrawn.add(part[Number(text(g.group).slice(1))] as string);
+  }
+  // Band pipe whose colour the sheet's legend names is that system already,
+  // box or none, where `measure --bands` makes a group of it: the groups it
+  // makes beside the ones above say so. It has no room past MAX_GROUPS.
+  if (
+    hasBands &&
+    !doubtful &&
+    cutDrawn.size &&
+    bySelector.size + cutDrawn.size <= MAX_GROUPS
+  ) {
+    const doc = await run(
+      measure,
+      {
+        group: [...bySelector.keys()].map((c, k) => `c${k}=${c}`),
+        bands: true,
+        exclude: cutArea,
+      },
+      'cut legend bands',
+    );
+    const made = new Set(
+      rows(doc, 'groups')
+        .filter((g) => num(g.length_m) > 0)
+        .map((g) => text(g.group)),
+    );
+    for (const r of rows(fillDoc, 'layers')) {
+      const c = [...cutDrawn].find((d) => text(r.layer).startsWith(`${d} `));
+      if (!c || !text(r.legend) || text(r.legend) === NOT_IN_LEGEND) continue;
+      const at = c.lastIndexOf('@');
+      const layer = c.slice(0, at);
+      const name = bandGroupName(
+        layer === NO_LAYER ? null : layer,
+        text(r.legend),
+      );
+      if (made.has(name) || made.has(`${name} ${c.slice(at + 1)}`))
+        cutDrawn.delete(c);
+    }
   }
   for (const e of cutOpen) {
     const selector = entrySelector(e);
