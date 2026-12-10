@@ -2327,25 +2327,33 @@ export async function summary(input: CommandInput): Promise<string> {
         )}${empty.length > 3 ? ` and ${empty.length - 3} more` : ''}. The pipes may be on other layers or drawn as filled bands`,
       next: 'Run `drawing-axi layers <file.pdf> --own --limit 40`, `layers --split --match <layer>` and `layers --by fill` to find where each system is drawn',
     });
-  // Each legend row the --legend box leaves out whose line is drawn on the
-  // plan, with its metres under unassigned.
-  const rowsLeftOut = cutOpen.flatMap((e) => {
-    const selector = entrySelector(e);
+  // The legend rows the --legend box leaves out whose line is drawn on the
+  // plan, with its metres under unassigned; rows that share a line are one.
+  const cutByLine = new Map<string, string[]>();
+  for (const e of cutOpen)
+    cutByLine.set(entrySelector(e), [
+      ...(cutByLine.get(entrySelector(e)) ?? []),
+      captionName(e.text),
+    ]);
+  const rowsLeftOut = [...cutByLine].flatMap(([selector, captions]) => {
     const m = num(unassigned.find((u) => u.selector === selector)?.length_m);
-    return m > 0 ? [{ text: captionName(e.text), selector, length_m: m }] : [];
+    return m > 0 ? [{ text: captions.join(' / '), selector, length_m: m }] : [];
   });
   if (rowsLeftOut.length) {
-    const one = rowsLeftOut.length === 1;
+    const n = rowsLeftOut.reduce(
+      (t, r) => t + (cutByLine.get(r.selector)?.length ?? 0),
+      0,
+    );
     const more = rowsLeftOut.length - LEFT_ROWS;
     checks.push({
       check: 'legend rows left out',
       result: 'fail',
-      detail: `the --legend box leaves out ${plural(rowsLeftOut.length, 'row')} of the sheet's legend: ${rowsLeftOut
+      detail: `the --legend box leaves out ${plural(n, 'row')} of the sheet's legend: ${rowsLeftOut
         .slice(0, LEFT_ROWS)
         .map((r) => `${r.text} (${r.selector}) ${r.length_m} m`)
         .join(
           ', ',
-        )}${more > 0 ? ` and ${more} more` : ''}. ${one ? 'Its' : 'Their'} pipe is in no system and no total, and is listed under unassigned`,
+        )}${more > 0 ? ` and ${more} more` : ''}. ${n === 1 ? 'Its' : 'Their'} pipe is in no system and no total, and is listed under unassigned`,
       next: `Run \`drawing-axi summary <file.pdf> --legend ${boxFlag({
         x0: Math.min(
           ...cutRows.map((e) => e.x0 - 10),

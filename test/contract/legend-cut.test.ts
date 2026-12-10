@@ -57,6 +57,7 @@ const TWO_ROWS = '890,125,1150,178';
 before(() => {
   dir = tempDir();
   writeFileSync(join(dir, 'layers.pdf'), styledLayerSheet({ rain: true }));
+  writeFileSync(join(dir, 'twice.pdf'), styledLayerSheet({ rain: 'twice' }));
   writeFileSync(
     join(dir, 'no-legend.pdf'),
     styledLayerSheet({ rain: true, legend: false }),
@@ -110,6 +111,28 @@ describe('summary --legend that cuts off a legend row', () => {
     );
     assert.deepEqual(saved('layers.json').legend_left_out, [
       { text: 'Rainwater', selector: 'RW@#000000', length_m: STYLED.rain_m },
+    ]);
+  });
+
+  it('gives the metres of two cut rows drawn in one line once (layers)', async () => {
+    const doc = await ok(
+      'summary',
+      'twice.pdf',
+      '--legend',
+      LAYERS.cut,
+      '--save',
+      'twice.json',
+    );
+    assert.match(
+      String(checkOf(doc)?.detail),
+      /leaves out 2 rows of the sheet's legend: Rainwater \/ Gutter \(RW@#000000\) 12 m\. Their pipe/,
+    );
+    assert.deepEqual(saved('twice.json').legend_left_out, [
+      {
+        text: 'Rainwater / Gutter',
+        selector: 'RW@#000000',
+        length_m: STYLED.rain_m,
+      },
     ]);
   });
 

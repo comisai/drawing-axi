@@ -1017,7 +1017,8 @@ export const STYLED = {
  * as a thin solid mark (another style of the layer), or nothing. With
  * `legend: false`, the sheet has no legend at all. With `rain`, a black
  * layer (RW, solid 0.9 pt, a width no other system draws) is the legend's
- * last row and 12 m of the plan.
+ * last row and 12 m of the plan; `rain: 'twice'` writes a second row in the
+ * same line under it.
  */
 export function styledLayerSheet({
   fire = 'sample',
@@ -1026,7 +1027,7 @@ export function styledLayerSheet({
 }: {
   fire?: 'sample' | 'thin' | 'none';
   legend?: boolean;
-  rain?: boolean;
+  rain?: boolean | 'twice';
 } = {}): Buffer {
   const c = new Content();
   const ox = 60;
@@ -1099,6 +1100,16 @@ export function styledLayerSheet({
         .grey(0, 1)
         .text('Rainwater', lx + 60, 221, 9)
         .end();
+      if (rain === 'twice') {
+        c.layer('RW')
+          .grey(0, 0.9)
+          .line(lx, 244, lx + 50, 244)
+          .end();
+        c.layer('TEXT')
+          .grey(0, 1)
+          .text('Gutter', lx + 60, 247, 9)
+          .end();
+      }
     }
   }
   c.layer('TITLE').grey(0, 1);
