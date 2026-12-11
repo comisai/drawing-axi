@@ -263,6 +263,7 @@ function answerFields(answer: string | undefined): Record<string, unknown> {
   if (answer === undefined) return {};
   try {
     const doc = JSON.parse(answer) as Record<string, unknown>;
+    const outside = doc.outside as Record<string, unknown> | undefined;
     const ask = Array.isArray(doc.must_ask)
       ? doc.must_ask.filter((c): c is string => typeof c === 'string')
       : [];
@@ -281,6 +282,9 @@ function answerFields(answer: string | undefined): Record<string, unknown> {
     return {
       building_total_m:
         typeof doc.building_total_m === 'number' ? doc.building_total_m : null,
+      ...(typeof outside?.building_m === 'number'
+        ? { outside_total_m: outside.building_m }
+        : {}),
       must_ask: ask.length ? ask.join('; ') : 'none',
       ...(retitled.length ? { retitled: retitled.join('; ') } : {}),
     };

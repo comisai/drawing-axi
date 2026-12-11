@@ -127,6 +127,12 @@ const WORDS = {
     building: (m: number, typical: boolean) =>
       `The building: ${m} m of pipe in the bill${typical ? ', each typical floor counted for its storeys' : ''}`,
     metres: (f: string, m: number) => `${m} m on ${f}`,
+    outsideTotal: (m: number) =>
+      `, the approved quantity; ${m} m outside it, in no total`,
+    outside: (name: string, where: string, reason: string) =>
+      `${name} is outside the approved quantity: ${where}, in no total. The reason given: ${reason}. Say so with its quantity, apart from the totals.`,
+    units: (f: string, q: number, unit: string) =>
+      `${q}${unit ? ` ${unit}` : ''} on ${f}`,
     colour: (code: string, where: string, labels: string[]) =>
       `${code} is in no system and no total: ${where}; ${labels.length ? `labels beside it: ${labels.join(', ')}` : 'no label beside it'}. Ask the owner which system it is, or whether it is not pipe.`,
     leftOut: (rows: string) =>
@@ -222,6 +228,11 @@ const WORDS = {
       `הבניין: ${m} מ' צנרת בכתב הכמויות${typical ? ', כל קומה טיפוסית נספרת כמספר הקומות שהיא מייצגת' : ''}`,
     metres: (f: string, m: number) =>
       `${m} מ' ${worded(f) ? `ב-${f}` : `בקומה ${f}`}`,
+    outsideTotal: (m: number) => `, הכמות המאושרת; ${m} מ' מחוץ לה ולכל סיכום`,
+    outside: (name: string, where: string, reason: string) =>
+      `${name} מחוץ לכמות המאושרת ולכל סיכום: ${where}. הנימוק שניתן: ${reason}. לציין זאת עם הכמות, בנפרד מהסיכומים.`,
+    units: (f: string, q: number, unit: string) =>
+      `${q}${unit ? ` ${unit}` : ''} ${worded(f) ? `ב-${f}` : `בקומה ${f}`}`,
     colour: (code: string, where: string, labels: string[]) =>
       `${code} אינו משויך לאף מערכת ואינו בשום סיכום: ${where}; ${labels.length ? `תוויות לידו: ${labels.join(', ')}` : 'אין תווית לידו'}. לשאול את הבעלים לאיזו מערכת הוא שייך, או אם אינו צנרת.`,
     leftOut: (rows: string) =>
@@ -357,6 +368,25 @@ export interface AnswerInput {
     near: string;
     labels: number;
   }>;
+  /**
+   * What the bill keeps outside the approved quantity (--outside), in no
+   * total: its metres per storey and for the building, and each group with
+   * the reason given and its quantity per floor, in `metre` or its own unit.
+   */
+  outside?:
+    | {
+        total: number;
+        building: number;
+        metre: string;
+        groups: ReadonlyArray<{
+          name: string;
+          code: string | null;
+          reason: string;
+          unit: string;
+          floors: ReadonlyArray<[string, number]>;
+        }>;
+      }
+    | undefined;
   /** Pipe metres per head on each floor with heads and pipe. */
   perHead?: ReadonlyArray<{
     floor: string;
@@ -466,7 +496,28 @@ export function answerOf(a: AnswerInput): Answer {
     line('total', f.floor, w.floor(f.floor, f.metres, f.times));
   const buildingM = r1(a.floors.reduce((t, f) => t + f.metres * f.times, 0));
   const typical = a.floors.some((f) => f.times > 1);
-  line('total', null, w.building(buildingM, typical));
+  line(
+    'total',
+    null,
+    `${w.building(buildingM, typical)}${a.outside ? w.outsideTotal(a.outside.building) : ''}`,
+  );
+  // What the bill keeps outside the approved quantity, each with its reason.
+  for (const g of a.outside?.groups ?? []) {
+    const unitWords = g.unit === a.outside?.metre ? null : g.unit;
+    line(
+      'note',
+      g.code ?? g.name,
+      w.outside(
+        g.code ? `${g.name} (${g.code})` : g.name,
+        g.floors
+          .map(([f, q]) =>
+            unitWords === null ? w.metres(f, r1(q)) : w.units(f, q, unitWords),
+          )
+          .join(', '),
+        g.reason,
+      ),
+    );
+  }
   const setM = r1(a.floors.reduce((t, f) => t + f.metres, 0));
 
   // Colours and layers in no system, per floor.
@@ -892,6 +943,24 @@ export function answerOf(a: AnswerInput): Answer {
     })),
     set_total_m: setM,
     building_total_m: buildingM,
+    ...(a.outside
+      ? {
+          outside: {
+            total_m: a.outside.total,
+            building_m: a.outside.building,
+            groups: a.outside.groups.map((g) => ({
+              name: g.name,
+              ...(g.code ? { code: g.code } : {}),
+              reason: g.reason,
+              floors: g.floors.map(([floor, q]) =>
+                g.unit === a.outside?.metre
+                  ? { floor, m: r1(q) }
+                  : { floor, quantity: q, unit: g.unit },
+              ),
+            })),
+          },
+        }
+      : {}),
     ask_over_pct: a.askOver,
     unassigned: asked.map((c) => ({
       code: c.code,

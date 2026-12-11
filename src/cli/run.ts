@@ -494,35 +494,46 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: '<rows.csv>',
         summary:
-          'Extra rows, such as counts and tags: floor, description, size, unit, quantity, basis, remarks; to = gaps for a gap',
+          'Extra rows: floor, description, size, unit, quantity, basis, remarks, outside (a reason); to = gaps for a gap',
       },
       counts: {
         type: 'string',
         multiple: true,
         value: "'<floor>=<counts.json>'",
         summary:
-          "A sheet's labels --count --save or tags --save, netted by --overlap, the legend box left out",
+          "A sheet's labels --count --save or tags --save, netted by --overlap",
       },
       assign: {
         type: 'string',
         multiple: true,
         value: "'<#rrggbb|selector>=<system>'",
         summary:
-          'File an unassigned colour, or a layer as measure --group names it, as a system',
+          'File an unassigned colour, or layer as measure --group names it, as a system',
+      },
+      outside: {
+        type: 'string',
+        multiple: true,
+        value: "'<group>=<reason>'",
+        summary: 'Outside the approved quantity: own subtotal, in no total',
+      },
+      'in-total': {
+        type: 'string',
+        multiple: true,
+        value: '<group>',
+        summary: 'Add up a group whose name says it is outside',
       },
       storeys: {
         type: 'string',
         multiple: true,
         value: "'<floor>=<n>'",
         summary:
-          'A typical floor standing for n storeys: rows stay per storey, Summary counts the building; a range floor (6-9) counts each storey',
+          'A typical floor of n storeys: Summary counts the building; a range floor (6-9) counts each',
       },
       sheet: {
         type: 'string',
         multiple: true,
         value: "'<title>=<sheet.csv>'",
-        summary:
-          'Another sheet the owner asks for, from a CSV with a header line; it keeps its title',
+        summary: 'Another sheet, from a CSV with headers',
       },
       'own-title': {
         type: 'string',
@@ -534,7 +545,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       rooms: {
         type: 'boolean',
         summary:
-          'A Rooms sheet: the room names read, per floor and for the building; written whenever a summary names one',
+          'A Rooms sheet: rooms per floor and building; on whenever a summary names one',
       },
       'no-rooms': {
         type: 'boolean',
@@ -543,13 +554,12 @@ export const COMMANDS: readonly CommandSpec[] = [
       'room-names': {
         type: 'string',
         value: "'<name>|<name>'",
-        summary:
-          'Count exactly these room names on every floor, not those --rooms takes',
+        summary: 'Count exactly these room names, not those --rooms takes',
       },
       lang: {
         type: 'string',
         value: '<en|he>',
-        summary: 'The language of the headers, notes and answer, default en',
+        summary: 'Language of headers, notes and answer, default en',
       },
       'ask-over': {
         type: 'string',
@@ -561,7 +571,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: '<pct>',
         summary:
-          'File a colour by its whole list of labels only when they lie along this % of its length, default 10; 0 for any',
+          'File a colour by its whole label list only when labels lie along this % of it, default 10; 0 for any',
       },
       'label-words': {
         type: 'string',
@@ -613,14 +623,13 @@ export const COMMANDS: readonly CommandSpec[] = [
       'kind-labels': {
         type: 'string',
         value: '<n>',
-        summary:
-          'A text written n times on a sheet is a kind to file, default 2',
+        summary: 'A text written n times is a kind to file, default 2',
       },
       heads: {
         type: 'string',
         value: "'<word>|<word>'",
         summary:
-          'Head-row words for pipe per head; default head and Hebrew head words',
+          'Head-row words for pipe per head; default head, also in Hebrew',
       },
       'head-range': {
         type: 'string',
@@ -636,8 +645,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       units: {
         ...UNITS_FLAG,
-        summary:
-          'Pipe in feet (LF), areas in square feet; default m; summaries stay in metres',
+        summary: 'Feet (LF) and square feet, or metres; default m',
       },
       force: {
         type: 'boolean',
@@ -648,7 +656,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         alone: true,
         value: '<file.xlsx>',
         summary:
-          'On its own: pass if each cell is as bill or summary --xlsx wrote it, else which sheet differs (exit 1)',
+          'On its own: pass if each cell is as written, else which sheet differs (exit 1)',
       },
       full: FULL_FLAG,
     },
