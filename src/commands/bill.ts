@@ -1,6 +1,8 @@
 // bill: one workbook for a set of sheets, built from their saved summaries.
 // - Bill: a row per floor, system and size, in the legend's words, then each
 //   floor's total and the set's, with empty unit prices and formula totals.
+//   Groups outside the approved quantity (outside.ts) stand after the floors
+//   with a subtotal of their own, in none of those totals.
 //   A floor's sheets that an overlap placed on each other count shared pipe
 //   once: its metres leave the rows of the size it was measured at.
 // - Coverage: each sheet's own length beside general_m, shared_m and net_m,
@@ -68,6 +70,13 @@ import {
 } from './filing.ts';
 import { countText } from './labels.ts';
 import { markNotRelevant, notesDiffer } from './notes.ts';
+import {
+  outsideKey,
+  readOutside,
+  refuseUnsaid,
+  rowOutside,
+  saysOutside,
+} from './outside.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 
 type Json = Record<string, unknown>;
@@ -202,6 +211,15 @@ const WORDS = {
     floorTotal: 'floor total, m',
     setTotal: 'all floors, m',
     buildingTotal: 'the building, m',
+    floorApproved: 'floor total, approved quantity, m',
+    setApproved: 'all floors, approved quantity, m',
+    buildingApproved: 'the building, approved quantity, m',
+    outsideTotal: 'outside the approved quantity, in no total, m',
+    outsideRemark: (reason: string) =>
+      `outside the approved quantity: ${reason}`,
+    outsideItem: (name: string) => `${name} (outside the approved quantity)`,
+    outsideFloor: (m: number) =>
+      `${m} m outside the approved quantity, in no total: see the rows after the floors`,
     unassignedTotal: 'all floors: in no total',
     roles: {
       only: 'only sheet',
@@ -427,6 +445,14 @@ const WORDS = {
     floorTotal: 'סה"כ קומה (מ\')',
     setTotal: 'סה"כ כל הקומות (מ\')',
     buildingTotal: 'סה"כ לבניין (מ\')',
+    floorApproved: 'סה"כ קומה, כמות מאושרת (מ\')',
+    setApproved: 'סה"כ כל הקומות, כמות מאושרת (מ\')',
+    buildingApproved: 'סה"כ לבניין, כמות מאושרת (מ\')',
+    outsideTotal: "מחוץ לכמות המאושרת ולכל סיכום (מ')",
+    outsideRemark: (reason: string) => `מחוץ לכמות המאושרת: ${reason}`,
+    outsideItem: (name: string) => `${name} (מחוץ לכמות המאושרת)`,
+    outsideFloor: (m: number) =>
+      `${m} מ' מחוץ לכמות המאושרת ולכל סיכום: ראו בשורות שאחרי הקומות`,
     unassignedTotal: 'כל הקומות: מחוץ לכל סיכום',
     roles: {
       only: 'גיליון יחיד',
@@ -1823,6 +1849,7 @@ const CSV_COLUMNS = [
   'basis',
   'remarks',
   'item',
+  'outside',
   'detail',
   'next',
 ] as const;
@@ -1832,6 +1859,8 @@ interface ExtraRow {
   values: Record<string, string>;
   /** Its line in the CSV, the header being line 1. */
   line: number;
+  /** Why it is outside the approved quantity, by its `outside` cell, or null. */
+  outside: string | null;
 }
 
 function readRows(input: CommandInput): ExtraRow[] {
@@ -1882,7 +1911,12 @@ function readRows(input: CommandInput): ExtraRow[] {
       );
     if (to === 'bill' && !values.floor)
       throw usage(`Row ${r + 2} of the --rows file names no floor.`);
-    return { to, values, line: r + 2 };
+    const outside = rowOutside(values.outside, r + 2);
+    if (outside !== null && to === 'gaps')
+      throw usage(
+        `Row ${r + 2} of the --rows file is a gaps row, in no total: leave its outside cell empty.`,
+      );
+    return { to, values, line: r + 2, outside };
   });
 }
 
@@ -3323,6 +3357,93 @@ export async function bill(input: CommandInput): Promise<string> {
     }
   }
 
+  // The groups outside the approved quantity: by --outside, or by a --rows
+  // row's own outside cell. Every group the bill adds up can be named.
+  const allLines = [...lines.values()].flatMap((m) => [...m.values()]);
+  const billExtra = extra.filter((e) => e.to === 'bill');
+  const outside = readOutside(input, {
+    names: [
+      ...allLines.map((l) => l.system),
+      ...[...counted.values()].flat().map((l) => l.text),
+      ...billExtra.map((e) => e.values.description ?? '').filter(Boolean),
+    ],
+    keys: allLines.flatMap((l) => (l.filed ? [l.filed] : [])),
+    unassigned: (name) => {
+      const key = outsideKey(name);
+      return sheets.some((s) =>
+        rows(s.doc, 'unassigned').some(
+          (u) =>
+            !filedRow(assign, u) &&
+            [
+              rowKey(u),
+              hexOf(text(u.selector)) ?? '',
+              layerOf(text(u.selector)) ?? '',
+              text(u.selector),
+              text(u.asked_as),
+            ].some((k) => k !== '' && outsideKey(k) === key),
+        ),
+      );
+    },
+  });
+  // A name the caller gave (--system, --assign, a --rows description) that
+  // says the group is outside, where nothing says which it is. A name a
+  // legend gives is the sheet's, and --confirm is the owner's word for one.
+  const ofSheet = new Set<string>();
+  const ofCaller = new Set([...given.values()].map(outsideKey));
+  for (const y of sheets.flatMap((s) => rows(s.doc, 'systems')))
+    (text(y.basis) === 'flag' ? ofCaller : ofSheet).add(
+      outsideKey(text(y.system)),
+    );
+  for (const c of list(input.values, 'confirm')) ofSheet.add(outsideKey(c));
+  const unsaid = new Map<string, number>();
+  for (const l of allLines) {
+    const key = outsideKey(l.system);
+    if (
+      ofCaller.has(key) &&
+      !ofSheet.has(key) &&
+      saysOutside(l.system) &&
+      !outside.said(l.system, l.filed)
+    )
+      unsaid.set(
+        l.system,
+        (unsaid.get(l.system) ?? 0) + Math.max(0, l.length - l.once),
+      );
+  }
+  refuseUnsaid([
+    ...[...unsaid].map(([name, m]) => ({ name, quantity: `${round(m, 1)} m` })),
+    ...billExtra
+      .filter(
+        (e) =>
+          e.outside === null &&
+          saysOutside(e.values.description ?? '') &&
+          !outside.said(e.values.description ?? ''),
+      )
+      .map((e) => ({
+        name: e.values.description ?? '',
+        quantity: `row ${e.line} of the --rows file`,
+      })),
+  ]);
+  const extraOutside = (e: ExtraRow): string | null =>
+    e.outside ?? outside.reasonOf(e.values.description ?? '');
+  const anyOutside =
+    allLines.some((l) => outside.reasonOf(l.system, l.filed) !== null) ||
+    [...counted.values()]
+      .flat()
+      .some((l) => outside.reasonOf(l.text) !== null) ||
+    billExtra.some((e) => extraOutside(e) !== null);
+  // Their rows, written after every floor's total, and what each group holds.
+  const outsideRows: Cell[][] = [];
+  const outsideGroups = new Map<
+    string,
+    {
+      name: string;
+      code: string | null;
+      reason: string;
+      unit: string;
+      floors: Map<string, number>;
+    }
+  >();
+
   // The bill: each floor's rows, its extra rows, then its total.
   const C = Object.fromEntries(
     WORDS.en.billColumns.map((c, i) => [c, i] as const),
@@ -3346,6 +3467,40 @@ export async function bill(input: CommandInput): Promise<string> {
     let n = 0;
     let metres = 0;
     let once = 0;
+    let outsideM = 0;
+    const apart: Cell[][] = [];
+    // A row of the bill: in its floor's block, numbered as it comes, or, with
+    // a reason, kept for the rows outside the approved quantity.
+    const put = (
+      cells: Cell[],
+      group: { name: string; code: string | null },
+      reason: string | null,
+    ) => {
+      if (reason === null) {
+        n++;
+        cells[C.item] ??= `${f + 1}.${String(n).padStart(2, '0')}`;
+        cells[C.total] = priceFormula(billRows.length + 2);
+        billRows.push(cells);
+        return;
+      }
+      cells[C.remarks] = [w.outsideRemark(reason), cells[C.remarks]]
+        .filter(Boolean)
+        .join('; ');
+      apart.push(cells);
+      const q = cells[C.quantity];
+      if (typeof q !== 'number') return;
+      const unit = String(cells[C.unit] ?? '');
+      if (unit === w.metre) outsideM += q;
+      const key = [group.name, group.code ?? '', reason, unit].join('\u0000');
+      const g = outsideGroups.get(key) ?? {
+        ...group,
+        reason,
+        unit,
+        floors: new Map<string, number>(),
+      };
+      outsideGroups.set(key, g);
+      g.floors.set(floor, round((g.floors.get(floor) ?? 0) + q, 3));
+    };
     const own = [...(lines.get(floor)?.values() ?? [])];
     // Systems in the order first read; sizes in that order, unsized last.
     const order = (l: Line) =>
@@ -3363,10 +3518,7 @@ export async function bill(input: CommandInput): Promise<string> {
       const quantity =
         l.size === w.allSizes ? -onceM : r1(Math.max(0, l.length - l.once));
       if (!(l.length > 0) && !(onceM > 0)) continue;
-      n++;
-      const r = billRows.length + 2;
       const cells: Cell[] = new Array(w.billColumns.length).fill(null);
-      cells[C.item] = `${f + 1}.${String(n).padStart(2, '0')}`;
       cells[C.floor] = floor;
       cells[C.description] =
         l.size === w.allSizes ? w.bothSheets(l.system) : l.system;
@@ -3375,7 +3527,6 @@ export async function bill(input: CommandInput): Promise<string> {
       cells[C.quantity] = quantity;
       cells[C.labelled_m] = l.labelled === null ? null : r1(l.labelled);
       cells[C.counted_once_m] = onceM || null;
-      cells[C.total] = priceFormula(r);
       const own = [...l.sheets];
       cells[C.sheet] =
         own.length > 1
@@ -3412,9 +3563,12 @@ export async function bill(input: CommandInput): Promise<string> {
                 r1(l.byWidth),
                 r1(Math.max(0, l.length - l.byLabel - l.byWidth)),
               ) || null;
-      billRows.push(cells);
-      metres += quantity;
-      once += onceM;
+      const reason = outside.reasonOf(l.system, l.filed);
+      put(cells, { name: l.system, code: l.filed }, reason);
+      if (reason === null) {
+        metres += quantity;
+        once += onceM;
+      }
       if (l.size === w.unsized && !l.filed)
         unsizedGaps.push({
           floor,
@@ -3422,16 +3576,12 @@ export async function bill(input: CommandInput): Promise<string> {
         });
     }
     for (const l of counted.get(floor) ?? []) {
-      n++;
-      const r = billRows.length + 2;
       const cells: Cell[] = new Array(w.billColumns.length).fill(null);
-      cells[C.item] = `${f + 1}.${String(n).padStart(2, '0')}`;
       cells[C.floor] = floor;
       cells[C.description] = l.text;
       cells[C.size] = l.size;
       cells[C.unit] = w.each;
       cells[C.quantity] = l.quantity;
-      cells[C.total] = priceFormula(r);
       const own = [...l.sheets].filter(([, q]) => q > 0);
       cells[C.sheet] =
         own.length > 1
@@ -3446,15 +3596,13 @@ export async function bill(input: CommandInput): Promise<string> {
         ]
           .filter(Boolean)
           .join('; ') || null;
-      billRows.push(cells);
+      put(cells, { name: l.text, code: null }, outside.reasonOf(l.text));
     }
-    for (const e of extra) {
-      if (e.to !== 'bill' || (e.values.floor ?? '') !== floor) continue;
-      n++;
-      const r = billRows.length + 2;
+    for (const e of billExtra) {
+      if ((e.values.floor ?? '') !== floor) continue;
       const v = e.values;
       const cells: Cell[] = new Array(w.billColumns.length).fill(null);
-      cells[C.item] = v.item || `${f + 1}.${String(n).padStart(2, '0')}`;
+      cells[C.item] = v.item || null;
       cells[C.floor] = floor;
       cells[C.description] = v.description || null;
       cells[C.size] = v.size || null;
@@ -3463,19 +3611,26 @@ export async function bill(input: CommandInput): Promise<string> {
       const q = numberOr(v.quantity ?? '');
       cells[C.quantity] = q === '' ? null : q;
       cells[C.labelled_m] = v.labelled_m ? numberOr(v.labelled_m) : null;
-      cells[C.total] = priceFormula(r);
       cells[C.sheet] = v.sheet || null;
       cells[C.basis] = v.basis || null;
       cells[C.remarks] = v.remarks || null;
-      billRows.push(cells);
-      if (unit === w.metre && typeof q === 'number') metres += q;
+      const reason = extraOutside(e);
+      put(cells, { name: v.description ?? '', code: null }, reason);
+      if (reason === null && unit === w.metre && typeof q === 'number')
+        metres += q;
+    }
+    // Numbered on from the floor's own rows.
+    for (const cells of apart) {
+      n++;
+      cells[C.item] ??= `${f + 1}.${String(n).padStart(2, '0')}`;
+      outsideRows.push(cells);
     }
     const last = billRows.length + 1;
     const r = billRows.length + 2;
     const un = r1(unassignedOf(floor));
     const total: Cell[] = new Array(w.billColumns.length).fill(null);
     total[C.floor] = floor;
-    total[C.description] = w.floorTotal;
+    total[C.description] = anyOutside ? w.floorApproved : w.floorTotal;
     total[C.unit] = w.metre;
     const q = col(C.quantity);
     const u = col(C.unit);
@@ -3494,7 +3649,11 @@ export async function bill(input: CommandInput): Promise<string> {
         : null;
     const times = timesOf(floor);
     total[C.remarks] =
-      [times > 1 ? w.storeysRemark(times) : null, un ? w.floorRemark(un) : null]
+      [
+        times > 1 ? w.storeysRemark(times) : null,
+        un ? w.floorRemark(un) : null,
+        r1(outsideM) ? w.outsideFloor(r1(outsideM)) : null,
+      ]
         .filter(Boolean)
         .join('; ') || null;
     billRows.push(total);
@@ -3505,6 +3664,7 @@ export async function bill(input: CommandInput): Promise<string> {
       length_m: round(metres, 1),
       counted_once_m: r1(once),
       unassigned_m: un,
+      ...(anyOutside ? { outside_m: r1(outsideM) } : {}),
       ...(storeys.size ? { storeys: times } : {}),
       ...(counts.length
         ? {
@@ -3523,13 +3683,15 @@ export async function bill(input: CommandInput): Promise<string> {
     const metres = floorTotals[i]?.metres ?? 0;
     let heads = 0;
     for (const l of counted.get(floor) ?? [])
-      if (isHeadRow(l.text, headWords)) heads += l.quantity;
+      if (isHeadRow(l.text, headWords) && outside.reasonOf(l.text) === null)
+        heads += l.quantity;
     for (const e of extra) {
       if (e.to !== 'bill' || (e.values.floor ?? '') !== floor) continue;
       const q = numberOr(e.values.quantity ?? '');
       if (
         typeof q === 'number' &&
         unitOf(e.values.unit ?? '', w) === w.each &&
+        extraOutside(e) === null &&
         isHeadRow(e.values.description ?? '', headWords)
       )
         heads += q;
@@ -3547,8 +3709,42 @@ export async function bill(input: CommandInput): Promise<string> {
     ];
   });
   const perHeadOf = new Map(perHead.map((h) => [h.floor, h] as const));
+  // What is outside the approved quantity, with a subtotal of its own: after
+  // every floor's total, before the set's, which stays the last row.
+  const outsideSet = new Set(outsideRows);
+  const outsideOf = (times: (floor: string) => number): number =>
+    round(
+      outsideRows.reduce(
+        (t, cells) =>
+          cells[C.unit] === w.metre && typeof cells[C.quantity] === 'number'
+            ? t + num(cells[C.quantity]) * times(String(cells[C.floor]))
+            : t,
+        0,
+      ),
+      1,
+    );
+  const outsideMetres = outsideOf(() => 1);
+  const outsideBuilding = outsideOf(timesOf);
+  if (outsideRows.length) {
+    const first = billRows.length + 2;
+    for (const cells of outsideRows) {
+      cells[C.total] = priceFormula(billRows.length + 2);
+      billRows.push(cells);
+    }
+    const last = billRows.length + 1;
+    const range = (c: number) => `${col(c)}${first}:${col(c)}${last}`;
+    const sub: Cell[] = new Array(w.billColumns.length).fill(null);
+    sub[C.description] = w.outsideTotal;
+    sub[C.unit] = w.metre;
+    sub[C.quantity] = {
+      formula: `SUMIF(${range(C.unit)},"${w.metre}",${range(C.quantity)})`,
+      value: outsideMetres,
+    };
+    sub[C.total] = { formula: `SUM(${range(C.total)})`, value: 0 };
+    billRows.push(sub);
+  }
   const set: Cell[] = new Array(w.billColumns.length).fill(null);
-  set[C.description] = w.setTotal;
+  set[C.description] = anyOutside ? w.setApproved : w.setTotal;
   set[C.unit] = w.metre;
   const setMetres = round(
     floorTotals.reduce((a, t) => a + t.metres, 0),
@@ -3579,6 +3775,7 @@ export async function bill(input: CommandInput): Promise<string> {
         refs: string[];
         value: number;
         floors: string[];
+        outside: boolean;
       }
     >();
     billRows.forEach((cells, i) => {
@@ -3587,12 +3784,15 @@ export async function bill(input: CommandInput): Promise<string> {
       const named = [C.description, C.size, C.unit].map(
         (c) => cells[c] ?? null,
       );
-      const key = named.map((v) => v ?? '').join('\u0000');
+      const isOutside = outsideSet.has(cells);
+      if (isOutside) named[0] = w.outsideItem(String(named[0] ?? ''));
+      const key = [isOutside, ...named.map((v) => v ?? '')].join('\u0000');
       const it = items.get(key) ?? {
         cells: named,
         refs: [],
         value: 0,
         floors: [],
+        outside: isOutside,
       };
       items.set(key, it);
       const floor = String(cells[C.floor]);
@@ -3602,7 +3802,12 @@ export async function bill(input: CommandInput): Promise<string> {
       const storeyed = times > 1 ? `${floor} ×${times}` : floor;
       if (!it.floors.includes(storeyed)) it.floors.push(storeyed);
     });
-    for (const it of items.values()) {
+    const writeItem = (it: {
+      cells: Cell[];
+      refs: string[];
+      value: number;
+      floors: string[];
+    }) => {
       const r = summaryRows.length + 2;
       const value = round(it.value, 3);
       const formula = it.refs.join('+');
@@ -3614,23 +3819,50 @@ export async function bill(input: CommandInput): Promise<string> {
         null,
         { formula: `IF(F${r}="","",D${r}*F${r})`, value: '' },
       ]);
-      if (it.cells[2] === w.metre) buildingM += value;
-    }
-    const last = summaryRows.length + 1;
-    summaryRows.push([
-      w.buildingTotal,
+      return it.cells[2] === w.metre ? value : 0;
+    };
+    // A total of the rows from `first` to `last`: its metres and its price.
+    const totalRow = (
+      name: string,
+      first: number,
+      last: number,
+      m: number,
+    ): Cell[] => [
+      name,
       null,
       w.metre,
-      last >= 2
+      last >= first
         ? {
-            formula: `SUMIF(C2:C${last},"${w.metre}",D2:D${last})`,
-            value: round(buildingM, 1),
+            formula: `SUMIF(C${first}:C${last},"${w.metre}",D${first}:D${last})`,
+            value: round(m, 1),
           }
         : 0,
       null,
       null,
-      last >= 2 ? { formula: `SUM(G2:G${last})`, value: 0 } : null,
-    ]);
+      last >= first ? { formula: `SUM(G${first}:G${last})`, value: 0 } : null,
+    ];
+    for (const it of items.values())
+      if (!it.outside) buildingM += writeItem(it);
+    const last = summaryRows.length + 1;
+    if (outsideRows.length) {
+      for (const it of items.values()) if (it.outside) writeItem(it);
+      summaryRows.push(
+        totalRow(
+          w.outsideTotal,
+          last + 1,
+          summaryRows.length + 1,
+          outsideBuilding,
+        ),
+      );
+    }
+    summaryRows.push(
+      totalRow(
+        anyOutside ? w.buildingApproved : w.buildingTotal,
+        2,
+        last,
+        buildingM,
+      ),
+    );
   }
 
   // Rooms: each name's count per floor, and the building's by storeys. The
@@ -4395,6 +4627,17 @@ export async function bill(input: CommandInput): Promise<string> {
       floors: o.floors,
     })),
     confirmed: takenIn.filter((t) => t.floors.length),
+    outside: anyOutside
+      ? {
+          total: outsideMetres,
+          building: outsideBuilding,
+          metre: w.metre,
+          groups: [...outsideGroups.values()].map((g) => ({
+            ...g,
+            floors: [...g.floors],
+          })),
+        }
+      : undefined,
     resembled: [...resembledKeys].flatMap(([key, r]) =>
       r
         ? [
@@ -4491,7 +4734,7 @@ export async function bill(input: CommandInput): Promise<string> {
     {
       check: 'bill total',
       result: Math.abs(measuredBill - expected) <= slack ? 'pass' : 'fail',
-      detail: `the measured rows add up to ${round(measuredBill, 1)} m; the summaries' assigned totals are ${round(assignedAll, 1)} m${filedAll ? `, plus ${round(filedAll, 1)} m filed with --assign${byLabels.length ? ' or by their labels' : ''}` : ''}${onceAll ? `, less ${round(onceAll, 1)} m counted once` : ''}`,
+      detail: `the measured rows add up to ${round(measuredBill, 1)} m; the summaries' assigned totals are ${round(assignedAll, 1)} m${filedAll ? `, plus ${round(filedAll, 1)} m filed with --assign${byLabels.length ? ' or by their labels' : ''}` : ''}${onceAll ? `, less ${round(onceAll, 1)} m counted once` : ''}${outsideMetres ? `. The totals leave out ${outsideMetres} m outside the approved quantity` : ''}`,
     },
     {
       check: 'sizes add up',
@@ -4657,16 +4900,24 @@ export async function bill(input: CommandInput): Promise<string> {
     .map((t) => `${t.name} ${t.rows.length}`)
     .join(', ');
   const systemsN = new Set(
-    [...lines.values()].flatMap((m) => [...m.values()].map((l) => l.system)),
+    allLines
+      .filter((l) => outside.reasonOf(l.system, l.filed) === null)
+      .map((l) => l.system),
   ).size;
   const view: ListView = {
     key: 'floors',
-    summary: `bill of ${plural(floors.length, 'floor')} from ${plural(sheets.length, 'sheet')}: ${round(billM, 1)} m in ${plural(systemsN, 'system')}${onceAll ? `, ${round(onceAll, 1)} m drawn on two sheets counted once` : ''}${unassignedAll > 0 ? `; ${round(unassignedAll, 1)} m unassigned, in no total` : ''}${counts.length ? `; ${plural(countedAll, 'counted label')} in ${plural(countRows.length, 'row')}` : ''}${storeys.size ? `; the building with its storeys: ${round(buildingM, 1)} m` : ''}`,
+    summary: `bill of ${plural(floors.length, 'floor')} from ${plural(sheets.length, 'sheet')}: ${round(billM, 1)} m in ${plural(systemsN, 'system')}${onceAll ? `, ${round(onceAll, 1)} m drawn on two sheets counted once` : ''}${anyOutside ? `; ${outsideMetres} m outside the approved quantity, in no total` : ''}${unassignedAll > 0 ? `; ${round(unassignedAll, 1)} m unassigned, in no total` : ''}${counts.length ? `; ${plural(countedAll, 'counted label')} in ${plural(countRows.length, 'row')}` : ''}${storeys.size ? `; the building with its storeys: ${round(buildingM, 1)} m` : ''}`,
     head: {
       workbook: xlsxPath,
       workbook_sheets: workbookSheets,
       set_total_m: setMetres,
       ...(storeys.size ? { building_total_m: round(buildingM, 1) } : {}),
+      ...(anyOutside
+        ? {
+            outside_total_m: outsideMetres,
+            ...(storeys.size ? { outside_building_m: outsideBuilding } : {}),
+          }
+        : {}),
       answer_note: `Give the owner each line of answer in your words: every total, and a question on each ask, naming its code. The workbook keeps it as its ${ANSWER} property, under its stamp.`,
       ...(byLabels.length
         ? {
@@ -4734,6 +4985,7 @@ export async function bill(input: CommandInput): Promise<string> {
       'length_m',
       'counted_once_m',
       'unassigned_m',
+      ...(anyOutside ? ['outside_m'] : []),
       ...(storeys.size ? ['storeys'] : []),
       ...(counts.length ? ['counted'] : []),
     ],
