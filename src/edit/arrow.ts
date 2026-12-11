@@ -326,6 +326,46 @@ function markFilled(sheet: Sheet, arrow: Arrow): Arrow {
   return hit ? { ...arrow, filled: true } : arrow;
 }
 
+/** Cells are wider than the 0.4 pt of `share`, so ends that meet are in one cell or in neighbours. */
+const END_CELL = 0.5;
+
+/**
+ * For a stroke, the later ones with an end in the same cell as one of its
+ * ends, or in a neighbouring cell, in ascending order.
+ */
+function laterNear(segs: readonly Seg[]): (i: number) => number[] {
+  const cellOf = (v: number) => Math.floor(v / END_CELL);
+  // Two cells with one key only add strokes to try; they hide none.
+  const keyOf = (cx: number, cy: number) => cx * 0x4000000 + cy;
+  // Each cell's ends as a chain, the last stroke first. An end is 2 * i or 2 * i + 1.
+  const last = new Map<number, number>();
+  const previous = new Int32Array(segs.length * 2);
+  segs.forEach((seg, i) => {
+    [seg.a, seg.b].forEach((p, side) => {
+      const key = keyOf(cellOf(p[0]), cellOf(p[1]));
+      previous[i * 2 + side] = last.get(key) ?? -1;
+      last.set(key, i * 2 + side);
+    });
+  });
+  return (i) => {
+    const found = new Set<number>();
+    const seg = segs[i] as Seg;
+    for (const p of [seg.a, seg.b]) {
+      const cx = cellOf(p[0]);
+      const cy = cellOf(p[1]);
+      for (let x = cx - 1; x <= cx + 1; x++)
+        for (let y = cy - 1; y <= cy + 1; y++) {
+          let end = last.get(keyOf(x, y)) ?? -1;
+          while (end >> 1 > i) {
+            found.add(end >> 1);
+            end = previous[end] as number;
+          }
+        }
+    }
+    return [...found].sort((a, b) => a - b);
+  };
+}
+
 /**
  * Every flow arrow readable from strokes on the sheet. `tried` hears each pair
  * of short strokes the search visits, so a test can count them.
@@ -359,10 +399,11 @@ export function arrowsOn(sheet: Sheet, tried?: () => void): Arrow[] {
       b,
     });
   }
+  const later = laterNear(shorts);
   const used = new Array<boolean>(shorts.length).fill(false);
   for (let i = 0; i < shorts.length; i++) {
     if (used[i]) continue;
-    for (let j = i + 1; j < shorts.length; j++) {
+    for (const j of later(i)) {
       tried?.();
       if (used[j]) continue;
       const open = pairOf(shorts[i] as Seg, shorts[j] as Seg);
@@ -394,7 +435,7 @@ export function arrowsOn(sheet: Sheet, tried?: () => void): Arrow[] {
   const heads: Arrow[] = [];
   for (let i = 0; i < shorts.length; i++) {
     if (used[i]) continue;
-    for (let j = i + 1; j < shorts.length; j++) {
+    for (const j of later(i)) {
       tried?.();
       if (used[j]) continue;
       const open = pairOf(shorts[i] as Seg, shorts[j] as Seg);
