@@ -326,8 +326,11 @@ function markFilled(sheet: Sheet, arrow: Arrow): Arrow {
   return hit ? { ...arrow, filled: true } : arrow;
 }
 
-/** Every flow arrow readable from strokes on the sheet. */
-export function arrowsOn(sheet: Sheet): Arrow[] {
+/**
+ * Every flow arrow readable from strokes on the sheet. `tried` hears each pair
+ * of short strokes the search visits, so a test can count them.
+ */
+export function arrowsOn(sheet: Sheet, tried?: () => void): Arrow[] {
   const triangles: Arrow[] = [];
   const shorts: Seg[] = [];
   for (const stroke of sheet.strokes) {
@@ -360,6 +363,7 @@ export function arrowsOn(sheet: Sheet): Arrow[] {
   for (let i = 0; i < shorts.length; i++) {
     if (used[i]) continue;
     for (let j = i + 1; j < shorts.length; j++) {
+      tried?.();
       if (used[j]) continue;
       const open = pairOf(shorts[i] as Seg, shorts[j] as Seg);
       if (!open) continue;
@@ -391,6 +395,7 @@ export function arrowsOn(sheet: Sheet): Arrow[] {
   for (let i = 0; i < shorts.length; i++) {
     if (used[i]) continue;
     for (let j = i + 1; j < shorts.length; j++) {
+      tried?.();
       if (used[j]) continue;
       const open = pairOf(shorts[i] as Seg, shorts[j] as Seg);
       if (!open) continue;
