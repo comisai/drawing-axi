@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { readSheet } from '../../src/drawing/extract.ts';
-import type { Sheet } from '../../src/drawing/model.ts';
+import type { Sheet, Stroke } from '../../src/drawing/model.ts';
 import {
   cloudPath,
   combineShifts,
@@ -12,7 +12,12 @@ import {
   readTraced,
   verify,
 } from '../../src/edit/apply.ts';
-import { arrowNear, placeArrow, runThrough } from '../../src/edit/arrow.ts';
+import {
+  arrowNear,
+  arrowsOn,
+  placeArrow,
+  runThrough,
+} from '../../src/edit/arrow.ts';
 import {
   readShowOp,
   rebuildPath,
@@ -22,6 +27,7 @@ import { checkOps } from '../../src/edit/ops.ts';
 import { PdfDocument } from '../../src/pdf/document.ts';
 import { Name, PdfString, Ref } from '../../src/pdf/objects.ts';
 import { numberText, rewrite, serialize } from '../../src/pdf/write.ts';
+import { referenceArrows } from '../fixtures/arrows-reference.ts';
 import { editDrawing } from '../fixtures/edit.ts';
 
 const ID: [number, number, number, number, number, number] = [1, 0, 0, 1, 0, 0];
@@ -392,6 +398,180 @@ describe('copying an arrow', () => {
     const backY = (down.left[1] + down.right[1]) / 2;
     assert.ok(Math.abs(backX) < 0.05, `turned back x ${backX}`);
     assert.ok(backY < -10, `turned back y ${backY}`);
+  });
+});
+
+describe('finding the arrows of a sheet', () => {
+  type P = [number, number];
+
+  /** Numbers from 0 up to 1 that are the same on every run (mulberry32). */
+  function seeded(seed: number): () => number {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  const stroke = (pts: P[], color = 0x222222, width = 0.5, dash = '') =>
+    ({ layer: -1, color, width, dash, pts: pts.flat() }) as Stroke;
+
+  const sheetWith = (strokes: Stroke[], fills: Sheet['fills'] = []) =>
+    ({ width: 1000, height: 1000, strokes, fills }) as unknown as Sheet;
+
+  /** Gaps on either side of the 0.4 pt within which two ends meet. */
+  const GAPS = [0, 0.39, 0.4, 0.41];
+
+  /** An invented sheet of heads, near misses and loose strokes, shuffled. */
+  function invented(seed: number): Sheet {
+    const next = seeded(seed);
+    const pick = <T>(list: readonly T[]): T =>
+      list[Math.floor(next() * list.length)] as T;
+    const strokes: Stroke[] = [];
+    const fills: Sheet['fills'] = [];
+    // A small page, part of it at negative coordinates, so that heads crowd
+    // and share strokes; half the tips sit on a border of a 0.5 pt cell.
+    const place = (): P => {
+      const at = (): number => {
+        const v = next() * 160 - 80;
+        return next() < 0.5 ? Math.round(v * 2) / 2 : v;
+      };
+      return [at(), at()];
+    };
+    const apart = (p: P): P => {
+      const gap = pick(GAPS);
+      const turn = pick([0, 0.5, 1, 1.5, next() * 2]) * Math.PI;
+      return [p[0] + gap * Math.cos(turn), p[1] + gap * Math.sin(turn)];
+    };
+    const either = (a: P, b: P): P[] => (next() < 0.5 ? [a, b] : [b, a]);
+    const tips: P[] = [];
+    for (let n = 0; n < 120; n++) {
+      const tip = tips.length && next() < 0.2 ? pick(tips) : place();
+      tips.push(tip);
+      const turn = pick([0, 0.5, 1, 1.5, next() * 2]) * Math.PI;
+      const length = 4 + next() * 12;
+      const half = length * (0.2 + next() * 0.35);
+      const at = (x: number, y: number): P => [
+        tip[0] - x * Math.cos(turn) - y * Math.sin(turn),
+        tip[1] - x * Math.sin(turn) + y * Math.cos(turn),
+      ];
+      const left = at(length, half);
+      const right = at(length, -half);
+      const ink = [pick([0x222222, 0xcc0000]), pick([0.5, 0.52, 0.7])] as const;
+      const dash = next() < 0.1 ? '3-2' : '';
+      const draw = (pts: P[]) => strokes.push(stroke(pts, ...ink, dash));
+      const kind = pick(['open', 'three', 'closed', 'chain', 'shared', 'line']);
+      if (kind === 'open') {
+        draw(either(tip, left));
+        draw(either(apart(tip), right));
+      } else if (kind === 'three') {
+        draw(either(tip, left));
+        draw(either(apart(tip), right));
+        draw(either(apart(left), apart(right)));
+        if (next() < 0.5) {
+          const xs = [tip[0], left[0], right[0]];
+          const ys = [tip[1], left[1], right[1]];
+          fills.push({
+            layer: -1,
+            color: ink[0],
+            x0: Math.min(...xs),
+            y0: Math.min(...ys),
+            x1: Math.max(...xs),
+            y1: Math.max(...ys),
+            area: length * half,
+          });
+        }
+      } else if (kind === 'closed') draw([tip, left, right, tip]);
+      else if (kind === 'chain') draw([left, tip, right]);
+      else if (kind === 'shared') {
+        // Two heads on one middle stroke: only one of them can have it.
+        const mid = at(length, 0);
+        draw(either(tip, mid));
+        draw(either(apart(tip), at(length * 0.95, half)));
+        draw(either(apart(tip), at(length * 0.95, -half)));
+      } else draw([tip, place()]);
+    }
+    for (let i = strokes.length - 1; i > 0; i--) {
+      const j = Math.floor(next() * (i + 1));
+      [strokes[i], strokes[j]] = [strokes[j] as Stroke, strokes[i] as Stroke];
+    }
+    return sheetWith(strokes, fills);
+  }
+
+  it('gives the arrows of the search through every pair, in the same order', () => {
+    const seen = { open: 0, closed: 0, filled: 0, negative: 0 };
+    for (let seed = 1; seed <= 200; seed++) {
+      const sheet = invented(seed);
+      const arrows = arrowsOn(sheet);
+      assert.deepStrictEqual(arrows, referenceArrows(sheet), `seed ${seed}`);
+      for (const arrow of arrows) {
+        if (arrow.filled) seen.filled++;
+        else if (arrow.closed) seen.closed++;
+        else seen.open++;
+        if (arrow.tip[0] < 0 && arrow.tip[1] < 0) seen.negative++;
+      }
+    }
+    for (const [kind, count] of Object.entries(seen))
+      assert.ok(count > 200, `only ${count} ${kind} heads were compared`);
+  });
+
+  it('joins ends up to 0.4 pt apart, on and across cell borders', () => {
+    for (const x of [0, 0.5, 0.49, -0.5, -0.01, 37.3, -212.5])
+      for (const y of [0, 0.5, -0.5, 88.25])
+        for (const gap of GAPS)
+          for (const [ux, uy] of [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+            [0.6, 0.8],
+            [-0.6, -0.8],
+          ] as P[]) {
+            const open = sheetWith([
+              stroke([
+                [x, y],
+                [x - 12, y - 4],
+              ]),
+              stroke([
+                [x - 12, y + 4],
+                [x + ux * gap, y + uy * gap],
+              ]),
+            ]);
+            const where = `${gap} pt from ${x},${y} towards ${ux},${uy}`;
+            const arrows = arrowsOn(open);
+            assert.deepStrictEqual(arrows, referenceArrows(open), where);
+            if (gap !== 0.4)
+              assert.equal(arrows.length, gap < 0.4 ? 1 : 0, where);
+          }
+  });
+
+  it('tries few pairs for each stroke of a large sheet', () => {
+    const next = seeded(7);
+    const strokes: Stroke[] = [];
+    for (let i = 0; i < 50_000; i++) {
+      const x = next() * 1000;
+      const y = next() * 1000;
+      const turn = next() * 2 * Math.PI;
+      const length = 2 + next() * 10;
+      strokes.push(
+        stroke([
+          [x, y],
+          [x + length * Math.cos(turn), y + length * Math.sin(turn)],
+        ]),
+      );
+    }
+    const most = 20 * strokes.length;
+    let pairs = 0;
+    arrowsOn(sheetWith(strokes), () => {
+      pairs++;
+      // Stop here: a search through every pair has 1.25 billion to try.
+      if (pairs >= most)
+        assert.fail(`${pairs} pairs tried for ${strokes.length} strokes`);
+    });
+    assert.ok(pairs > 0, 'no pair was counted');
   });
 });
 

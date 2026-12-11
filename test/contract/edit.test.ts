@@ -1907,6 +1907,59 @@ describe('edit: arrows', () => {
     assert.ok(Math.abs(copy.back[1] - 50) < 0.4);
   });
 
+  it('names the one added head, and nothing else, on a sheet of 50,000 strokes', async () => {
+    // Short strokes in the ink of the heads, then open heads, heads of three
+    // strokes and heads of one path, all in rows with a clear strip below.
+    const content = new Content().pen(0x222222, 0.5);
+    for (let i = 0; i < 49_000; i++) {
+      const x = 20 + (i % 350) * 5.5;
+      const y = 20 + Math.floor(i / 350) * 7;
+      const lean = (i * 7) % 5;
+      content.line(x, y, x + lean, y + 5 - lean / 2);
+    }
+    for (let i = 0; i < 180; i++) {
+      const x = 40 + i * 10.5;
+      content.line(x, 1100, x - 8, 1097).line(x, 1100, x - 8, 1103);
+      content
+        .line(x, 1120, x - 8, 1117)
+        .line(x, 1120, x - 8, 1123)
+        .line(x - 8, 1117, x - 8, 1123);
+      content.polyline(
+        [
+          [x, 1140],
+          [x - 8, 1137],
+          [x - 8, 1143],
+        ],
+        's',
+      );
+    }
+    writeFileSync(
+      join(dir, 'arrows-large.pdf'),
+      buildPdf([{ width: 2000, height: 1300, content }], { compress: true }),
+    );
+    const { doc } = await done(
+      [{ op: 'add_arrow', at: [900, 1220], like: [455, 1099] }],
+      'arrows-large.pdf',
+      ['--check'],
+    );
+    const { outside, regions } = doc.check as {
+      outside: Record<string, unknown>;
+      regions?: unknown;
+    };
+    const arrows = rows(outside.arrows);
+    assert.equal(arrows.length, 1, JSON.stringify(outside));
+    assert.equal(arrows[0]?.color, '#222222');
+    assert.equal(arrows[0]?.filled, false);
+    assert.equal(arrows[0]?.to, '900,1220');
+    assert.equal(arrows[0]?.from, '892,1220');
+    assert.ok(Math.abs(Number(arrows[0]?.length_pt) - 8) < 0.15);
+    assert.ok(Math.abs(Number(arrows[0]?.width_pt) - 6) < 0.15);
+    assert.equal(outside.summary, '1 arrow added');
+    for (const key of ['labels', 'widths', 'added', 'deleted'])
+      assert.equal(rows(outside[key]).length, 0, key);
+    assert.equal(rows(regions).length, 0);
+  });
+
   it('refuses a point that is not an arrow, and a point that is not on a run', async () => {
     const miss = await edit(
       [{ op: 'add_arrow', at: [90, 50], like: [10, 10] }],
