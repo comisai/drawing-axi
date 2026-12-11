@@ -6,6 +6,12 @@
   - Generality: the tool knows lines and areas only; what an area is, is the caller's to say. Overrides: `gap_mm` (3) and `min_mm` (6) in the areas file, printed in `settings`. Tested on lines with layers and with none, two-line pipes, filled bands, dashes plotted as separate lines, curves drawn whole and as short lines, polylines, turned pages, a moved origin and a user unit. An area wholly off the sheet is refused, since it would always read as clear.
   - Output that changes: only `edit` with `--keep-out`, and the usage line and help of `edit`. Without it, `edit --check` prints and saves the same bytes.
 
+## 0.3.23
+
+- `edit --check` and `add_arrow` read the flow arrows of a large sheet much faster. The search tried each short stroke with every later one, so its time grew with the square of the strokes. It now tries only strokes with an end near one of the stroke's own ends. The arrows found, and their order, are the same.
+  - Generality: nothing is built in. Two ends still meet within 0.4 pt, as before; the index only leaves out strokes too far apart to meet. Tested on seeded invented sheets against the old search, with open, closed and filled heads, shared strokes and ends 0 to 0.41 pt apart. If thousands of strokes end at one spot, the search there is as slow as before.
+  - Output that changes: none.
+
 ## 0.3.22
 
 - `summary --legend` with a box that cuts off a row of the sheet's legend no longer makes that row's pipe vanish. Pipe in the row's layer and colour goes to `unassigned` with its metres, black or grey and however short (a black or grey layer by its layer), and the new check `legend rows left out` (`fail`) names each such row with its metres and gives the box round every row as the next step. Before, a black or grey layer, or a colour under 1 m, was in no system, not in `unassigned`, and in no check. The row's own sample is measured as no pipe, as a sample inside the box is not. A line drawn only in the legend or in the caller's `--exclude` boxes is not listed, and band pipe whose colour a swatch of the legend names stays in that system, as before, where one measure (60 groups) has room for it. The check comes last and prints on top of the answer's bound, so no row shown before gives way to it; of rows drawn in one line it names two, then `…`. The save adds `legend_left_out` (`{text, selector, length_m}`) at its end, and the last line of `bill`'s answer, a note, names the rows (`legend_rows_left_out` in the JSON of a colour asked about).
