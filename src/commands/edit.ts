@@ -15,7 +15,8 @@ import { dirname, join } from 'node:path';
 import type { CommandInput } from '../cli/table.ts';
 import { plan, readTraced, verify } from '../edit/apply.ts';
 import { editCheck } from '../edit/check.ts';
-import { readOps } from '../edit/ops.ts';
+import { type Area, invalid, readAreas, readOps } from '../edit/ops.ts';
+import { boundsOf } from '../edit/select.ts';
 import { AxiError, usage } from '../errors.ts';
 import { recordOutput } from '../output/views.ts';
 import { rewrite } from '../pdf/write.ts';
@@ -32,6 +33,24 @@ import {
 /** The Comis limit for a file sent back to the owner. */
 export const SEND_LIMIT = 20_000_000;
 
+/**
+ * An area wholly off the sheet would always read as clear. It is in other
+ * units, or from another sheet.
+ */
+function onSheet(
+  areas: readonly Area[],
+  sheet: { width: number; height: number },
+): void {
+  areas.forEach((area, i) => {
+    const [x0, y0, x1, y1] = boundsOf(area.region);
+    if (x1 <= 0 || y1 <= 0 || x0 >= sheet.width || y0 >= sheet.height)
+      throw invalid(
+        `areas[${i}].region`,
+        `lies wholly off the sheet, which is ${Math.round(sheet.width)} by ${Math.round(sheet.height)} points from the top-left corner.`,
+      );
+  });
+}
+
 export function edit(input: CommandInput): string {
   const file = input.positionals[0];
   if (!file) throw usage('Missing <file.pdf>.');
@@ -44,6 +63,12 @@ export function edit(input: CommandInput): string {
   if (!/\.pdf$/i.test(outArg)) throw usage('--out must end in .pdf.');
   const out = resolvePath(input.io, outArg);
   const ops = readOps(resolvePath(input.io, opsPath));
+  const areasPath = str(input.values, 'keep-out');
+  if (areasPath && input.values.check !== true)
+    throw usage('--keep-out adds to what --check reports: pass --check too.');
+  const keep = areasPath
+    ? readAreas(resolvePath(input.io, areasPath))
+    : undefined;
   if (existsSync(out))
     throw new AxiError(
       'exists',
@@ -77,11 +102,17 @@ export function edit(input: CommandInput): string {
       ...(deadline === undefined ? {} : { deadline }),
       now,
     });
+    if (keep) onSheet(keep.areas, traced.sheet);
     result = plan(doc, page, traced, ops);
     written = rewrite(doc, result.changes).bytes;
     checked = verify(traced, written, pageNo - 1, result, pages.length);
     if (input.values.check === true)
-      check = editCheck(traced.sheet, checked.sheet, ops);
+      check = editCheck(
+        traced.sheet,
+        checked.sheet,
+        ops,
+        keep && { ...keep, paths: result.paths },
+      );
   } catch (error) {
     throw readerError(error);
   }

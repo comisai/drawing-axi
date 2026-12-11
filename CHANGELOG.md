@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.24
+
+- `edit --check --keep-out <areas.json>` tests an edit against areas the caller names, as boxes or polygons in sheet points, with holes. The new `check.keep_out` gives, for each area, the line deleted from and added inside it and where new line enters, with any line of the edited run's style still inside (`unchanged_pt`); and, for each `reroute` and `add_polyline`, the unchanged runs the new path crosses, or lies on, that the run it replaces did not.
+  - Generality: the tool knows lines and areas only; what an area is, is the caller's to say. Overrides: `gap_mm` (3) and `min_mm` (6) in the areas file, printed in `settings`. Tested on lines with layers and with none, two-line pipes, filled bands, dashes plotted as separate lines, curves drawn whole and as short lines, polylines, turned pages, a moved origin and a user unit. An area wholly off the sheet is refused, since it would always read as clear.
+  - Output that changes: only `edit` with `--keep-out`, and the usage line and help of `edit`. Without it, `edit --check` prints and saves the same bytes.
+
 ## 0.3.23
 
 - `edit --check` and `add_arrow` read the flow arrows of a large sheet much faster. The search tried each short stroke with every later one, so its time grew with the square of the strokes. It now tries only strokes with an end near one of the stroke's own ends. The arrows found, and their order, are the same.

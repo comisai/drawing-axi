@@ -89,6 +89,7 @@ import {
   type Piece,
   piecesInRegion,
   piecesOnRun,
+  pointOn,
   runAt,
   segIndex,
   segKey,
@@ -298,9 +299,23 @@ interface Expect {
   goneLabels: Set<Label>;
 }
 
+/** A line `add_polyline` or `reroute` draws, for the check. */
+export interface NewPath {
+  op: number;
+  kind: 'add_polyline' | 'reroute';
+  /** The centre, as the operation gives it. */
+  points: Pt[];
+  closed: boolean;
+  /** Distance between the two outlines, or null for one line. */
+  gap: number | null;
+  /** The centre of the run a reroute replaces, inside its region. */
+  replaced: { from: Pt; to: Pt; region?: Region } | null;
+}
+
 export interface Plan {
   changes: Map<number, Written>;
   done: Done[];
+  paths: NewPath[];
   expect: Expect;
   /** Paints whose strokes and fills may change. */
   touched: Set<number>;
@@ -406,6 +421,7 @@ export function plan(
 ): Plan {
   const { sheet } = traced;
   const done: Done[] = [];
+  const paths: NewPath[] = [];
   const edits: ByteEdit[] = [];
   const paints = new Map<number, PaintPlan>();
   const expect: Expect = {
@@ -1273,6 +1289,14 @@ export function plan(
           color: style.color,
           first: drawn,
         });
+        paths.push({
+          op: index,
+          kind: op.op,
+          points: op.points,
+          closed: op.closed,
+          gap: style.gap,
+          replaced: null,
+        });
         const drawnAs =
           style.gap === null
             ? `${op.points.length}-point line in ${colorHex(style.color)}, ${style.width} pt wide`
@@ -1429,8 +1453,18 @@ export function plan(
           ...(op.spacing !== undefined ? { gap: op.spacing } : {}),
         };
         const before = done.length;
+        const band = op.at
+          ? findBand(sheet, op.at, op, op.region, op.gap)
+          : null;
         applyOne(index, target);
         applyOne(index, draw);
+        const path = paths.at(-1) as NewPath;
+        path.kind = 'reroute';
+        path.replaced = {
+          from: band ? pointOn(band.centre, band.from) : (op.from as Pt),
+          to: band ? pointOn(band.centre, band.to) : (op.to as Pt),
+          ...(op.region ? { region: op.region } : {}),
+        };
         const did = done.splice(before).map((row) => row.did);
         done.push({ op: index, kind: 'reroute', did: did.join('; ') });
         break;
@@ -1851,6 +1885,7 @@ export function plan(
   return {
     changes,
     done,
+    paths,
     expect,
     touched: new Set(paints.keys()),
     edited,

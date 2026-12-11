@@ -833,6 +833,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary:
           'List labels, pipe gaps, lines and arrows changed in each region or cloud, and anything changed outside them',
       },
+      'keep-out': {
+        type: 'string',
+        value: '<areas.json>',
+        summary:
+          'With --check: areas to keep line out of, as [{"name", "region": [x0, y0, x1, y1] or points, "holes"?: [region]}] in sheet points. Lists the line inside each before and after and where it enters, and the unchanged runs each new path crosses that the old one did not',
+      },
       save: SAVE_FLAG,
       page: PAGE_FLAG,
     },

@@ -10,6 +10,11 @@ export const LABEL_REACH = 1.5;
 
 export const NO_LAYER = '(no layer)';
 
+/** A number to the hundredth of a point, as `check` prints it. */
+export const trim = (v: number): string => String(Math.round(v * 100) / 100);
+
+export const place = (x: number, y: number): string => `${trim(x)},${trim(y)}`;
+
 export function layerName(sheet: Sheet, index: number): string {
   return index < 0 ? NO_LAYER : (sheet.layers[index]?.name ?? NO_LAYER);
 }
@@ -97,7 +102,7 @@ export function crossings(
   return out;
 }
 
-function polygonOf(region: Region): Pt[] {
+export function polygonOf(region: Region): Pt[] {
   if (typeof region[0] !== 'number') return region as Pt[];
   const [a, b, c, d] = region as [number, number, number, number];
   return [

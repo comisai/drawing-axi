@@ -10,6 +10,8 @@ export const LIMITS = {
   bytes: 4 * 1024 * 1024,
   ops: 2000,
   points: 10_000,
+  areas: 500,
+  name: 100,
   text: 500,
   coordinate: 1e6,
 };
@@ -18,6 +20,22 @@ export type Pt = [number, number];
 export type Box4 = [number, number, number, number];
 /** A box [x0, y0, x1, y1], or a polygon of three or more points, such as a cloud's outline. */
 export type Region = Box4 | Pt[];
+
+/** A named part of the sheet `--keep-out` reports on, less its holes. */
+export interface Area {
+  name: string;
+  region: Region;
+  holes: Region[];
+}
+
+/** What a `--keep-out` file asks for. */
+export interface AreasFile {
+  areas: Area[];
+  /** Pieces of one unchanged line at most this far apart are one run, in points. */
+  gap: number;
+  /** A shorter unchanged line is counted and not listed, in points. */
+  min: number;
+}
 
 export interface Filter {
   /** 0xRRGGBB. */
@@ -143,25 +161,30 @@ export function invalid(field: string, why: string): AxiError {
   return new AxiError('invalid_ops', `${field} ${why}`, { field });
 }
 
-export function readOps(path: string): Op[] {
+/** A JSON file given to a flag: `what` is its list, as a refusal names it. */
+function readJson(path: string, what: 'ops' | 'areas'): unknown {
   let size: number;
   try {
     size = statSync(path).size;
   } catch {
-    throw new AxiError('not_found', 'No operations file at the --ops path.');
+    throw new AxiError(
+      'not_found',
+      what === 'ops'
+        ? 'No operations file at the --ops path.'
+        : 'No areas file at the --keep-out path.',
+    );
   }
   if (size > LIMITS.bytes)
-    throw invalid(
-      'ops',
-      `file is ${size} bytes; the limit is ${LIMITS.bytes}.`,
-    );
-  let raw: unknown;
+    throw invalid(what, `file is ${size} bytes; the limit is ${LIMITS.bytes}.`);
   try {
-    raw = JSON.parse(readFileSync(path, 'utf8'));
+    return JSON.parse(readFileSync(path, 'utf8'));
   } catch {
-    throw invalid('ops', 'file is not valid JSON.');
+    throw invalid(what, 'file is not valid JSON.');
   }
-  return checkOps(raw);
+}
+
+export function readOps(path: string): Op[] {
+  return checkOps(readJson(path, 'ops'));
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -637,4 +660,83 @@ function checkOp(item: unknown, field: string): Op {
     default:
       throw invalid(`${field}.op`, `must be one of ${OP_NAMES.join(', ')}.`);
   }
+}
+
+/** Whether a region's corners all lie on one line, so it encloses nothing. */
+function flat(r: Region): boolean {
+  if (typeof r[0] === 'number') return false;
+  const pts = r as Pt[];
+  const [x, y] = pts[0] as Pt;
+  let far: Pt = [x, y];
+  for (const p of pts)
+    if (Math.hypot(p[0] - x, p[1] - y) > Math.hypot(far[0] - x, far[1] - y))
+      far = p;
+  const len = Math.hypot(far[0] - x, far[1] - y);
+  return (
+    !len ||
+    pts.every(
+      (p) =>
+        Math.abs((p[0] - x) * (far[1] - y) - (p[1] - y) * (far[0] - x)) / len <
+        0.01,
+    )
+  );
+}
+
+export function readAreas(path: string): AreasFile {
+  return checkAreas(readJson(path, 'areas'));
+}
+
+export function checkAreas(raw: unknown): AreasFile {
+  const file = isObj(raw) ? raw : { areas: raw };
+  const list = file.areas;
+  only(file, ['areas', 'gap_mm', 'min_mm'], 'file');
+  const gap = gapOf(file, 'file');
+  // The least length `runs` prints.
+  const min =
+    file.min_mm === undefined
+      ? 6 / MM_PER_PT
+      : positive(file.min_mm, 'file.min_mm', 1000) / MM_PER_PT;
+  if (!Array.isArray(list))
+    throw invalid(
+      'areas',
+      'must be a list, or an object with an "areas" list.',
+    );
+  if (!list.length)
+    throw invalid('areas', 'is empty: there is nothing to keep out of.');
+  if (list.length > LIMITS.areas)
+    throw invalid('areas', `holds more than ${LIMITS.areas} areas.`);
+  const names = new Set<string>();
+  const enclosing = (v: unknown, field: string): Region => {
+    const r = region(v, field);
+    if (flat(r)) throw invalid(field, 'must enclose some area.');
+    return r;
+  };
+  const areas = list.map((item, i) => {
+    const field = `areas[${i}]`;
+    if (!isObj(item)) throw invalid(field, 'must be an object.');
+    only(item, ['name', 'region', 'holes'], field);
+    const name = text(item.name, `${field}.name`).trim();
+    if (!name)
+      throw invalid(`${field}.name`, 'must be a string that is not blank.');
+    if ([...name].length > LIMITS.name)
+      throw invalid(
+        `${field}.name`,
+        `is longer than ${LIMITS.name} characters.`,
+      );
+    if (names.has(name))
+      throw invalid(
+        `${field}.name`,
+        'is given twice: the report names each area once.',
+      );
+    names.add(name);
+    const holes = item.holes ?? [];
+    if (!Array.isArray(holes))
+      throw invalid(`${field}.holes`, 'must be a list of regions.');
+    return {
+      name,
+      region: enclosing(item.region, `${field}.region`),
+      holes: holes.map((h, k) => enclosing(h, `${field}.holes[${k}]`)),
+    };
+  });
+  return { areas, gap, min };
 }

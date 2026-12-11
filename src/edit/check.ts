@@ -18,14 +18,18 @@ import {
   arrowSize,
   strokeDrawsArrow,
 } from './arrow.ts';
+import { type KeepOut, type KeepOutReport, keepOutReport } from './keepout.ts';
 import type { Op, Pt, Region } from './ops.ts';
 import {
   across,
   crossings,
   findBand,
   inRegion,
+  place,
   type SegIndex,
   segIndex,
+  styleKey,
+  trim,
 } from './select.ts';
 
 export interface LabelChange {
@@ -77,6 +81,8 @@ export interface CheckRegion extends CheckBucket {
 export interface EditCheck {
   regions: CheckRegion[];
   outside: CheckBucket;
+  /** Only with `--keep-out`. */
+  keep_out?: KeepOutReport;
 }
 
 interface Scope {
@@ -102,6 +108,8 @@ interface Draft {
   /** One stroke with many vertices, such as a revision cloud. */
   whole: boolean;
   vertices: Pt[];
+  /** The style key of the stroke it was read from. */
+  style: string;
 }
 
 interface Seg {
@@ -122,10 +130,6 @@ const SAME_RUN = Math.sin((1.5 * Math.PI) / 180);
 const MIN_SPAN = 0.75;
 /** A new stroke with more vertices than this is reported as one line. */
 const MANY = 8;
-
-const trim = (v: number): string => String(Math.round(v * 100) / 100);
-
-const place = (x: number, y: number): string => `${trim(x)},${trim(y)}`;
 
 function whereOf(region: Region): string {
   if (typeof region[0] === 'number') {
@@ -220,20 +224,21 @@ function strokeId(stroke: Stroke): string {
   return `${stroke.layer}|${stroke.color}|${stroke.width.toFixed(3)}|${stroke.dash}|${stroke.pts.map((v) => v.toFixed(3)).join(',')}`;
 }
 
-function unmatched(sheet: Sheet, other: Sheet): Array<{ stroke: Stroke }> {
+/** Strokes of `sheet` that `other` does not draw: lines, or with `bands` the middles of filled bands. */
+function unmatched(sheet: Sheet, other: Sheet, bands = false): Stroke[] {
   const left = new Map<string, number>();
   for (const stroke of other.strokes) {
-    if (stroke.dash === BAND) continue;
+    if ((stroke.dash === BAND) !== bands) continue;
     const id = strokeId(stroke);
     left.set(id, (left.get(id) ?? 0) + 1);
   }
-  const out: Array<{ stroke: Stroke }> = [];
+  const out: Stroke[] = [];
   for (const stroke of sheet.strokes) {
-    if (stroke.dash === BAND) continue;
+    if ((stroke.dash === BAND) !== bands) continue;
     const id = strokeId(stroke);
     const n = left.get(id) ?? 0;
     if (n > 0) left.set(id, n - 1);
-    else out.push({ stroke });
+    else out.push(stroke);
   }
   return out;
 }
@@ -347,15 +352,45 @@ function at(seg: Seg, t: number): [number, number] {
   return [seg.x0 + (seg.x1 - seg.x0) * t, seg.y0 + (seg.y1 - seg.y0) * t];
 }
 
-/** Lines present on `changed` and not on `basis`. */
+/** The parts of `strokes`, which `basis` does not draw as they are, that it draws all the same. */
+function sharedParts(
+  strokes: readonly Stroke[],
+  basis: Sheet,
+): Array<{ stroke: Stroke; parts: Stroke[] }> {
+  const index = segIndex(basis);
+  return strokes.map((stroke) => ({
+    stroke,
+    parts: segmentsOf(stroke).flatMap((seg) => {
+      const len = Math.hypot(seg.x1 - seg.x0, seg.y1 - seg.y0);
+      const open = uncoveredSpans(
+        seg,
+        basis,
+        index,
+        stroke.color,
+        stroke.width,
+        stroke.dash,
+      );
+      const starts = [0, ...open.map((span) => span[1])];
+      const ends = [...open.map((span) => span[0]), 1];
+      return starts.flatMap((a, i) => {
+        const b = ends[i] as number;
+        return (b - a) * len < MIN_SPAN
+          ? []
+          : [{ ...stroke, pts: [...at(seg, a), ...at(seg, b)] }];
+      });
+    }),
+  }));
+}
+
+/** Lines of `strokes` that `basis` does not draw. */
 function changedLines(
-  changed: Sheet,
+  strokes: readonly Stroke[],
   basis: Sheet,
   skip: (stroke: Stroke) => boolean,
 ): Draft[] {
   const index = segIndex(basis);
   const out: Draft[] = [];
-  for (const { stroke } of unmatched(changed, basis)) {
+  for (const stroke of strokes) {
     if (skip(stroke)) continue;
     const segs = segmentsOf(stroke);
     if (!segs.length) continue;
@@ -391,6 +426,7 @@ function changedLines(
         points: vertices.length,
         whole: true,
         vertices,
+        style: styleKey(stroke),
       });
       continue;
     }
@@ -412,6 +448,7 @@ function changedLines(
             [x0, y0],
             [x1, y1],
           ],
+          style: styleKey(stroke),
         });
       }
   }
@@ -648,11 +685,27 @@ function put<T>(
   else for (const index of indexes) take(scopes[index] as Scope).push(value);
 }
 
-/** The check report for an edit that has already been written and read again. */
+/** Whether a deleted line is markup the edit was told to take off. */
+function isMarkup(draft: Draft, ops: readonly Op[]): boolean {
+  const [x, y] = draft.vertices[draft.vertices.length >> 1] as Pt;
+  const [fx, fy] = draft.vertices[0] as Pt;
+  return ops.some(
+    (op) =>
+      op.op === 'delete_markup' &&
+      op.color === draft.color &&
+      inRegion(op.region, (x + fx) / 2, (y + fy) / 2),
+  );
+}
+
+/**
+ * The check report for an edit that has already been written and read again.
+ * `keepOut` adds what the named areas hold and what the new paths cross.
+ */
 export function editCheck(
   before: Sheet,
   after: Sheet,
   ops: readonly Op[],
+  keepOut?: KeepOut,
 ): EditCheck {
   const scopes = scopesOf(ops);
   const outsideLabels: LabelChange[] = [];
@@ -703,11 +756,14 @@ export function editCheck(
       (scope) => scope.arrows,
     );
   }
-  for (const draft of changedLines(after, before, skipArrow))
+  const fresh = unmatched(after, before);
+  const added = changedLines(fresh, before, skipArrow);
+  const deleted = changedLines(unmatched(before, after), after, () => false);
+  for (const draft of added)
     for (const part of assign(draft, scopes))
       if (part.scope < 0) outsideAdded.push(part.draft);
       else (scopes[part.scope] as Scope).added.push(part.draft);
-  for (const draft of changedLines(before, after, () => false))
+  for (const draft of deleted)
     for (const part of assign(draft, scopes))
       if (part.scope < 0) outsideDeleted.push(part.draft);
       else (scopes[part.scope] as Scope).deleted.push(part.draft);
@@ -731,5 +787,16 @@ export function editCheck(
       outsideDeleted,
       outsideArrows,
     ),
+    ...(keepOut
+      ? {
+          keep_out: keepOutReport(keepOut, {
+            after,
+            added: added.filter((draft) => cloudOf(draft, scopes) < 0),
+            deleted: deleted.filter((draft) => !isMarkup(draft, ops)),
+            changed: new Set([...fresh, ...unmatched(after, before, true)]),
+            kept: sharedParts(fresh, before),
+          }),
+        }
+      : {}),
   };
 }
