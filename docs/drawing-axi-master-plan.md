@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| Status | `drawing-axi` 0.3.24 is on npm with signed provenance. Version 0.3.25 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
+| Status | `drawing-axi` 0.3.25 is on npm with signed provenance. Version 0.3.26 is prepared for release. It is tested on 27 real sheets from three design offices: two offices' plots measure within 10% of people's bills at the default settings; the third office's prints are pictures, and the tool now says so. The Comis apps pack pins it, and a real model through the whole Comis stack drafted a real level's bill of quantities and answered nine Hebrew questions about the drawings. Next: the owner's own install (M9), and the work list in the implementation plan §7.3. |
 | Date | 2026-11-20 |
 | Design | `drawing-axi-design.md` |
 | Implementation plan | `drawing-axi-implementation-plan.md` (tasks T1 to T30, test plan) |
@@ -82,7 +82,8 @@ Updated 2026-11-20.
 | Release 0.3.22 | **Released** | Makes `summary --legend` with a box that cuts off a legend row list that row's pipe under `unassigned` with its metres, the check `legend rows left out` naming the row; makes `summary` refuse any `--empties` reason for a legend system's own-style runs inside the main view; puts each system `bill --confirm` takes in into the answer (`confirmed`, `must_ask`); and holds a `bill --min-label-runs` under the default that files a held colour until `--confirm` names its system |
 | Release 0.3.23 | **Released** | Reads the flow arrows of a large sheet by the ends of their strokes, so `edit --check` and `add_arrow` no longer slow down with the square of the stroke count; the arrows and the output are unchanged |
 | Release 0.3.24 | **Released** | Adds `edit --check --keep-out`, which tests an edit against areas the caller names in sheet points: the line inside each area before and after, where new line enters, any line of the edited run's style still there, and the unchanged runs each new path crosses that the old run did not; without the flag the output is unchanged |
-| Release 0.3.25 | **Prepared** | Adds `bill --outside '<group>=<reason>'` and an `outside` column in `--rows`: pipe outside the approved quantity is in no floor, set or building total and has a subtotal of its own, so the bill's last row is the quantity the answer gives; refuses a group whose given name says it is outside until `--outside` or `--in-total` says which it is; without such a group the output is unchanged |
+| Release 0.3.25 | **Released** | Adds `bill --outside '<group>=<reason>'` and an `outside` column in `--rows`: pipe outside the approved quantity is in no floor, set or building total and has a subtotal of its own, so the bill's last row is the quantity the answer gives; refuses a group whose given name says it is outside until `--outside` or `--in-total` says which it is; without such a group the output is unchanged |
+| Release 0.3.26 | **Prepared** | Makes `bill --outside` refuse a system the legend names, by its own name, by a name `summary --system` or `--assign` gave its line, or by the colour or layer that files it: `--outside` is only for unverified or background lines; every other bill is unchanged |
 
 ## 3. Workstreams
 
