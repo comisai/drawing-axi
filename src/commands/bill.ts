@@ -72,7 +72,7 @@ import { countText } from './labels.ts';
 import { markNotRelevant, notesDiffer } from './notes.ts';
 import {
   legendCaptions,
-  legendTakes,
+  legendCaptionsTaken,
   outsideKey,
   readOutside,
   refuseUnsaid,
@@ -3363,9 +3363,18 @@ export async function bill(input: CommandInput): Promise<string> {
   // row's own outside cell. Every group the bill adds up can be named.
   const allLines = [...lines.values()].flatMap((m) => [...m.values()]);
   const billExtra = extra.filter((e) => e.to === 'bill');
-  // The systems the legend names, which are never outside: each by its own
-  // name, and by the name or the key that files a line its legend gives.
+  // The systems the legend names, each by its own name and by the name or
+  // key that files a line its legend gives.
   const ofLegend = new Map<string, string>();
+  const overrideCaptions = new Map<string, Set<string>>();
+  const trackEvidence = list(input.values, 'outside-legend').length > 0;
+  const rememberCaptions = (name: string, captions: string[]) => {
+    if (!trackEvidence) return;
+    const key = outsideKey(name);
+    const known = overrideCaptions.get(key) ?? new Set<string>();
+    for (const caption of captions) known.add(caption);
+    overrideCaptions.set(key, known);
+  };
   const isLegend = (name: string, caption: string) => {
     const key = outsideKey(name);
     if (key && !ofLegend.has(key)) ofLegend.set(key, caption);
@@ -3384,19 +3393,26 @@ export async function bill(input: CommandInput): Promise<string> {
     if (captions.has(outsideKey(l.system))) isLegend(l.system, l.system);
   for (const s of sheets) {
     for (const y of rows(s.doc, 'systems')) {
-      const caption = legendTakes(s.doc, text(y.selector));
-      if (caption) isLegend(text(y.system), caption);
+      const taken = legendCaptionsTaken(s.doc, text(y.selector));
+      if (!taken.length) continue;
+      isLegend(text(y.system), taken.join(' / '));
+      rememberCaptions(text(y.system), taken);
     }
     for (const u of rows(s.doc, 'unassigned')) {
       const filed = filedRow(assign, u);
-      const caption = filed && legendTakes(s.doc, text(u.selector));
-      if (!filed || !caption) continue;
-      isLegend(filed.system, caption);
-      isLegend(filed.key, caption);
+      if (!filed) continue;
+      const taken = legendCaptionsTaken(s.doc, text(u.selector));
+      if (!taken.length) continue;
+      isLegend(filed.system, taken.join(' / '));
+      isLegend(filed.key, taken.join(' / '));
+      rememberCaptions(filed.system, taken);
     }
   }
   const outside = readOutside(input, {
     legend: ofLegend,
+    lines: allLines,
+    captions: overrideCaptions,
+    summaries: sheets.map((s) => s.doc),
     names: [
       ...allLines.map((l) => l.system),
       ...[...counted.values()].flat().map((l) => l.text),
@@ -3458,16 +3474,22 @@ export async function bill(input: CommandInput): Promise<string> {
         quantity: `row ${e.line} of the --rows file`,
       })),
   ]);
+  const legendOverrides = [...outside.legendOverrides.values()];
+  const overrideOf = (l: Line) =>
+    outside.legendOverrides.get(outsideKey(l.system));
+  const lineReasonOf = (l: Line) =>
+    overrideOf(l)?.reason ?? outside.reasonOf(l.system, l.filed);
   const extraOutside = (e: ExtraRow): string | null =>
     e.outside ?? outside.reasonOf(e.values.description ?? '');
   const anyOutside =
-    allLines.some((l) => outside.reasonOf(l.system, l.filed) !== null) ||
+    allLines.some((l) => lineReasonOf(l) !== null) ||
     [...counted.values()]
       .flat()
       .some((l) => outside.reasonOf(l.text) !== null) ||
     billExtra.some((e) => extraOutside(e) !== null);
   // Their rows, written after every floor's total, and what each group holds.
   const outsideRows: Cell[][] = [];
+  const overrideReasons = new Map<Cell[], string>();
   const outsideGroups = new Map<
     string,
     {
@@ -3598,7 +3620,9 @@ export async function bill(input: CommandInput): Promise<string> {
                 r1(l.byWidth),
                 r1(Math.max(0, l.length - l.byLabel - l.byWidth)),
               ) || null;
-      const reason = outside.reasonOf(l.system, l.filed);
+      const reason = lineReasonOf(l);
+      const override = overrideOf(l);
+      if (override) overrideReasons.set(cells, override.reason);
       put(cells, { name: l.system, code: l.filed }, reason);
       if (reason === null) {
         metres += quantity;
@@ -3811,6 +3835,7 @@ export async function bill(input: CommandInput): Promise<string> {
         value: number;
         floors: string[];
         outside: boolean;
+        overrideReason: string | null;
       }
     >();
     billRows.forEach((cells, i) => {
@@ -3821,13 +3846,19 @@ export async function bill(input: CommandInput): Promise<string> {
       );
       const isOutside = outsideSet.has(cells);
       if (isOutside) named[0] = w.outsideItem(String(named[0] ?? ''));
-      const key = [isOutside, ...named.map((v) => v ?? '')].join('\u0000');
+      const overrideReason = overrideReasons.get(cells) ?? null;
+      const key = [
+        isOutside,
+        ...named.map((v) => v ?? ''),
+        overrideReason,
+      ].join('\u0000');
       const it = items.get(key) ?? {
         cells: named,
         refs: [],
         value: 0,
         floors: [],
         outside: isOutside,
+        overrideReason,
       };
       items.set(key, it);
       const floor = String(cells[C.floor]);
@@ -3842,6 +3873,7 @@ export async function bill(input: CommandInput): Promise<string> {
       refs: string[];
       value: number;
       floors: string[];
+      overrideReason: string | null;
     }) => {
       const r = summaryRows.length + 2;
       const value = round(it.value, 3);
@@ -3853,6 +3885,7 @@ export async function bill(input: CommandInput): Promise<string> {
         it.floors.join('; '),
         null,
         { formula: `IF(F${r}="","",D${r}*F${r})`, value: '' },
+        ...(legendOverrides.length ? [it.overrideReason] : []),
       ]);
       return it.cells[2] === w.metre ? value : 0;
     };
@@ -4157,6 +4190,8 @@ export async function bill(input: CommandInput): Promise<string> {
     detail: string,
     next: string | null = null,
   ) => gapRows.push([floor, sheet, item, detail, next]);
+  for (const override of legendOverrides)
+    gap(null, null, override.system, w.outsideRemark(override.reason));
   const kindsShown = labelSaves.length > 0;
   const headsShown = perHead.length > 0;
   for (const floor of floors) {
@@ -4543,7 +4578,10 @@ export async function bill(input: CommandInput): Promise<string> {
       ? [
           {
             name: w.summary,
-            columns: [...w.summaryColumns],
+            columns: [
+              ...w.summaryColumns,
+              ...(legendOverrides.length ? [w.billColumns[12]] : []),
+            ],
             rows: summaryRows,
             rtl,
           },
@@ -4673,6 +4711,7 @@ export async function bill(input: CommandInput): Promise<string> {
           })),
         }
       : undefined,
+    legendOverrides,
     resembled: [...resembledKeys].flatMap(([key, r]) =>
       r
         ? [
@@ -4935,9 +4974,7 @@ export async function bill(input: CommandInput): Promise<string> {
     .map((t) => `${t.name} ${t.rows.length}`)
     .join(', ');
   const systemsN = new Set(
-    allLines
-      .filter((l) => outside.reasonOf(l.system, l.filed) === null)
-      .map((l) => l.system),
+    allLines.filter((l) => lineReasonOf(l) === null).map((l) => l.system),
   ).size;
   const view: ListView = {
     key: 'floors',
@@ -5026,6 +5063,11 @@ export async function bill(input: CommandInput): Promise<string> {
     ],
     tables: [
       {
+        key: 'legend_overrides',
+        rows: legendOverrides.map((override) => ({ ...override })),
+        columns: ['system', 'bill_scope', 'scope', 'evidence', 'reason'],
+      },
+      {
         key: 'rooms',
         // Written whenever a summary names a room, the Rooms sheet is listed
         // here only when asked: its rows would push the answer down.
@@ -5046,12 +5088,20 @@ export async function bill(input: CommandInput): Promise<string> {
       },
       { key: 'answer', rows: answer.rows, columns: ['kind', 'code', 'text'] },
     ],
-    uncut: ['retitled', 'answer'],
+    uncut: ['legend_overrides', 'retitled', 'answer'],
     help: help.slice(0, 3),
     full: input.values.full === true,
     narrower: 'fewer summaries',
   };
-  return listOutput(units === 'ft' ? feetDoc(view) : view);
+  if (units !== 'ft') return listOutput(view);
+  const feet = feetDoc(view);
+  // Evidence quotes keep the wording on the drawing, even in a bill in feet.
+  const evidence = view.tables?.find((t) => t.key === 'legend_overrides');
+  if (evidence && feet.tables)
+    feet.tables = feet.tables.map((t) =>
+      t.key === evidence.key ? evidence : t,
+    );
+  return listOutput(feet);
 }
 
 /** The row's total: its quantity times its unit price, empty until priced. */

@@ -43,6 +43,7 @@ import { usage } from '../errors.ts';
 import type { Row } from '../output/views.ts';
 import { NO_LAYER, round, str } from './common.ts';
 import type { NotesDiffer } from './notes.ts';
+import type { LegendOverride } from './outside.ts';
 import { captionWords, placedZeroOf } from './placed-zero.ts';
 
 type Json = Record<string, unknown>;
@@ -387,6 +388,8 @@ export interface AnswerInput {
         }>;
       }
     | undefined;
+  /** Legend systems explicitly excluded from the bill's scope. */
+  legendOverrides?: readonly LegendOverride[];
   /** Pipe metres per head on each floor with heads and pipe. */
   perHead?: ReadonlyArray<{
     floor: string;
@@ -960,6 +963,9 @@ export function answerOf(a: AnswerInput): Answer {
             })),
           },
         }
+      : {}),
+    ...(a.legendOverrides?.length
+      ? { legend_overrides: a.legendOverrides }
       : {}),
     ask_over_pct: a.askOver,
     unassigned: asked.map((c) => ({

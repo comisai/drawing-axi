@@ -36,6 +36,21 @@ import {
   usageLine,
 } from './table.ts';
 
+const BILL_SCOPE_FLAGS = {
+  'bill-scope': {
+    type: 'string',
+    value: '<scope>',
+    summary: 'Name the trade or scope this bill covers, for --outside-legend',
+  },
+  'outside-legend': {
+    type: 'string',
+    multiple: true,
+    value: "'<system>=<other scope>|<evidence>'",
+    summary:
+      'Exclude a legend system of another scope. Quote its caption after legend: or a note naming it and its scope after note:.',
+  },
+} as const satisfies Record<string, FlagSpec>;
+
 /** How near a colour must lie to one legend swatch to resemble it. */
 const RESEMBLE_FLAG = {
   type: 'string',
@@ -482,7 +497,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         required: true,
         value: '<file.xlsx>',
-        summary: 'The workbook: Bill, Coverage, Unassigned, Gaps',
+        summary: 'Workbook path',
       },
       overlap: {
         type: 'string',
@@ -494,21 +509,19 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: '<rows.csv>',
         summary:
-          'Extra rows: floor, description, size, unit, quantity, basis, remarks, outside (a reason); to = gaps for a gap',
+          'CSV of extra bill or gap rows, with reasons in the outside column',
       },
       counts: {
         type: 'string',
         multiple: true,
         value: "'<floor>=<counts.json>'",
-        summary:
-          "A sheet's labels --count --save or tags --save, netted by --overlap",
+        summary: 'Saved label or tag counts, netted by --overlap',
       },
       assign: {
         type: 'string',
         multiple: true,
         value: "'<#rrggbb|selector>=<system>'",
-        summary:
-          'File an unassigned colour, or layer as measure --group names it, as a system',
+        summary: 'File an unassigned colour or layer under a system',
       },
       outside: {
         type: 'string',
@@ -517,6 +530,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary:
           'Unverified or background lines only, not a legend system: own subtotal, in no total',
       },
+      ...BILL_SCOPE_FLAGS,
       'in-total': {
         type: 'string',
         multiple: true,
@@ -527,8 +541,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<floor>=<n>'",
-        summary:
-          'A typical floor of n storeys: Summary counts the building; a range floor (6-9) counts each',
+        summary: 'Repeat a typical floor n times in the building total',
       },
       sheet: {
         type: 'string',
@@ -540,13 +553,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<own>=<new>'",
-        summary:
-          "Retitle a bill sheet; one a --sheet takes is '<own> (drawing)'",
+        summary: 'Retitle a sheet of the bill',
       },
       rooms: {
         type: 'boolean',
-        summary:
-          'A Rooms sheet: rooms per floor and building; on whenever a summary names one',
+        summary: 'Rooms per floor and building, on when a summary names one',
       },
       'no-rooms': {
         type: 'boolean',
@@ -555,7 +566,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'room-names': {
         type: 'string',
         value: "'<name>|<name>'",
-        summary: 'Count exactly these room names, not those --rooms takes',
+        summary: 'Count exactly these room names',
       },
       lang: {
         type: 'string',
@@ -565,25 +576,23 @@ export const COMMANDS: readonly CommandSpec[] = [
       'ask-over': {
         type: 'string',
         value: '<pct>',
-        summary:
-          'The answer asks about a colour over this % of a floor’s bill, default 5',
+        summary: 'Ask about colours over this % of floor metres, default 5',
       },
       'labelled-share': {
         type: 'string',
         value: '<pct>',
         summary:
-          'File a colour by its whole label list only when labels lie along this % of it, default 10; 0 for any',
+          'Minimum % of a colour’s run length to file by labels, default 10',
       },
       'label-words': {
         type: 'string',
         value: '<on|off>',
-        summary:
-          'File a colour by labels naming one legend row in its words, default on',
+        summary: 'File by words shared with a legend row, default on',
       },
       'min-label-runs': {
         type: 'string',
         value: '<n>',
-        summary: 'File a colour by its labels only on n of its runs, default 2',
+        summary: 'Minimum labelled runs to file a colour, default 2',
       },
       confirm: {
         type: 'string',
@@ -595,8 +604,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'[<floor>=]<labels.json>'",
-        summary:
-          "A sheet's labels --save: Coverage lists each label kind no row files",
+        summary: 'Saved labels for Coverage to list unfiled kinds',
       },
       'not-quantity': {
         type: 'string',
@@ -641,8 +649,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<title|view>=<word>'",
-        summary:
-          'Title words alone, or a view word opening it, make a caption no symbol',
+        summary: 'Ignore a caption by title word or opening view word',
       },
       units: {
         ...UNITS_FLAG,
@@ -656,8 +663,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         alone: true,
         value: '<file.xlsx>',
-        summary:
-          'On its own: pass if each cell is as written, else which sheet differs (exit 1)',
+        summary: 'On its own, check whether each workbook cell is as written',
       },
       full: FULL_FLAG,
     },
@@ -948,7 +954,6 @@ export async function main(argv: string[], io: Io): Promise<number> {
       spec = found;
       rest = argv.slice(1);
     }
-    usageText = usageLine(spec);
     const beforeTerminator = rest.includes('--')
       ? rest.slice(0, rest.indexOf('--'))
       : rest;
@@ -956,6 +961,23 @@ export async function main(argv: string[], io: Io): Promise<number> {
       io.stdout(commandHelp(spec));
       return 0;
     }
+    // Keep the bill's diagnostic usage and flags as before for existing calls.
+    if (
+      spec.name === 'bill' &&
+      !Object.keys(BILL_SCOPE_FLAGS).some((flag) =>
+        beforeTerminator.some(
+          (arg) => arg === `--${flag}` || arg.startsWith(`--${flag}=`),
+        ),
+      )
+    ) {
+      const {
+        'bill-scope': _scope,
+        'outside-legend': _outside,
+        ...flags
+      } = spec.flags;
+      spec = { ...spec, flags };
+    }
+    usageText = usageLine(spec);
     const parsed = parseCommand(spec, rest);
     if (spec.name === 'help') {
       const target = parsed.positionals[0];

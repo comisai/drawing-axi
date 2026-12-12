@@ -9,13 +9,12 @@
 // it is, --outside or --in-total: the words only raise the question. A
 // legend's caption is the sheet's own name for its pipe and is not read so.
 //
-// --outside is for lines nothing on the sheet vouches for. A system the
-// sheet's legend names is not one, however short it is or whatever name a
-// --system or an --assign gave its line, so it is refused (legendTakes).
+// --outside is for lines nothing on the sheet vouches for. A legend system
+// needs --outside-legend, with the bill's scope, its own scope and evidence.
 
 import type { CommandInput } from '../cli/table.ts';
 import { usage } from '../errors.ts';
-import { captionName, list, selectorParts } from './common.ts';
+import { captionName, list, selectorParts, str } from './common.ts';
 
 type Json = Record<string, unknown>;
 const MAX_TEXT = 200;
@@ -150,6 +149,10 @@ function takesLine(selector: string, line: string): 'all' | 'style' | null {
  * none is taken as named.
  */
 export function legendTakes(doc: Json, selector: string): string | null {
+  return legendCaptionsTaken(doc, selector).join(' / ') || null;
+}
+
+export function legendCaptionsTaken(doc: Json, selector: string): string[] {
   const lines = legendLines(doc);
   const captions = lines
     .filter(({ line }) => {
@@ -161,7 +164,7 @@ export function legendTakes(doc: Json, selector: string): string | null {
       return takers.length <= lines.filter((l) => l.line === line).length;
     })
     .map((l) => l.caption);
-  return captions.length ? [...new Set(captions)].join(' / ') : null;
+  return [...new Set(captions)];
 }
 
 /** What the bill adds up, by the names --outside and --in-total take. */
@@ -177,6 +180,22 @@ export interface GroupNames {
    * that takes one: the legend's name for it.
    */
   legend: ReadonlyMap<string, string>;
+  lines: ReadonlyArray<{
+    system: string;
+    filed: string | null;
+    length: number;
+    once: number;
+  }>;
+  captions: ReadonlyMap<string, ReadonlySet<string>>;
+  summaries: readonly Json[];
+}
+
+export interface LegendOverride {
+  system: string;
+  bill_scope: string;
+  scope: string;
+  evidence: string;
+  reason: string;
 }
 
 export interface Outside {
@@ -185,6 +204,8 @@ export interface Outside {
    * A colour or layer named by its own key goes before its system.
    */
   reasonOf: (name: string, key?: string | null) => string | null;
+  /** A reasoned scope exclusion applies only to measured system rows. */
+  legendOverrides: ReadonlyMap<string, LegendOverride>;
   /** Whether the caller named the group either way. */
   said: (name: string, key?: string | null) => boolean;
 }
@@ -237,7 +258,14 @@ export function readOutside(input: CommandInput, groups: GroupNames): Outside {
     inTotal.add(outsideKey(name));
   }
   refuseLegend(named, groups.legend);
+  const confirmed = new Set(list(input.values, 'confirm').map(outsideKey));
+  const legendOverrides = readLegendOverrides(
+    input,
+    groups,
+    (key) => outside.has(key) || inTotal.has(key) || confirmed.has(key),
+  );
   return {
+    legendOverrides,
     reasonOf: (name, key) => {
       const k = key ? outsideKey(key) : null;
       if (k !== null && outside.has(k)) return outside.get(k) as string;
@@ -245,10 +273,143 @@ export function readOutside(input: CommandInput, groups: GroupNames): Outside {
       return outside.get(outsideKey(name)) ?? null;
     },
     said: (name, key) =>
+      legendOverrides.has(outsideKey(name)) ||
       [name, key ?? name].some(
         (n) => outside.has(outsideKey(n)) || inTotal.has(outsideKey(n)),
       ),
   };
+}
+
+// Compare scope as whole words without interpreting any trade name.
+const phrase = (value: string): string =>
+  (
+    value
+      .normalize('NFKC')
+      .toLowerCase()
+      .match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
+  ).join(' ');
+const hasPhrase = (value: string, part: string): boolean =>
+  !!part && ` ${phrase(value)} `.includes(` ${part} `);
+const vagueScope =
+  /^(?:other|another|different)(?: trade| scope)?$|^(?:outside|out of scope|not applicable|n a|unknown|unspecified|none|tbd|background|reference only|unverified|exclude|excluded)$/;
+const namedScope = (scope: string): boolean => {
+  const key = phrase(scope);
+  return (
+    scope.length <= MAX_TEXT &&
+    /\p{L}/u.test(key) &&
+    !vagueScope.test(key) &&
+    !NO_REASON.test(key)
+  );
+};
+
+/** The caller states the scope, and the summary supplies the quoted evidence. */
+function readLegendOverrides(
+  input: CommandInput,
+  groups: GroupNames,
+  alreadySaid: (key: string) => boolean,
+): Map<string, LegendOverride> {
+  const requested = list(input.values, 'outside-legend');
+  const billScope = (str(input.values, 'bill-scope') ?? '').trim();
+  const overrides = new Map<string, LegendOverride>();
+  if (!requested.length) {
+    if (str(input.values, 'bill-scope') !== undefined)
+      throw usage('--bill-scope goes with --outside-legend.');
+    return overrides;
+  }
+  if (!namedScope(billScope))
+    throw usage(
+      '--outside-legend needs --bill-scope with the name of the trade or scope this bill covers.',
+    );
+
+  const billKey = phrase(billScope);
+  const systems = new Map<string, { name: string; keys: Set<string> }>();
+  for (const line of groups.lines) {
+    if (!(line.length > 0 || line.once > 0)) continue;
+    const key = outsideKey(line.system);
+    const group = systems.get(key) ?? {
+      name: line.system,
+      keys: new Set<string>(),
+    };
+    if (line.filed) group.keys.add(outsideKey(line.filed));
+    systems.set(key, group);
+  }
+  for (const value of requested) {
+    const bar = value.indexOf('|');
+    const at = value.lastIndexOf('=', bar);
+    const key = outsideKey(value.slice(0, at));
+    const scope = value.slice(at + 1, bar).trim();
+    const found = /^(legend|note):\s*(.+)$/is.exec(value.slice(bar + 1).trim());
+    const quote = found?.[2]?.trim() ?? '';
+    if (
+      bar < 0 ||
+      at < 1 ||
+      !namedScope(scope) ||
+      !found ||
+      !quote ||
+      quote.length > MAX_TEXT ||
+      !/\p{L}|\p{N}/u.test(quote) ||
+      NO_REASON.test(quote) ||
+      vagueScope.test(phrase(quote))
+    )
+      throw usage(
+        "--outside-legend takes '<system>=<other scope>|legend: <caption>' or '<system>=<other scope>|note: <quote>'. Name the other scope and give specific drawing evidence.",
+      );
+
+    const system = systems.get(key);
+    const legendName = groups.legend.get(key);
+    if (!system || !legendName)
+      throw usage(
+        '--outside-legend must name a measured legend system as it appears in the bill.',
+      );
+    if (overrides.has(key))
+      throw usage(
+        '--outside-legend names a system twice. Give one reason for each system.',
+      );
+    if ([key, ...system.keys].some(alreadySaid))
+      throw usage(
+        'A system or its filing key is given both --outside-legend and --outside, --in-total or --confirm.',
+      );
+
+    const captions = [...(groups.captions.get(key) ?? [legendName])];
+    if (
+      phrase(scope) === billKey ||
+      [system.name, ...captions].some((c) => hasPhrase(c, billKey))
+    )
+      throw usage(
+        '--outside-legend cannot exclude a system in the bill’s own scope.',
+      );
+    if (new Set(captions.map(outsideKey)).size > 1)
+      throw usage(
+        '--outside-legend needs one legend system. Use separate bill names for lines from different legend captions.',
+      );
+
+    const source = found[1]?.toLowerCase();
+    const quoteKey = phrase(quote);
+    const backed =
+      source === 'legend'
+        ? captions.some((c) => outsideKey(c) === outsideKey(quote))
+        : [system.name, ...captions].some((name) =>
+            hasPhrase(quote, phrase(name)),
+          ) &&
+          hasPhrase(quote, phrase(scope)) &&
+          groups.summaries.some((doc) =>
+            rows(doc, 'notes').some((n) => hasPhrase(text(n.text), quoteKey)),
+          );
+    if (!backed)
+      throw usage(
+        'Quote the system’s caption from the legend or a saved drawing note that names the system and the other scope.',
+      );
+
+    const evidence = `${source}: ${quote}`;
+    overrides.set(key, {
+      system: system.name,
+      bill_scope: billScope,
+      scope,
+      evidence,
+      reason: `${scope}, outside ${billScope} (${evidence})`,
+    });
+  }
+  return overrides;
 }
 
 /** Refuses --outside of systems the sheet's legend names. */
