@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.30
+
+- Read short codes beside established legend rows. `bill --outside-legend` accepts scope captions mixed with compatible codes and corroborated zone words.
+- Cap `--legend-style-m` at 0.5 m and record explicit settings in Coverage and `bill --check`. Refuse `--empties` when it would remove an entire legend system.
+- List boxed-out unassigned colours and runs with size labels with their metres in Unassigned and ask the owner about them.
+- Refuse bills made from summaries with legend rows left out, and require an attached label or owner confirmation to exclude a newly filed colour.
+- Check both workbooks with `bill --check <file.xlsx> --against <other.xlsx>` to refuse repeated approved measured rows.
+
 ## 0.3.29
 
 - `bill --outside-legend` takes one override for a colour with several captions when each caption names the other scope. The quoted caption or saved note must name that scope. Mixed colours and captions naming the bill’s scope are refused. The bill, answer and `bill --check` give the colour, all captions and the reason.

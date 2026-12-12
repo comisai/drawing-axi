@@ -149,9 +149,7 @@ describe('summary and a system labelled on its own runs', () => {
     );
   });
 
-  // Its runs are drawn in its legend sample's style: --empties takes them
-  // only under --legend-style-m (test/contract/empties-style.test.ts).
-  it('takes --empties with a reason for a system whose code is written alone, with no number or size', async () => {
+  it('refuses to empty an entire legend system when its code is written alone', async () => {
     const r = await run(
       'summary',
       'marks-right.pdf',
@@ -161,29 +159,16 @@ describe('summary and a system labelled on its own runs', () => {
       SHORT_BOX,
       '--empties',
       'SW - Storm water=a test reason',
-      '--legend-style-m',
-      '20',
     );
-    assert.equal(r.code, 0, r.stdout);
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(
+      String(body(r.stdout).message),
+      /^SW - Storm water is drawn in its legend style/,
+    );
   });
 
   for (const file of ['none-right.pdf', 'none-bottom.pdf'])
-    it(`takes --empties with a reason for the same system with no labels of its own (${file})`, async () => {
-      const plain = await run(
-        'summary',
-        file,
-        '--exclude',
-        LONG_BOX,
-        '--exclude',
-        SHORT_BOX,
-        '--empties',
-        'Storm water=a test reason',
-      );
-      assert.equal(plain.code, 2, plain.stdout);
-      assert.match(
-        String(body(plain.stdout).message),
-        /^Storm water is drawn in its legend style here \(11 m in 2 runs/,
-      );
+    it(`refuses to empty the entire legend system with no labels of its own (${file})`, async () => {
       const r = await run(
         'summary',
         file,
@@ -193,13 +178,11 @@ describe('summary and a system labelled on its own runs', () => {
         SHORT_BOX,
         '--empties',
         'Storm water=a test reason',
-        '--legend-style-m',
-        '20',
       );
-      assert.equal(r.code, 0, r.stdout);
+      assert.equal(r.code, 2, r.stdout);
       assert.match(
-        String(body(r.stdout).emptied),
-        /^Storm water 11 m \(named by --empties: a test reason\)/,
+        String(body(r.stdout).message),
+        /^Storm water is drawn in its legend style here \(11 m in 2 runs/,
       );
     });
 

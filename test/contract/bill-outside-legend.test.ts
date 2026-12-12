@@ -236,6 +236,8 @@ for (const c of CONVENTIONS)
         `F1=${c.id}.json`,
         '--assign',
         `#777777=${c.small}`,
+        '--confirm',
+        c.small,
         '--outside',
         `${c.own}=no label`,
         '--outside',
@@ -264,20 +266,20 @@ for (const c of CONVENTIONS)
         );
         assert.match(said, RULE);
       }
-      for (const file of [`${c.id}-left`, `${c.id}-cut`])
-        for (const name of [c.own, c.smallLine.color]) {
-          const said = await refused(
-            ...bill(
-              file,
-              '--assign',
-              `${c.smallLine.color}=${c.own}`,
-              '--outside',
-              `${name}=no label`,
-            ),
-          );
-          assert.match(said, RULE);
-          assert.ok(said.includes(c.small), said);
-        }
+      for (const name of [c.own, c.smallLine.color]) {
+        const args = [
+          '--assign',
+          `${c.smallLine.color}=${c.own}`,
+          '--outside',
+          `${name}=no label`,
+        ];
+        const said = await refused(...bill(`${c.id}-left`, ...args));
+        assert.match(said, RULE);
+        assert.ok(said.includes(c.small), said);
+        const cut = await runBinary(bill(`${c.id}-cut`, ...args), dir);
+        assert.equal(cut.code, 2, cut.stdout);
+        assert.match(String(body(cut.stdout).message), /legend rows left out/);
+      }
     });
 
     it('is refused where another floor names it by --system', async () => {

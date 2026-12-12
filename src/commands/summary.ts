@@ -1179,9 +1179,13 @@ export async function summary(input: CommandInput): Promise<string> {
   const styleFlag = str(input.values, 'legend-style-m');
   const legendStyleM =
     styleFlag === undefined ? LEGEND_STYLE_M : Number(styleFlag);
-  if (!Number.isFinite(legendStyleM) || legendStyleM <= 0)
+  if (
+    !Number.isFinite(legendStyleM) ||
+    legendStyleM <= 0 ||
+    legendStyleM > LEGEND_STYLE_M
+  )
     throw usage(
-      `--legend-style-m takes metres above 0: runs the boxes leave out in a system's own legend style may total less than that before --empties is refused, default ${LEGEND_STYLE_M}`,
+      `--legend-style-m takes metres above 0 and at most ${LEGEND_STYLE_M}, the default: runs in a system's own legend style at or above this length are protected`,
     );
   const cutFlag = str(input.values, 'cut-share');
   const cutShare = cutFlag === undefined ? CUT_SHARE : Number(cutFlag);
@@ -1799,6 +1803,123 @@ export async function summary(input: CommandInput): Promise<string> {
         out: round(Math.max(0, wholeM - keptM), 2),
         whole: round(wholeM, 2),
       };
+  }
+  const excludedRuns: Array<{
+    selector: string;
+    length_m: number;
+    labels: string;
+  }> = [];
+  if (excluded.length && scale) {
+    const auditExclude = [
+      ...legendBoxes,
+      ...viewBoxes,
+      ...cutRows.map(boxFlag),
+    ];
+    const ignored = auditExclude.map((box) => parseBox(box, 'exclude'));
+    const assignedPicks = [...named]
+      .filter(([group]) => isAssigned(group))
+      .flatMap(([, system]) => pickLayers(sheet, system.selector));
+    const listedApart = [...named]
+      .filter(([group, system]) => !isAssigned(group) && system.layer)
+      .flatMap(([, system]) => pickLayers(sheet, system.selector));
+    const candidates = new Map<string, boolean>();
+    for (const stroke of sheet.strokes) {
+      if (sheet.layers[stroke.layer]?.hidden) continue;
+      const selector = `${sheet.layers[stroke.layer]?.name ?? NO_LAYER}@${colorHex(stroke.color)}`;
+      if (candidates.get(selector)) continue;
+      const pts = stroke.pts;
+      for (let i = 0; i + 3 < pts.length; i += 2) {
+        const x = ((pts[i] ?? 0) + (pts[i + 2] ?? 0)) / 2;
+        const y = ((pts[i + 1] ?? 0) + (pts[i + 3] ?? 0)) / 2;
+        if (
+          !excluded.some((b) => inBox(b, x, y)) ||
+          ignored.some((b) => inBox(b, x, y))
+        )
+          continue;
+        const unassigned =
+          ((!isGrey(stroke.color) && !isPale(stroke.color)) ||
+            listedApart.some((pick) => takes(pick, stroke))) &&
+          !assignedPicks.some((pick) => takes(pick, stroke));
+        candidates.set(selector, unassigned);
+        break;
+      }
+    }
+    const selectors = [...candidates.keys()];
+    for (let i = 0; i < selectors.length; i += MAX_GROUPS) {
+      const batch = selectors.slice(i, i + MAX_GROUPS);
+      const group = batch.map((selector, j) => `cut${j}=${selector}`);
+      const before = await run(
+        measure,
+        {
+          group,
+          ...sizing,
+          'audit-labels': true,
+          exclude: auditExclude,
+        },
+        'exclusion audit before',
+      );
+      const after = await run(
+        measure,
+        {
+          group,
+          ...sizing,
+          exclude: [...exclude, ...viewBoxes],
+        },
+        'exclusion audit after',
+      );
+      if (!before || !after) continue;
+      const kept = new Map(
+        rows(after, 'groups').map((r) => [text(r.group), num(r.length_m)]),
+      );
+      const keptRuns = new Set(
+        rows(after, 'runs').map((r) => JSON.stringify([r.group, r.from, r.to])),
+      );
+      const sizedRuns = new Map<string, Json[]>();
+      for (const r of rows(before, 'runs')) {
+        const g = text(r.group);
+        if (
+          !Array.isArray(r.size_labels) ||
+          keptRuns.has(JSON.stringify([g, r.from, r.to]))
+        )
+          continue;
+        const found = sizedRuns.get(g) ?? [];
+        found.push(r);
+        sizedRuns.set(g, found);
+      }
+      for (const row of rows(before, 'groups')) {
+        const g = text(row.group);
+        const selector = batch[Number(g.slice(3))];
+        const removed = round(num(row.length_m) - (kept.get(g) ?? 0), 3);
+        if (removed <= 0 || !selector) continue;
+        let labelled = 0;
+        const labels = new Set<string>();
+        for (const r of sizedRuns.get(g) ?? []) {
+          const from = r.from as number[];
+          const to = r.to as number[];
+          const share = shareInBoxes(from, to, excluded);
+          if (!share) continue;
+          // A box over the middle of an unsplit segment removes the segment.
+          const middle = excluded.some((b) =>
+            inBox(
+              b,
+              ((from[0] ?? 0) + (to[0] ?? 0)) / 2,
+              ((from[1] ?? 0) + (to[1] ?? 0)) / 2,
+            ),
+          );
+          labelled += num(r.length_m) * (middle ? 1 : share);
+          for (const label of r.size_labels as string[]) labels.add(label);
+        }
+        const metres = candidates.get(selector)
+          ? removed
+          : round(Math.min(removed, labelled), 3);
+        if (metres > 0)
+          excludedRuns.push({
+            selector,
+            length_m: metres,
+            labels: [...labels].join('; '),
+          });
+      }
+    }
   }
   // Pipe in each --open box: measured on its own, by system, with the
   // legend, the views apart and the --exclude boxes left out, and in no
@@ -3427,8 +3548,6 @@ export async function summary(input: CommandInput): Promise<string> {
     length_m: number;
     why: string;
     reason?: string;
-    /** Emptied by a --system that takes its colour, not by the boxes. */
-    bySystem?: boolean;
   }> = [];
   // A --system that takes a legend row's colour leaves that row to it: the
   // legend system is measured only as the --system's selector takes it. A
@@ -3437,13 +3556,8 @@ export async function summary(input: CommandInput): Promise<string> {
   // that many metres of them, drops the legend system's pipe from every
   // system and total (a `band` or style selector over a line drawn thinner,
   // say). Refused as --empties is for such runs, whatever its reason: that
-  // pipe is the legend system's. A --legend-style-m raised over the default
-  // lets it go, and the answer still asks about it with its metres.
-  const heldByFlag: string[] = [];
+  // pipe is the legend system's.
   const styleRule = `--empties takes no reason for such a run inside the main view${view ? ` (${boxFlag(view.box)})` : ". No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken"}. --legend-style-m <m> sets the least length refused, default ${LEGEND_STYLE_M}.`;
-  /** The reason saved for own-style runs a raised --legend-style-m lets go. */
-  const letGo = (m: number): string =>
-    `--legend-style-m ${legendStyleM} lets go ${round(m, 2)} m drawn in its legend style`;
   if (scale && legendRows.length) {
     const measuredOf = (g: string): number =>
       num(
@@ -3452,10 +3566,6 @@ export async function summary(input: CommandInput): Promise<string> {
       );
     const flaggedGroups = [...named].filter(([, n]) => n.basis === 'flag');
     let flagEntries: LegendEntry[] | null = null;
-    const flagEmpties = emptiesOf(
-      emptiesGiven,
-      legendRows.map((r) => captionName(text(r.text))),
-    );
     const ownStyle: string[] = [];
     for (const [g, n] of flaggedGroups) {
       const m = measuredOf(g);
@@ -3500,7 +3610,7 @@ export async function summary(input: CommandInput): Promise<string> {
             group: [`legend=${selector}`],
             exclude: [...legendBoxes, ...viewBoxes],
           },
-          `legend style ${heldByFlag.length + ownStyle.length + 1}`,
+          `legend style ${ownStyle.length + 1}`,
         );
         const plan: MeasuredRun[] = rows(doc, 'runs').flatMap((x) => {
           const from = x.from as number[] | undefined;
@@ -3521,21 +3631,7 @@ export async function summary(input: CommandInput): Promise<string> {
         });
         const inStyle = runsInStyle(strokes, plan, styles);
         const styleM = inStyle.reduce((t, x) => t + x.length_m, 0);
-        if (styleM < legendStyleM) {
-          if (styleM < LEGEND_STYLE_M) continue;
-          const reason =
-            flagEmpties.named.find((e) => e.system === system)?.reason ??
-            letGo(styleM);
-          heldByFlag.push(system);
-          emptied.push({
-            system,
-            length_m: round(styleM, 2),
-            why: `${reason}; --system ${g} takes its colour and measures ${round(m, 2)} m`,
-            reason,
-            bySystem: true,
-          });
-          continue;
-        }
+        if (styleM < legendStyleM) continue;
         const longest = [...inStyle].sort((a, b) => b.length_m - a.length_m)[0];
         const at = (q: number[]) =>
           `${Math.round(q[0] ?? 0)},${Math.round(q[1] ?? 0)}`;
@@ -3549,6 +3645,38 @@ export async function summary(input: CommandInput): Promise<string> {
       throw usage(
         `${ownStyle.join('; ')}: a run in a legend system's own style is that system's pipe. Keep it (drop or widen the --system), and ask in the answer if it puzzles you; ${styleRule}`,
       );
+  }
+  const legendGroup = (g: string): boolean => {
+    if (!isAssigned(g)) return false;
+    const system = named.get(g);
+    if (system?.basis !== 'flag') return true;
+    const picks =
+      namedSystems.find((f) => f.spec === system.selector)?.picks ?? [];
+    return [
+      ...legendRows.map((r) => colourPick(text(r.layer), text(r.color))),
+      ...cutRows.map((r) =>
+        colourPick(sheet.layers[r.layer]?.name ?? NO_LAYER, colorHex(r.color)),
+      ),
+      ...(fromSheet?.systems ?? []).flatMap((r) => r.picks),
+    ].some((pick) => picks.some((p) => picksOverlap(pick, p)));
+  };
+  const refuseEmptyLegend = (g: string, m: number): never => {
+    throw usage(
+      `--empties would leave out all of legend system ${g} (${round(m, 2)} m) on this sheet. Keep its measured length, or use bill --outside-legend if the drawing identifies another scope.`,
+    );
+  };
+  if (wholeDoc && excludedM && allOut(excludedM) && emptiesGiven.length) {
+    const measured = rows(wholeDoc, 'groups').filter(
+      (g) => num(g.length_m) > 0 && legendGroup(text(g.group)),
+    );
+    const given = emptiesOf(
+      emptiesGiven,
+      measured.map((g) => text(g.group)),
+    );
+    const first = measured.find((g) =>
+      given.named.some((e) => e.system === text(g.group)),
+    );
+    if (first) refuseEmptyLegend(text(first.group), num(first.length_m));
   }
   if (wholeDoc && !(excludedM && allOut(excludedM))) {
     const byGroup = (doc: Json | null) =>
@@ -3601,10 +3729,7 @@ export async function summary(input: CommandInput): Promise<string> {
           : b,
       )
       .filter((b) => b.x1 - b.x0 >= part && b.y1 - b.y0 >= part);
-    const empties = emptiesOf(emptiesGiven, [
-      ...byGroup(wholeDoc).keys(),
-      ...heldByFlag,
-    ]);
+    const empties = emptiesOf(emptiesGiven, [...byGroup(wholeDoc).keys()]);
     const { unknown } = empties;
     if (unknown.length)
       throw usage(
@@ -3709,8 +3834,11 @@ export async function summary(input: CommandInput): Promise<string> {
       const ownStyle: string[] = [];
       const lost = gone.filter(([g, m]) => {
         const plan = planBy.get(g) ?? [];
-        if (!plan.length) return false;
         const given = emptiedOf(g);
+        if (!plan.length) {
+          if (given && legendGroup(g)) refuseEmptyLegend(g, m);
+          return false;
+        }
         if (given) {
           // Runs in a legend system's own sample style, in the plan, are its
           // pipe whatever reason is given. A fill in its colour, or a part
@@ -3721,8 +3849,11 @@ export async function summary(input: CommandInput): Promise<string> {
               ? null
               : legendStyleOf(g, plan);
           const styleM = style && style !== 'unread' ? style.m : 0;
-          if (style && style !== 'unread' && styleM >= legendStyleM)
+          if (style && style !== 'unread' && styleM >= legendStyleM) {
             ownStyle.push(style.text);
+            return false;
+          }
+          if (legendGroup(g)) refuseEmptyLegend(g, m);
           if (given.reason) {
             emptied.push({
               system: g,
@@ -3735,7 +3866,6 @@ export async function summary(input: CommandInput): Promise<string> {
           emptied.push({
             system: g,
             length_m: round(m, 2),
-            ...(styleM >= LEGEND_STYLE_M ? { reason: letGo(styleM) } : {}),
             why: `named by --empties${style === 'unread' ? "; its legend sample is on no row of this sheet's legend, so its runs were not checked against the sample's style" : ''}`,
           });
           return false;
@@ -3831,6 +3961,7 @@ export async function summary(input: CommandInput): Promise<string> {
             systems,
             sizes,
             unassigned,
+            excludedRuns,
             unassignedM,
             unassignedShare: totals?.unassigned_share_pct ?? 0,
             spaces,
@@ -3963,15 +4094,11 @@ export async function summary(input: CommandInput): Promise<string> {
       : {}),
     excluded: excludedLine(excluded),
     excluded_pipe: excludedM ? excludedPipe(excludedM) : null,
+    ...(styleFlag === undefined ? {} : { legend_style_m: legendStyleM }),
+    ...(excludedRuns.length ? { excluded_runs: excludedRuns } : {}),
     open_pipe: opened.length ? openLine(opened) : null,
     emptied: emptied.length
-      ? [emptied.filter((e) => !e.bySystem), emptied.filter((e) => e.bySystem)]
-          .filter((list) => list.length)
-          .map(
-            (list) =>
-              `${list.map((e) => `${e.system} ${e.length_m} m (${e.why})`).join('; ')}: ${list[0]?.bySystem ? `in no system or total on this sheet` : `the boxes leave out all of ${list.length === 1 ? 'it' : 'them'} on this sheet`}`,
-          )
-          .join('; ')
+      ? `${emptied.map((e) => `${e.system} ${e.length_m} m (${e.why})`).join('; ')}: the boxes leave out all of ${emptied.length === 1 ? 'it' : 'them'} on this sheet`
       : null,
     totals,
     systems: systems.length ? systems.slice(0, systemsShown) : null,
@@ -4086,6 +4213,8 @@ export async function summary(input: CommandInput): Promise<string> {
         ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
         : {}),
       ...(excludedM ? { excluded_m: excludedM.out } : {}),
+      ...(styleFlag === undefined ? {} : { legend_style_m: legendStyleM }),
+      ...(excludedRuns.length ? { excluded_runs: excludedRuns } : {}),
       ...(opened.length ? { open: opened, open_pipe: openLine(opened) } : {}),
       ...(emptied.length ? { emptied } : {}),
       main_view: view
@@ -4359,6 +4488,7 @@ function workbookTables(t: {
   systems: Row[];
   sizes: Row[];
   unassigned: Row[];
+  excludedRuns?: Row[];
   unassignedM: number;
   unassignedShare: number;
   spaces: Json[];
@@ -4447,7 +4577,7 @@ function workbookTables(t: {
         t.symbolRows,
       ),
     );
-  if (t.unassigned.length)
+  if (t.unassigned.length || t.excludedRuns?.length)
     tables.push(
       tableOf(
         'Unassigned',
@@ -4458,15 +4588,19 @@ function workbookTables(t: {
           'share_pct',
           'labels',
           'labels_name',
-          ...('resembles' in (t.unassigned[0] as Row) ? ['resembles'] : []),
-          ...('legend_colour_of' in (t.unassigned[0] as Row)
+          ...('resembles' in (t.unassigned[0] ?? {}) ? ['resembles'] : []),
+          ...('legend_colour_of' in (t.unassigned[0] ?? {})
             ? ['legend_colour_of']
             : []),
-          ...('layer' in (t.unassigned[0] as Row) ? ['layer'] : []),
+          ...('layer' in (t.unassigned[0] ?? {}) ? ['layer'] : []),
           'legend',
           ...warningColumn,
+          ...(t.excludedRuns?.length ? ['status'] : []),
         ],
-        t.unassigned.map((u) => ({ ...u, legend: String(u.legend) })),
+        [
+          ...t.unassigned.map((u) => ({ ...u, legend: String(u.legend) })),
+          ...(t.excludedRuns ?? []).map((u) => ({ ...u, status: '--exclude' })),
+        ],
       ),
     );
   tables.push(tableOf('Checks', CHECK_COLUMNS, t.checks as unknown as Row[]));

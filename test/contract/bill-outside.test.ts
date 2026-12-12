@@ -323,10 +323,15 @@ for (const c of CONVENTIONS)
   describe(`bill --outside, ${c.name}`, () => {
     const floors = Object.keys(c.floors);
     const sheets = floors.map((f, i) => `${f}=${c.id}-${i + 1}.json`);
-    const given = Object.entries(c.outside).flatMap(([name, why]) => [
-      '--outside',
-      `${name}=${why}`,
-    ]);
+    const given = [
+      ...Object.entries(c.outside).flatMap(([name, why]) => [
+        '--outside',
+        `${name}=${why}`,
+      ]),
+      ...c.args
+        .slice(1)
+        .flatMap((spec) => ['--confirm', spec.split('=')[1] as string]),
+    ];
     const bill = (xlsx: string, ...args: string[]) =>
       ok('bill', ...sheets, ...c.args, ...c.lang, '--xlsx', xlsx, ...args);
 
@@ -442,6 +447,8 @@ describe('bill --outside with storeys', () => {
       'Roof=code-2.json',
       '--assign',
       '#777777=Grid lines',
+      '--confirm',
+      'Grid lines',
       '--outside',
       'branches  TO check=to be verified',
       '--outside',
@@ -473,6 +480,8 @@ describe('bill --outside with storeys', () => {
       '3-5=feet-1.json',
       '--assign',
       '#00cc66=Sprinkler main',
+      '--confirm',
+      'Sprinkler main',
       '--outside',
       '#00CC66=another trade',
       '--xlsx',

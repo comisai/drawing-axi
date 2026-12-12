@@ -1273,11 +1273,15 @@ export function measure(input: CommandInput): string {
   // The labels on each labelled run, once each: how many runs carry a
   // label, which bill files a colour by (--min-label-runs).
   const labelledRuns: Array<{ group: number; labels: string[] }> = [];
+  const auditLabels =
+    input.values['audit-labels'] === true ? new Map<number, string[]>() : null;
   for (const [i, run] of evidence.entries()) {
     const all = [...(sized[i]?.placed ?? []), ...(run.placed ?? [])];
     if (!all.length) continue;
     alongPt.set(run.group, (alongPt.get(run.group) ?? 0) + run.length);
-    labelledRuns.push({ group: run.group, labels: [...new Set(all)] });
+    const written = [...new Set(all)];
+    labelledRuns.push({ group: run.group, labels: written });
+    auditLabels?.set(i, written);
     for (const label of all) {
       const key = `${run.group}|${label}`;
       const e = along.get(key);
@@ -1356,20 +1360,23 @@ export function measure(input: CommandInput): string {
       group: (groups[r.group] as Group).name,
       labels: r.labels,
     })),
-    runs: sized.map((r: SizedRun & { layer?: string; centre?: boolean }) => ({
-      group: (groups[r.group] as Group).name,
-      layer: r.layer,
-      size: r.size,
-      basis: r.basis,
-      label: r.label,
-      ...(r.width ? { od_mm: Math.round(odMm(r.width)) } : {}),
-      // Measured once, on the centre line between two edges.
-      ...(r.centre ? { edges: 2 } : {}),
-      length_m: round(m(r.length), 3),
-      from: [round(r.x0, 1), round(r.y0, 1)],
-      to: [round(r.x1, 1), round(r.y1, 1)],
-      ...warning,
-    })),
+    runs: sized.map(
+      (r: SizedRun & { layer?: string; centre?: boolean }, i) => ({
+        group: (groups[r.group] as Group).name,
+        layer: r.layer,
+        size: r.size,
+        basis: r.basis,
+        label: r.label,
+        ...(auditLabels?.has(i) ? { size_labels: auditLabels.get(i) } : {}),
+        ...(r.width ? { od_mm: Math.round(odMm(r.width)) } : {}),
+        // Measured once, on the centre line between two edges.
+        ...(r.centre ? { edges: 2 } : {}),
+        length_m: round(m(r.length), 3),
+        from: [round(r.x0, 1), round(r.y0, 1)],
+        to: [round(r.x1, 1), round(r.y1, 1)],
+        ...warning,
+      }),
+    ),
   });
   const anyUnsized = sized.some((r) => !r.size);
   const help = sized.length
