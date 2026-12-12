@@ -349,10 +349,28 @@ function approvedLines(book: WorkbookValues): Map<string, ApprovedLine[]> {
     });
     sources.set(floor, at);
   }
+  const billRows = cellRows(book.sheets[0]);
+  // The outside section is priced separately. Its subtotal is the only
+  // SUMIF over a contiguous block of rows without a floor on the subtotal.
+  let outsideRange: [number, number] | undefined;
+  for (const row of billRows.values()) {
+    if (row.has('B')) continue;
+    const span = /^SUM\(J(\d+):J(\d+)\)$/.exec(row.get('J')?.value ?? '');
+    if (
+      span &&
+      row.get('F')?.value.startsWith(`SUMIF(E${span[1]}:E${span[2]},`)
+    )
+      outsideRange = [Number(span[1]), Number(span[2])];
+  }
   const lines = new Map<string, ApprovedLine[]>();
-  for (const [index, row] of cellRows(book.sheets[0])) {
-    // Only priced rows feed the approved totals. An outside row holds its
-    // metres in F too, but its J cell has no price formula.
+  for (const [index, row] of billRows) {
+    const rowIndex = Number(index);
+    if (
+      outsideRange &&
+      rowIndex >= outsideRange[0] &&
+      rowIndex <= outsideRange[1]
+    )
+      continue;
     if (row.get('J')?.value !== `IF(I${index}="","",F${index}*I${index})`)
       continue;
     const unit = row.get('E')?.value;
