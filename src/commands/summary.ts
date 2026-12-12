@@ -1417,6 +1417,18 @@ export async function summary(input: CommandInput): Promise<string> {
     : [];
   const entrySelector = (e: LegendEntry): string =>
     `${sheet.layers[e.layer]?.name ?? NO_LAYER}@${colorHex(e.color)}`;
+  // A named system can take a cut row's colour even if it is measured on
+  // another layer. Keep those captions for a bill assessing an exclusion.
+  const namedCutRows = cutRows
+    .filter((e) =>
+      flagged.some((f) =>
+        f.picks.some(
+          (p) =>
+            p.color === e.color || (p.color === null && p.layer === e.layer),
+        ),
+      ),
+    )
+    .map((e) => ({ text: e.text, selector: entrySelector(e) }));
   // Every box a legend row stands in, left out of each measure. A cut row
   // in a box of the caller's is out already.
   const cutRowBoxes = cutRows
@@ -4116,6 +4128,9 @@ export async function summary(input: CommandInput): Promise<string> {
                   }
                 : null,
               legend_lines_left_to_named: legendTaken,
+              ...(namedCutRows.length
+                ? { legend_rows_outside_box: namedCutRows }
+                : {}),
             },
           }
         : {}),

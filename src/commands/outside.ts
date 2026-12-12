@@ -13,6 +13,7 @@
 // needs --outside-legend, with the bill's scope, its own scope and evidence.
 
 import type { CommandInput } from '../cli/table.ts';
+import { colorHex } from '../drawing/model.ts';
 import { usage } from '../errors.ts';
 import { captionName, list, selectorParts, str } from './common.ts';
 
@@ -80,19 +81,30 @@ export function rowOutside(
  * The lines a summary's legend names: its rows, one its --legend box cut
  * off, and one of a legend on another sheet left to a --system.
  */
-const legendLines = (doc: Json): Array<{ caption: string; line: string }> => {
+const legendLines = (
+  doc: Json,
+  allMatches = false,
+): Array<{ caption: string; line: string }> => {
   const named = doc.named_systems as Json | null | undefined;
+  const cut = allMatches ? rows(named, 'legend_rows_outside_box') : [];
+  const cutSelectors = new Set(cut.map((r) => r.selector));
   return [
     ...rows(doc, 'legend').map((r) => ({
       caption: r.text,
       line: `${text(r.layer)}@${text(r.color)}`,
     })),
-    ...rows(doc, 'legend_left_out').map((r) => ({
-      caption: r.text,
-      line: r.selector,
-    })),
+    ...cut.map((r) => ({ caption: r.text, line: r.selector })),
+    ...rows(doc, 'legend_left_out')
+      .filter((r) => !cutSelectors.has(r.selector))
+      .flatMap((r) =>
+        // Older summaries join cut rows on a line and mark any they omit.
+        (allMatches ? text(r.text).split(' / ') : [r.text]).map((caption) => ({
+          caption,
+          line: r.selector,
+        })),
+      ),
     ...rows(named?.legend_from, 'matched')
-      .filter((m) => m.left_to_flag === true)
+      .filter((m) => allMatches || m.left_to_flag === true)
       .map((m) => ({ caption: m.system, line: m.selector })),
   ]
     .map((l) => ({
@@ -153,18 +165,39 @@ export function legendTakes(doc: Json, selector: string): string | null {
 }
 
 export function legendCaptionsTaken(doc: Json, selector: string): string[] {
-  const lines = legendLines(doc);
-  const captions = lines
-    .filter(({ line }) => {
-      const how = takesLine(selector, line);
-      if (how !== 'style') return how !== null;
-      const takers = rows(doc, 'systems').filter(
-        (y) => takesLine(text(y.selector), line) !== null,
-      );
-      return takers.length <= lines.filter((l) => l.line === line).length;
-    })
-    .map((l) => l.caption);
-  return [...new Set(captions)];
+  return [...new Set(legendLinesTaken(doc, selector).map((l) => l.caption))];
+}
+
+/** The captions and colours a saved selector takes. */
+export function legendLinesTaken(
+  doc: Json,
+  selector: string,
+  byColor = false,
+): Array<{ caption: string; color: number | null }> {
+  const lines = legendLines(doc, byColor).map(({ caption, line }) => ({
+    caption,
+    line,
+    color: selectorParts(line).color,
+  }));
+  const taken = lines.filter(({ line }) => {
+    const how = takesLine(selector, line);
+    if (how !== 'style') return how !== null;
+    const takers = rows(doc, 'systems').filter(
+      (y) => takesLine(text(y.selector), line) !== null,
+    );
+    return takers.length <= lines.filter((l) => l.line === line).length;
+  });
+  if (!byColor) return taken;
+  // A caption follows the colour even if --system used another layer or
+  // style. Where a selector names only a layer, use the legend lines it takes.
+  const colors = new Set([
+    ...joined(selector).map((part) => selectorParts(part).color),
+    ...taken.map(({ color }) => color),
+  ]);
+  const direct = new Set(taken);
+  return lines.filter(
+    (l) => direct.has(l) || (l.color !== null && colors.has(l.color)),
+  );
 }
 
 /** What the bill adds up, by the names --outside and --in-total take. */
@@ -186,7 +219,10 @@ export interface GroupNames {
     length: number;
     once: number;
   }>;
-  captions: ReadonlyMap<string, ReadonlySet<string>>;
+  legendEvidence: ReadonlyMap<
+    string,
+    { captions: ReadonlySet<string>; colors: ReadonlySet<number> }
+  >;
   summaries: readonly Json[];
 }
 
@@ -194,6 +230,8 @@ export interface LegendOverride {
   system: string;
   bill_scope: string;
   scope: string;
+  colors: string[];
+  captions: string[];
   evidence: string;
   reason: string;
 }
@@ -370,17 +408,28 @@ function readLegendOverrides(
         'A system or its filing key is given both --outside-legend and --outside, --in-total or --confirm.',
       );
 
-    const captions = [...(groups.captions.get(key) ?? [legendName])];
+    const known = groups.legendEvidence.get(key);
+    const colors = [...(known?.colors ?? [])].map(colorHex);
+    const captions = [...(known?.captions ?? [legendName])];
+    const scopeKey = phrase(scope);
     if (
-      phrase(scope) === billKey ||
+      scopeKey === billKey ||
       [system.name, ...captions].some((c) => hasPhrase(c, billKey))
     )
       throw usage(
         '--outside-legend cannot exclude a system in the bill’s own scope.',
       );
-    if (new Set(captions.map(outsideKey)).size > 1)
+    if (
+      new Set(captions.map(outsideKey)).size > 1 &&
+      (colors.length !== 1 ||
+        captions.some((caption) => !hasPhrase(caption, scopeKey)))
+    )
       throw usage(
-        '--outside-legend needs one legend system. Use separate bill names for lines from different legend captions.',
+        '--outside-legend needs one legend colour and every legend caption must name the other scope. Use separate bill names for lines from different legend colours.',
+      );
+    if (!hasPhrase(quote, scopeKey))
+      throw usage(
+        '--outside-legend evidence must name the other scope as it is written in the legend caption or drawing note.',
       );
 
     const source = found[1]?.toLowerCase();
@@ -391,7 +440,6 @@ function readLegendOverrides(
         : [system.name, ...captions].some((name) =>
             hasPhrase(quote, phrase(name)),
           ) &&
-          hasPhrase(quote, phrase(scope)) &&
           groups.summaries.some((doc) =>
             rows(doc, 'notes').some((n) => hasPhrase(text(n.text), quoteKey)),
           );
@@ -401,12 +449,15 @@ function readLegendOverrides(
       );
 
     const evidence = `${source}: ${quote}`;
+    const legend = [...colors, ...captions].join(' / ');
     overrides.set(key, {
       system: system.name,
       bill_scope: billScope,
       scope,
+      colors,
+      captions,
       evidence,
-      reason: `${scope}, outside ${billScope} (${evidence})`,
+      reason: `${scope}, outside ${billScope} (${evidence}). Legend ${legend}`,
     });
   }
   return overrides;

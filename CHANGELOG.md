@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.29
+
+- `bill --outside-legend` takes one override for a colour with several captions when each caption names the other scope. The quoted caption or saved note must name that scope. Mixed colours and captions naming the bill’s scope are refused. The bill, answer and `bill --check` give the colour, all captions and the reason.
+- `summary --legend` refuses a box that clips a legend row or leaves out a row sharing a colour inside the box. `bill --outside` refuses a colour the legend names when `--system` gives it another name, including on a different layer.
+
 ## 0.3.28
 
 - When `bill --outside` refuses a legend system, the message shows how to use `--bill-scope '<scope>' --outside-legend '<system>=<other scope>|legend: <caption>'` when the drawing shows that the system belongs to another trade or scope.

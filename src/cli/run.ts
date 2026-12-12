@@ -47,7 +47,7 @@ const BILL_SCOPE_FLAGS = {
     multiple: true,
     value: "'<system>=<other scope>|<evidence>'",
     summary:
-      'Exclude a legend system of another scope. Quote its caption after legend: or a note naming it and its scope after note:.',
+      'Exclude a legend system. Quote a caption or saved note naming the other scope. Every caption sharing the colour must name that scope.',
   },
 } as const satisfies Record<string, FlagSpec>;
 
@@ -191,7 +191,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       legend: {
         type: 'string',
         value: '<x0,y0,x1,y1>',
-        summary: "The legend's box",
+        summary: 'Whole legend box',
       },
       key: {
         type: 'string',

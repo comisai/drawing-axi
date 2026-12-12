@@ -7,7 +7,7 @@ import { seal } from '../../src/commands/common.ts';
 import { readAnswer } from '../../src/commands/stamp.ts';
 import { readWorkbookValues } from '../../src/output/xlsx-read.ts';
 import { turnedPlanSheet } from '../fixtures/legend.ts';
-import { turnPage } from '../fixtures/pdf.ts';
+import { buildPdf, type Comment, Content, turnPage } from '../fixtures/pdf.ts';
 import { RESEMBLE_LEGEND, resemblanceSheet } from '../fixtures/resemblance.ts';
 import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
@@ -34,17 +34,92 @@ async function refuses(message: RegExp, ...args: string[]) {
 const cold = 'CW - COLD WATER';
 const gas = 'GAS gas';
 const note = 'CW - COLD WATER is part of the domestic supply contract';
+const sharedColor = '#5d38bd';
+const sharedCaptions = [
+  'Drainage branch',
+  'Drainage collector',
+  'Drainage outlet',
+  'Drainage return',
+  'Drainage riser',
+];
+const hebrewCaptions = ['צנרת מים קרים', 'צינור מים קרים'];
+const [keptHebrew, thirdHebrew] = ['צנרת מים חמים', 'צנרת ניקוז'];
+
+/** 11 m in the shared colour and 8 m and 6 m in the other two. */
+function sharedColourSheet(
+  captions: string[],
+  { hebrew = false, separateLayer = false } = {},
+): Buffer {
+  const content = new Content();
+  const comments: Comment[] = [];
+  const write = (caption: string, x: number, y: number) => {
+    if (hebrew)
+      comments.push({
+        text: caption,
+        x0: x,
+        y0: y - 8,
+        x1: x + caption.length * 5,
+        y1: y,
+      });
+    else content.grey(0, 1).text(caption, x, y, 9);
+  };
+  const colors = [0x5d38bd, 0xcd3113, 0x19a351] as const;
+  const m100 = (72 * 1000) / (25.4 * 100);
+  const rows = [
+    ...captions.map((caption) => [colors[0], caption] as const),
+    [colors[1], hebrew ? keptHebrew : 'Heating main'],
+    [colors[2], hebrew ? thirdHebrew : 'Alarm conduits'],
+  ] as const;
+  write(hebrew ? 'מקרא' : 'LEGEND', 850, 100);
+  for (const [i, [color, caption]] of rows.entries()) {
+    const y = 140 + i * 26;
+    if (separateLayer && i === 0) content.layer('LEGEND-SAMPLE');
+    content.pen(color, 0.7).line(850, y, 900, y);
+    if (separateLayer && i === 0) content.end();
+    write(caption, 910, y + 3);
+  }
+  for (const [i, color] of colors.entries()) {
+    const metres = [11, 8, 6][i] as number;
+    const y = 425 + i * 60;
+    if (separateLayer && i === 0) content.layer('PLAN-PIPE');
+    content.pen(color, 0.7).line(100, y, 100 + metres * m100, y);
+    if (separateLayer && i === 0) content.end();
+  }
+  content.grey(0, 1).text('SCALE 1:100', 900, 750, 12);
+  return buildPdf([{ width: 1190.55, height: 841.89, content, comments }]);
+}
+
+const sharedSystem = (name: string): string => {
+  const sheet = JSON.parse(read(`${name}.json`).toString());
+  const system = rowsOf(sheet, 'systems').find((row) =>
+    String(row.selector).endsWith(`@${sharedColor}`),
+  );
+  assert.equal(system?.length_m, 11);
+  return String(system?.system);
+};
 
 before(async () => {
   for (const [name, pdf] of [
     ['code', resemblanceSheet('code')],
     ['turned', turnPage(turnedPlanSheet(), 90)],
     ['he', resemblanceSheet('words')],
+    ['shared', sharedColourSheet(sharedCaptions)],
+    ['shared-turned', turnPage(sharedColourSheet(sharedCaptions), 90)],
+    [
+      'shared-mixed',
+      sharedColourSheet([...sharedCaptions, 'Ventilation return']),
+    ],
+    ['shared-own', sharedColourSheet([...sharedCaptions, 'Heating return'])],
+    ['shared-he', sharedColourSheet(hebrewCaptions, { hebrew: true })],
   ] as const) {
     writeFileSync(join(dir, `${name}.pdf`), pdf);
     await output('summary', `${name}.pdf`, '--save', `${name}.json`);
   }
   const summary = JSON.parse(read('code.json').toString());
+  const { sealed: _sealed, ...codeOnly } = JSON.parse(
+    read('code.json').toString().replaceAll('HW - HOT WATER', 'HW'),
+  );
+  writeFileSync(join(dir, 'code-only.json'), JSON.stringify(seal(codeOnly)));
   writeFileSync(
     join(dir, 'note.json'),
     JSON.stringify(
@@ -53,7 +128,7 @@ before(async () => {
   );
 });
 
-it('keeps the 0.3.27 bill output and workbook bytes without an override', async () => {
+it('keeps the 0.3.28 bill output and workbook bytes without an override', async () => {
   const r = await bill(
     'F1=code.json',
     'F2=he.json',
@@ -86,9 +161,9 @@ it('lists each exclusion across floors on turned pages and in the stamped workbo
     '--bill-scope',
     'Fire',
     '--outside-legend',
-    `${gas}=Fuel services|legend: ${gas}`,
+    `${gas}=Gas|legend: ${gas}`,
     '--outside-legend',
-    'CW cold water=Domestic supply|legend: CW cold water',
+    'CW cold water=Cold water|legend: CW cold water',
     '--xlsx',
     'turned.xlsx',
   );
@@ -182,7 +257,7 @@ it('requires the bill scope and refuses empty, generic, or unrelated evidence', 
   await refuses(
     /--bill-scope/,
     '--outside-legend',
-    `${cold}=Domestic|legend: ${cold}`,
+    `${cold}=Cold water|legend: ${cold}`,
   );
   for (const reason of [
     '',
@@ -221,14 +296,14 @@ it('refuses exclusions from the bill’s scope and conflicting instructions', as
     '--bill-scope',
     'Heating',
     '--outside-legend',
-    `${cold}=Domestic|legend: ${cold}`,
+    `${cold}=Cold water|legend: ${cold}`,
   ];
   await refuses(/both/i, ...flag, '--in-total', cold);
   await refuses(
     /twice/i,
     ...flag,
     '--outside-legend',
-    `${cold}=Domestic|legend: ${cold}`,
+    `${cold}=Cold water|legend: ${cold}`,
   );
   await refuses(
     /legend system/i,
@@ -258,7 +333,7 @@ it('refuses a bill group combining the cited caption with another legend system'
     'combined.xlsx',
   );
   assert.equal(r.code, 2, r.stdout);
-  assert.match(String(body(r.stdout).message), /different legend captions/);
+  assert.match(String(body(r.stdout).message), /different legend colours/);
   assert.equal(existsSync(join(dir, 'combined.xlsx')), false);
 });
 
@@ -275,10 +350,156 @@ it('excludes only measured system rows when an extra row shares their name', asy
     '--bill-scope',
     'Heating',
     '--outside-legend',
-    `${cold}=Domestic supply|legend: ${cold}`,
+    `${cold}=Cold water|legend: ${cold}`,
     '--xlsx',
     'own.xlsx',
   );
   assert.equal(doc.set_total_m, 25);
   assert.equal(doc.outside_total_m, 6);
+});
+
+for (const [name, billScope, scope, captions] of [
+  ['shared', 'Heating', 'Drainage', sharedCaptions],
+  ['shared-turned', 'Heating', 'Drainage', sharedCaptions],
+  ['shared-he', keptHebrew, 'מים קרים', hebrewCaptions],
+] as const) {
+  it(`excludes and reports every same-scope caption in one colour (${name})`, async () => {
+    const system = sharedSystem(name);
+    const file = `${name}.xlsx`;
+    const doc = await output(
+      'bill',
+      `F1=${name}.json`,
+      '--storeys',
+      'F1=2',
+      '--bill-scope',
+      billScope,
+      '--outside-legend',
+      `${system}=${scope}|legend: ${captions[0]}`,
+      '--xlsx',
+      file,
+    );
+    assert.equal(doc.set_total_m, 14);
+    assert.equal(doc.building_total_m, 28);
+    assert.equal(doc.outside_total_m, 11);
+    assert.equal(doc.outside_building_m, 22);
+    const overrides = rowsOf(doc, 'legend_overrides');
+    assert.equal(overrides.length, 1);
+    assert.equal(overrides[0]?.system, system);
+    assert.deepEqual(overrides[0]?.colors, [sharedColor]);
+    assert.deepEqual(
+      new Set(overrides[0]?.captions as string[]),
+      new Set(captions),
+    );
+    const reason = String(overrides[0]?.reason);
+    assert.ok(reason.includes(scope), reason);
+    const check = await output('bill', '--check', file);
+    assert.deepEqual(check.legend_overrides, overrides);
+    const book = readWorkbookValues(read(file));
+    const answer = JSON.parse(readAnswer(book.properties) ?? '');
+    assert.deepEqual(answer.legend_overrides, overrides);
+    const answerRow = rowsOf(doc, 'answer').find((r) =>
+      String(r.text).includes(reason),
+    );
+    assert.ok(answerRow);
+    for (const name of ['Bill', 'Summary', 'Gaps']) {
+      const cell = book.sheets
+        .find((s) => s.name === name)
+        ?.cells.find((c) => String(c.value).includes(reason));
+      assert.ok(cell, name);
+      for (const value of [sharedColor, ...captions])
+        assert.ok(String(cell.value).includes(value), `${name}: ${value}`);
+    }
+  });
+}
+
+for (const [name, message] of [
+  ['shared-mixed', /every legend caption.*other scope/i],
+  ['shared-own', /bill.*own scope/i],
+  ['shared', /evidence/i],
+] as const) {
+  it(`refuses an unsafe legend override (${name})`, async () => {
+    const system = sharedSystem(name);
+    const evidence = name === 'shared' ? ' ' : sharedCaptions[0];
+    const r = await bill(
+      `F1=${name}.json`,
+      '--bill-scope',
+      'Heating',
+      '--outside-legend',
+      `${system}=Drainage|legend: ${evidence}`,
+      '--xlsx',
+      'refused.xlsx',
+    );
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(String(body(r.stdout).message), message);
+    assert.equal(existsSync(join(dir, 'refused.xlsx')), false);
+  });
+}
+
+it('refuses a code-only caption as evidence of the stated scope', async () => {
+  const r = await bill(
+    'F1=code-only.json',
+    '--bill-scope',
+    'Heating',
+    '--outside-legend',
+    'HW=Hot water|legend: HW',
+    '--xlsx',
+    'refused.xlsx',
+  );
+  assert.equal(r.code, 2, r.stdout);
+  assert.match(String(body(r.stdout).message), /evidence.*other scope/i);
+  assert.equal(existsSync(join(dir, 'refused.xlsx')), false);
+});
+
+it('refuses a legend box that clips the samples or captions', async () => {
+  for (const [pdf, box] of [
+    ['shared.pdf', '875,120,1140,315'],
+    ['shared.pdf', '840,120,935,315'],
+    ['shared-mixed.pdf', '840,120,1140,255'],
+  ] as const) {
+    const r = await run(
+      'summary',
+      pdf,
+      '--legend',
+      box,
+      '--save',
+      'clipped.json',
+    );
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(String(body(r.stdout).message), /--legend.*clips.*row/i);
+    assert.equal(existsSync(join(dir, 'clipped.json')), false);
+  }
+});
+
+it('refuses plain --outside for a colour renamed by --system on another layer', async () => {
+  writeFileSync(
+    join(dir, 'renamed-colour.pdf'),
+    sharedColourSheet(['Heating return'], { separateLayer: true }),
+  );
+  for (const [name, legend] of [
+    ['renamed-colour', []],
+    ['renamed-cut-colour', ['--legend', '840,150,1140,210']],
+  ] as const) {
+    await output(
+      'summary',
+      'renamed-colour.pdf',
+      '--system',
+      `Return=PLAN-PIPE@${sharedColor}`,
+      ...legend,
+      '--save',
+      `${name}.json`,
+    );
+    const r = await bill(
+      `F1=${name}.json`,
+      '--outside',
+      'Return=claimed outside',
+      '--xlsx',
+      'refused.xlsx',
+    );
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(
+      String(body(r.stdout).message),
+      /Heating return.*the legend names/i,
+    );
+    assert.equal(existsSync(join(dir, 'refused.xlsx')), false);
+  }
 });
