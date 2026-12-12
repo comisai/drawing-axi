@@ -1306,8 +1306,8 @@ function searchLegend(
   // where one sample has an unambiguous code and description on its row.
   const paired = new Map<Sample, { code: Label; words: Label }>();
   const mid = (l: Label) => (l.y0 + l.y1) / 2;
-  for (const { sample } of kept) {
-    if (paired.has(sample)) continue;
+  const pairCaption = (sample: Sample) => {
+    if (paired.has(sample)) return;
     const line = [...(atSample.get(sample) ?? [])];
     const codes = line.filter((l) => LEGEND_CODE.test(l.text.trim()));
     const words = line.filter(
@@ -1325,9 +1325,10 @@ function searchLegend(
       Math.abs(mid(code) - mid(description)) >
         Math.min(code.y1 - code.y0, description.y1 - description.y0) / 2
     )
-      continue;
+      return;
     paired.set(sample, { code, words: description });
-  }
+  };
+  for (const { sample } of kept) pairCaption(sample);
 
   // Short codes supplement an existing legend column. They cannot make
   // one on their own or let a nearby plan tag name a different colour.
@@ -1364,6 +1365,7 @@ function searchLegend(
       continue;
     kept.push(pair);
     codeLabels.add(pair.label);
+    pairCaption(pair.sample);
   }
   const seen = new Set<string>();
   const entries: LegendEntry[] = [];
