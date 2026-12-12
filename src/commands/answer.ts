@@ -750,7 +750,7 @@ export function answerOf(a: AnswerInput): Answer {
     );
   }
   // Rooms the summaries read that this workbook leaves out.
-  if (a.rooms && !a.rooms.sheet)
+  if (a.rooms?.read && !a.rooms.sheet)
     line('note', 'rooms', w.roomsLeft(a.rooms.read));
   // Notes that differ between sheets: a design question each, unless
   // marked not relevant.

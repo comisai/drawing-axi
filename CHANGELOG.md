@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.31
+
+- Count coincident marks across drawing layers as one symbol with overlays, while keeping kinds the key samples separately. Report nearby labels as remarks with counts.
+- Count named closed spaces once in the bill. Check room labels that are near symbols or filed as quantities on other floors. Use `--room-names ''` to record zero rooms.
+- Fail the pipe-per-head check outside its range and point to duplicate centres on floors below the range.
+
 ## 0.3.30
 
 - Read short codes beside established legend rows. `bill --outside-legend` accepts scope captions mixed with compatible codes and corroborated zone words.

@@ -573,8 +573,9 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       'room-names': {
         type: 'string',
+        allowEmpty: true,
         value: "'<name>|<name>'",
-        summary: 'Count exactly these room names',
+        summary: "Only these room names, or '' for no rooms",
       },
       lang: {
         type: 'string',
@@ -651,7 +652,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'head-range': {
         type: 'string',
         value: '<min>-<max>',
-        summary: 'Pipe metres per head; outside is a gap, default 2-5',
+        summary: 'Pipe metres per head; outside fails the check, default 2-5',
       },
       'not-symbol': {
         type: 'string',
@@ -740,7 +741,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       save: SAVE_FLAG,
     },
     summary:
-      'Symbols counted by shape, size and make-up; --by style lists every line style',
+      'Count by shape and size, with overlays at one centre; --by style lists every line style',
     run: symbols,
   },
   {

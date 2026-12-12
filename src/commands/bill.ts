@@ -47,6 +47,7 @@ import {
   isHeadRow,
   kindKey,
   kindLabelsOf,
+  nearRoomKinds,
   readLabels,
   readNotQuantity,
   risersOf,
@@ -1567,35 +1568,61 @@ export const isRoomName = (name: string): boolean =>
   /\p{L}{3,}/u.test(name) &&
   !/(?:\b(?:DN|NB)\s*\d|[\u00D8\u2300]\s*\d)/iu.test(name);
 
-/**
- * How many room labels the summaries read: each place of a name
- * `isRoomName` takes, summed over the sheets. Counted whether or not the
- * workbook has its Rooms sheet, so the answer says what --no-rooms left out.
- */
+interface RoomName {
+  text: string;
+  places: Array<[number, number]>;
+}
+
+/** A named closed face counts once. Older saves with only places still work. */
+function roomNames(doc: Json): RoomName[] {
+  const closed = rows(doc, 'rooms').filter((r) => Array.isArray(r.polygon));
+  const byName = new Map<string, Array<[number, number]>>();
+  for (const r of closed) {
+    if (typeof r.x !== 'number' || typeof r.y !== 'number') continue;
+    const name = countText(text(r.room));
+    const list = byName.get(name) ?? [];
+    if (!byName.has(name)) byName.set(name, list);
+    list.push([r.x, r.y]);
+  }
+  return rows(doc, 'room_names').flatMap((r) => {
+    const name = countText(text(r.room));
+    if (!name) return [];
+    const places = (Array.isArray(r.places) ? r.places : []).filter(
+      (p): p is [number, number] =>
+        Array.isArray(p) &&
+        typeof p[0] === 'number' &&
+        typeof p[1] === 'number',
+    );
+    if (!closed.length) return [{ text: name, places }];
+    const at = new Map(
+      places.map((p) => [`${Math.round(p[0])},${Math.round(p[1])}`, p]),
+    );
+    // Retain the label's sub-point coordinates for netting drawings of the same floor.
+    const spacePlaces = (byName.get(name) ?? []).map(
+      ([x, y]): [number, number] => at.get(`${x},${y}`) ?? [x, y],
+    );
+    return spacePlaces.length ? [{ text: name, places: spacePlaces }] : [];
+  });
+}
+
+/** How many named spaces the summaries read before cross-sheet netting. */
 const roomLabelsRead = (sheets: readonly SheetIn[]): number =>
   sheets.reduce(
     (t, s) =>
       t +
-      rows(s.doc, 'room_names')
-        .filter((r) => isRoomName(countText(text(r.room))))
-        .reduce(
-          (n, r) => n + (Array.isArray(r.places) ? r.places.length : 0),
-          0,
-        ),
+      roomNames(s.doc).reduce(
+        (n, r) => n + (isRoomName(r.text) ? r.places.length : 0),
+        0,
+      ),
     0,
   );
 
-/** Whether a summary names a room `isRoomName` takes, at a place. */
+/** Whether a summary names a room at a place. */
 const namesRooms = (doc: Json): boolean =>
-  rows(doc, 'room_names').some(
-    (r) =>
-      isRoomName(countText(text(r.room))) &&
-      Array.isArray(r.places) &&
-      r.places.length > 0,
-  );
+  roomNames(doc).some((r) => isRoomName(r.text) && r.places.length > 0);
 
 /**
- * The Rooms sheet: each summary's room_names, as counts of one sheet, so
+ * The Rooms sheet: each summary's named closed spaces, so
  * that two sheets of a floor are netted by position as counted labels are.
  * Written whenever a summary names a room (--no-rooms leaves it out), or
  * with --rooms. With --room-names only those names are counted, each with a
@@ -1623,6 +1650,7 @@ function readRooms(
   const asked0 = input.values.rooms === true || namesFlag !== undefined;
   if (!asked0 && !sheets.some((s) => namesRooms(s.doc)))
     return { rooms: [], left: [], asked: null, stale: [] };
+  if (namesFlag === '') return { rooms: [], left: [], asked: [], stale: [] };
   const stale: SheetIn[] = [];
   const asked =
     namesFlag === undefined
@@ -1634,7 +1662,6 @@ function readRooms(
     );
   const left = new Set<string>();
   const rooms = sheets.map((s): CountsIn => {
-    const saved = rows(s.doc, 'room_names');
     if (!Array.isArray(s.doc.room_names) && rows(s.doc, 'rooms').length) {
       if (!asked0) stale.push(s);
       else
@@ -1643,17 +1670,7 @@ function readRooms(
           `Summary ${s.index} (${s.file}) does not say where each room is named: it was saved by an earlier version. Run \`drawing-axi summary <file.pdf> --save <sheet>.json\` again.`,
         );
     }
-    const found = saved
-      .map((r) => ({
-        text: countText(text(r.room)),
-        places: (Array.isArray(r.places) ? r.places : []).filter(
-          (p): p is [number, number] =>
-            Array.isArray(p) &&
-            typeof p[0] === 'number' &&
-            typeof p[1] === 'number',
-        ),
-      }))
-      .filter((r) => r.text);
+    const found = roomNames(s.doc);
     for (const r of found) if (!asked && !isRoomName(r.text)) left.add(r.text);
     const kept = asked
       ? asked.map((name) => ({
@@ -3848,7 +3865,7 @@ export async function bill(input: CommandInput): Promise<string> {
   });
   // Pipe per head: each floor's bill metres over the heads its counted rows
   // and --rows rows give, on every floor with both. Outside --head-range it
-  // is a gap to check, never a change.
+  // adds a gap and fails the check.
   const perHead = floors.flatMap((floor, i) => {
     const metres = floorTotals[i]?.metres ?? 0;
     let heads = 0;
@@ -4098,18 +4115,24 @@ export async function bill(input: CommandInput): Promise<string> {
     ]);
 
   // Label kinds on the sheets (--labels) that no row files.
+  const variants = (r: Json) =>
+    (Array.isArray(r.variants) ? r.variants : [r.text])
+      .filter((v): v is string => typeof v === 'string')
+      .map(kindKey);
+  const countKeys = (c: CountsIn) =>
+    c.kind === 'counted' ? rows(c.doc, 'counts').flatMap(variants) : [];
+  const actualCountKeys = (c: CountsIn) => {
+    if (c.kind !== 'counted') return [];
+    // readCounts keeps each named row in order and removes excluded places.
+    return rows(c.doc, 'counts')
+      .filter((r) => text(r.text))
+      .flatMap((r, i) => (c.rows[i]?.places.length ? variants(r) : []));
+  };
+  const rowText = (e: ExtraRow) =>
+    kindKey(`${e.values.description ?? ''} ${e.values.remarks ?? ''}`);
+  const ownRows = extra.filter((e) => e.to === 'bill');
   const kindIn = {
-    counted: new Set(
-      counts.flatMap((c) =>
-        c.kind === 'counted'
-          ? rows(c.doc, 'counts').flatMap((r) =>
-              (Array.isArray(r.variants) ? r.variants : [r.text])
-                .filter((v): v is string => typeof v === 'string')
-                .map(kindKey),
-            )
-          : [],
-      ),
-    ),
+    counted: new Set(counts.flatMap(countKeys)),
     legend: legendRowsOf(sheets.map((s) => s.doc)),
     systems: new Set(
       sheets.flatMap((s) => [
@@ -4120,16 +4143,51 @@ export async function bill(input: CommandInput): Promise<string> {
       ]),
     ),
     rooms: new Set(roomList.map((r) => kindKey(String(r.room)))),
-    rowTexts: extra
-      .filter((e) => e.to === 'bill')
-      .map((e) =>
-        kindKey(`${e.values.description ?? ''} ${e.values.remarks ?? ''}`),
-      ),
+    rowTexts: ownRows.map(rowText),
     notQuantity: new Set(notQuantity.map((n) => kindKey(n.text))),
     minLabels: kindLabels,
   };
+  const sheetsByKey = new Map(sheets.map((s) => [s.key, s.doc]));
+  const filedCounts = counts.map((c) => ({
+    floor: floorKey(c.floor),
+    keys: actualCountKeys(c),
+  }));
+  const filedRows = ownRows.flatMap((e) => {
+    const quantity = numberOr(e.values.quantity ?? '');
+    return typeof quantity === 'number' && quantity > 0
+      ? [{ floor: floorKey(e.values.floor ?? ''), key: rowText(e) }]
+      : [];
+  });
   const kindsOf = new Map(
-    labelSaves.map((l) => [l.key, unfiledKinds(l, kindIn)] as const),
+    labelSaves.map((l) => {
+      const doc = sheetsByKey.get(l.key) ?? {};
+      const keys = new Set(kindIn.rooms);
+      for (const r of rows(doc, 'room_names')) {
+        const key = kindKey(text(r.room));
+        if (key) keys.add(key);
+      }
+      const suspect = nearRoomKinds(l, doc, keys);
+      const floor = floorKey(l.floor);
+      const filedHere = {
+        counted: new Set(
+          filedCounts.filter((c) => c.floor === floor).flatMap((c) => c.keys),
+        ),
+        rowTexts: filedRows.filter((e) => e.floor === floor).map((e) => e.key),
+      };
+      const filedElsewhere = new Set(
+        filedCounts.filter((c) => c.floor !== floor).flatMap((c) => c.keys),
+      );
+      const rowsElsewhere = filedRows
+        .filter((e) => e.floor !== floor)
+        .map((e) => e.key);
+      for (const key of keys)
+        if (
+          filedElsewhere.has(key) ||
+          rowsElsewhere.some((t) => t.includes(key))
+        )
+          suspect.add(key);
+      return [l.key, unfiledKinds(l, kindIn, { suspect, filedHere })] as const;
+    }),
   );
   for (const [i, n] of notQuantity.entries())
     if (
@@ -4804,7 +4862,7 @@ export async function bill(input: CommandInput): Promise<string> {
   ].map((t) => ({ ...t, floors: t.floors.filter(([, m]) => m > 0) }));
   // The answer: totals and the questions for the owner, kept in the
   // workbook under its stamp.
-  const roomsRead = roomLabelsRead(sheets);
+  const roomsRead = roomsIn.asked?.length === 0 ? 0 : roomLabelsRead(sheets);
   const answer = answerOf({
     lang,
     floors: floors.map((floor, i) => ({
@@ -4829,9 +4887,10 @@ export async function bill(input: CommandInput): Promise<string> {
     ...(kindsShown ? { notFiled } : {}),
     notQuantity,
     notesDiffer: notesDiff.items,
-    rooms: roomsRead
-      ? { read: roomsRead, sheet: roomRows.length > 0 }
-      : undefined,
+    rooms:
+      roomsRead || roomsIn.asked?.length === 0
+        ? { read: roomsRead, sheet: roomRows.length > 0 }
+        : undefined,
     open: openItems.map((o) => ({
       name: o.name,
       length: o.length,
@@ -5048,10 +5107,11 @@ export async function bill(input: CommandInput): Promise<string> {
     });
   if (perHead.length) {
     const out = perHead.filter((h) => !h.in_range);
+    const low = out.filter((h) => h.m_per_head < headRange[0]);
     checks.push({
       check: 'pipe per head',
-      result: out.length ? 'look' : 'pass',
-      detail: `${perHead.map((h) => `${h.floor}: ${h.m_per_head} m`).join(', ')} of pipe per head${out.length ? `; outside ${headRange.join('-')} m on ${out.map((h) => h.floor).join(', ')}: check the pipe and the heads, see ${seen.gaps}` : `, within ${headRange.join('-')} m`}`,
+      result: out.length ? 'fail' : 'pass',
+      detail: `${perHead.map((h) => `${h.floor}: ${h.m_per_head} m`).join(', ')} of pipe per head${out.length ? `; outside ${headRange.join('-')} m on ${out.map((h) => h.floor).join(', ')}: check the pipe and the heads, see ${seen.gaps}` : `, within ${headRange.join('-')} m`}${low.length ? `. Look for heads counted twice at one centre on ${low.map((h) => h.floor).join(', ')}` : ''}`,
     });
   }
   const rulesChanged = rulesUsed.filter((r) => r.changed);
