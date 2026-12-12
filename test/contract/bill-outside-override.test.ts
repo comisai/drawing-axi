@@ -104,6 +104,31 @@ before(async () => {
     ['turned', turnPage(turnedPlanSheet(), 90)],
     ['he', resemblanceSheet('words')],
     ['shared', sharedColourSheet(sharedCaptions)],
+    [
+      'shared-codes',
+      sharedColourSheet([
+        'DA',
+        'DA-2',
+        'DA offices',
+        'Drainage assembly for offices',
+        'Drainage assembly return',
+      ]),
+    ],
+    [
+      'shared-zones',
+      turnPage(
+        sharedColourSheet(['TF-L', 'F-2', 'F-2 Annex', 'Tank fill Annex']),
+        90,
+      ),
+    ],
+    [
+      'shared-other-zone',
+      sharedColourSheet(['DA Ventilation', 'Drainage assembly for offices']),
+    ],
+    [
+      'shared-other-trade',
+      sharedColourSheet(['GAS', 'Drainage assembly for offices']),
+    ],
     ['shared-turned', turnPage(sharedColourSheet(sharedCaptions), 90)],
     [
       'shared-mixed',
@@ -502,4 +527,127 @@ it('refuses plain --outside for a colour renamed by --system on another layer', 
     );
     assert.equal(existsSync(join(dir, 'refused.xlsx')), false);
   }
+});
+
+for (const [file, scope, caption] of [
+  ['shared-codes', 'Drainage assembly', 'Drainage assembly for offices'],
+  ['shared-zones', 'Tank fill', 'Tank fill Annex'],
+] as const)
+  it(`accepts scoped words with schematic codes and corroborated zones (${file})`, async () => {
+    const doc = await output(
+      'bill',
+      `F1=${file}.json`,
+      '--bill-scope',
+      'Heating',
+      '--outside-legend',
+      `${sharedSystem(file)}=${scope}|legend: ${caption}`,
+      '--xlsx',
+      `${file}.xlsx`,
+    );
+    assert.equal(doc.set_total_m, 14);
+    assert.equal(doc.outside_total_m, 11);
+    assert.equal(
+      (rowsOf(doc, 'legend_overrides')[0]?.captions as string[] | undefined)
+        ?.length,
+      file === 'shared-codes' ? 5 : 4,
+    );
+  });
+
+for (const file of ['shared-other-zone', 'shared-other-trade'] as const)
+  it(`refuses a different trade alongside the scoped caption (${file})`, async () => {
+    const r = await bill(
+      `F1=${file}.json`,
+      '--bill-scope',
+      'Heating',
+      '--outside-legend',
+      `${sharedSystem(file)}=Drainage assembly|legend: Drainage assembly for offices`,
+      '--xlsx',
+      'refused.xlsx',
+    );
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(
+      String(body(r.stdout).message),
+      /every legend caption.*other scope/,
+    );
+  });
+
+it('rejects duplicate approved metres across retitled books and allows outside subtotals', async () => {
+  await output('bill', 'F1=code.json', '--xlsx', 'primary.xlsx');
+  await output(
+    'bill',
+    'Ground=code.json',
+    '--storeys',
+    'Ground=2',
+    '--lang',
+    'he',
+    '--units',
+    'ft',
+    '--own-title',
+    'Bill=Flats',
+    '--xlsx',
+    'retitled.xlsx',
+  );
+  const duplicate = await bill(
+    '--check',
+    'retitled.xlsx',
+    '--against',
+    'primary.xlsx',
+  );
+  assert.equal(duplicate.code, 1, duplicate.stdout);
+  assert.match(String(body(duplicate.stdout).message), /both bills.*approved/i);
+
+  const systems = rowsOf(JSON.parse(read('code.json').toString()), 'systems');
+  const flags = systems.flatMap((row) => {
+    const system = String(row.system);
+    const scope = system;
+    return ['--outside-legend', `${system}=${scope}|legend: ${system}`];
+  });
+  const outside = await output(
+    'bill',
+    'F1=code.json',
+    '--bill-scope',
+    'Heating',
+    ...flags,
+    '--xlsx',
+    'apart.xlsx',
+  );
+  assert.equal(outside.set_total_m, 0);
+  assert.ok(Number(outside.outside_total_m) > 0);
+  const checked = await output(
+    'bill',
+    '--check',
+    'primary.xlsx',
+    '--against',
+    'apart.xlsx',
+  );
+  assert.equal(checked.check, 'pass');
+
+  await output('bill', 'F1=shared.json', '--xlsx', 'independent.xlsx');
+  assert.equal(
+    (
+      await output(
+        'bill',
+        '--check',
+        'primary.xlsx',
+        '--against',
+        'independent.xlsx',
+      )
+    ).check,
+    'pass',
+  );
+  await output(
+    'bill',
+    'F1=code.json',
+    '--bill-scope',
+    'Heating',
+    '--outside-legend',
+    `${cold}=Cold water|legend: ${cold}`,
+    '--xlsx',
+    'some-outside.xlsx',
+  );
+  assert.equal(
+    (await bill('--check', 'primary.xlsx', '--against', 'some-outside.xlsx'))
+      .code,
+    1,
+  );
 });

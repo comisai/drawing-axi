@@ -390,6 +390,12 @@ export interface AnswerInput {
     | undefined;
   /** Legend systems explicitly excluded from the bill's scope. */
   legendOverrides?: readonly LegendOverride[];
+  /** Explicit summary thresholds, as written in Coverage. */
+  legendStyles?: ReadonlyArray<{
+    sheet: string;
+    floor: string;
+    metres: number;
+  }>;
   /** Pipe metres per head on each floor with heads and pipe. */
   perHead?: ReadonlyArray<{
     floor: string;
@@ -812,6 +818,41 @@ export function answerOf(a: AnswerInput): Answer {
         f.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
       ),
     );
+  const boxedByColour = new Map<
+    string,
+    { floors: Map<string, number>; labels: Set<string> }
+  >();
+  for (const s of a.sheets)
+    for (const r of rows(s.doc, 'excluded_runs')) {
+      const selector = text(r.selector);
+      const code =
+        /@(#(?:[0-9a-f]{6}))(?: |$)/i.exec(selector)?.[1] ?? codeOf(selector);
+      const m = num(r.length_m);
+      if (!code || m <= 0) continue;
+      const entry = boxedByColour.get(code) ?? {
+        floors: new Map<string, number>(),
+        labels: new Set<string>(),
+      };
+      boxedByColour.set(code, entry);
+      entry.floors.set(s.floor, (entry.floors.get(s.floor) ?? 0) + m);
+      for (const label of text(r.labels).split('; '))
+        if (label) entry.labels.add(label);
+    }
+  const boxed = [...boxedByColour].map(([code, entry]) => ({
+    code,
+    floors: [...entry.floors],
+    labels: [...entry.labels].slice(0, LABELS_NAMED),
+  }));
+  for (const c of boxed.slice(0, MAX_LINES))
+    line(
+      'ask',
+      c.code,
+      `Boxed out with --exclude. ${w.colour(c.code, where(c.floors), c.labels)}`,
+    );
+  for (const c of boxed) if (!mustAsk.includes(c.code)) mustAsk.push(c.code);
+  if (boxed.length > MAX_LINES)
+    line('note', null, w.more(boxed.length - MAX_LINES, w.colours));
+
   // Systems a summary emptied with a reason (--empties '<system>=<reason>'):
   // runs the boxes left out that may be its pipe, asked with their metres.
   const emptiedBy = new Map<
@@ -967,7 +1008,16 @@ export function answerOf(a: AnswerInput): Answer {
     ...(a.legendOverrides?.length
       ? { legend_overrides: a.legendOverrides }
       : {}),
+    ...(a.legendStyles?.length ? { legend_style_m: a.legendStyles } : {}),
     ask_over_pct: a.askOver,
+    ...(boxed.length
+      ? {
+          excluded_runs: boxed.map((c) => ({
+            ...c,
+            floors: floorsJson(c.floors),
+          })),
+        }
+      : {}),
     unassigned: asked.map((c) => ({
       code: c.code,
       floors: floorsJson(c.floors),

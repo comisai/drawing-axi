@@ -16,13 +16,17 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
+import { storeysOfKey } from '../drawing/storeys.ts';
 import { AxiError, usage } from '../errors.ts';
+import { FEET_PER_M, LINEAR_FOOT } from '../output/units.ts';
 import { recordOutput } from '../output/views.ts';
 import { type Table, workbook } from '../output/xlsx.ts';
 import {
+  type CellValue,
   NotWorkbook,
   readWorkbookValues,
   type SheetValues,
+  type WorkbookValues,
 } from '../output/xlsx-read.ts';
 import { MAX_FILE_BYTES, resolvePath, str } from './common.ts';
 
@@ -166,13 +170,57 @@ function readBook(input: CommandInput, flag: string) {
 export function billCheck(input: CommandInput): string {
   const flag = str(input.values, 'check') as string;
   const others = Object.keys(input.values).filter(
-    (k) => k !== 'check' && k !== 'full' && input.values[k] !== undefined,
+    (k) =>
+      k !== 'check' &&
+      k !== 'against' &&
+      k !== 'full' &&
+      input.values[k] !== undefined,
   );
+  if (
+    (input.positionals.length || others.length) &&
+    input.values.against !== undefined
+  )
+    throw usage('--against goes with --check and optionally --full.');
   if (input.positionals.length || others.length)
     throw usage(
       '--check takes one workbook and no other argument or flag but --full: drawing-axi bill --check <file.xlsx>.',
     );
   const { path, book } = readBook(input, flag);
+  const checked = verifiedBook(book);
+  const against = str(input.values, 'against');
+  const peer = against === undefined ? null : readBook(input, against);
+  if (peer) {
+    const other = verifiedBook(peer.book);
+    if (checked.by !== 'bill' || other.by !== 'bill')
+      throw usage('--against compares two workbooks written by bill.');
+    checkRepeatedMetres(book, peer.book, checked.answer);
+  }
+  const { writer, answer } = checked;
+  const sheets = book.sheets;
+  return recordOutput(
+    {
+      check: 'pass',
+      written_by: writer,
+      workbook: path,
+      sheets: names(sheets.map((s) => s.name)),
+      detail: `every cell of its ${sheets.length === 1 ? 'sheet' : `${sheets.length} sheets`}${answer === undefined ? '' : ` and its ${ANSWER} property`} hold${answer === undefined ? 's' : ''} what \`${writer}\` wrote; formatting is not checked`,
+      ...answerFields(answer),
+      ...(peer ? { against: peer.path } : {}),
+    },
+    input.values.full === true,
+    'drawing-axi bill --check',
+    [],
+    ['must_ask'],
+    ['legend_overrides', 'legend_style_m'],
+  );
+}
+
+/** Verify the stamp before using a workbook's cells as evidence. */
+function verifiedBook(book: WorkbookValues): {
+  by: Writer;
+  writer: string;
+  answer: string | undefined;
+} {
   const stored = book.properties.get(STAMP);
   if (stored === undefined)
     throw new AxiError(
@@ -184,22 +232,7 @@ export function billCheck(input: CommandInput): string {
   const writer = `drawing-axi ${by}`;
   const sheets = book.sheets;
   const answer = readAnswer(book.properties);
-  if (stampOf(sheets, answer) === stored)
-    return recordOutput(
-      {
-        check: 'pass',
-        written_by: writer,
-        workbook: path,
-        sheets: names(sheets.map((s) => s.name)),
-        detail: `every cell of its ${sheets.length === 1 ? 'sheet' : `${sheets.length} sheets`}${answer === undefined ? '' : ` and its ${ANSWER} property`} hold${answer === undefined ? 's' : ''} what \`${writer}\` wrote; formatting is not checked`,
-        ...answerFields(answer),
-      },
-      input.values.full === true,
-      'drawing-axi bill --check',
-      [],
-      ['must_ask'],
-      ['legend_overrides'],
-    );
+  if (stampOf(sheets, answer) === stored) return { by, writer, answer };
   // Which sheets differ, from each sheet's own stamp.
   const was: Array<{ name: string; stamp: string }> = [];
   for (let n = 1; book.properties.has(`${SHEET_STAMP}${n}`); n++) {
@@ -259,6 +292,148 @@ export function billCheck(input: CommandInput): string {
   );
 }
 
+/** Workbook rows by column, with cells kept in workbook order. */
+function cellRows(
+  sheet: SheetValues | undefined,
+): Map<string, Map<string, CellValue>> {
+  const result = new Map<string, Map<string, CellValue>>();
+  for (const cell of sheet?.cells ?? []) {
+    const at = cell.ref.search(/\d/);
+    const row = cell.ref.slice(at);
+    const byColumn = result.get(row) ?? new Map<string, CellValue>();
+    byColumn.set(cell.ref.slice(0, at), cell);
+    result.set(row, byColumn);
+  }
+  return result;
+}
+
+type ApprovedLine = {
+  name: string;
+  floor: string;
+  metres: number;
+  partition: string;
+};
+
+function approvedLines(book: WorkbookValues): Map<string, ApprovedLine[]> {
+  // The first sheet is the bill even if its tab was retitled. Coverage has
+  // its own header in both languages and precedes the caller's extra sheets.
+  const coverage = book.sheets.find(
+    (s) =>
+      s.cells.some(
+        (c) => c.ref === 'C1' && ['page', 'עמוד'].includes(c.value),
+      ) &&
+      s.cells.some(
+        (c) => c.ref === 'D1' && ['role', 'תפקיד'].includes(c.value),
+      ),
+  );
+  const sourceRows = cellRows(coverage);
+  const headers = sourceRows.get('1');
+  const cutColumn = [...(headers ?? [])].find(([, c]) =>
+    ['left_out', 'אזורים שהושמטו'].includes(c.value),
+  )?.[0];
+  const sources = new Map<
+    string,
+    Array<{ file: string; page: string; partition: string }>
+  >();
+  for (const [index, row] of sourceRows) {
+    if (index === '1') continue;
+    const floor = row.get('A')?.value;
+    const file = row.get('B')?.value;
+    const page = row.get('C')?.value;
+    if (!floor || !file || !page) continue;
+    const at = sources.get(floor) ?? [];
+    at.push({
+      file,
+      page,
+      partition: cutColumn ? (row.get(cutColumn)?.value ?? '') : '',
+    });
+    sources.set(floor, at);
+  }
+  const lines = new Map<string, ApprovedLine[]>();
+  for (const [index, row] of cellRows(book.sheets[0])) {
+    // Only priced rows feed the approved totals. An outside row holds its
+    // metres in F too, but its J cell has no price formula.
+    if (row.get('J')?.value !== `IF(I${index}="","",F${index}*I${index})`)
+      continue;
+    const unit = row.get('E')?.value;
+    const amount = Number(row.get('F')?.value);
+    if (!(amount > 0) || !['m', "מ'", LINEAR_FOOT].includes(unit ?? ''))
+      continue;
+    const source = row.get('K')?.value ?? '';
+    const name = row.get('C')?.value ?? '';
+    const writtenSize = row.get('D')?.value ?? '';
+    const size = writtenSize === 'ללא קוטר' ? 'unsized' : writtenSize;
+    const floor = row.get('B')?.value ?? '';
+    for (const { file, page, partition } of sources.get(floor) ?? []) {
+      const part =
+        source === file
+          ? null
+          : source
+              .split('; ')
+              .find(
+                (s) =>
+                  s.startsWith(`${file} `) &&
+                  /^\d+(?:\.\d+)? (?:m|ft)$/.test(s.slice(file.length + 1)),
+              );
+      if (source !== file && !part) continue;
+      const metres = part
+        ? Number(part.slice(file.length + 1).split(' ')[0]) /
+          (unit === LINEAR_FOOT ? FEET_PER_M : 1)
+        : amount / (unit === LINEAR_FOOT ? FEET_PER_M : 1);
+      const key = JSON.stringify([
+        file.toLowerCase(),
+        page,
+        name.toLowerCase(),
+        size.toLowerCase(),
+      ]);
+      const group = lines.get(key) ?? [];
+      group.push({ name, floor, metres, partition });
+      lines.set(key, group);
+    }
+  }
+  return lines;
+}
+
+function checkRepeatedMetres(
+  book: WorkbookValues,
+  other: WorkbookValues,
+  answer: string | undefined,
+): void {
+  const building = (a: string | undefined) => answerFields(a).building_total_m;
+  const refuse = (group?: string): never => {
+    throw new AxiError(
+      'not_bill',
+      `Both bills include the same measured lines in their approved totals${group ? ` (${group})` : ''}. Bill the shared metres once and put them outside the approved quantity in the other workbook.`,
+      { differs: 'repeated approved metres' },
+    );
+  };
+  if (
+    book.properties.get(STAMP) === other.properties.get(STAMP) &&
+    typeof building(answer) === 'number' &&
+    Number(building(answer)) > 0
+  )
+    refuse();
+  const peer = approvedLines(other);
+  for (const [key, group] of approvedLines(book))
+    for (const line of group) {
+      if (
+        (peer.get(key) ?? []).some((candidate) => {
+          const a = storeysOfKey(line.floor);
+          const b = storeysOfKey(candidate.floor);
+          if (a.size && b.size && ![...a].some((floor) => b.has(floor)))
+            return false;
+          return (
+            !line.partition ||
+            !candidate.partition ||
+            line.partition === candidate.partition ||
+            Math.abs(line.metres - candidate.metres) < 0.02
+          );
+        })
+      )
+        refuse(line.name);
+    }
+}
+
 /** What a passing check gives of bill's answer: its building total and the codes it asks about. */
 function answerFields(answer: string | undefined): Record<string, unknown> {
   if (answer === undefined) return {};
@@ -288,6 +463,9 @@ function answerFields(answer: string | undefined): Record<string, unknown> {
         : {}),
       ...(Array.isArray(doc.legend_overrides) && doc.legend_overrides.length
         ? { legend_overrides: doc.legend_overrides }
+        : {}),
+      ...(Array.isArray(doc.legend_style_m) && doc.legend_style_m.length
+        ? { legend_style_m: doc.legend_style_m }
         : {}),
       must_ask: ask.length ? ask.join('; ') : 'none',
       ...(retitled.length ? { retitled: retitled.join('; ') } : {}),

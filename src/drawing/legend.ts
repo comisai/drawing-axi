@@ -962,7 +962,9 @@ function searchLegend(
     lineOf.set(caption, line);
     labels.push(caption);
   }
-  let pairs: Array<{ label: Label; sample: Sample }> = [];
+  type Pair = { label: Label; sample: Sample };
+  let pairs: Pair[] = [];
+  const shortCodes: Pair[] = [];
   for (const label of labels) {
     // A broken font map spells the wrong letters. Do not name a row from it.
     if (label.unreliable) continue;
@@ -970,14 +972,19 @@ function searchLegend(
     // A caption is words, not a number or a single mark. Beside a swatch a
     // code of two letters, such as DR or CW, names the system too.
     const letters = [...text].filter((c) => /\p{L}/u.test(c)).length;
-    if (letters < 2) continue;
+    const code =
+      letters < 3 &&
+      /^(?:\p{Lu}{2}|\p{Lu}[\p{Lu}\d.]*[./_-][\p{Lu}\d]+|\p{Lu}\d+)$/u.test(
+        text,
+      );
+    if (letters < 2 && !code) continue;
     if (label.vertical) continue;
     const cy = (label.y0 + label.y1) / 2;
     const half = (label.y1 - label.y0) / 2;
     const k = Math.floor(cy / cell);
     for (const dk of [-1, 0, 1]) {
       for (const sample of rows.get(k + dk) ?? []) {
-        if (letters < 3 && !sample.swatch) continue;
+        if (letters < 3 && !sample.swatch && !code) continue;
         if (cy < sample.y0 - half * 0.9 || cy > sample.y1 + half * 0.9)
           continue;
         const gap =
@@ -987,7 +994,9 @@ function searchLegend(
               ? sample.x0 - label.x1
               : -1;
         if (gap < 0 || gap > options.reach) continue;
-        pairs.push({ label, sample });
+        if (letters >= 3 || (sample.swatch && letters >= 2))
+          pairs.push({ label, sample });
+        else shortCodes.push({ label, sample });
       }
     }
   }
@@ -1053,7 +1062,6 @@ function searchLegend(
           lines: new Set(sample.swatch ? [] : [label]),
         });
     }
-    type Pair = (typeof pairs)[number];
     // A legend sits apart from the plan: inside the box round its rows,
     // other line work than its samples and its captions' lettering is a few
     // rules of a table at most. Room names, level or pipe tags beside lines
@@ -1281,6 +1289,38 @@ function searchLegend(
       }
     }
     if (!kept.length) return [];
+  }
+  // Short codes supplement an existing legend column. They cannot make
+  // one on their own or let a nearby plan tag name a different colour.
+  const ordinary = kept.filter(({ label }) =>
+    /\p{L}.*\p{L}.*\p{L}/u.test(label.text),
+  );
+  const codeLabels = new Set(kept.map(({ label }) => label));
+  const sameColumn = (a: Pair, b: Pair) => {
+    const aLength = a.sample.x1 - a.sample.x0;
+    const bLength = b.sample.x1 - b.sample.x0;
+    return (
+      a.sample.color === b.sample.color &&
+      a.sample.swatch === b.sample.swatch &&
+      Math.abs(a.sample.x0 - b.sample.x0) <= 4 &&
+      Math.abs(aLength - bLength) <= Math.max(4, bLength * 0.1) &&
+      (Math.abs(a.label.x0 - b.label.x0) <= 4 ||
+        Math.abs(a.label.x1 - b.label.x1) <= 4)
+    );
+  };
+  for (const pair of shortCodes) {
+    if (codeLabels.has(pair.label)) continue;
+    if (captionBetween(pair.label, pair.sample, labels)) continue;
+    if (
+      !ordinary.some(
+        (row) =>
+          sameColumn(pair, row) &&
+          Math.abs(pair.sample.y - row.sample.y) <= 120,
+      )
+    )
+      continue;
+    kept.push(pair);
+    codeLabels.add(pair.label);
   }
   const seen = new Set<string>();
   const entries: LegendEntry[] = [];

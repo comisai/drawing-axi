@@ -370,8 +370,8 @@ describe('summary --legend that cuts off a legend row', () => {
     assert.match(String(checkOf(doc)?.detail), /Vent pipe/);
   });
 
-  it('still takes --empties for a band system of a cut row (bands)', async () => {
-    const doc = await ok(
+  it('refuses --empties for a band system whose legend row is cut', async () => {
+    const r = await run(
       'summary',
       'bands-band.pdf',
       '--legend',
@@ -383,8 +383,11 @@ describe('summary --legend that cuts off a legend row', () => {
       '--empties',
       'Vent pipe=a key',
     );
-    assert.match(String(doc.excluded_pipe), /^0\.8 m of /);
-    assert.equal(checkOf(doc), undefined);
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(
+      String(body(r.stdout).message),
+      /all of legend system Vent pipe/,
+    );
   });
 
   it('counts the same boxes in measured as without the cut row', async () => {
@@ -429,33 +432,14 @@ describe('summary --legend that cuts off a legend row', () => {
 });
 
 describe('bill and a legend row the --legend box cut off', () => {
-  for (const lang of ['en', 'he'] as const)
-    it(`asks about its pipe with its metres, and names the row last (${lang})`, async () => {
-      await ok(
-        'summary',
-        'layers.pdf',
-        '--legend',
-        LAYERS.cut,
-        '--save',
-        `cut-${lang}.json`,
-      );
-      const doc = await ok(
-        'bill',
-        `1=cut-${lang}.json`,
-        '--lang',
-        lang,
-        '--xlsx',
-        `cut-${lang}.xlsx`,
-      );
-      const ask = rowsOf(doc, 'answer').find((l) => l.code === 'RW');
-      assert.equal(ask?.kind, 'ask');
-      assert.match(String(ask?.text), /12 (m|מ')/);
-      // The row's name comes last, in a line of its own: no question before
-      // it is longer or lower for it.
-      assert.doesNotMatch(String(ask?.text), /Rainwater|--legend/);
-      const last = rowsOf(doc, 'answer').at(-1);
-      assert.equal(last?.kind, 'note');
-      assert.match(String(last?.text), /--legend/);
-      assert.match(String(last?.text), /RW \(Rainwater\)/);
+  for (const [file, box] of [
+    ['layers.pdf', LAYERS.cut],
+    ['colours.pdf', COLOURS.cut],
+  ] as const)
+    it(`refuses to bill a saved summary with clipped legend rows (${file})`, async () => {
+      await ok('summary', file, '--legend', box, '--save', 'clipped.json');
+      const r = await run('bill', '1=clipped.json', '--xlsx', 'clipped.xlsx');
+      assert.equal(r.code, 2, r.stdout);
+      assert.match(String(body(r.stdout).message), /legend rows left out/i);
     });
 });

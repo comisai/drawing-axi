@@ -141,7 +141,7 @@ describe('summary --exclude and whole systems', () => {
     );
   });
 
-  it('takes a box over a system --empties names with a reason, says so, and refuses a name of no system', async () => {
+  it('refuses an inflated threshold, emptied legend system and unknown system', async () => {
     // The Vent run is drawn in its legend sample's style, 1.5 m of it: over
     // --legend-style-m, --empties is refused, reason or none
     // (test/contract/empties-style.test.ts).
@@ -160,11 +160,8 @@ describe('summary --exclude and whole systems', () => {
       /^Vent is drawn in its legend style here \(1\.5 m in 1 run/,
     );
     const r = await run(...given, '--legend-style-m', '2');
-    assert.equal(r.code, 0, r.stdout);
-    assert.match(
-      String(body(r.stdout).emptied),
-      /^Vent 1\.5 m \(named by --empties: a test reason\)/,
-    );
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(String(body(r.stdout).message), /--legend-style-m.*0\.5/);
     const bad = await run(
       'summary',
       'right.pdf',

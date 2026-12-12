@@ -47,7 +47,15 @@ const BILL_SCOPE_FLAGS = {
     multiple: true,
     value: "'<system>=<other scope>|<evidence>'",
     summary:
-      'Exclude a legend system. Quote a caption or saved note naming the other scope. Every caption sharing the colour must name that scope.',
+      'Quote legend or note evidence of the other scope, with matching codes.',
+  },
+} as const satisfies Record<string, FlagSpec>;
+
+const BILL_PAIR_FLAGS = {
+  against: {
+    type: 'string',
+    value: '<other.xlsx>',
+    summary: 'With --check, refuse repeated approved metres',
   },
 } as const satisfies Record<string, FlagSpec>;
 
@@ -208,12 +216,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<system>[=<why>]',
-        summary: 'A system the boxes may empty',
+        summary: 'A caller-named system the boxes may empty',
       },
       'legend-style-m': {
         type: 'string',
         value: '<m>',
-        summary: 'Legend-style m, default 0.5',
+        summary: 'Legend-style minimum, 0 < m ≤ 0.5',
       },
       'resemble-within': {
         ...RESEMBLE_FLAG,
@@ -598,7 +606,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<system>',
-        summary: "Take in an asked system or held colour, on the owner's word",
+        summary: 'Owner identification for a held or excluded filing',
       },
       labels: {
         type: 'string',
@@ -663,8 +671,9 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         alone: true,
         value: '<file.xlsx>',
-        summary: 'On its own, check whether each workbook cell is as written',
+        summary: 'Verify the stamped workbook',
       },
+      ...BILL_PAIR_FLAGS,
       full: FULL_FLAG,
     },
     summary: 'A bill workbook from saved summaries, per floor',
@@ -975,6 +984,15 @@ export async function main(argv: string[], io: Io): Promise<number> {
         'outside-legend': _outside,
         ...flags
       } = spec.flags;
+      spec = { ...spec, flags };
+    }
+    if (
+      spec.name === 'bill' &&
+      !beforeTerminator.some(
+        (arg) => arg === '--against' || arg.startsWith('--against='),
+      )
+    ) {
+      const { against: _against, ...flags } = spec.flags;
       spec = { ...spec, flags };
     }
     usageText = usageLine(spec);

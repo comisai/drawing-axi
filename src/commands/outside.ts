@@ -248,6 +248,21 @@ export interface Outside {
   said: (name: string, key?: string | null) => boolean;
 }
 
+/** Split an outside specification at the end of the longest known name. */
+export function outsideEntry(
+  value: string,
+  known: ReadonlySet<string>,
+): { name: string; reason: string } {
+  const cuts = [...value.matchAll(/=/g)].map((m) => m.index).reverse();
+  const at =
+    cuts.find((i) => known.has(outsideKey(value.slice(0, i)))) ??
+    cuts.at(-1) ??
+    -1;
+  return at < 0
+    ? { name: '', reason: '' }
+    : { name: value.slice(0, at).trim(), reason: value.slice(at + 1).trim() };
+}
+
 /** --outside '<group>=<reason>' and --in-total '<group>', each naming a group of the bill. */
 export function readOutside(input: CommandInput, groups: GroupNames): Outside {
   const all = [...new Set([...groups.names, ...groups.keys])];
@@ -266,13 +281,7 @@ export function readOutside(input: CommandInput, groups: GroupNames): Outside {
   const named: string[] = [];
   for (const value of list(input.values, 'outside')) {
     // A name may hold an equals sign: the longest one the bill has.
-    const cuts = [...value.matchAll(/=/g)].map((m) => m.index).reverse();
-    const at =
-      cuts.find((i) => known.has(outsideKey(value.slice(0, i)))) ??
-      cuts.at(-1) ??
-      -1;
-    const name = at < 0 ? '' : value.slice(0, at).trim();
-    const reason = at < 0 ? '' : value.slice(at + 1).trim();
+    const { name, reason } = outsideEntry(value, known);
     if (!name || !reason || reason.length > MAX_TEXT)
       throw usage(
         "--outside takes a group and the reason it is outside the approved quantity: --outside '<system>=<reason>', or a colour or layer as --assign files it.",
@@ -328,6 +337,42 @@ const phrase = (value: string): string =>
   ).join(' ');
 const hasPhrase = (value: string, part: string): boolean =>
   !!part && ` ${phrase(value)} `.includes(` ${part} `);
+// Short drawing codes can be written with dots, dashes or digits. A bare
+// alphabetic token needs a link to the scope, so an uppercase trade name
+// cannot pass simply by looking like a code.
+const CODE =
+  /^(?=[\p{Lu}\p{N}._/-]*\p{Lu})[\p{Lu}\p{N}]{1,5}(?:[._/-][\p{Lu}\p{N}]{1,5})*\.?$/u;
+const compactCode = (code: string): string =>
+  code.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
+const initials = (scope: string): string =>
+  scope
+    .split(' ')
+    .map((word) => word[0] ?? '')
+    .join('');
+
+function captionsFitScope(captions: readonly string[], scope: string): boolean {
+  const anchors = captions.filter((c) => hasPhrase(c, scope));
+  const codes = new Set(
+    anchors
+      .flatMap((c) => c.split(/\s+/).filter((token) => CODE.test(token)))
+      .map(compactCode),
+  );
+  if (scope.includes(' ')) codes.add(initials(scope));
+  return (
+    anchors.length > 0 &&
+    captions.every((caption) => {
+      if (hasPhrase(caption, scope)) return true;
+      const [code = '', ...words] = caption.split(/\s+/);
+      if (!CODE.test(code)) return false;
+      const known = codes.has(compactCode(code));
+      const structured = /\p{N}|[._/-][\p{Lu}]/u.test(code);
+      if (!known && !structured) return false;
+      const zone = phrase(words.join(' '));
+      return !words.length || anchors.some((anchor) => hasPhrase(anchor, zone));
+    })
+  );
+}
+
 const vagueScope =
   /^(?:other|another|different)(?: trade| scope)?$|^(?:outside|out of scope|not applicable|n a|unknown|unspecified|none|tbd|background|reference only|unverified|exclude|excluded)$/;
 const namedScope = (scope: string): boolean => {
@@ -413,19 +458,27 @@ function readLegendOverrides(
     const captions = [...(known?.captions ?? [legendName])];
     const scopeKey = phrase(scope);
     if (
-      scopeKey === billKey ||
-      [system.name, ...captions].some((c) => hasPhrase(c, billKey))
+      hasPhrase(scope, billKey) ||
+      [system.name, ...captions].some((c) => hasPhrase(c, billKey)) ||
+      (billKey.includes(' ') &&
+        captions.some((c) => {
+          const code = c.split(/\s+/)[0] ?? '';
+          return (
+            CODE.test(code) &&
+            compactCode(code.split(/[-_/]|(?=\d)/)[0] ?? '') ===
+              initials(billKey)
+          );
+        }))
     )
       throw usage(
         '--outside-legend cannot exclude a system in the bill’s own scope.',
       );
     if (
       new Set(captions.map(outsideKey)).size > 1 &&
-      (colors.length !== 1 ||
-        captions.some((caption) => !hasPhrase(caption, scopeKey)))
+      (colors.length !== 1 || !captionsFitScope(captions, scopeKey))
     )
       throw usage(
-        '--outside-legend needs one legend colour and every legend caption must name the other scope. Use separate bill names for lines from different legend colours.',
+        '--outside-legend needs one legend colour and every legend caption must name the other scope or be a compatible drawing code. Use separate bill names for lines from different legend colours.',
       );
     if (!hasPhrase(quote, scopeKey))
       throw usage(

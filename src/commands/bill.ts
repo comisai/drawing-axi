@@ -73,6 +73,7 @@ import { markNotRelevant, notesDiffer } from './notes.ts';
 import {
   legendCaptions,
   legendLinesTaken,
+  outsideEntry,
   outsideKey,
   readOutside,
   refuseUnsaid,
@@ -846,6 +847,38 @@ function readSheets(input: CommandInput): SheetIn[] {
         `${what} is not a saved summary. Save one with \`drawing-axi summary <file.pdf> --save <sheet>.json\`.`,
       );
     checkSeal(doc, what, file, 'summary', SUMMARY_ROUTE);
+    if (
+      rows(doc, 'legend_left_out').length ||
+      rows(doc, 'checks').some(
+        (c) => c.check === 'legend rows left out' && c.result === 'fail',
+      )
+    )
+      throw usage(
+        `${what} has legend rows left out. Run summary again with a --legend box around the whole legend, or drop --legend to read it automatically.`,
+      );
+    const emptied = rows(doc, 'emptied').find((r) => {
+      if (
+        !(r.bySystem === true || text(r.why).startsWith('named by --empties'))
+      )
+        return false;
+      const name = text(r.system);
+      const system = rows(doc, 'systems').find(
+        (group) => text(group.system) === name,
+      );
+      return (
+        legendCaptions(doc).some(
+          (caption) => outsideKey(caption) === outsideKey(name),
+        ) ||
+        (!!system &&
+          (system.legend === true ||
+            system.basis === 'legend-from' ||
+            legendLinesTaken(doc, text(system.selector), true).length > 0))
+      );
+    });
+    if (emptied)
+      throw usage(
+        `${what} has a legend system emptied with --empties. Save the summary again with its measured length, or use --outside-legend in bill if the drawing identifies another scope.`,
+      );
     const page = pageOf(doc.page);
     const key = sheetKey(name, page);
     if (seen.has(key))
@@ -2164,6 +2197,21 @@ function alongRow(u: Json): {
   return { labels, cut: CUT_LIST.test(raw), runs: null };
 }
 
+/** An attached label that gives the filed name, or that name with a size. */
+function labelSupports(row: Json, system: string): boolean {
+  const key = outsideKey(system);
+  if (outsideKey(text(row.labels_name)) === key) return true;
+  return [...alongRow(row).labels.keys()].some((label) => {
+    const written = outsideKey(label);
+    if (written === key) return true;
+    if (!written.startsWith(key)) return false;
+    const tail = written.slice(key.length);
+    return (
+      /^[\s.-]*(?:[ø⌀∅]|dn\s*\d|\s+\d)/iu.test(tail) && sizeOf(tail) !== null
+    );
+  });
+}
+
 /**
  * Colours the legend leaves out, filed by their own labels for the whole
  * set unless --assign files them. A riser tag (UP, DN) does not count.
@@ -3031,6 +3079,8 @@ function checkAssign(
 
 export async function bill(input: CommandInput): Promise<string> {
   if (input.values.check !== undefined) return billCheck(input);
+  if (input.values.against !== undefined)
+    throw usage('--against goes with --check.');
   const xlsxFlag = str(input.values, 'xlsx');
   if (xlsxFlag === undefined)
     throw usage('Name the workbook to write: --xlsx <file.xlsx>.');
@@ -3070,12 +3120,27 @@ export async function bill(input: CommandInput): Promise<string> {
   const sheets = readSheets(input);
   const rules = filingRulesOf(input);
   const heldTargets = heldAssigns(input, sheets, assign, rules);
+  const outsideNames = new Set(
+    [...assign.keys(), ...assign.values()].map(outsideKey),
+  );
+  const requestedOutside = new Set(
+    list(input.values, 'outside').map((value) =>
+      outsideKey(outsideEntry(value, outsideNames).name),
+    ),
+  );
+  const ownerTargets = [...assign].flatMap(([key, system]) =>
+    requestedOutside.has(outsideKey(key)) ||
+    requestedOutside.has(outsideKey(system))
+      ? [system]
+      : [],
+  );
   const {
     asked: askedSystems,
     confirmedKeys,
     refiled,
   } = askedApart(input, sheets, assign, [
     ...heldTargets.map((h) => h.system),
+    ...ownerTargets,
     ...loweredFilings(sheets, assign, rules).map((l) => l.confirm),
   ]);
   const lowered = loweredFilings(sheets, assign, rules);
@@ -3464,6 +3529,24 @@ export async function bill(input: CommandInput): Promise<string> {
       );
     },
   });
+  if (requestedOutside.size && given.size) {
+    const ownerAnswers = new Set(list(input.values, 'confirm').map(outsideKey));
+    for (const s of sheets)
+      for (const u of rows(s.doc, 'unassigned')) {
+        const filed = filedRow(given, u);
+        if (
+          num(u.length_m) <= 0 ||
+          !filed ||
+          !outside.reasonOf(filed.system, filed.key) ||
+          ownerAnswers.has(outsideKey(filed.system)) ||
+          labelSupports(u, filed.system)
+        )
+          continue;
+        throw usage(
+          `--assign files a colour under ${filed.system}, and --outside would exclude it. A label on the run must name the system, or use --confirm after the owner identifies it. Otherwise leave it unassigned and ask the owner.`,
+        );
+      }
+  }
   // A name the caller gave (--system, --assign, a --rows description) that
   // says the group is outside, where nothing says which it is. A name a
   // legend gives is the sheet's, and --confirm is the owner's word for one.
@@ -4324,6 +4407,7 @@ export async function bill(input: CommandInput): Promise<string> {
 
   // Unassigned colours: each sheet's, in no total.
   const unassigned: Cell[][] = [];
+  const boxedUnassigned: Cell[][] = [];
   let unassignedAll = 0;
   const colours = new Set<string>();
   for (const s of sheets)
@@ -4349,6 +4433,21 @@ export async function bill(input: CommandInput): Promise<string> {
         filed,
       ]);
     }
+  for (const s of sheets)
+    for (const r of rows(s.doc, 'excluded_runs'))
+      boxedUnassigned.push([
+        s.floor,
+        s.file,
+        text(r.selector),
+        num(r.length_m),
+        null,
+        text(r.labels) || null,
+        null,
+        null,
+        null,
+        null,
+        '--exclude',
+      ]);
   if (unassigned.length) {
     const L = col(3);
     const J = col(9);
@@ -4440,7 +4539,17 @@ export async function bill(input: CommandInput): Promise<string> {
   // The filing rules used, each with its default, last on Coverage.
   const filingRow: Cell[] = new Array(coverage[0]?.length ?? 12).fill(null);
   filingRow[0] = w.filingRow;
-  filingRow[11] = filingText(rulesUsed);
+  const legendStyles = sheets.flatMap((s) =>
+    typeof s.doc.legend_style_m === 'number'
+      ? [{ sheet: nameOf(s), floor: s.floor, metres: s.doc.legend_style_m }]
+      : [],
+  );
+  filingRow[11] = [
+    filingText(rulesUsed),
+    ...legendStyles.map(
+      (s) => `--legend-style-m ${s.metres} (${s.sheet}, ${s.floor})`,
+    ),
+  ].join('; ');
   coverage.push(filingRow);
   for (const s of roomsIn.stale)
     gap(s.floor, s.file, w.roomGap, w.roomStaleText(s.page));
@@ -4638,12 +4747,15 @@ export async function bill(input: CommandInput): Promise<string> {
       rows: coverage,
       rtl,
     },
-    ...(unassigned.length
+    ...(unassigned.length || boxedUnassigned.length
       ? [
           {
             name: w.unassigned,
-            columns: [...w.unassignedColumns],
-            rows: unassigned,
+            columns: [
+              ...w.unassignedColumns,
+              ...(boxedUnassigned.length ? ['status'] : []),
+            ],
+            rows: [...unassigned, ...boxedUnassigned],
             rtl,
           },
         ]
@@ -4777,6 +4889,7 @@ export async function bill(input: CommandInput): Promise<string> {
     perHead,
     headRange,
     filingRules: rulesUsed,
+    legendStyles,
   });
   try {
     // In feet, the tables the bill builds are restated; an owner's own
