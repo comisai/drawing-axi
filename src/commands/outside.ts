@@ -13,6 +13,7 @@
 // needs --outside-legend, with the bill's scope, its own scope and evidence.
 
 import type { CommandInput } from '../cli/table.ts';
+import { LEGEND_CODE } from '../drawing/legend.ts';
 import { colorHex } from '../drawing/model.ts';
 import { usage } from '../errors.ts';
 import { captionName, list, selectorParts, str } from './common.ts';
@@ -84,16 +85,21 @@ export function rowOutside(
 const legendLines = (
   doc: Json,
   allMatches = false,
-): Array<{ caption: string; line: string }> => {
+): Array<{ caption: string; line: string; scopeCaption: string }> => {
   const named = doc.named_systems as Json | null | undefined;
   const cut = allMatches ? rows(named, 'legend_rows_outside_box') : [];
   const cutSelectors = new Set(cut.map((r) => r.selector));
   return [
     ...rows(doc, 'legend').map((r) => ({
       caption: r.text,
+      scopeCaption: r.scope_caption,
       line: `${text(r.layer)}@${text(r.color)}`,
     })),
-    ...cut.map((r) => ({ caption: r.text, line: r.selector })),
+    ...cut.map((r) => ({
+      caption: r.text,
+      line: r.selector,
+      scopeCaption: r.scope_caption,
+    })),
     ...rows(doc, 'legend_left_out')
       .filter((r) => !cutSelectors.has(r.selector))
       .flatMap((r) =>
@@ -101,15 +107,23 @@ const legendLines = (
         (allMatches ? text(r.text).split(' / ') : [r.text]).map((caption) => ({
           caption,
           line: r.selector,
+          scopeCaption: null,
         })),
       ),
     ...rows(named?.legend_from, 'matched')
       .filter((m) => allMatches || m.left_to_flag === true)
-      .map((m) => ({ caption: m.system, line: m.selector })),
+      .map((m) => ({
+        caption: m.system,
+        line: m.selector,
+        scopeCaption: null,
+      })),
   ]
     .map((l) => ({
       caption: captionName(text(l.caption)).replace(/\s+/g, ' ').trim(),
       line: text(l.line),
+      scopeCaption: captionName(text(l.scopeCaption))
+        .replace(/\s+/g, ' ')
+        .trim(),
     }))
     .filter((l) => l.caption && l.line);
 };
@@ -173,12 +187,15 @@ export function legendLinesTaken(
   doc: Json,
   selector: string,
   byColor = false,
-): Array<{ caption: string; color: number | null }> {
-  const lines = legendLines(doc, byColor).map(({ caption, line }) => ({
-    caption,
-    line,
-    color: selectorParts(line).color,
-  }));
+): Array<{ caption: string; color: number | null; scopeCaption: string }> {
+  const lines = legendLines(doc, byColor).map(
+    ({ caption, line, scopeCaption }) => ({
+      caption,
+      line,
+      scopeCaption,
+      color: selectorParts(line).color,
+    }),
+  );
   const taken = lines.filter(({ line }) => {
     const how = takesLine(selector, line);
     if (how !== 'style') return how !== null;
@@ -221,7 +238,11 @@ export interface GroupNames {
   }>;
   legendEvidence: ReadonlyMap<
     string,
-    { captions: ReadonlySet<string>; colors: ReadonlySet<number> }
+    {
+      captions: ReadonlySet<string>;
+      quotes: ReadonlySet<string>;
+      colors: ReadonlySet<number>;
+    }
   >;
   summaries: readonly Json[];
 }
@@ -335,36 +356,53 @@ const phrase = (value: string): string =>
       .toLowerCase()
       .match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
   ).join(' ');
-const hasPhrase = (value: string, part: string): boolean =>
-  !!part && ` ${phrase(value)} `.includes(` ${part} `);
-// Short drawing codes can be written with dots, dashes or digits. A bare
-// alphabetic token needs a link to the scope, so an uppercase trade name
-// cannot pass simply by looking like a code.
-const CODE =
-  /^(?=[\p{Lu}\p{N}._/-]*\p{Lu})[\p{Lu}\p{N}]{1,5}(?:[._/-][\p{Lu}\p{N}]{1,5})*\.?$/u;
+const HEBREW_WORD = /^[א-ת]+$/u;
+const HEBREW_PREFIX = /^[והבלמשכ]/u;
+
+function hasPhrase(value: string, part: string): boolean {
+  if (!part) return false;
+  const normalized = phrase(value);
+  if (` ${normalized} `.includes(` ${part} `)) return true;
+  if (!/[א-ת]/u.test(part)) return false;
+  const words = normalized.split(' ');
+  const wanted = part.split(' ');
+  return words.some((_, i) =>
+    wanted.every((word, j) => {
+      const shown = words[i + j] ?? '';
+      if (shown === word) return true;
+      if (!HEBREW_WORD.test(shown) || !HEBREW_WORD.test(word)) return false;
+      const fits = (stem: string) =>
+        stem === word ||
+        (stem.length >= 3 &&
+          stem.length === word.length - 1 &&
+          word.startsWith(stem));
+      return fits(shown) || (HEBREW_PREFIX.test(shown) && fits(shown.slice(1)));
+    }),
+  );
+}
+
 const compactCode = (code: string): string =>
   code.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
-const initials = (scope: string): string =>
-  scope
-    .split(' ')
-    .map((word) => word[0] ?? '')
-    .join('');
+const codeStem = (code: string): string =>
+  compactCode(code.replace(/[._/-]?\d+$/u, ''));
 
 function captionsFitScope(captions: readonly string[], scope: string): boolean {
   const anchors = captions.filter((c) => hasPhrase(c, scope));
   const codes = new Set(
-    anchors
-      .flatMap((c) => c.split(/\s+/).filter((token) => CODE.test(token)))
-      .map(compactCode),
+    anchors.flatMap((c) => {
+      const [code = '', ...words] = c.split(/\s+/);
+      return LEGEND_CODE.test(code) && hasPhrase(words.join(' '), scope)
+        ? [compactCode(code), codeStem(code)]
+        : [];
+    }),
   );
-  if (scope.includes(' ')) codes.add(initials(scope));
   return (
     anchors.length > 0 &&
     captions.every((caption) => {
       if (hasPhrase(caption, scope)) return true;
       const [code = '', ...words] = caption.split(/\s+/);
-      if (!CODE.test(code)) return false;
-      const known = codes.has(compactCode(code));
+      if (!LEGEND_CODE.test(code)) return false;
+      const known = codes.has(compactCode(code)) || codes.has(codeStem(code));
       const structured = /\p{N}|[._/-][\p{Lu}]/u.test(code);
       if (!known && !structured) return false;
       const zone = phrase(words.join(' '));
@@ -459,16 +497,7 @@ function readLegendOverrides(
     const scopeKey = phrase(scope);
     if (
       hasPhrase(scope, billKey) ||
-      [system.name, ...captions].some((c) => hasPhrase(c, billKey)) ||
-      (billKey.includes(' ') &&
-        captions.some((c) => {
-          const code = c.split(/\s+/)[0] ?? '';
-          return (
-            CODE.test(code) &&
-            compactCode(code.split(/[-_/]|(?=\d)/)[0] ?? '') ===
-              initials(billKey)
-          );
-        }))
+      [system.name, ...captions].some((c) => hasPhrase(c, billKey))
     )
       throw usage(
         '--outside-legend cannot exclude a system in the bill’s own scope.',
@@ -487,14 +516,17 @@ function readLegendOverrides(
 
     const source = found[1]?.toLowerCase();
     const quoteKey = phrase(quote);
+    const drawn = [...(known?.quotes ?? []), ...captions];
     const backed =
       source === 'legend'
-        ? captions.some((c) => outsideKey(c) === outsideKey(quote))
-        : [system.name, ...captions].some((name) =>
+        ? drawn.some((c) => outsideKey(c) === outsideKey(quote))
+        : [system.name, ...drawn].some((name) =>
             hasPhrase(quote, phrase(name)),
           ) &&
           groups.summaries.some((doc) =>
-            rows(doc, 'notes').some((n) => hasPhrase(text(n.text), quoteKey)),
+            rows(doc, 'notes').some((n) =>
+              ` ${phrase(text(n.text))} `.includes(` ${quoteKey} `),
+            ),
           );
     if (!backed)
       throw usage(

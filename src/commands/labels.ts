@@ -1538,6 +1538,7 @@ export function legend(input: CommandInput): string {
     layer: sheet.layers[e.layer]?.name ?? NO_LAYER,
     color: colorHex(e.color),
     at: `${Math.round(e.x)},${Math.round(e.y)}`,
+    ...(e.scopeCaption ? { scope_caption: e.scopeCaption } : {}),
   }));
   // The box round the captions and their samples: what a takeoff leaves out.
   const box = entries.length ? legendBox(entries).join(',') : null;

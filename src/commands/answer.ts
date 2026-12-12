@@ -324,6 +324,13 @@ const WORDS = {
 } as const;
 
 export interface AnswerInput {
+  pricingM: number;
+  pricingSheet: string;
+  totalDifferences: ReadonlyArray<{
+    sheet: string;
+    cell: string;
+    metres: number;
+  }>;
   lang: Lang;
   /** Each floor in bill order: its bill metres per storey and its storeys. */
   floors: ReadonlyArray<{ floor: string; metres: number; times: number }>;
@@ -503,13 +510,32 @@ export function answerOf(a: AnswerInput): Answer {
   const metresOf = new Map(a.floors.map((f) => [f.floor, f.metres] as const));
   for (const f of a.floors)
     line('total', f.floor, w.floor(f.floor, f.metres, f.times));
-  const buildingM = r1(a.floors.reduce((t, f) => t + f.metres * f.times, 0));
+  const floorBuildingM = r1(
+    a.floors.reduce((t, f) => t + f.metres * f.times, 0),
+  );
+  const buildingM = a.pricingM;
   const typical = a.floors.some((f) => f.times > 1);
   line(
     'total',
     null,
     `${w.building(buildingM, typical)}${a.outside ? w.outsideTotal(a.outside.building) : ''}`,
   );
+  if (floorBuildingM !== buildingM) {
+    line(
+      'ask',
+      a.pricingSheet,
+      `The rounded floor totals add up to ${floorBuildingM} m. The ${a.pricingSheet} sheet gives ${buildingM} m. Ask the owner to confirm the quantity to price.`,
+    );
+    mustAsk.push(a.pricingSheet);
+  }
+  for (const { sheet, cell, metres } of a.totalDifferences) {
+    line(
+      'ask',
+      sheet,
+      `${sheet} cell ${cell} gives ${metres} m. The building total is ${buildingM} m. Ask the owner to confirm the quantity to price.`,
+    );
+    if (!mustAsk.includes(sheet)) mustAsk.push(sheet);
+  }
   // What the bill keeps outside the approved quantity, each with its reason.
   for (const g of a.outside?.groups ?? []) {
     const unitWords = g.unit === a.outside?.metre ? null : g.unit;
@@ -558,7 +584,10 @@ export function answerOf(a: AnswerInput): Answer {
       if (!selector || a.filed(u)) continue;
       // A layer row is asked about by its layer, the key --assign takes.
       const layer = text(u.layer);
-      const code = layer && layer !== '-' ? a.keyOf(u) : codeOf(selector);
+      const code =
+        u.style_remainder === true || (layer && layer !== '-')
+          ? a.keyOf(u)
+          : codeOf(selector);
       const e = byCode.get(code) ?? fresh(a.keyOf(u));
       byCode.set(code, e);
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));

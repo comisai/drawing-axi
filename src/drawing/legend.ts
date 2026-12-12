@@ -13,6 +13,8 @@ export interface LegendEntry {
   text: string;
   layer: number;
   color: number;
+  /** Code and words read from separate labels on this sample’s row. */
+  scopeCaption?: string;
   /** The caption's place. */
   x: number;
   y: number;
@@ -66,6 +68,10 @@ export interface LegendOptions {
    */
   levelCaptions?: boolean;
 }
+
+/** Schematic codes with optional numbered or punctuated parts. */
+export const LEGEND_CODE =
+  /^(?=[\p{Lu}\p{N}._/-]*\p{Lu})[\p{Lu}\p{N}]{1,5}(?:[._/-][\p{Lu}\p{N}]{1,5})*\.?$/u;
 
 /** Samples whose ends lie this close, in points, and which touch, are one. */
 const SAME_SPAN = 2;
@@ -1000,6 +1006,12 @@ function searchLegend(
       }
     }
   }
+  const atSample = new Map<Sample, Set<Label>>();
+  for (const { label, sample } of [...pairs, ...shortCodes]) {
+    const line = atSample.get(sample) ?? new Set<Label>();
+    line.add(label);
+    atSample.set(sample, line);
+  }
   if (options.aligned)
     pairs = plainRows(pairs, strokes, options, layered, inLabel);
   let kept = pairs;
@@ -1290,12 +1302,43 @@ function searchLegend(
     }
     if (!kept.length) return [];
   }
+  // A code and its words can be separate text objects. Pair them only
+  // where one sample has an unambiguous code and description on its row.
+  const paired = new Map<Sample, { code: Label; words: Label }>();
+  const mid = (l: Label) => (l.y0 + l.y1) / 2;
+  for (const { sample } of kept) {
+    if (paired.has(sample)) continue;
+    const line = [...(atSample.get(sample) ?? [])];
+    const codes = line.filter((l) => LEGEND_CODE.test(l.text.trim()));
+    const words = line.filter(
+      (l) => !LEGEND_CODE.test(l.text.trim()) && captionWords(l.text) > 0,
+    );
+    const [code] = codes;
+    const [description] = words;
+    if (
+      !code ||
+      !description ||
+      codes.length !== 1 ||
+      words.length !== 1 ||
+      code.x0 >= sample.x1 !== description.x0 >= sample.x1 ||
+      (code.x1 > description.x0 && description.x1 > code.x0) ||
+      Math.abs(mid(code) - mid(description)) >
+        Math.min(code.y1 - code.y0, description.y1 - description.y0) / 2
+    )
+      continue;
+    paired.set(sample, { code, words: description });
+  }
+
   // Short codes supplement an existing legend column. They cannot make
   // one on their own or let a nearby plan tag name a different colour.
   const ordinary = kept.filter(({ label }) =>
     /\p{L}.*\p{L}.*\p{L}/u.test(label.text),
   );
   const codeLabels = new Set(kept.map(({ label }) => label));
+  const columnRows = [
+    ...ordinary,
+    ...[...paired].map(([sample, p]) => ({ sample, label: p.code })),
+  ];
   const sameColumn = (a: Pair, b: Pair) => {
     const aLength = a.sample.x1 - a.sample.x0;
     const bLength = b.sample.x1 - b.sample.x0;
@@ -1312,7 +1355,7 @@ function searchLegend(
     if (codeLabels.has(pair.label)) continue;
     if (captionBetween(pair.label, pair.sample, labels)) continue;
     if (
-      !ordinary.some(
+      !columnRows.some(
         (row) =>
           sameColumn(pair, row) &&
           Math.abs(pair.sample.y - row.sample.y) <= 120,
@@ -1334,16 +1377,22 @@ function searchLegend(
     const y0 = Math.min(label.y0, line?.y0 ?? label.y0);
     const x1 = Math.max(label.x1, line?.x1 ?? label.x1);
     const y1 = Math.max(label.y1, line?.y1 ?? label.y1);
+    const pair = paired.get(sample);
+    const part = pair && (label === pair.code || label === pair.words);
+    const other = part ? (label === pair.code ? pair.words : pair.code) : null;
     entries.push({
       text: label.text.trim(),
+      ...(part
+        ? { scopeCaption: `${pair.code.text.trim()} ${pair.words.text.trim()}` }
+        : {}),
       layer: sample.layer,
       color: sample.color,
       x: (label.x0 + label.x1) / 2,
       y: (label.y0 + label.y1) / 2,
-      x0: Math.min(x0, sample.x0),
-      y0: Math.min(y0, sample.y0),
-      x1: Math.max(x1, sample.x1),
-      y1: Math.max(y1, sample.y1),
+      x0: Math.min(x0, sample.x0, other?.x0 ?? x0),
+      y0: Math.min(y0, sample.y0, other?.y0 ?? y0),
+      x1: Math.max(x1, sample.x1, other?.x1 ?? x1),
+      y1: Math.max(y1, sample.y1, other?.y1 ?? y1),
       swatch: sample.swatch,
       caption: [label.x0, label.y0, label.x1, label.y1],
       sample: [sample.x0, sample.y0, sample.x1, sample.y1],

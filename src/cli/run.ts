@@ -46,8 +46,7 @@ const BILL_SCOPE_FLAGS = {
     type: 'string',
     multiple: true,
     value: "'<system>=<other scope>|<evidence>'",
-    summary:
-      'Quote legend or note evidence of the other scope, with matching codes.',
+    summary: 'Quote other-scope evidence from a legend row or note.',
   },
 } as const satisfies Record<string, FlagSpec>;
 
@@ -245,7 +244,8 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<name>=<layer>',
-        summary: 'Name a system, as --group',
+        summary:
+          'Name a system, as --group. Leftover legend styles stay unassigned.',
       },
       'legend-from': {
         type: 'string',
@@ -555,7 +555,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<title>=<sheet.csv>'",
-        summary: 'Another sheet, from a CSV with headers',
+        summary: 'Add a CSV sheet and check restated metre totals',
       },
       'own-title': {
         type: 'string',
