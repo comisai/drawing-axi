@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.28
+
+- When `bill --outside` refuses a legend system, the message shows how to use `--bill-scope '<scope>' --outside-legend '<system>=<other scope>|legend: <caption>'` when the drawing shows that the system belongs to another trade or scope.
+
 ## 0.3.27
 
 - `bill --outside-legend` keeps a named legend system of another trade outside the approved quantity when the caller gives the bill scope, the other scope and a legend caption or drawing note as evidence. The bill, answer, and `bill --check` list the exclusions and their reasons. An ordinary `--outside` still refuses legend systems.

@@ -53,7 +53,7 @@ before(async () => {
   );
 });
 
-it('keeps the 0.3.26 bill output and workbook bytes without an override', async () => {
+it('keeps the 0.3.27 bill output and workbook bytes without an override', async () => {
   const r = await bill(
     'F1=code.json',
     'F2=he.json',
@@ -65,24 +65,11 @@ it('keeps the 0.3.26 bill output and workbook bytes without an override', async 
   assert.equal(r.code, 0, r.stdout);
   const sha = (data: string | Buffer) =>
     createHash('sha256').update(data).digest('hex');
-  const refused = await bill(
-    'F1=code.json',
-    '--outside',
-    `${cold}=background`,
-    '--xlsx',
-    'no.xlsx',
-  );
-  assert.equal(refused.code, 2);
   assert.deepEqual(
-    [
-      sha(r.stdout.replaceAll(dir, '<worktree>')),
-      sha(read('baseline.xlsx')),
-      sha(refused.stdout),
-    ],
+    [sha(r.stdout.replaceAll(dir, '<worktree>')), sha(read('baseline.xlsx'))],
     [
       '0e47cc0f79d4f2259cc64533d60e18837879b8ee42a6ec2091fd0697a26266de',
       'a1d6fb2b68874a8c6ffeb99206d0d5e2bc428da3e88e066be329b545a9c5f015',
-      'b4a50db92019f35a6a49e60aa5eeb56fed3534ca42a9df167c89ed0a19d3fe5b',
     ],
   );
 });

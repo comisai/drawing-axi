@@ -34,7 +34,14 @@ const refused = async (...args: string[]): Promise<string> => {
   const r = await run(...args);
   assert.equal(r.code, 2, `${args.join(' ')}: ${r.stdout}`);
   assert.equal(existsSync(join(dir, 'no.xlsx')), false);
-  return String(body(r.stdout).message);
+  const message = String(body(r.stdout).message);
+  assert.ok(
+    message.includes(
+      "Use --bill-scope '<scope>' --outside-legend '<system>=<other scope>|legend: <caption>' only if the drawing shows that the system belongs to another trade or scope.",
+    ),
+    message,
+  );
+  return message;
 };
 const save = (file: string, data: object) =>
   writeFileSync(join(dir, file), JSON.stringify(seal(data)));
