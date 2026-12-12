@@ -113,7 +113,7 @@ const CONVENTIONS = [
     name: 'word captions, Hebrew',
     id: 'words',
     main: 'מי שתייה',
-    small: 'ניקוז מזגנים',
+    small: 'ניקוז',
     smallLine: { layer: 'AC', color: '#aa22ff' },
     own: 'קווים לבדיקה',
     lang: ['--lang', 'he'],
