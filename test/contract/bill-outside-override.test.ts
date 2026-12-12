@@ -48,15 +48,15 @@ const codeCaptions = [
   'QA-17',
   'QA gallery',
   'Quartz aeration for gallery',
-  'Quartz aeration return',
+  'QA Quartz aeration return',
 ];
 const hebrewCaptions = ['צנרת מים קרים', 'צינור מים קרים'];
 const [keptHebrew, thirdHebrew] = ['צנרת מים חמים', 'צנרת ניקוז'];
 
 /** 11 m in the shared colour and 8 m and 6 m in the other two. */
 function sharedColourSheet(
-  captions: string[],
-  { hebrew = false, separateLayer = false } = {},
+  captions: Array<string | readonly [string, string]>,
+  { hebrew = false, separateLayer = false, splitStyle = false } = {},
 ): Buffer {
   const content = new Content();
   const comments: Comment[] = [];
@@ -84,7 +84,11 @@ function sharedColourSheet(
     if (separateLayer && i === 0) content.layer('LEGEND-SAMPLE');
     content.pen(color, 0.7).line(850, y, 900, y);
     if (separateLayer && i === 0) content.end();
-    write(caption, 910, y + 3);
+    if (typeof caption === 'string') write(caption, 910, y + 3);
+    else {
+      write(caption[0], 910, y + 3);
+      write(caption[1], 975, y + 4);
+    }
   }
   for (const [i, color] of colors.entries()) {
     const metres = [11, 8, 6][i] as number;
@@ -93,6 +97,8 @@ function sharedColourSheet(
     content.pen(color, 0.7).line(100, y, 100 + metres * m100, y);
     if (separateLayer && i === 0) content.end();
   }
+  if (splitStyle)
+    content.pen(colors[0], 0.3).line(100, 470, 100 + 4 * m100, 470);
   content.grey(0, 1).text('SCALE 1:100', 900, 750, 12);
   return buildPdf([{ width: 1190.55, height: 841.89, content, comments }]);
 }
@@ -648,3 +654,188 @@ it('rejects duplicate approved metres across retitled books and allows outside s
     1,
   );
 });
+
+const hebrewScope = 'מים קרים';
+const prefixedScope = `ל${hebrewScope}`;
+const clippedScope = hebrewScope.slice(0, -1);
+
+for (const [name, caption, other, scope, billScope, hebrew] of [
+  [
+    'split-en',
+    'cold water',
+    'cold water to the tank',
+    'cold water',
+    'Quartz assembly',
+    false,
+  ],
+  ['split-he', prefixedScope, clippedScope, hebrewScope, keptHebrew, true],
+] as const) {
+  for (const rotation of [0, 90] as const) {
+    it(`uses code and words on one legend row as scope evidence (${name}, ${rotation})`, async () => {
+      const file = `${name}-${rotation}`;
+      const drawing = sharedColourSheet(
+        [['QA-1', caption], ['QA-2', other], 'QA-3'],
+        { hebrew },
+      );
+      writeFileSync(
+        join(dir, `${file}.pdf`),
+        rotation ? turnPage(drawing, rotation) : drawing,
+      );
+      await output('summary', `${file}.pdf`, '--save', `${file}.json`);
+      const doc = await output(
+        'bill',
+        `F1=${file}.json`,
+        '--bill-scope',
+        billScope,
+        '--outside-legend',
+        `${sharedSystem(file)}=${scope}|legend: QA-1 ${caption}`,
+        '--xlsx',
+        `${file}.xlsx`,
+      );
+      assert.equal(doc.set_total_m, 14);
+      assert.equal(doc.outside_total_m, 11);
+      const captions = rowsOf(doc, 'legend_overrides')[0]?.captions as string[];
+      assert.deepEqual(
+        new Set(captions),
+        new Set([`QA-1 ${caption}`, `QA-2 ${other}`, 'QA-3']),
+      );
+    });
+  }
+}
+
+it('links a bare code only when its legend row supplies the words', async () => {
+  writeFileSync(
+    join(dir, 'linked.pdf'),
+    sharedColourSheet([['QA-1', 'cold water'], 'QA', 'cold water to the tank']),
+  );
+  await output('summary', 'linked.pdf', '--save', 'linked.json');
+  const doc = await output(
+    'bill',
+    'F1=linked.json',
+    '--bill-scope',
+    'Heating',
+    '--outside-legend',
+    `${sharedSystem('linked')}=cold water|legend: cold water`,
+    '--xlsx',
+    'linked.xlsx',
+  );
+  assert.equal(doc.outside_total_m, 11);
+  assert.deepEqual(
+    new Set(rowsOf(doc, 'legend_overrides')[0]?.captions as string[]),
+    new Set(['QA-1 cold water', 'QA', 'cold water to the tank']),
+  );
+});
+
+it('requires a link to a bare code even when the scope has those initials', async () => {
+  writeFileSync(
+    join(dir, 'initials.pdf'),
+    sharedColourSheet(['QAM', 'Quartz aeration manifold']),
+  );
+  await output('summary', 'initials.pdf', '--save', 'initials.json');
+  const r = await bill(
+    'F1=initials.json',
+    '--bill-scope',
+    'Heating',
+    '--outside-legend',
+    `${sharedSystem('initials')}=Quartz aeration manifold|legend: Quartz aeration manifold`,
+    '--xlsx',
+    'initials.xlsx',
+  );
+  assert.equal(r.code, 2, r.stdout);
+  assert.match(String(body(r.stdout).message), /every legend caption/);
+});
+
+it('keeps one-letter prefixes and clipped endings in Hebrew evidence only', async () => {
+  for (const [index, prefix] of [...'והבלמשכ'].entries()) {
+    const file = `prefix-${index}`;
+    const caption = prefix + clippedScope;
+    writeFileSync(
+      join(dir, `${file}.pdf`),
+      sharedColourSheet([caption], { hebrew: true }),
+    );
+    await output('summary', `${file}.pdf`, '--save', `${file}.json`);
+    const doc = await output(
+      'bill',
+      `F1=${file}.json`,
+      '--bill-scope',
+      keptHebrew,
+      '--outside-legend',
+      `${sharedSystem(file)}=${hebrewScope}|legend: ${caption}`,
+      '--xlsx',
+      `${file}.xlsx`,
+    );
+    assert.equal(doc.outside_total_m, 11);
+  }
+  const english = await bill(
+    'F1=pair.json',
+    '--bill-scope',
+    'Heating',
+    '--outside-legend',
+    'Quartz return=Quartz returns|legend: Quartz return',
+    '--xlsx',
+    'refused.xlsx',
+  );
+  assert.equal(english.code, 2, english.stdout);
+  assert.match(String(body(english.stdout).message), /evidence.*other scope/);
+});
+
+for (const rotation of [0, 90] as const) {
+  it(`lists only the runs a style selector leaves out on Unassigned (${rotation})`, async () => {
+    const file = `styles-${rotation}`;
+    const drawing = sharedColourSheet(['Quartz return'], { splitStyle: true });
+    writeFileSync(
+      join(dir, `${file}.pdf`),
+      rotation ? turnPage(drawing, rotation) : drawing,
+    );
+    const selector = `(no layer)@${sharedColor}`;
+    for (const [suffix, flags, expected] of [
+      ['narrow', ['--system', `Quartz return=${selector} w0.70`], 4],
+      [
+        'covered',
+        [
+          '--system',
+          `Quartz return=${selector} w0.70`,
+          '--system',
+          `Quartz branch=${selector} w0.30`,
+        ],
+        0,
+      ],
+    ] as const) {
+      const name = `${file}-${suffix}`;
+      const summary = await output(
+        'summary',
+        `${file}.pdf`,
+        ...flags,
+        '--save',
+        `${name}.json`,
+      );
+      const leftover = (
+        Array.isArray(summary.unassigned) ? rowsOf(summary, 'unassigned') : []
+      ).find((r) => r.selector === `${selector} w0.30 solid`);
+      assert.equal(leftover?.length_m ?? 0, expected);
+      const doc = await output(
+        'bill',
+        `F1=${name}.json`,
+        '--xlsx',
+        `${name}.xlsx`,
+      );
+      assert.equal(doc.set_total_m, 29 - expected);
+      const unassigned = readWorkbookValues(read(`${name}.xlsx`)).sheets.find(
+        (s) => s.name === 'Unassigned',
+      );
+      const row = unassigned?.cells.find(
+        (c) => c.value === `${selector} w0.30 solid`,
+      );
+      if (expected) {
+        assert.ok(row);
+        assert.ok(
+          unassigned?.cells.some(
+            (c) =>
+              c.ref.replace(/^[A-Z]+/, '') === row.ref.replace(/^[A-Z]+/, '') &&
+              c.value === String(expected),
+          ),
+        );
+      } else assert.equal(row, undefined);
+    }
+  });
+}

@@ -33,6 +33,7 @@ import {
   MM_PER_PT,
   type Sheet,
   type Stroke,
+  styleText,
 } from '../drawing/model.ts';
 import { notesOf } from '../drawing/notes.ts';
 import {
@@ -1461,7 +1462,11 @@ export async function summary(input: CommandInput): Promise<string> {
         ),
       ),
     )
-    .map((e) => ({ text: e.text, selector: entrySelector(e) }));
+    .map((e) => ({
+      text: e.text,
+      selector: entrySelector(e),
+      ...(e.scopeCaption ? { scope_caption: e.scopeCaption } : {}),
+    }));
   // Every box a legend row stands in, left out of each measure. A cut row
   // in a box of the caller's is out already.
   const cutRowBoxes = cutRows
@@ -1498,6 +1503,7 @@ export async function summary(input: CommandInput): Promise<string> {
     {
       names: string[];
       inLegend: boolean;
+      styleRemainder?: true;
       basis?: NamedSystem['basis'];
       layer?: string;
     }
@@ -1696,10 +1702,69 @@ export async function summary(input: CommandInput): Promise<string> {
         ...(byLayer ? { layer: true } : {}),
       });
   }
+  // A narrow named selector suppresses the whole legend colour. Measure
+  // each style the named picks leave behind, without the legend samples.
+  const namedPicks = namedSystems.flatMap((n) => n.picks);
+  const narrow = namedPicks.filter((p) => p.width !== null || p.dash !== null);
+  if (narrow.length && scale) {
+    const narrowed = new Set<string>();
+    const legendColours = new Set<number>();
+    for (const row of legendRows) {
+      const pick = colourPick(text(row.layer), text(row.color));
+      legendColours.add(pick.color);
+      if (narrow.some((p) => picksOverlap(p, pick)))
+        narrowed.add(`${pick.layer}|${pick.color}`);
+    }
+    for (const e of cutRows) {
+      legendColours.add(e.color);
+      if (
+        narrow.some(
+          (p) =>
+            p.layer === e.layer && (p.color === null || p.color === e.color),
+        )
+      )
+        narrowed.add(`${e.layer}|${e.color}`);
+    }
+    for (const p of narrow)
+      if (p.color !== null && legendColours.has(p.color))
+        narrowed.add(`${p.layer}|${p.color}`);
+    for (const { picks } of fromSheetKept)
+      for (const p of picks)
+        if (p.width !== null || p.dash !== null)
+          narrowed.add(`${p.layer}|${p.color ?? '*'}`);
+    if (narrowed.size) {
+      const ink = clipStrokes(sheet.strokes, {
+        region: null,
+        exclude: [...legendBoxes, ...excludeFlags].map((box) =>
+          parseBox(box, 'exclude'),
+        ),
+      });
+      for (const stroke of ink) {
+        if (
+          !narrowed.has(`${stroke.layer}|${stroke.color}`) &&
+          !narrowed.has(`${stroke.layer}|*`)
+        )
+          continue;
+        if (namedPicks.some((p) => takes(p, stroke))) continue;
+        const color = colorHex(stroke.color);
+        const layer = sheet.layers[stroke.layer]?.name ?? NO_LAYER;
+        const selector = `${layer}@${color} ${styleText(stroke)}`;
+        if (!bySelector.has(selector))
+          bySelector.set(selector, {
+            names: [color],
+            inLegend: false,
+            styleRemainder: true,
+          });
+      }
+    }
+  }
   // One measure takes so many groups: every legend line first, then the
   // other colours with the longest runs. The rest are named, not dropped.
-  const rank = ([selector, g]: [string, { inLegend: boolean }]): number =>
-    g.inLegend ? 2 : cutSelectors.has(selector) ? 1 : 0;
+  const rank = ([selector, g]: [
+    string,
+    { inLegend: boolean; styleRemainder?: true },
+  ]): number =>
+    g.inLegend ? 2 : cutSelectors.has(selector) || g.styleRemainder ? 1 : 0;
   const ranked = [...bySelector].sort((a, b) => rank(b) - rank(a));
   const left = ranked.slice(MAX_GROUPS);
   let coloursCheck: Check | null = null;
@@ -1742,14 +1807,15 @@ export async function summary(input: CommandInput): Promise<string> {
     {
       selector: string;
       inLegend: string;
+      styleRemainder?: true;
       basis?: NamedSystem['basis'];
       layer?: string;
     }
   >();
-  for (const [selector, { names, inLegend, basis, layer }] of ranked.slice(
-    0,
-    MAX_GROUPS,
-  )) {
+  for (const [
+    selector,
+    { names, inLegend, basis, layer, styleRemainder },
+  ] of ranked.slice(0, MAX_GROUPS)) {
     // A --system keeps the caller's own name.
     const own = names[0] as string;
     const keepOwn = basis === 'flag' && names.length === 1 && !taken.has(own);
@@ -1759,6 +1825,7 @@ export async function summary(input: CommandInput): Promise<string> {
     named.set(system, {
       selector,
       inLegend: inLegend ? 'yes' : 'no',
+      ...(styleRemainder ? { styleRemainder } : {}),
       ...(basis ? { basis } : {}),
       ...(layer ? { layer } : {}),
     });
@@ -2372,6 +2439,9 @@ export async function summary(input: CommandInput): Promise<string> {
         ...warning,
       };
       evidence.set(row, {
+        ...(named.get(text(g.group))?.styleRemainder
+          ? { style_remainder: true }
+          : {}),
         labelled_m: labelledOf(text(g.group)),
         run_labels: along,
         label_runs: labelRunsOf(text(g.group), along),

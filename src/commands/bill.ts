@@ -24,7 +24,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
-import { feetDoc, feetTables, unitsOf } from '../output/units.ts';
+import { FEET_PER_M, feetDoc, feetTables, unitsOf } from '../output/units.ts';
 import {
   type ListView,
   listOutput,
@@ -33,6 +33,7 @@ import {
 } from '../output/views.ts';
 import type { Cell, Formula, Table } from '../output/xlsx.ts';
 import {
+  type AnswerInput,
   answerOf,
   askOverOf,
   levelsNotSent,
@@ -2038,7 +2039,7 @@ export const rowKey = (u: Json): string => {
   const layer = text(u.layer);
   if (layer && layer !== '-') return layer;
   const selector = text(u.selector);
-  return hexOf(selector) ?? selector;
+  return u.style_remainder === true ? selector : (hexOf(selector) ?? selector);
 };
 
 /**
@@ -2076,6 +2077,11 @@ const styleBase = (key: string): string | null =>
 
 /** filedFor of a summary's unassigned row. */
 const filedRow = (assign: ReadonlyMap<string, string>, u: Json) => {
+  if (u.style_remainder === true) {
+    const key = text(u.selector);
+    const system = assign.get(key);
+    return system ? { system, key } : null;
+  }
   const layer = text(u.layer);
   return layer && layer !== '-'
     ? (filedFor(assign, text(u.selector), true) ??
@@ -2276,7 +2282,7 @@ export function labelEvidence(
   for (const doc of docs)
     for (const u of rows(doc, 'unassigned')) {
       const key = rowKey(u);
-      if (!key || filedRow(assign, u)) continue;
+      if (!key || u.style_remainder === true || filedRow(assign, u)) continue;
       const e = byKey.get(key) ?? {
         labels: new Map<string, number>(),
         all: new Set<string>(),
@@ -2528,7 +2534,7 @@ function legendColourFilings(
     for (const u of rows(s.doc, 'unassigned')) {
       const layerRow = text(u.layer);
       if (layerRow && layerRow !== '-') continue;
-      if (filedRow(assign, u)) continue;
+      if (u.style_remainder === true || filedRow(assign, u)) continue;
       const sel = text(u.selector);
       const hex = hexOf(sel);
       if (!hex) continue;
@@ -2852,6 +2858,94 @@ export function isMetreUnit(unit: string): boolean {
     .split(/\s+/)
     .filter((t) => t && !METRE_WORD.test(t));
   return words.length > 0 && METRE_UNIT.test(words.join(' '));
+}
+
+// A restatement may be a total column, a labelled row with a unit, or
+// one cell giving the label and length. Counts and floor subtotals are separate.
+const TOTAL_LABEL =
+  /^(?:(?:the )?building(?: total)?|(?:building|grand|overall|approved|pipe|length) total|total(?: (?:building|pipe|length|approved quantity)){0,3}|all floors|approved quantity|סה["״]כ(?: לבניין| כל הקומות)?)(?:,? (?:approved quantity|כמות מאושרת))?$/iu;
+const TOTAL_VALUE = /^(-?\d+(?:[.,]\d+)?)\s*(.*?)$/u;
+const ROW_TOTAL = /^(.+?)\s*[:=]\s*(.+)$/u;
+const FEET_UNIT = /^(?:lf|ft|feet|foot|linear feet)$/i;
+const LENGTH_HEADER = /^(?:quantity|length|כמות|אורך)(?:[ _].+)?$/iu;
+const TOTAL_HEADER = /^(?:(?:building|grand|overall|pipe)_)?total_(m|ft)$/i;
+
+function totalLabel(cell: Cell): { unit: string } | null {
+  if (typeof cell !== 'string') return null;
+  const label = cell.trim();
+  if (TOTAL_LABEL.test(label)) return { unit: '' };
+  const parts = /^(.*?)(?:\s*[,([]\s*|\s+)([^,()[\]]+)[)\]]?$/u.exec(label);
+  if (!parts || !TOTAL_LABEL.test(parts[1]?.trim() ?? '')) return null;
+  const unit = parts[2]?.trim() ?? '';
+  return isMetreUnit(unit) || FEET_UNIT.test(unit) ? { unit } : null;
+}
+
+function differingMetres(
+  cell: Cell,
+  unit: string,
+  buildingM: number,
+): number | null {
+  const match = TOTAL_VALUE.exec(text(cell));
+  const value =
+    typeof cell === 'number' ? cell : Number(match?.[1]?.replace(',', '.'));
+  const units = match?.[2]?.trim() || unit;
+  if (!Number.isFinite(value)) return null;
+  if (isMetreUnit(units)) return value === buildingM ? null : value;
+  if (!FEET_UNIT.test(units)) return null;
+  const feet = buildingM * FEET_PER_M;
+  return value === round(feet, 1) || value === round(feet, 2)
+    ? null
+    : round(value / FEET_PER_M, 3);
+}
+
+function extraTotalDifferences(
+  tables: readonly Table[],
+  buildingM: number,
+): AnswerInput['totalDifferences'] {
+  const differences: Array<AnswerInput['totalDifferences'][number]> = [];
+  for (const { name, columns, rows } of tables) {
+    const unitColumn = columns.findIndex((c) =>
+      /^(?:unit|units|יחידה)$/iu.test(c),
+    );
+    const totalColumns = columns.map(
+      (c) => TOTAL_HEADER.exec(c)?.[1] ?? totalLabel(c)?.unit,
+    );
+    for (const [i, row] of rows.entries()) {
+      const rowUnit = text(row[unitColumn]);
+      const total = row.map(totalLabel).find((c) => c !== null);
+      for (const [j, cell] of row.entries()) {
+        const inline = ROW_TOTAL.exec(text(cell));
+        const label = inline ? totalLabel(inline[1] ?? '') : null;
+        const headerUnit = totalColumns[j];
+        const header = columns[j] ?? '';
+        const lengthUnit =
+          isMetreUnit(header) || FEET_UNIT.test(header)
+            ? header
+            : (/(?:_|\()(m|ft)\)?$/i.exec(header)?.[1]?.toLowerCase() ?? '');
+        const rowQuantity =
+          total &&
+          (lengthUnit || LENGTH_HEADER.test(header) || row.length === 2);
+        const metres = label
+          ? differingMetres(inline?.[2] ?? '', label.unit || rowUnit, buildingM)
+          : headerUnit !== undefined
+            ? differingMetres(cell, headerUnit || rowUnit, buildingM)
+            : rowQuantity
+              ? differingMetres(
+                  cell,
+                  rowUnit || total.unit || lengthUnit,
+                  buildingM,
+                )
+              : null;
+        if (metres !== null)
+          differences.push({
+            sheet: name,
+            cell: `${col(j)}${i + 2}`,
+            metres,
+          });
+      }
+    }
+  }
+  return differences;
 }
 
 /** A unit as the bill writes it: metres and each in the bill's language. */
@@ -3450,7 +3544,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const ofLegend = new Map<string, string>();
   const overrideEvidence = new Map<
     string,
-    { captions: Set<string>; colors: Set<number> }
+    { captions: Set<string>; quotes: Set<string>; colors: Set<number> }
   >();
   const trackEvidence = list(input.values, 'outside-legend').length > 0;
   const protectAliases =
@@ -3467,10 +3561,14 @@ export async function bill(input: CommandInput): Promise<string> {
       const key = outsideKey(name);
       const known = overrideEvidence.get(key) ?? {
         captions: new Set<string>(),
+        quotes: new Set<string>(),
         colors: new Set<number>(),
       };
-      for (const { caption, color } of taken) {
-        known.captions.add(caption);
+      for (const { caption, color, scopeCaption } of taken) {
+        known.captions.add(scopeCaption || caption);
+        known.quotes.add(caption);
+        if (scopeCaption)
+          known.quotes.add(scopeCaption.slice(scopeCaption.indexOf(' ') + 1));
         if (color !== null) known.colors.add(color);
       }
       overrideEvidence.set(key, known);
@@ -4467,6 +4565,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const unassigned: Cell[][] = [];
   const boxedUnassigned: Cell[][] = [];
   let unassignedAll = 0;
+  let unassignedStyles = false;
   const colours = new Set<string>();
   for (const s of sheets)
     for (const u of rows(s.doc, 'unassigned')) {
@@ -4475,12 +4574,13 @@ export async function bill(input: CommandInput): Promise<string> {
       if (!filed) {
         unassignedAll += num(u.length_m);
         colours.add(rowKey(u));
+        unassignedStyles ||= u.style_remainder === true;
       }
       unassigned.push([
         s.floor,
         s.file,
         text(u.selector) || null,
-        round(num(u.length_m), 1),
+        round(num(u.length_m), u.style_remainder === true ? 2 : 1),
         typeof u.share_pct === 'number' ? u.share_pct : null,
         text(u.labels) && text(u.labels) !== '-' ? text(u.labels) : null,
         text(u.labels_name) && text(u.labels_name) !== '-'
@@ -4863,8 +4963,12 @@ export async function bill(input: CommandInput): Promise<string> {
   // The answer: totals and the questions for the owner, kept in the
   // workbook under its stamp.
   const roomsRead = roomsIn.asked?.length === 0 ? 0 : roomLabelsRead(sheets);
+  const pricingM = storeys.size ? r1(buildingM) : setMetres;
   const answer = answerOf({
     lang,
+    pricingM,
+    pricingSheet: storeys.size ? w.summary : w.bill,
+    totalDifferences: extraTotalDifferences(extraSheets, pricingM),
     floors: floors.map((floor, i) => ({
       floor,
       metres: floorTotals[i]?.metres ?? 0,
@@ -5125,7 +5229,7 @@ export async function bill(input: CommandInput): Promise<string> {
     checks.push({
       check: 'unassigned',
       result: 'look',
-      detail: `${round(unassignedAll, 1)} m in ${plural(colours.size, 'colour')} the legends do not name, on the ${seen.unassigned} sheet and in no total: ask the owner once, or file a colour its labels name with --assign`,
+      detail: `${round(unassignedAll, 1)} m in ${unassignedStyles ? plural(colours.size, 'unassigned selector') : `${plural(colours.size, 'colour')} the legends do not name`}, on the ${seen.unassigned} sheet and in no total: ask the owner once, or file a colour its labels name with --assign`,
     });
   if (notMeasured.length)
     checks.push({

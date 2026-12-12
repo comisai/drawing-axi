@@ -414,3 +414,67 @@ describe('bill answer', () => {
     );
   });
 });
+
+it('asks about each restated building total that differs, in either sheet convention', async () => {
+  writeFileSync(
+    join(dir, 'total-en.csv'),
+    'description,unit,quantity\nBuilding total,m,141\nGrand total,each,50\nTotal,m,140.01\n',
+  );
+  const hebrewTotal = 'סה"כ לבניין (מ\')'.replaceAll('"', '""');
+  writeFileSync(
+    join(dir, 'total-he.csv'),
+    `description,unit,quantity\n"${hebrewTotal}",מטר,138\n`,
+  );
+  writeFileSync(join(dir, 'total-equal.csv'), 'building_total_m\n140\n');
+  const doc = await ok(
+    'bill',
+    '3-5=typical.json',
+    '1=ground.json',
+    '--sheet',
+    'Pricing=total-en.csv',
+    '--sheet',
+    'Check=total-he.csv',
+    '--sheet',
+    'Matched=total-equal.csv',
+    '--xlsx',
+    'totals.xlsx',
+  );
+  const answer = answerIn('totals.xlsx');
+  assert.equal(answer.building_total_m, 140);
+  const ask = rowsOf(doc, 'answer').filter((r) => r.kind === 'ask');
+  assert.deepEqual(
+    ask
+      .filter((r) => r.code === 'Pricing')
+      .map((r) => String(r.text).match(/gives ([\d.]+) m/)?.[1]),
+    ['141', '140.01'],
+  );
+  assert.match(String(ask.find((r) => r.code === 'Check')?.text), /138.*140/);
+  assert.ok(!ask.some((r) => r.code === 'Matched'));
+  assert.ok((answer.must_ask as string[]).includes('Pricing'));
+  assert.ok((answer.must_ask as string[]).includes('Check'));
+});
+
+it('checks the priced quantity against the answer when floor rounding grows across storeys', async () => {
+  writeFileSync(
+    join(dir, 'fraction.csv'),
+    'floor,description,unit,quantity,basis\n1,Stub,m,0.04,stated\n',
+  );
+  const doc = await ok(
+    'bill',
+    '1=ground.json',
+    '--storeys',
+    '1=3',
+    '--rows',
+    'fraction.csv',
+    '--xlsx',
+    'fraction.xlsx',
+  );
+  const answer = answerIn('fraction.xlsx');
+  assert.equal(answer.building_total_m, 60.1);
+  assert.ok((answer.must_ask as string[]).includes('Summary'));
+  assert.ok(
+    rowsOf(doc, 'answer').some(
+      (r) => r.kind === 'total' && /60\.1 m/.test(String(r.text)),
+    ),
+  );
+});

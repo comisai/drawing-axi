@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.32
+
+- Pair codes and words beside the same legend sample for scope exclusions, including on rotated sheets. Link bare codes through legend wording and recognize Hebrew prefixes and clipped endings in scope evidence.
+- Check restated building lengths on added bill sheets against the pricing total. Report each discrepancy and any difference from the rounded floor totals in the owner’s answer.
+- Keep measured runs missed by style-narrowed legend selectors in Unassigned with their metres and style selectors.
+
 ## 0.3.31
 
 - Count coincident marks across drawing layers as one symbol with overlays, while keeping kinds the key samples separately. Report nearby labels as remarks with counts.
