@@ -42,6 +42,14 @@ const sharedCaptions = [
   'Drainage return',
   'Drainage riser',
 ];
+// Invented captions for one colour, in words, codes and zone names.
+const codeCaptions = [
+  'QA',
+  'QA-17',
+  'QA gallery',
+  'Quartz aeration for gallery',
+  'Quartz aeration return',
+];
 const hebrewCaptions = ['צנרת מים קרים', 'צינור מים קרים'];
 const [keptHebrew, thirdHebrew] = ['צנרת מים חמים', 'צנרת ניקוז'];
 
@@ -104,31 +112,20 @@ before(async () => {
     ['turned', turnPage(turnedPlanSheet(), 90)],
     ['he', resemblanceSheet('words')],
     ['shared', sharedColourSheet(sharedCaptions)],
-    [
-      'shared-codes',
-      sharedColourSheet([
-        'DA',
-        'DA-2',
-        'DA offices',
-        'Drainage assembly for offices',
-        'Drainage assembly return',
-      ]),
-    ],
+    ['pair', sharedColourSheet(['Quartz return'])],
+    ['shared-codes', sharedColourSheet(codeCaptions)],
     [
       'shared-zones',
       turnPage(
-        sharedColourSheet(['TF-L', 'F-2', 'F-2 Annex', 'Tank fill Annex']),
+        sharedColourSheet(['QV-L', 'Z-27', 'Z-27 Annex', 'Beacon loop Annex']),
         90,
       ),
     ],
     [
       'shared-other-zone',
-      sharedColourSheet(['DA Ventilation', 'Drainage assembly for offices']),
+      sharedColourSheet([...codeCaptions, 'QA Signal ladder']),
     ],
-    [
-      'shared-other-trade',
-      sharedColourSheet(['GAS', 'Drainage assembly for offices']),
-    ],
+    ['shared-other-trade', sharedColourSheet([...codeCaptions, 'BRINE'])],
     ['shared-turned', turnPage(sharedColourSheet(sharedCaptions), 90)],
     [
       'shared-mixed',
@@ -530,8 +527,8 @@ it('refuses plain --outside for a colour renamed by --system on another layer', 
 });
 
 for (const [file, scope, caption] of [
-  ['shared-codes', 'Drainage assembly', 'Drainage assembly for offices'],
-  ['shared-zones', 'Tank fill', 'Tank fill Annex'],
+  ['shared-codes', 'Quartz aeration', 'Quartz aeration for gallery'],
+  ['shared-zones', 'Beacon loop', 'Beacon loop Annex'],
 ] as const)
   it(`accepts scoped words with schematic codes and corroborated zones (${file})`, async () => {
     const doc = await output(
@@ -560,7 +557,7 @@ for (const file of ['shared-other-zone', 'shared-other-trade'] as const)
       '--bill-scope',
       'Heating',
       '--outside-legend',
-      `${sharedSystem(file)}=Drainage assembly|legend: Drainage assembly for offices`,
+      `${sharedSystem(file)}=Quartz aeration|legend: Quartz aeration for gallery`,
       '--xlsx',
       'refused.xlsx',
     );
@@ -572,10 +569,10 @@ for (const file of ['shared-other-zone', 'shared-other-trade'] as const)
   });
 
 it('rejects duplicate approved metres across retitled books and allows outside subtotals', async () => {
-  await output('bill', 'F1=code.json', '--xlsx', 'primary.xlsx');
+  await output('bill', 'F1=pair.json', '--xlsx', 'primary.xlsx');
   await output(
     'bill',
-    'Ground=code.json',
+    'Ground=pair.json',
     '--storeys',
     'Ground=2',
     '--lang',
@@ -596,7 +593,7 @@ it('rejects duplicate approved metres across retitled books and allows outside s
   assert.equal(duplicate.code, 1, duplicate.stdout);
   assert.match(String(body(duplicate.stdout).message), /both bills.*approved/i);
 
-  const systems = rowsOf(JSON.parse(read('code.json').toString()), 'systems');
+  const systems = rowsOf(JSON.parse(read('pair.json').toString()), 'systems');
   const flags = systems.flatMap((row) => {
     const system = String(row.system);
     const scope = system;
@@ -604,9 +601,9 @@ it('rejects duplicate approved metres across retitled books and allows outside s
   });
   const outside = await output(
     'bill',
-    'F1=code.json',
+    'F1=pair.json',
     '--bill-scope',
-    'Heating',
+    'Survey wiring',
     ...flags,
     '--xlsx',
     'apart.xlsx',
@@ -637,11 +634,11 @@ it('rejects duplicate approved metres across retitled books and allows outside s
   );
   await output(
     'bill',
-    'F1=code.json',
+    'F1=pair.json',
     '--bill-scope',
-    'Heating',
+    'Survey wiring',
     '--outside-legend',
-    `${cold}=Cold water|legend: ${cold}`,
+    'Quartz return=Quartz return|legend: Quartz return',
     '--xlsx',
     'some-outside.xlsx',
   );

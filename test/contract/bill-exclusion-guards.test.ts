@@ -3,15 +3,19 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, it } from 'node:test';
 import { seal } from '../../src/commands/common.ts';
+import { colorHex } from '../../src/drawing/model.ts';
 import { readWorkbookValues } from '../../src/output/xlsx-read.ts';
-import { plumbingSheet } from '../fixtures/summary.ts';
+import { PLUMBING, plumbingSheet } from '../fixtures/summary.ts';
 import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
 const dir = tempDir();
 const run = (...args: string[]) => runBinary(args, dir);
 const M100 = (72 * 1000) / (25.4 * 100);
-const purple = '#6428ad';
-const orange = '#dd640c';
+const violetInk = 0x8b43c6;
+const amberInk = 0xef8a35;
+const purple = colorHex(violetInk);
+const orange = colorHex(amberInk);
+const cold = PLUMBING.colours.cold;
 const boxed = '295,445,364,477';
 
 async function ok(...args: string[]) {
@@ -28,11 +32,16 @@ before(async () => {
       plumbingSheet({
         extra: (c) => {
           if (layered) c.layer('OTHER');
-          c.pen(0x6428ad, 1).line(300, 450, 300 + 2 * M100, 450);
-          c.pen(0xdd640c, 1).line(300, 470, 300 + M100, 470);
+          c.pen(violetInk, 1).line(300, 450, 300 + 2 * M100, 450);
+          c.pen(amberInk, 1).line(300, 470, 300 + M100, 470);
           c.grey(0, 1).text('ZZ Ø25', 309, 447, 8);
           if (layered) c.end();
-          c.pen(0x0040d9, 1).line(300, 515, 300 + 2 * M100, 515);
+          c.pen(Number.parseInt(cold.slice(1), 16), 1).line(
+            300,
+            515,
+            300 + 2 * M100,
+            515,
+          );
           c.grey(0, 1).text('Ø32', 321, 512, 8);
         },
       }),
@@ -114,8 +123,8 @@ for (const name of ['coloured', 'layered'])
       );
     }
     const check = await ok('bill', '--check', `${name}-boxed.xlsx`);
-    assert.match(String(check.must_ask), /#6428ad/);
-    assert.match(String(check.must_ask), /#dd640c/);
+    assert.ok(String(check.must_ask).includes(purple));
+    assert.ok(String(check.must_ask).includes(orange));
   });
 
 it('rejects filing an unlabelled colour under a new name to take it outside', async () => {
@@ -167,11 +176,11 @@ it('lists a labelled run cut from a system that still has measured pipe', async 
     '--xlsx',
     'sized-cut.xlsx',
   );
-  const ask = rowsOf(bill, 'answer').find((r) => r.code === '#0040d9');
+  const ask = rowsOf(bill, 'answer').find((r) => r.code === cold);
   assert.equal(ask?.kind, 'ask');
   assert.match(String(ask?.text), /2 m.*Ø32/);
   const check = await ok('bill', '--check', 'sized-cut.xlsx');
-  assert.match(String(check.must_ask), /#0040d9/);
+  assert.ok(String(check.must_ask).includes(cold));
 });
 
 it('accepts the owner’s identification for an unlabelled filing excluded from totals', async () => {
