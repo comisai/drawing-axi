@@ -72,7 +72,7 @@ import { countText } from './labels.ts';
 import { markNotRelevant, notesDiffer } from './notes.ts';
 import {
   legendCaptions,
-  legendCaptionsTaken,
+  legendLinesTaken,
   outsideKey,
   readOutside,
   refuseUnsaid,
@@ -3366,14 +3366,34 @@ export async function bill(input: CommandInput): Promise<string> {
   // The systems the legend names, each by its own name and by the name or
   // key that files a line its legend gives.
   const ofLegend = new Map<string, string>();
-  const overrideCaptions = new Map<string, Set<string>>();
+  const overrideEvidence = new Map<
+    string,
+    { captions: Set<string>; colors: Set<number> }
+  >();
   const trackEvidence = list(input.values, 'outside-legend').length > 0;
-  const rememberCaptions = (name: string, captions: string[]) => {
-    if (!trackEvidence) return;
-    const key = outsideKey(name);
-    const known = overrideCaptions.get(key) ?? new Set<string>();
-    for (const caption of captions) known.add(caption);
-    overrideCaptions.set(key, known);
+  const protectAliases =
+    trackEvidence || list(input.values, 'outside').length > 0;
+  const legendFor = (
+    name: string,
+    doc: Json,
+    selector: string,
+    byColor: boolean,
+  ) => {
+    const taken = legendLinesTaken(doc, selector, byColor);
+    const captions = [...new Set(taken.map((line) => line.caption))];
+    if (trackEvidence && taken.length) {
+      const key = outsideKey(name);
+      const known = overrideEvidence.get(key) ?? {
+        captions: new Set<string>(),
+        colors: new Set<number>(),
+      };
+      for (const { caption, color } of taken) {
+        known.captions.add(caption);
+        if (color !== null) known.colors.add(color);
+      }
+      overrideEvidence.set(key, known);
+    }
+    return captions.join(' / ');
   };
   const isLegend = (name: string, caption: string) => {
     const key = outsideKey(name);
@@ -3393,25 +3413,33 @@ export async function bill(input: CommandInput): Promise<string> {
     if (captions.has(outsideKey(l.system))) isLegend(l.system, l.system);
   for (const s of sheets) {
     for (const y of rows(s.doc, 'systems')) {
-      const taken = legendCaptionsTaken(s.doc, text(y.selector));
-      if (!taken.length) continue;
-      isLegend(text(y.system), taken.join(' / '));
-      rememberCaptions(text(y.system), taken);
+      const name = text(y.system);
+      const taken = legendFor(
+        name,
+        s.doc,
+        text(y.selector),
+        trackEvidence || (protectAliases && text(y.basis) === 'flag'),
+      );
+      if (taken) isLegend(name, taken);
     }
     for (const u of rows(s.doc, 'unassigned')) {
       const filed = filedRow(assign, u);
       if (!filed) continue;
-      const taken = legendCaptionsTaken(s.doc, text(u.selector));
-      if (!taken.length) continue;
-      isLegend(filed.system, taken.join(' / '));
-      isLegend(filed.key, taken.join(' / '));
-      rememberCaptions(filed.system, taken);
+      const taken = legendFor(
+        filed.system,
+        s.doc,
+        text(u.selector),
+        trackEvidence,
+      );
+      if (!taken) continue;
+      isLegend(filed.system, taken);
+      isLegend(filed.key, taken);
     }
   }
   const outside = readOutside(input, {
     legend: ofLegend,
     lines: allLines,
-    captions: overrideCaptions,
+    legendEvidence: overrideEvidence,
     summaries: sheets.map((s) => s.doc),
     names: [
       ...allLines.map((l) => l.system),
@@ -5065,7 +5093,15 @@ export async function bill(input: CommandInput): Promise<string> {
       {
         key: 'legend_overrides',
         rows: legendOverrides.map((override) => ({ ...override })),
-        columns: ['system', 'bill_scope', 'scope', 'evidence', 'reason'],
+        columns: [
+          'system',
+          'bill_scope',
+          'scope',
+          'colors',
+          'captions',
+          'evidence',
+          'reason',
+        ],
       },
       {
         key: 'rooms',

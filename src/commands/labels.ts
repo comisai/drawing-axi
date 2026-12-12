@@ -31,6 +31,7 @@ import { countLine, listOutput, plural, type Row } from '../output/views.ts';
 import {
   areaOf,
   inArea,
+  inBox,
   legendConfidenceOf,
   legendOf,
   legendTests,
@@ -1483,10 +1484,10 @@ export function legendRowsLeftOut(
   const { region: _, ...values } = input.values;
   const whole = legendRead({ ...input, values }, sheet).tested;
   if (!whole.length) return [];
-  const given = legendRead(
+  const { entries: given, area } = legendRead(
     { ...input, values: { ...values, region } },
     sheet,
-  ).entries;
+  );
   const sampleOf = (e: LegendEntry) =>
     e.sample ?? ([e.x0, e.y0, e.x1, e.y1] as const);
   const left = whole.filter(
@@ -1498,10 +1499,29 @@ export function legendRowsLeftOut(
           meet(sampleOf(g), sampleOf(e)),
       ),
   );
-  return left.length < whole.length ||
-    legendConfidenceOf(sheet, whole).confirmed
-    ? left
-    : [];
+  if (
+    left.length === whole.length &&
+    !legendConfidenceOf(sheet, whole).confirmed
+  )
+    return [];
+
+  const box = area.region;
+  if (box) {
+    const bounds = [box.x0, box.y0, box.x1, box.y1] as const;
+    const clipsRow = whole.some(
+      (row) =>
+        meet(bounds, [row.x0, row.y0, row.x1, row.y1]) &&
+        !(inBox(box, row.x0, row.y0) && inBox(box, row.x1, row.y1)),
+    );
+    if (
+      clipsRow ||
+      left.some((row) => given.some((g) => g.color === row.color))
+    )
+      throw usage(
+        'The --legend box clips a legend row or leaves out a row sharing a colour in the box. Give a box around all its samples and captions.',
+      );
+  }
+  return left;
 }
 
 export function legend(input: CommandInput): string {
