@@ -35,6 +35,14 @@ import {
   type Stroke,
 } from '../drawing/model.ts';
 import { notesOf } from '../drawing/notes.ts';
+import {
+  NEAR_LABEL_PT,
+  type OverlayMark,
+  type Overlays,
+  overlaysOf,
+  overlayText,
+  PointGrid,
+} from '../drawing/overlays.ts';
 import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
   asIndicated,
@@ -129,7 +137,7 @@ import {
 import { layers } from './layers.ts';
 import { bandGroupName, MAX_GROUPS, measure } from './measure.ts';
 import { stampedWorkbook } from './stamp.ts';
-import { renderCommand, symbols } from './symbols.ts';
+import { renderCommand, symbolParts } from './symbols.ts';
 import {
   type LegendSheet,
   legendFromError,
@@ -421,17 +429,37 @@ function roomLabels(
   sheet: Sheet,
   spaces: Json[],
   leftOut: Box[],
-): Array<{ room: string; places: Array<[number, number]> }> {
+  symbols?: PointGrid<{ x: number; y: number }>,
+): Array<{
+  room: string;
+  places: Array<[number, number]>;
+  near_symbol?: true;
+}> {
   const names = new Set(
     spaces.map((s) => countText(text(s.room))).filter(Boolean),
   );
   const out = new Map<string, Array<[number, number]>>();
+  const near = new Set<string>();
   for (const l of sheet.labels) {
     const room = countText(l.text);
     if (!names.has(room)) continue;
     const x = (l.x0 + l.x1) / 2;
     const y = (l.y0 + l.y1) / 2;
     if (leftOut.some((b) => inBox(b, x, y))) continue;
+    if (symbols && !near.has(room)) {
+      const d = NEAR_LABEL_PT;
+      for (const p of symbols.inBox(l.x0 - d, l.y0 - d, l.x1 + d, l.y1 + d)) {
+        if (
+          Math.hypot(
+            Math.max(l.x0 - p.x, 0, p.x - l.x1),
+            Math.max(l.y0 - p.y, 0, p.y - l.y1),
+          ) <= d
+        ) {
+          near.add(room);
+          break;
+        }
+      }
+    }
     const here = out.get(room) ?? [];
     out.set(room, here);
     if (here.some(([px, py]) => Math.hypot(px - x, py - y) <= SAME_NAME_PLACE))
@@ -441,6 +469,7 @@ function roomLabels(
   return [...out].map(([room, places]) => ({
     room,
     places: places.map(([x, y]) => [round(x, 1), round(y, 1)]),
+    ...(near.has(room) ? { near_symbol: true as const } : {}),
   }));
 }
 
@@ -2070,7 +2099,7 @@ export async function summary(input: CommandInput): Promise<string> {
         `view ${i + 1}`,
       );
       const symbolsDoc = await run(
-        symbols,
+        symbolParts,
         { by: 'style', ...own },
         `view ${i + 1} symbols`,
       );
@@ -2088,7 +2117,7 @@ export async function summary(input: CommandInput): Promise<string> {
             scale: `1:${view.ratio}`,
             note: `${viewName(view)}, ${viewRole(view)}`,
           });
-        for (const place of rows(symbolsDoc, 'places'))
+        for (const place of rows(symbolsDoc, 'raw_parts'))
           planPlaces.push({ ...place, pt_per_m: nominalPtPerM(view.ratio) });
         if (floor) planAreas.push(floor);
       }
@@ -2749,7 +2778,7 @@ export async function summary(input: CommandInput): Promise<string> {
 
   // Symbols: kinds on the plan, with the legend sample each one matches.
   const symbolDoc = await run(
-    symbols,
+    symbolParts,
     { by: 'style', exclude: [...viewBoxes, ...excludeFlags] },
     'symbols',
   );
@@ -2781,6 +2810,7 @@ export async function summary(input: CommandInput): Promise<string> {
     count: number;
     first: string;
     places: Array<{ x: number; y: number }>;
+    overlays?: Overlays;
   }
   // The bar runs across or down from its corner; its cells lie within a
   // band beside that line.
@@ -2825,10 +2855,14 @@ export async function summary(input: CommandInput): Promise<string> {
     excluded.some((b) => inBox(b, num(p.x), num(p.y)));
   const sheetRead: Json[] = excluded.length
     ? rows(
-        await run(symbols, { by: 'style', exclude: viewBoxes }, 'key symbols'),
-        'places',
+        await run(
+          symbolParts,
+          { by: 'style', exclude: viewBoxes },
+          'key symbols',
+        ),
+        'raw_parts',
       ).map((p): Json => (leftOut(p) ? { ...p, key_only: true } : p))
-    : rows(symbolDoc, 'places');
+    : rows(symbolDoc, 'raw_parts');
   // A sample's size on the sheet: from metres at the place's scale, or as
   // drawn on paper on a sheet with no scale, for a sample in the legend's
   // box or a key. With no scale and no legend box, a symbol beside a word
@@ -3015,6 +3049,42 @@ export async function summary(input: CommandInput): Promise<string> {
           }
       }
   }
+  const inLegendBox = (x: number, y: number) =>
+    legendBox &&
+    x >= legendBox[0] &&
+    x <= legendBox[2] &&
+    y >= legendBox[1] &&
+    y <= legendBox[3];
+  const captions = new Map<Json, Label>();
+  const samplesForOverlay: OverlayMark[] = [];
+  const marks = new Map<Json, OverlayMark & { place: Json }>();
+  for (const p of places) {
+    const x = num(p.x);
+    const y = num(p.y);
+    const sizePt = sizePtOf(p, !!legendBox);
+    const caption = keyed.has(p)
+      ? keyed.get(p)
+      : sizePt
+        ? captionOf(x, y, sizePt)
+        : null;
+    if (caption) captions.set(p, caption);
+    const mark = {
+      place: p,
+      x: num(p.centre_x ?? p.x),
+      y: num(p.centre_y ?? p.y),
+      sizePt: num(p.sizePt),
+      size: num(p.sizePt),
+      layer: num(p.drawing_layer),
+      shape: text(p.shape),
+      style: text(p.layer),
+    };
+    if (keyed.has(p) || (caption && legendBox)) {
+      if (caption) samplesForOverlay.push(mark);
+    } else if (!p.key_only && !inLegendBox(x, y) && !inBar(x, y))
+      marks.set(p, mark);
+  }
+  const overlaid = overlaysOf([...marks.values()], () => samplesForOverlay);
+  const absorbed = new Set([...overlaid.values()].flat().map((m) => m.place));
   for (const p of places) {
     const x = num(p.x);
     const y = num(p.y);
@@ -3038,8 +3108,11 @@ export async function summary(input: CommandInput): Promise<string> {
         });
       continue;
     }
-    const caption = sizePt ? captionOf(x, y, sizePt) : null;
-    if (caption) {
+    if (absorbed.has(p)) continue;
+    const mark = marks.get(p);
+    const overlay = mark && overlaid.get(mark);
+    const caption = captions.get(p);
+    if (caption && !overlay) {
       sampled.push({
         caption: caption.text.trim(),
         shape,
@@ -3054,26 +3127,35 @@ export async function summary(input: CommandInput): Promise<string> {
       continue;
     }
     if (p.key_only) continue;
-    if (legendBox) {
-      const [x0, y0, x1, y1] = legendBox;
-      if (x >= x0 && x <= x1 && y >= y0 && y <= y1) continue;
-    }
+    if (inLegendBox(x, y)) continue;
     // The scale bar's cells are not symbols of the plan.
     if (inBar(x, y)) continue;
     const key = `${style}|${shape}|${size}`;
-    const had = kinds.get(key);
-    if (had) {
-      had.count++;
-      had.places.push({ x, y });
-    } else
-      kinds.set(key, {
+    let kind = kinds.get(key);
+    if (!kind) {
+      kind = {
         shape,
         size,
         style,
-        count: 1,
+        count: 0,
         first: `${Math.round(x)},${Math.round(y)}`,
-        places: [{ x, y }],
-      });
+        places: [],
+      };
+      kinds.set(key, kind);
+    }
+    kind.count++;
+    kind.places.push({ x, y });
+    if (overlay) {
+      const own = kind.overlays ?? { count: 0, layers: [] };
+      own.count += overlay.length;
+      own.layers = [
+        ...new Set([
+          ...own.layers,
+          ...overlay.map((m) => sheet.layers[m.layer]?.name ?? NO_LAYER),
+        ]),
+      ].sort();
+      kind.overlays = own;
+    }
   }
   const samples = sampled.map(({ caption, shape, size, style }) => ({
     caption,
@@ -3168,6 +3250,7 @@ export async function summary(input: CommandInput): Promise<string> {
       legend: sample?.part.caption ?? '-',
       style: k.style,
       first_at: k.first,
+      ...(k.overlays ? { overlays: overlayText(k.overlays) } : {}),
     };
   });
   // How many of each legend or key sample the drawing places: the kinds it
@@ -3303,6 +3386,12 @@ export async function summary(input: CommandInput): Promise<string> {
         };
   const floorNote = planAreas.length ? secondPlanNote() : '';
   const spaces = rows(areaDoc, 'spaces');
+  const roomSymbols = new PointGrid<{ x: number; y: number }>();
+  if (spaces.length) {
+    for (const kind of kindList)
+      for (const place of kind.places) roomSymbols.add(place);
+    for (const spot of spots) if (spot.keyed) roomSymbols.add(spot);
+  }
   // How many of each kind lie in each room, in the order of kindList.
   const inRoom = spaces.map((s) =>
     kindList.map(
@@ -4287,6 +4376,7 @@ export async function summary(input: CommandInput): Promise<string> {
           ...row,
           legend_shape: legendShape.get(k) ?? null,
           places: k.places,
+          ...(k.overlays ? { overlays: k.overlays } : {}),
         };
       }),
       legend_samples: samples,
@@ -4340,20 +4430,25 @@ export async function summary(input: CommandInput): Promise<string> {
         at: [round(r.x, 1), round(r.y, 1)],
       })),
       rooms: spaces.map((s, i) => ({ ...s, symbols: roomRows[i]?.symbols })),
-      room_names: roomLabels(sheet, spaces, [
-        ...excluded,
-        ...(legendBox
-          ? [
-              {
-                x0: legendBox[0],
-                y0: legendBox[1],
-                x1: legendBox[2],
-                y1: legendBox[3],
-              },
-            ]
-          : []),
-        ...apart.filter((v) => v.detail).map((v) => v.box),
-      ]),
+      room_names: roomLabels(
+        sheet,
+        spaces,
+        [
+          ...excluded,
+          ...(legendBox
+            ? [
+                {
+                  x0: legendBox[0],
+                  y0: legendBox[1],
+                  x1: legendBox[2],
+                  y1: legendBox[3],
+                },
+              ]
+            : []),
+          ...apart.filter((v) => v.detail).map((v) => v.box),
+        ],
+        roomSymbols,
+      ),
       area: areaDoc
         ? {
             gross_m2: areaDoc.gross_m2,
@@ -4573,7 +4668,15 @@ function workbookTables(t: {
     tables.push(
       tableOf(
         'Symbols',
-        ['shape', 'size', 'count', 'legend', 'style', 'first_at'],
+        [
+          'shape',
+          'size',
+          'count',
+          'legend',
+          'style',
+          'first_at',
+          ...(t.symbolRows.some((r) => r.overlays) ? ['overlays'] : []),
+        ],
         t.symbolRows,
       ),
     );

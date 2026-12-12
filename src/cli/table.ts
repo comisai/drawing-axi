@@ -9,6 +9,8 @@ export interface FlagSpec {
   required?: true;
   /** The command runs on this flag alone: no argument is required. */
   alone?: true;
+  /** An explicitly empty argument has meaning for this string flag. */
+  allowEmpty?: true;
   /** Placeholder for a string flag's value, such as <n>. */
   value?: string;
   summary: string;

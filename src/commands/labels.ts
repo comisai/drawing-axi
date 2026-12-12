@@ -485,7 +485,7 @@ function sheetLegend(sheet: Sheet): {
 }
 
 /** The box round legend lines and their samples, 10 points out. */
-function legendBox(
+export function legendBox(
   entries: readonly LegendEntry[],
 ): [number, number, number, number] {
   return [

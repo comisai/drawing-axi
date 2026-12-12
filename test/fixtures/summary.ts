@@ -309,7 +309,7 @@ export const FLAT = {
  * wall two rooms share is drawn twice. Rooms carry names, not areas. The
  * scale bar is two boxes, 0 m to 2 m.
  */
-export function flatSheet(): Buffer {
+export function flatSheet(extra?: (c: Content) => void): Buffer {
   const c = new Content();
   const ox = 90;
   const oy = 110;
@@ -354,6 +354,7 @@ export function flatSheet(): Buffer {
   c.text('FLAT 2 - FLOOR PLAN', 830, 670, 11);
   c.text('Scale 1:50 at A3. Walls 200 mm.', 830, 690, 9);
   cellBar(c, 830, 600, 2, M50, 2);
+  extra?.(c);
   return buildPdf([{ ...A3, content: c }]);
 }
 

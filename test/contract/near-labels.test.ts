@@ -1,5 +1,5 @@
 // `symbols` near_labels: the labels written beside each kind's symbols, so
-// an agent names a kind by the type beside it (K=8.0) with no picture.
+// an agent can report remarks with the number of symbols carrying them.
 
 import assert from 'node:assert/strict';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -42,7 +42,7 @@ describe('symbols near_labels', () => {
     );
     assert.equal(
       doc.near_labels,
-      "the labels within 10 mm on paper of a kind's symbols, as text ×times (on how many of its count): each goes to the symbol nearest it, a combined one before its parts. A type written beside a symbol, such as K=8.0, names its kind: name a kind by them before rendering it",
+      "the labels within 10 mm on paper of a kind's symbols, as text ×times (on how many of its count): each goes to the symbol nearest it, a combined one before its parts. The key's symbol and type name the kind. Treat nearby labels as remarks. Split a kind only when the key or notes give the label as a type of its own",
     );
     // A head's type goes to the head, under combined, not to its parts.
     const combined = rowsOf(doc, 'combined');
@@ -98,11 +98,11 @@ describe('symbols near_labels', () => {
     );
   });
 
-  it('names a kind by the labels beside it with --layer too, the most frequent first', async () => {
+  it('reports remarks beside a kind with --layer too, the most frequent first', async () => {
     const doc = await ok('symbols', 'near.pdf', '--layer', 'HEADS');
     assert.match(
       String(doc.near_labels),
-      /each goes to the symbol nearest it\. A type/,
+      /each goes to the symbol nearest it\. The key's symbol and type/,
     );
     const rows = rowsOf(doc, 'symbols');
     // A disc and the ring round it are as near a label: the more frequent

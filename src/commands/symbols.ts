@@ -34,6 +34,13 @@ import {
   widthKey,
 } from '../drawing/model.ts';
 import {
+  NEAR_LABEL_MM,
+  type OverlayMark,
+  type Overlays,
+  overlaysOf,
+  overlayText,
+} from '../drawing/overlays.ts';
+import {
   type DrawnPicture,
   drawPicture,
   MAX_PICTURE_BYTES,
@@ -56,10 +63,12 @@ import {
   deadlineOf,
   fillsOf,
   inArea,
+  inBox,
   knockoutLine,
   knockoutRows,
   knockoutsOf,
   type LayerPick,
+  legendConfidenceOf,
   list,
   NO_LAYER,
   openSheet,
@@ -82,6 +91,7 @@ import {
   SMALLEST_KIND_MM,
   writeKindsSheet,
 } from './kinds.ts';
+import { legendBox, legendEntries } from './labels.ts';
 
 /** A kind takes in odd sizes of its shape from this count. */
 const BASE_MIN = 5;
@@ -532,7 +542,9 @@ function spareChoices(o: {
           { rows: false, combined: false, note: null },
         ]
       : [{ rows: false, combined: false, note: null }];
-  const printed: Row[] = o.combined.map(({ places: _, ...row }) => row);
+  const printed: Row[] = o.combined.map(({ places: _, ...row }) =>
+    printedOverlays(row),
+  );
   const most = o.full
     ? o.combined.length
     : Math.min(o.combined.length, COMBINED_SHOWN);
@@ -570,7 +582,7 @@ const COMBINE_CELL = 64;
 interface Found {
   /** The style's name, as `--layer` takes it. */
   layer: string;
-  /** The layer the style is on: parts on two layers are two things. */
+  /** The drawing layer containing the style. */
   of: number;
   g: SymbolGroup;
 }
@@ -584,8 +596,14 @@ interface Combined {
   layer: string;
   /** The labels beside its symbols, when any: see nearLabels. */
   near_labels?: string;
+  overlays?: Overlays;
   places: Array<{ x: number; y: number }>;
 }
+
+const printedOverlays = (row: Row): Row =>
+  row.overlays
+    ? { ...row, overlays: overlayText(row.overlays as Overlays) }
+    : row;
 
 /**
  * One symbol drawn in several line styles of one layer, such as a disc in a
@@ -716,19 +734,13 @@ function combinedOf(
     );
 }
 
-/**
- * A label this near a symbol on paper, from the label's box to the symbol's
- * centre, may name it: a type written beside a head, such as K=8.0.
- */
-const NEAR_LABEL_MM = 10;
-
-/** A label longer than this is a note, not a type written beside a symbol. */
+/** Length limit for the short remarks reported beside symbols. */
 const NEAR_LABEL_CHARS = 24;
 
 /** At most this many of a kind's label texts are named, the most frequent first. */
 const NEAR_LABEL_TEXTS = 3;
 
-/** A symbol a label may name, by its centre, and the row it counts in. */
+/** A symbol a label may sit beside, and the row it counts in. */
 interface Spot {
   row: number;
   x: number;
@@ -738,8 +750,7 @@ interface Spot {
 /**
  * The labels beside each row's symbols, as "K=8.0 ×5; K=5.6 ×2 (on 7 of
  * 9)": each short label goes to the one symbol nearest it within
- * NEAR_LABEL_MM, so a kind's type written beside it is read with no
- * picture. `counts` are the rows' counts; a row with no label is "".
+ * NEAR_LABEL_MM, so the remarks can be read without a picture. `counts` are the rows' counts; a row with no label is "".
  */
 function nearLabels(
   labels: readonly Label[],
@@ -877,7 +888,11 @@ function styleBuckets(
   return [...byKey.values()];
 }
 
-export function symbols(input: CommandInput): string {
+/** Summary reads the original parts so it can apply its own legend and view boxes. */
+export const symbolParts = (input: CommandInput): string =>
+  symbols(input, true);
+
+export function symbols(input: CommandInput, keepParts = false): string {
   // The kinds sheet is checked before the sheet is read.
   const kindsFlag = str(input.values, 'kinds-out');
   const keyFlag = str(input.values, 'key');
@@ -921,9 +936,7 @@ export function symbols(input: CommandInput): string {
     if (!(error instanceof AxiError) || error.code !== 'scale_unknown')
       throw error;
   }
-  // Each layer is grouped on its own: a symbol is drawn on one layer, and
-  // pieces of two layers that touch are two things. `--by style` splits a
-  // layer again, so two line styles on it are two kinds.
+  // Group each layer first, then compare the centres across layers.
   const sizeText = (w: number, h: number): string =>
     ptPerM === null
       ? `${w} x ${h} mm on paper`
@@ -993,7 +1006,54 @@ export function symbols(input: CommandInput): string {
   );
   const levelTags = findLevelTags(labelsIn);
   const levels = levelMarks(found, levelTags);
-  const counted = found.filter(({ g }) => !levels.has(g));
+  const parts = found.filter(({ g }) => !levels.has(g));
+  const marks = parts.map((part): OverlayMark & { part: Found } => ({
+    part,
+    layer: part.of,
+    style: part.layer,
+    shape: part.g.shape,
+    size: Math.round(part.g.long * MM_PER_PT * 2) / 2,
+    x: (part.g.x0 + part.g.x1) / 2,
+    y: (part.g.y0 + part.g.y1) / 2,
+    sizePt: part.g.long,
+  }));
+  const keyMarks = (box: Box) => marks.filter((m) => inBox(box, m.x, m.y));
+  let overlay = overlaysOf(marks, () => (key ? keyMarks(key) : []));
+  if (overlay.size && !key && !keepParts) {
+    const entries = legendEntries({ ...input, values: {} }, sheet);
+    if (entries.length && legendConfidenceOf(sheet, entries).confirmed) {
+      const [x0, y0, x1, y1] = legendBox(entries);
+      overlay = overlaysOf(marks, () => keyMarks({ x0, y0, x1, y1 }));
+    }
+  }
+  const overlaid = new Set([...overlay.values()].flat().map((m) => m.part));
+  const overlays = new Map(
+    [...overlay].map(([owner, copies]) => [
+      owner.part,
+      {
+        count: copies.length,
+        layers: [
+          ...new Set(
+            copies.map((m) => sheet.layers[m.layer]?.name ?? NO_LAYER),
+          ),
+        ].sort(),
+      },
+    ]),
+  );
+  const counted = parts.filter((m) => !overlaid.has(m));
+  const overlaysAt = (locations: Iterable<number>): Overlays | undefined => {
+    let count = 0;
+    const layers = new Set<string>();
+    for (const at of locations) {
+      const mark = counted[at];
+      const own = mark && overlays.get(mark);
+      if (!own) continue;
+      count += own.count;
+      for (const layer of own.layers) layers.add(layer);
+    }
+    return count ? { count, layers: [...layers].sort() } : undefined;
+  };
+  const totalOverlays = overlaid.size;
   const depthLabels = labelsIn.filter((l) => isDepthLabel(l.text));
   const depths = depthsOf(
     counted,
@@ -1008,7 +1068,8 @@ export function symbols(input: CommandInput): string {
     ? combinedOf(counted, sizeText, combinedSides, combinedMembers)
     : [];
   const combinedCount = combinedRows.reduce((n, c) => n + c.count, 0);
-  for (const [at, { layer, g }] of counted.entries()) {
+  for (const [at, part] of counted.entries()) {
+    const { layer, g } = part;
     const depth = depths.get(g)?.text;
     // A turn is the same kind: the sides of the smallest box round the
     // symbol at any turn, the longer named first, and the shape name does
@@ -1026,6 +1087,7 @@ export function symbols(input: CommandInput): string {
       x: Math.round(x),
       y: Math.round(y),
       ...(depth === undefined ? {} : { depth }),
+      ...(overlays.has(part) ? { overlays: overlays.get(part) } : {}),
     });
     const kindKey = `${layer}|${w}|${h}|${g.parts}|${g.shape}`;
     const plan = inKey(x, y) ? null : { x, y };
@@ -1165,7 +1227,15 @@ export function symbols(input: CommandInput): string {
       first_at: `${Math.round(k.x)},${Math.round(k.y)}`,
       layer: k.layer,
     }));
-  // The labels beside each kind, to name it by. A symbol drawn in several
+  rows.forEach((row, i) => {
+    const own = overlaysAt(kept[i]?.at ?? []);
+    if (own) row.overlays = own;
+  });
+  for (const row of combinedRows) {
+    const own = overlaysAt((combinedMembers.get(row) ?? []).flat());
+    if (own) row.overlays = own;
+  }
+  // The remarks beside each kind. A symbol drawn in several
   // styles takes the labels beside it, not its parts. A line or a speck,
   // such as a head's ray, is part of a symbol and takes none. Level tags and
   // depth labels have their own lines.
@@ -1418,6 +1488,20 @@ export function symbols(input: CommandInput): string {
     ...(candidateRows.length ? { candidates: candidateRows } : {}),
     ...(combinedRows.length ? { combined: combinedRows } : {}),
     places,
+    ...(keepParts
+      ? {
+          raw_parts: marks.map(({ part: { g }, ...mark }) => ({
+            ...mark,
+            layer: mark.style,
+            drawing_layer: mark.layer,
+            x: Math.round(mark.x),
+            y: Math.round(mark.y),
+            centre_x: mark.x,
+            centre_y: mark.y,
+            size: sizeText(mark.size, Math.round(g.short * MM_PER_PT * 2) / 2),
+          })),
+        }
+      : {}),
     ...(levelTags.length ? { level_tags: levelPlaces } : {}),
     ...(key ? { key: keyRows } : {}),
   });
@@ -1455,8 +1539,11 @@ export function symbols(input: CommandInput): string {
       }${oddNote ? `; ${oddNote}` : ''}. Render one at its first_at before delivering; --attached 1 keeps attached ones apart${!full && candidateRows.length > CANDIDATES_SHOWN ? `. The first ${CANDIDATES_SHOWN} of ${candidateRows.length} are shown; --save writes all` : ''}`
     : null;
   /** The combined table's head line, with `n` of its rows printed. */
+  const overlayLine = totalOverlays
+    ? `${plural(totalOverlays, 'overlay')} across layers ${totalOverlays === 1 ? 'was' : 'were'} counted with the symbols at their centres. The overlays column gives the count and layers for each row`
+    : '';
   const combinedLine = (n: number) =>
-    `${plural(combinedCount, 'symbol')} are drawn in two or more styles of one layer at one centre, such as a disc in a ring: combined counts each once, by its parts, for a kind drawn at least ${COMBINED_LEAST} times. The style rows still count each part, and parts on two layers stay two things${n < combinedRows.length ? `. The first ${n} of ${combinedRows.length} are shown; --save writes all` : ''}`;
+    `${plural(combinedCount, 'symbol')} are drawn in two or more styles of one layer at one centre, such as a disc in a ring: combined counts each once, by its parts, for a kind drawn at least ${COMBINED_LEAST} times. The style rows still count each part, and ${overlayLine || 'parts on two layers stay two things'}${n < combinedRows.length ? `. The first ${n} of ${combinedRows.length} are shown; --save writes all` : ''}`;
   const shown = full ? rows : rows.slice(0, limit);
   // With one layer, every row is on it and the column would say nothing.
   // `--by style` names each row's style, so the column stays.
@@ -1466,9 +1553,17 @@ export function symbols(input: CommandInput): string {
       : ['shape', 'size', 'parts', 'count']),
     ...(attachedCount ? ['attached'] : []),
     ...(depths.size ? ['with_depth'] : []),
+    ...(totalOverlays ? ['overlays'] : []),
     ...(byStyle || picks.length > 1 ? ['first_at', 'layer'] : ['first_at']),
   ];
-  const combinedColumns = ['shape', 'size', 'count', 'first_at', 'layer'];
+  const combinedColumns = [
+    'shape',
+    'size',
+    'count',
+    ...(combinedRows.some((row) => row.overlays) ? ['overlays'] : []),
+    'first_at',
+    'layer',
+  ];
   return listOutput({
     key: 'symbols',
     summary: rows.length
@@ -1480,7 +1575,7 @@ export function symbols(input: CommandInput): string {
       file: name,
       settings: `pieces within ${joinMm} mm on paper make one symbol; pieces over ${maxMm} mm on paper are lines and are left out; a group over ${symbolMm} mm is symbols joined by a line, split by leaving out its straight pieces over ${lineMm} mm`,
       attached: attachedLine,
-      combined_note: null,
+      combined_note: combinedRows.length ? null : overlayLine || null,
       near_labels: null,
       level_tags: levelLine,
       depth_labels: depthLine,
@@ -1490,7 +1585,7 @@ export function symbols(input: CommandInput): string {
       key_placed: keyLine,
       saved,
     },
-    rows: shown,
+    rows: shown.map(printedOverlays),
     tables: [
       {
         key: 'combined',
@@ -1518,7 +1613,7 @@ export function symbols(input: CommandInput): string {
       line: combinedLine,
       near:
         rowsNear || combinedNear
-          ? `the labels within ${NEAR_LABEL_MM} mm on paper of a kind's symbols, as text ×times (on how many of its count): each goes to the symbol nearest it${combinedRows.length ? ', a combined one before its parts' : ''}. A type written beside a symbol, such as K=8.0, names its kind: name a kind by them before rendering it`
+          ? `the labels within ${NEAR_LABEL_MM} mm on paper of a kind's symbols, as text ×times (on how many of its count): each goes to the symbol nearest it${combinedRows.length ? ', a combined one before its parts' : ''}. The key's symbol and type name the kind. Treat nearby labels as remarks. Split a kind only when the key or notes give the label as a type of its own`
           : null,
       rowsNear,
       combinedNear,

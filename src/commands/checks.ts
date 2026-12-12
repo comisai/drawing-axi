@@ -11,6 +11,7 @@
 // Every one of them is a list or a gap, never a change to a figure.
 
 import type { CommandInput } from '../cli/table.ts';
+import { NEAR_LABEL_PT, PointGrid } from '../drawing/overlays.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { list, str } from './common.ts';
@@ -67,6 +68,7 @@ export interface LabelsIn {
   file: string;
   /** Each text and how many places write it. */
   texts: Map<string, number>;
+  places: Map<string, Array<[number, number]>>;
 }
 
 /** A sheet as --labels matches a save to it. */
@@ -136,6 +138,7 @@ export function readLabels(
       );
     seen.add(sheet.key);
     const texts = new Map<string, number>();
+    const places = new Map<string, Array<[number, number]>>();
     for (const r of rows(doc, 'labels')) {
       const t = text(r.text).trim();
       if (!t) continue;
@@ -146,6 +149,12 @@ export function readLabels(
       // labels --save counts a text; labels --each --save lists each place.
       const n = typeof r.count === 'number' ? Math.max(1, r.count) : 1;
       texts.set(t, (texts.get(t) ?? 0) + n);
+      if (at) {
+        const key = kindKey(t);
+        const list = places.get(key);
+        if (list) list.push(at);
+        else places.set(key, [at]);
+      }
     }
     return {
       index: i + 1,
@@ -153,6 +162,7 @@ export function readLabels(
       key: sheet.key,
       file: name,
       texts,
+      places,
     };
   });
 }
@@ -193,10 +203,75 @@ export interface KindIn {
   minLabels: number;
 }
 
+interface FloorKinds {
+  counted: ReadonlySet<string>;
+  rowTexts: readonly string[];
+}
+
+export interface RoomKindEvidence {
+  /** Which room keys also have evidence of an item to count on this sheet. */
+  suspect: ReadonlySet<string>;
+  filedHere: FloorKinds;
+}
+
+/** Read the exact proximity from a new summary, or use places from older saves. */
+export function nearRoomKinds(
+  l: LabelsIn,
+  doc: Json,
+  roomKeys: ReadonlySet<string>,
+): Set<string> {
+  const rooms = rows(doc, 'room_names');
+  const near = new Set<string>();
+  if (!rooms.length && !roomKeys.size) return near;
+  const grid = new PointGrid<{ x: number; y: number }>();
+  const add = (x: unknown, y: unknown) => {
+    if (
+      typeof x === 'number' &&
+      Number.isFinite(x) &&
+      typeof y === 'number' &&
+      Number.isFinite(y)
+    )
+      grid.add({ x, y });
+  };
+  for (const symbol of rows(doc, 'symbols'))
+    for (const p of rows(symbol, 'places')) add(p.x, p.y);
+  for (const sample of rows(doc, 'legend_placed')) {
+    const at = placeOf(sample);
+    if (at) add(...at);
+  }
+  const d = NEAR_LABEL_PT;
+  const isNear = (p: unknown): boolean => {
+    if (
+      !Array.isArray(p) ||
+      typeof p[0] !== 'number' ||
+      typeof p[1] !== 'number' ||
+      !Number.isFinite(p[0]) ||
+      !Number.isFinite(p[1])
+    )
+      return false;
+    const [x, y] = p as [number, number];
+    for (const s of grid.inBox(x - d, y - d, x + d, y + d))
+      if (Math.hypot(x - s.x, y - s.y) <= d) return true;
+    return false;
+  };
+  for (const room of rooms) {
+    const key = kindKey(text(room.room));
+    if (
+      room.near_symbol === true ||
+      (Array.isArray(room.places) && room.places.some(isNear))
+    )
+      near.add(key);
+  }
+  for (const key of roomKeys)
+    if (!near.has(key) && l.places.get(key)?.some(isNear)) near.add(key);
+  return near;
+}
+
 /** The kinds on a sheet that no row files, with the places writing each. */
 export function unfiledKinds(
   l: LabelsIn,
   k: KindIn,
+  room?: RoomKindEvidence,
 ): Array<{ text: string; labels: number }> {
   const byKey = new Map<string, { text: string; labels: number }>();
   for (const [t, n] of l.texts) {
@@ -208,11 +283,20 @@ export function unfiledKinds(
   }
   return [...byKey]
     .filter(([key, e]) => {
-      if (e.labels < k.minLabels) return false;
-      if (k.counted.has(key) || k.notQuantity.has(key)) return false;
-      if (k.systems.has(key) || k.rooms.has(key)) return false;
+      const suspect = room?.suspect.has(key);
+      if (!suspect && e.labels < k.minLabels) return false;
+      if (k.notQuantity.has(key) || k.systems.has(key)) return false;
       if (rowsNamed(e.text, k.legend).length) return false;
-      return !k.rowTexts.some((r) => r.includes(key));
+      if (suspect && room)
+        return (
+          !room.filedHere.counted.has(key) &&
+          !room.filedHere.rowTexts.some((r) => r.includes(key))
+        );
+      return (
+        !k.rooms.has(key) &&
+        !k.counted.has(key) &&
+        !k.rowTexts.some((r) => r.includes(key))
+      );
     })
     .map(([, e]) => e)
     .sort((a, b) => b.labels - a.labels || a.text.localeCompare(b.text));

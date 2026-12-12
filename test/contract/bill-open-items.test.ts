@@ -924,7 +924,7 @@ describe('bill: pipe per head on each floor with heads and pipe', () => {
         ],
       ],
     );
-    assert.equal(checkOf(doc, 'pipe per head')?.result, 'look');
+    assert.equal(checkOf(doc, 'pipe per head')?.result, 'fail');
     assert.deepEqual(
       rowsOf(doc, 'floors').map((f) => f.length_m),
       [20, 20, 20],

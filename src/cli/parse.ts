@@ -65,7 +65,7 @@ export function parseCommand(spec: CommandSpec, argv: string[]): Parsed {
       throw usage(`--${token.name} takes no value.`);
     if (
       f.type === 'string' &&
-      (token.value === undefined || token.value === '')
+      (token.value === undefined || (token.value === '' && !f.allowEmpty))
     ) {
       throw usage(
         `--${token.name} needs a value: --${token.name} ${f.value ?? '<value>'}.`,

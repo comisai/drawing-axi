@@ -788,7 +788,7 @@ describe('symbols and render', () => {
     drawing.pen(0x555555, 0.3).square(240, 40, 10);
     drawing.pen(0x565656, 0.3).square(240, 40, 10);
     drawing.end();
-    // A ring on another layer round a disc on this one: two things.
+    // A ring on another layer round a disc on this one: an overlay.
     drawing.layer('OTHER').pen(0xcc0000, 0.3);
     drawing.polyline(ring(200, 100, 5), 's');
     drawing.end();
@@ -813,7 +813,7 @@ describe('symbols and render', () => {
     assert.equal(disc?.layer, 'HEADS@#0000cc');
     assert.match(
       String(doc.combined_note),
-      /^5 symbols are drawn in two or more styles of one layer at one centre.*combined counts each once, by its parts, for a kind drawn at least 2 times\. The style rows still count each part, and parts on two layers stay two things$/,
+      /^5 symbols are drawn in two or more styles of one layer at one centre.*combined counts each once, by its parts, for a kind drawn at least 2 times\. The style rows still count each part, and 1 overlay across layers was counted with the symbols at their centres\./,
     );
     const combined = rowsOf(doc, 'combined');
     assert.equal(combined.length, 2);
