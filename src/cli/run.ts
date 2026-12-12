@@ -514,7 +514,8 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<group>=<reason>'",
-        summary: 'Outside the approved quantity: own subtotal, in no total',
+        summary:
+          'Unverified or background lines only, not a legend system: own subtotal, in no total',
       },
       'in-total': {
         type: 'string',
@@ -549,7 +550,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       'no-rooms': {
         type: 'boolean',
-        summary: 'Leave the Rooms sheet out',
+        summary: 'No Rooms sheet',
       },
       'room-names': {
         type: 'string',
@@ -645,7 +646,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       units: {
         ...UNITS_FLAG,
-        summary: 'Feet (LF) and square feet, or metres; default m',
+        summary: 'Feet (LF, SF) or metres, default m',
       },
       force: {
         type: 'boolean',

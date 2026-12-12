@@ -518,6 +518,20 @@ function splitStyle(spec: string): {
   return { rest, width, dash };
 }
 
+/** A selector read by its own text: its layer, and its colour and line style where it names them. */
+export function selectorParts(spec: string): {
+  layer: string;
+  color: number | null;
+  width: number | null;
+  dash: string | null;
+} {
+  const { rest, width, dash } = splitStyle(spec);
+  const at = rest.lastIndexOf('@');
+  const color = at > 0 ? parseColor(rest.slice(at + 1)) : null;
+  const layer = (color === null ? rest : rest.slice(0, at)).trim();
+  return { layer, color, width, dash };
+}
+
 /** A selector's layer name, without its colour and line style. */
 function selectorName(spec: string): string {
   return splitStyle(spec)

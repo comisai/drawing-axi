@@ -71,6 +71,8 @@ import {
 import { countText } from './labels.ts';
 import { markNotRelevant, notesDiffer } from './notes.ts';
 import {
+  legendCaptions,
+  legendTakes,
   outsideKey,
   readOutside,
   refuseUnsaid,
@@ -3361,7 +3363,40 @@ export async function bill(input: CommandInput): Promise<string> {
   // row's own outside cell. Every group the bill adds up can be named.
   const allLines = [...lines.values()].flatMap((m) => [...m.values()]);
   const billExtra = extra.filter((e) => e.to === 'bill');
+  // The systems the legend names, which are never outside: each by its own
+  // name, and by the name or the key that files a line its legend gives.
+  const ofLegend = new Map<string, string>();
+  const isLegend = (name: string, caption: string) => {
+    const key = outsideKey(name);
+    if (key && !ofLegend.has(key)) ofLegend.set(key, caption);
+  };
+  for (const y of sheets.flatMap((s) => rows(s.doc, 'systems')))
+    if (
+      y.legend === true ||
+      text(y.in_legend) === 'yes' ||
+      text(y.basis) === 'legend-from'
+    )
+      isLegend(text(y.system), text(y.system));
+  const captions = new Set(
+    sheets.flatMap((s) => legendCaptions(s.doc)).map(outsideKey),
+  );
+  for (const l of allLines)
+    if (captions.has(outsideKey(l.system))) isLegend(l.system, l.system);
+  for (const s of sheets) {
+    for (const y of rows(s.doc, 'systems')) {
+      const caption = legendTakes(s.doc, text(y.selector));
+      if (caption) isLegend(text(y.system), caption);
+    }
+    for (const u of rows(s.doc, 'unassigned')) {
+      const filed = filedRow(assign, u);
+      const caption = filed && legendTakes(s.doc, text(u.selector));
+      if (!filed || !caption) continue;
+      isLegend(filed.system, caption);
+      isLegend(filed.key, caption);
+    }
+  }
   const outside = readOutside(input, {
+    legend: ofLegend,
     names: [
       ...allLines.map((l) => l.system),
       ...[...counted.values()].flat().map((l) => l.text),

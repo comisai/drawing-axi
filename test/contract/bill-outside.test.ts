@@ -761,8 +761,8 @@ describe('bill --outside, what it refuses', () => {
     save(
       'eq.json',
       sheet('eq.pdf', [
-        { system: 'PN=16 main', m: 9, selector: 'A@#112233' },
-        { system: 'PN=16', m: 4, selector: 'B@#112244' },
+        { system: 'PN=16 main', m: 9, selector: 'A@#112233', basis: 'flag' },
+        { system: 'PN=16', m: 4, selector: 'B@#112244', basis: 'flag' },
       ]),
     );
     const doc = await ok(
