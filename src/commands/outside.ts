@@ -437,10 +437,11 @@ function refuseLegend(
   const next = asked.length
     ? `Give ${asked.map((n) => `--in-total '${n}'`).join(' ')} instead${asked.length < named.length ? ', and leave the flag out for the others' : ''}`
     : 'Leave the flag out';
+  // Put the example first so long names cannot push it past the output limit.
   const override =
     "Use --bill-scope '<scope>' --outside-legend '<system>=<other scope>|legend: <caption>' only if the drawing shows that the system belongs to another trade or scope.";
   throw usage(
-    `--outside ${shown}${named.length > 10 ? ` and ${named.length - 10} more` : ''}: the legend names ${one ? 'this system' : 'these systems'}, and --outside is only for unverified or background lines. ${next}: the metres stay in the totals. If you doubt them, say so in the answer, with the metres.${renamed ? ' A line the legend does not draw can be outside under a --system or --assign name of its own.' : ''} ${override}`,
+    `${override} --outside ${shown}${named.length > 10 ? ` and ${named.length - 10} more` : ''}: the legend names ${one ? 'this system' : 'these systems'}, and --outside is only for unverified or background lines. ${next}: the metres stay in the totals. If you doubt them, say so in the answer, with the metres.${renamed ? ' A line the legend does not draw can be outside under a --system or --assign name of its own.' : ''}`,
   );
 }
 
