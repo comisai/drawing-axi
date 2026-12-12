@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.27
+
+- `bill --outside-legend` keeps a named legend system of another trade outside the approved quantity when the caller gives the bill scope, the other scope and a legend caption or drawing note as evidence. The bill, answer, and `bill --check` list the exclusions and their reasons. An ordinary `--outside` still refuses legend systems.
+
 ## 0.3.26
 
 - `bill --outside` refuses a system the legend names (exit 2), and the message names it: `--outside 'FD': the legend names this system, and --outside is only for unverified or background lines. Leave the flag out: the metres stay in the totals. If you doubt them, say so in the answer, with the metres.` `bill --help` says the same. The refusal covers the system's own name, the legend's line under a name `summary --system` or `--assign` gave it (the message then adds the legend's caption), and the colour or layer that files that line. Before, any group was taken, so a small legend system marked outside left the totals the owner prices from.

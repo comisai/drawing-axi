@@ -198,6 +198,7 @@ export function billCheck(input: CommandInput): string {
       'drawing-axi bill --check',
       [],
       ['must_ask'],
+      ['legend_overrides'],
     );
   // Which sheets differ, from each sheet's own stamp.
   const was: Array<{ name: string; stamp: string }> = [];
@@ -284,6 +285,9 @@ function answerFields(answer: string | undefined): Record<string, unknown> {
         typeof doc.building_total_m === 'number' ? doc.building_total_m : null,
       ...(typeof outside?.building_m === 'number'
         ? { outside_total_m: outside.building_m }
+        : {}),
+      ...(Array.isArray(doc.legend_overrides) && doc.legend_overrides.length
+        ? { legend_overrides: doc.legend_overrides }
         : {}),
       must_ask: ask.length ? ask.join('; ') : 'none',
       ...(retitled.length ? { retitled: retitled.join('; ') } : {}),
