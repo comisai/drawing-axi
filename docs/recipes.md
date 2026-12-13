@@ -295,6 +295,20 @@ To repeat the building length on a `--sheet`, use a `building_total_m` column or
 
 When handing in two workbooks for one takeoff, run `drawing-axi bill --check public.xlsx --against flats.xlsx`. Both stamps must pass. The check refuses repeated approved measured rows from the same drawing page. Keep shared rows in the other workbook's outside subtotal if the owner needs to see them.
 
+## Ask about a colour
+
+Save the [owner labels](../README.md#owner-labels) in `words.json` and use them when writing the bill.
+
+```sh
+drawing-axi bill G=site.json --owner-labels words.json --xlsx priced.xlsx
+drawing-axi bill --check priced.xlsx
+```
+
+Match each colour question to the `ask_selectors` rows with its `answer_row`, counting the answer table from 1.
+Keep the selector for filing. Give the owner the label and the measured length, then ask what the layer represents.
+For example, “The pink outline measures 8 m on the ground floor. What does it mark, and should we include it?”
+If the workbook already exists, `drawing-axi bill --check priced.xlsx --owner-labels words.json` gives the labels without changing the file.
+
 ## How many of each room, per floor?
 
 ```sh

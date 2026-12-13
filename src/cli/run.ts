@@ -571,7 +571,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       rooms: {
         type: 'boolean',
-        summary: 'Rooms per floor and building, on when a summary names one',
+        summary: 'Rooms by floor and building, on if found',
       },
       'no-rooms': {
         type: 'boolean',
@@ -586,7 +586,12 @@ export const COMMANDS: readonly CommandSpec[] = [
       lang: {
         type: 'string',
         value: '<en|he>',
-        summary: 'Language of headers, notes and answer, default en',
+        summary: 'Headers, notes and answer, default en',
+      },
+      'owner-labels': {
+        type: 'string',
+        value: '<json>',
+        summary: 'Colour names, layer purposes and sheet words',
       },
       'ask-over': {
         type: 'string',
@@ -619,7 +624,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'[<floor>=]<labels.json>'",
-        summary: 'Saved labels for Coverage to list unfiled kinds',
+        summary: 'Saved labels for unfiled kinds',
       },
       'not-quantity': {
         type: 'string',
@@ -1015,14 +1020,17 @@ export async function main(argv: string[], io: Io): Promise<number> {
       } = spec.flags;
       spec = { ...spec, flags };
     }
-    if (
-      spec.name === 'bill' &&
-      !beforeTerminator.some(
-        (arg) => arg === '--against' || arg.startsWith('--against='),
-      )
-    ) {
-      const { against: _against, ...flags } = spec.flags;
-      spec = { ...spec, flags };
+    if (spec.name === 'bill') {
+      for (const flag of ['against', 'owner-labels']) {
+        if (
+          beforeTerminator.some(
+            (arg) => arg === `--${flag}` || arg.startsWith(`--${flag}=`),
+          )
+        )
+          continue;
+        const { [flag]: _unused, ...flags } = spec.flags;
+        spec = { ...spec, flags };
+      }
     }
     usageText = usageLine(spec);
     const parsed = parseCommand(spec, rest);

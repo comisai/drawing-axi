@@ -29,6 +29,7 @@ import {
   type WorkbookValues,
 } from '../output/xlsx-read.ts';
 import { MAX_FILE_BYTES, resolvePath, str } from './common.ts';
+import { type OwnerLabels, selectorList } from './owner-labels.ts';
 
 export const STAMP = 'drawing-axi-bill';
 export const ANSWER = 'drawing-axi-answer';
@@ -58,10 +59,14 @@ export function readAnswer(
   properties: ReadonlyMap<string, string>,
 ): string | undefined {
   const head = properties.get(ANSWER);
-  const m = head === undefined ? null : /^parts (\d{1,4})$/.exec(head);
+  const m = head === undefined ? null : /^parts (\d+)$/.exec(head);
   if (!m) return head;
+  // A workbook needs the header plus one property for each part. Bound
+  // the loop by what was read, even for an implausibly large declaration.
+  const count = Number(m[1]);
+  if (count < 1 || count >= properties.size) return undefined;
   let out = '';
-  for (let i = 1; i <= Number(m[1]); i++) {
+  for (let i = 1; i <= count; i++) {
     const part = properties.get(`${ANSWER}-${i}`);
     if (part === undefined) return undefined;
     out += part;
@@ -172,11 +177,12 @@ function readBook(input: CommandInput, flag: string) {
  * `bill --check <file.xlsx>`: pass, naming the command that wrote it, or
  * which sheets differ from what it wrote.
  */
-export function billCheck(input: CommandInput): string {
+export function billCheck(input: CommandInput, owner?: OwnerLabels): string {
   const flag = str(input.values, 'check') as string;
   const others = Object.keys(input.values).filter(
     (k) =>
       k !== 'check' &&
+      k !== 'owner-labels' &&
       k !== 'against' &&
       k !== 'full' &&
       input.values[k] !== undefined,
@@ -185,10 +191,16 @@ export function billCheck(input: CommandInput): string {
     (input.positionals.length || others.length) &&
     input.values.against !== undefined
   )
-    throw usage('--against goes with --check and optionally --full.');
+    throw usage(
+      owner
+        ? '--against goes with --check and optionally --full and --owner-labels.'
+        : '--against goes with --check and optionally --full.',
+    );
   if (input.positionals.length || others.length)
     throw usage(
-      '--check takes one workbook and no other argument or flag but --full: drawing-axi bill --check <file.xlsx>.',
+      owner
+        ? '--check takes one workbook and optionally --full and --owner-labels.'
+        : '--check takes one workbook and no other argument or flag but --full: drawing-axi bill --check <file.xlsx>.',
     );
   const { path, book } = readBook(input, flag);
   const checked = verifiedBook(book);
@@ -209,14 +221,14 @@ export function billCheck(input: CommandInput): string {
       workbook: path,
       sheets: names(sheets.map((s) => s.name)),
       detail: `every cell of its ${sheets.length === 1 ? 'sheet' : `${sheets.length} sheets`}${answer === undefined ? '' : ` and its ${ANSWER} property`} hold${answer === undefined ? 's' : ''} what \`${writer}\` wrote; formatting is not checked`,
-      ...answerFields(answer),
+      ...answerFields(answer, owner),
       ...(peer ? { against: peer.path } : {}),
     },
     input.values.full === true,
     'drawing-axi bill --check',
     [],
     ['must_ask'],
-    ['legend_overrides', 'legend_style_m'],
+    ['legend_overrides', 'legend_style_m', 'ask_selectors'],
   );
 }
 
@@ -463,7 +475,10 @@ function checkRepeatedMetres(
 }
 
 /** What a passing check gives of bill's answer: its building total and the codes it asks about. */
-function answerFields(answer: string | undefined): Record<string, unknown> {
+function answerFields(
+  answer: string | undefined,
+  owner?: OwnerLabels,
+): Record<string, unknown> {
   if (answer === undefined) return {};
   try {
     const doc = JSON.parse(answer) as Record<string, unknown>;
@@ -471,6 +486,39 @@ function answerFields(answer: string | undefined): Record<string, unknown> {
     const ask = Array.isArray(doc.must_ask)
       ? doc.must_ask.filter((c): c is string => typeof c === 'string')
       : [];
+    // Older answers kept only the code. Use the colour lists, never
+    // split must_ask on punctuation or treat tag series as layers.
+    const asked = new Set(ask);
+    const fields = Array.isArray(doc.ask_selectors)
+      ? doc.ask_selectors
+      : [
+          ...[doc.unassigned, doc.excluded_runs].flatMap((list) =>
+            Array.isArray(list) ? list.filter((r) => asked.has(r?.code)) : [],
+          ),
+          ...(Array.isArray(doc.confirmed)
+            ? doc.confirmed.flatMap((r) =>
+                asked.has(r?.system) && typeof r.code === 'string'
+                  ? [{ code: r.system, selector: r.code }]
+                  : [],
+              )
+            : []),
+        ];
+    const selectors = fields.flatMap((r) => {
+      if (typeof r?.code !== 'string') return [];
+      const selector = typeof r.selector === 'string' ? r.selector : r.code;
+      return selectorList(
+        selector,
+        owner,
+        !Array.isArray(doc.ask_selectors),
+      ).map((fields) => ({
+        code: r.code,
+        answer_row: Number.isSafeInteger(r.answer_row) ? r.answer_row : null,
+        ...fields,
+        ...(!owner && typeof r.owner_label === 'string'
+          ? { owner_label: r.owner_label }
+          : {}),
+      }));
+    });
     // bill's own sheets it wrote under another title, own=title.
     const retitled = Array.isArray(doc.retitled)
       ? doc.retitled
@@ -496,6 +544,7 @@ function answerFields(answer: string | undefined): Record<string, unknown> {
         ? { legend_style_m: doc.legend_style_m }
         : {}),
       must_ask: ask.length ? ask.join('; ') : 'none',
+      ...(selectors.length ? { ask_selectors: selectors } : {}),
       ...(retitled.length ? { retitled: retitled.join('; ') } : {}),
     };
   } catch {

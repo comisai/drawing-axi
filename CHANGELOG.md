@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1
+
+- `bill` and `bill --check` report the layer, hex colour and nearest colour key for each selector behind a question. Unassigned includes those fields alongside the original measurements.
+- `--owner-labels` supplies colour names, layer purposes and workbook wording for filing rules, status, command flags and paper measurements. The answer asks for questions in the owner's words.
+
 ## 0.4.0
 
 - Workbooks have banded rows, number formats by kind, frozen headers, filters and print setup. `bill` and `summary` take `--title` and `--note`. The new `workbook` command turns CSV tables and a JSON layout into a workbook.
