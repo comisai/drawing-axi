@@ -405,7 +405,8 @@ drawing-axi bill --check public.xlsx --against flats.xlsx
 
 Give the owner every total and one question per `ask`.
 For a colour, describe the line by its colour and ask what the layer represents.
-Use the `code` to match the question to `ask_selectors` in `bill` or `bill --check`.
+Use `answer_row` in `ask_selectors` from `bill` or `bill --check` to find the question in the answer table, counting from 1.
+Two questions may share a code, for example when some lines of the same colour are inside an excluded box.
 A code can cover several selectors, for example two line styles on one layer.
 The stamp covers the selectors and the answer.
 
@@ -479,7 +480,7 @@ At most 20 asks of one kind are listed, then a `note` with how many more. The wo
 | `risers_uncounted` | `{floor, labels}`: riser labels and tags no `--counts` save counts |
 | `near_uncounted` | `{floor, text, near, labels}`: near spellings not counted |
 | `per_head` | `{range_m, floors: {floor, heads, m, m_per_head, in_range}[]}` on floors with heads and pipe |
-| `ask_selectors` | One row per selector behind a colour or layer question, with `code`, `selector` (including any style), `layer` (null for no layer), `hex`, `colour_key` and `owner_label`. Omitted when there are none. |
+| `ask_selectors` | One row per selector behind a colour or layer question, with `code`, `answer_row` (null for older bills or a question beyond the displayed limit), `selector` (including any style), `layer` (null for no layer), `hex`, `colour_key` and `owner_label`. Omitted when there are none. |
 | `must_ask` | every code an `ask` row names: colours and layers, tag series, systems emptied with a reason, systems `--confirm` named, and each storey range |
 | `lines` | the rows, `{kind, code, text}` |
 

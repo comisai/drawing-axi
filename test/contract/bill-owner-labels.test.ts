@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { it } from 'node:test';
 import { seal } from '../../src/commands/common.ts';
-import { readAnswer } from '../../src/commands/stamp.ts';
+import { readAnswer, stampedWorkbook } from '../../src/commands/stamp.ts';
 import { readWorkbookValues } from '../../src/output/xlsx-read.ts';
 import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
@@ -86,6 +86,7 @@ it('keeps the codes and old text, with selector fields for colour asks only', as
   assert.deepEqual(fields, [
     {
       code: 'A @ B@#FF00FE',
+      answer_row: 3,
       selector: pink,
       layer: 'A @ B',
       hex: '#ff00fe',
@@ -94,6 +95,7 @@ it('keeps the codes and old text, with selector fields for colour asks only', as
     },
     {
       code: 'Z',
+      answer_row: 4,
       selector: black,
       layer: 'Z',
       hex: '#000000',
@@ -102,6 +104,7 @@ it('keeps the codes and old text, with selector fields for colour asks only', as
     },
     {
       code: '#ff0000',
+      answer_row: 5,
       selector: red,
       layer: null,
       hex: '#ff0000',
@@ -110,6 +113,7 @@ it('keeps the codes and old text, with selector fields for colour asks only', as
     },
     {
       code: '#00ffff',
+      answer_row: 8,
       selector: boxed,
       layer: 'Q',
       hex: '#00ffff',
@@ -421,4 +425,193 @@ it('keeps layer names and display labels literal when converting measured length
   assert.equal(cells?.find((c) => c.ref === 'D2')?.value, '39.37');
   assert.equal(cells?.find((c) => c.ref === 'K2')?.value, 'Level 3 m');
   assert.equal(cells?.find((c) => c.ref === 'N2')?.value, 'rouge (Level 3 m)');
+});
+
+it('keeps individual colours in a joined system and preserves plus signs in layer names', async () => {
+  const selector = 'A+B@#f00+Q@#00ffff';
+  save(
+    'joined.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      excluded_runs: [],
+      unassigned: [],
+      totals: { assigned: 20, unassigned: 0 },
+      systems: [{ ...sheet.systems[0], selector, asked: 'one label' }],
+    }),
+  );
+  const doc = await ok(
+    '1=joined.json',
+    '--confirm',
+    'A',
+    '--owner-labels',
+    'words.json',
+    '--xlsx',
+    'joined.xlsx',
+  );
+  const check = await ok('--check', 'joined.xlsx');
+  assert.deepEqual(doc.ask_selectors, check.ask_selectors);
+  assert.deepEqual(
+    rowsOf(doc, 'ask_selectors').map((r) => [r.layer, r.hex, r.owner_label]),
+    [
+      ['A+B', '#ff0000', 'rouge (A+B)'],
+      ['Q', '#00ffff', 'turquoise (limite)'],
+    ],
+  );
+});
+
+it('links each question to its own selectors when codes coincide', async () => {
+  save(
+    'same.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      unassigned: [{ selector: red, length_m: 12 }],
+      excluded_runs: [{ selector: 'Q@#ff0000', length_m: 1 }],
+    }),
+  );
+  const doc = await ok('1=same.json', '--xlsx', 'same.xlsx');
+  const check = await ok(
+    '--check',
+    'same.xlsx',
+    '--owner-labels',
+    'words.json',
+  );
+  const answer = rowsOf(doc, 'answer');
+  const questions = rowsOf(check, 'ask_selectors');
+  assert.deepEqual(
+    questions.map((r) => r.owner_label),
+    ['rouge', 'rouge (limite)'],
+  );
+  const names = questions.map((r) =>
+    String(answer[Number(r.answer_row) - 1]?.text),
+  );
+  assert.match(names[0] ?? '', /12 m/);
+  assert.match(names[1] ?? '', /Boxed out.*1 m/);
+});
+
+it('translates flags only by their full names and preserves quoted spellings', async () => {
+  save(
+    'flags.json',
+    seal({
+      ...sheet,
+      checks: [
+        {
+          check: 'layer',
+          result: 'look',
+          detail: '--layer --list-layer',
+          next: '--exclude',
+        },
+      ],
+    }),
+  );
+  const text = 'Line on';
+  save(
+    'counts.json',
+    seal({
+      file: sheet.file,
+      page: 1,
+      counts: [
+        {
+          text,
+          variants: [text],
+          size: null,
+          count: 1,
+          places: [[100, 500]],
+          left_out: 0,
+        },
+      ],
+      near: [
+        { text, near: 'Line onn', count: 1, at: '0,0', places: [[300, 500]] },
+      ],
+    }),
+  );
+  await ok(
+    '1=flags.json',
+    '--counts',
+    '1=counts.json',
+    '--owner-labels',
+    'words.json',
+    '--xlsx',
+    'flags.xlsx',
+  );
+  const cells = book('flags.xlsx')
+    .sheets.flatMap((s) => s.cells.map((c) => c.value))
+    .join('\n');
+  assert.match(cells, /--count 'Line on\|Line onn'/);
+  assert.match(cells, /--layer --list-layer/);
+});
+
+it('recovers a confirmed colour from a legacy stamped answer', async () => {
+  const legacy = {
+    schema: 1,
+    must_ask: ['Outline'],
+    confirmed: [{ system: 'Outline', code: '#ff0000', floors: [] }],
+  };
+  writeFileSync(
+    join(dir, 'legacy.xlsx'),
+    stampedWorkbook(
+      [{ name: 'Bill', columns: ['item'], rows: [] }],
+      'bill',
+      JSON.stringify(legacy),
+    ),
+  );
+  const doc = await ok(
+    '--check',
+    'legacy.xlsx',
+    '--owner-labels',
+    'words.json',
+  );
+  assert.deepEqual(
+    rowsOf(doc, 'ask_selectors').map((r) => [r.code, r.hex, r.owner_label]),
+    [['Outline', '#ff0000', 'rouge']],
+  );
+});
+
+it('retains original diagnostic usage for calls without a dictionary', async () => {
+  for (const args of [
+    ['--unknown'],
+    ['--check', 'a.xlsx', '--lang', 'he'],
+    ['--check', 'a.xlsx', '--against', 'b.xlsx', '--lang', 'he'],
+  ]) {
+    const r = await run(...args);
+    assert.equal(r.code, 2);
+    assert.doesNotMatch(r.stdout, /--owner-labels/);
+  }
+});
+
+it('leaves both names literal when a confirmed system and a label have the same wording', async () => {
+  const system = 'Level 3 m';
+  save(
+    'repeat.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      excluded_runs: [],
+      unassigned: [],
+      totals: { assigned: 20, unassigned: 0 },
+      sizes: [{ ...sheet.sizes[0], group: system }],
+      systems: [
+        { ...sheet.systems[0], system, selector: red, asked: 'one label' },
+      ],
+    }),
+  );
+  save('repeat-words.json', { colours: { red: system } });
+  const doc = await ok(
+    '1=repeat.json',
+    '--confirm',
+    system,
+    '--units',
+    'ft',
+    '--owner-labels',
+    'repeat-words.json',
+    '--xlsx',
+    'repeat.xlsx',
+  );
+  const question = rowsOf(doc, 'answer').find((r) => r.kind === 'ask');
+  assert.equal(question?.code, system);
+  assert.match(
+    String(question?.text),
+    /^Level 3 m takes in Level 3 m .*65\.6 ft/,
+  );
 });

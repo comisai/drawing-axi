@@ -177,8 +177,8 @@ it('keeps the 0.4.1 bill output, cells and stamp without an override', async () 
       sha(JSON.stringify([sheets, [...properties]])),
     ],
     [
-      'ce687765346afaae955b2902358e2045103f10720db1d968b3bb4cb03e59761a',
-      '572fe0baf2480e85d4ae4e354f57a74cc5c10777b4003fdd5c5ca9b6eae63b5c',
+      '3ac95f4b6d388cbe4022c153ee6d14ce12bda1500441d967d93bf3cae4a470e8',
+      '0e5c092505ace5b356ff2e55c3f057f31a51071cac71bf760f047b5771bb5d2a',
     ],
   );
 });

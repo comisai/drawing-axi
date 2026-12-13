@@ -304,7 +304,7 @@ drawing-axi bill G=site.json --owner-labels words.json --xlsx priced.xlsx
 drawing-axi bill --check priced.xlsx
 ```
 
-Match each colour question to the `ask_selectors` rows with its `code`.
+Match each colour question to the `ask_selectors` rows with its `answer_row`, counting the answer table from 1.
 Keep the selector for filing. Give the owner the label and the measured length, then ask what the layer represents.
 For example, “The pink outline measures 8 m on the ground floor. What does it mark, and should we include it?”
 If the workbook already exists, `drawing-axi bill --check priced.xlsx --owner-labels words.json` gives the labels without changing the file.

@@ -24,13 +24,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
-import {
-  FEET_PER_M,
-  feetDoc,
-  feetTables,
-  feetText,
-  unitsOf,
-} from '../output/units.ts';
+import { FEET_PER_M, feetDoc, feetTables, unitsOf } from '../output/units.ts';
 import {
   type ListView,
   listOutput,
@@ -99,7 +93,7 @@ import {
   rowOutside,
   saysOutside,
 } from './outside.ts';
-import { ownerLabels, selectorFields } from './owner-labels.ts';
+import { ownerLabels, selectorList } from './owner-labels.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 import { bands } from './workbook-bands.ts';
 
@@ -4814,7 +4808,7 @@ export async function bill(input: CommandInput): Promise<string> {
       n.sheets.join('; '),
       w.gapNear,
       w.nearText(n.near, n.text, n.labels),
-      prose(w.nearNext(n.text, n.near)),
+      w.nearNext(n.text, n.near).replace('--count', () => word('--count')),
     );
   for (const h of perHead)
     if (!h.in_range)
@@ -5194,19 +5188,20 @@ export async function bill(input: CommandInput): Promise<string> {
         'layer',
         'hex',
         'colour_key',
-        ...(owner ? ['owner_label'] : []),
-      ];
+        ...(owner ? ['owner_label' as const] : []),
+      ] as const;
       const offset = sheet.columns.length;
       sheet.columns.push(...keys.map(word));
       sheet.kinds?.push(...keys.map(() => 'text' as const));
       for (const [i, row] of sheet.rows.entries()) {
         if (sheet.rowKinds?.[i] === 'total') continue;
-        const fields = selectorFields(text(source.rows[i]?.[2]), owner);
-        row[2] = fields.selector;
-        row[offset] = fields.layer;
-        row[offset + 1] = fields.hex;
-        row[offset + 2] = fields.colour_key;
-        if (owner) row[offset + 3] = fields.owner_label;
+        const selector = text(source.rows[i]?.[2]);
+        const fields = selectorList(selector, owner);
+        if (owner) row[2] = selector;
+        for (const [j, key] of keys.entries()) {
+          const values = fields.map((f) => f[key]).filter(Boolean);
+          row[offset + j] = values.join(' / ') || null;
+        }
       }
     }
     writeFileSync(
@@ -5546,6 +5541,7 @@ export async function bill(input: CommandInput): Promise<string> {
         rows: answer.askSelectors,
         columns: [
           'code',
+          'answer_row',
           'selector',
           'layer',
           'hex',
@@ -5570,13 +5566,9 @@ export async function bill(input: CommandInput): Promise<string> {
       if (t.key !== 'answer' || !owner) return t;
       const rows = t.rows.map((row, index) => {
         const original = answer.rows[index];
-        const label = text(original?.ownerLabel);
-        if (!label) return row;
-        return {
-          ...row,
-          code: original?.code,
-          text: text(row.text).replace(feetText(label), () => label),
-        };
+        return original?.feet
+          ? { ...row, code: original.code, text: original.feet }
+          : row;
       });
       return { ...t, rows };
     });

@@ -29,7 +29,7 @@ import {
   type WorkbookValues,
 } from '../output/xlsx-read.ts';
 import { MAX_FILE_BYTES, resolvePath, str } from './common.ts';
-import { type OwnerLabels, selectorFields } from './owner-labels.ts';
+import { type OwnerLabels, selectorList } from './owner-labels.ts';
 
 export const STAMP = 'drawing-axi-bill';
 export const ANSWER = 'drawing-axi-answer';
@@ -188,11 +188,15 @@ export function billCheck(input: CommandInput, owner?: OwnerLabels): string {
     input.values.against !== undefined
   )
     throw usage(
-      '--against goes with --check and optionally --full and --owner-labels.',
+      owner
+        ? '--against goes with --check and optionally --full and --owner-labels.'
+        : '--against goes with --check and optionally --full.',
     );
   if (input.positionals.length || others.length)
     throw usage(
-      '--check takes one workbook and optionally --full and --owner-labels.',
+      owner
+        ? '--check takes one workbook and optionally --full and --owner-labels.'
+        : '--check takes one workbook and no other argument or flag but --full: drawing-axi bill --check <file.xlsx>.',
     );
   const { path, book } = readBook(input, flag);
   const checked = verifiedBook(book);
@@ -483,16 +487,29 @@ function answerFields(
     const asked = new Set(ask);
     const fields = Array.isArray(doc.ask_selectors)
       ? doc.ask_selectors
-      : [doc.unassigned, doc.excluded_runs].flatMap((list) =>
-          Array.isArray(list) ? list.filter((r) => asked.has(r?.code)) : [],
-        );
+      : [
+          ...[doc.unassigned, doc.excluded_runs].flatMap((list) =>
+            Array.isArray(list) ? list.filter((r) => asked.has(r?.code)) : [],
+          ),
+          ...(Array.isArray(doc.confirmed)
+            ? doc.confirmed.flatMap((r) =>
+                asked.has(r?.system) && typeof r.code === 'string'
+                  ? [{ code: r.system, selector: r.code }]
+                  : [],
+              )
+            : []),
+        ];
     const selectors = fields.flatMap((r) => {
       if (typeof r?.code !== 'string') return [];
       const selector = typeof r.selector === 'string' ? r.selector : r.code;
-      const row = { code: r.code, ...selectorFields(selector, owner) };
-      if (!owner && typeof r.owner_label === 'string')
-        row.owner_label = r.owner_label;
-      return [row];
+      return selectorList(selector, owner).map((fields) => ({
+        code: r.code,
+        answer_row: Number.isSafeInteger(r.answer_row) ? r.answer_row : null,
+        ...fields,
+        ...(!owner && typeof r.owner_label === 'string'
+          ? { owner_label: r.owner_label }
+          : {}),
+      }));
     });
     // bill's own sheets it wrote under another title, own=title.
     const retitled = Array.isArray(doc.retitled)

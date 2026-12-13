@@ -1,8 +1,9 @@
 // Display words only. A colour name never decides which lines to measure,
 // file together or ask about.
+import { colorHex, parseColor } from '../drawing/model.ts';
 import { usage } from '../errors.ts';
 import { visibleString } from '../output/text.ts';
-import { NO_LAYER } from './common.ts';
+import { NO_LAYER, selectorParts } from './common.ts';
 
 // Squared distance in 8-bit RGB, first swatch wins ties. Both common
 // greens share one name.
@@ -87,7 +88,7 @@ export function ownerLabels(doc: Record<string, unknown>): OwnerLabels {
     .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   const pattern = phrases.length
     ? new RegExp(
-        `(?<![\\p{L}\\p{N}_])(?:${phrases.join('|')})(?![\\p{L}\\p{N}_-])`,
+        `(?<![\\p{L}\\p{N}_])(?:(?<!-)|(?=--))(?:${phrases.join('|')})(?![\\p{L}\\p{N}_-])`,
         'gu',
       )
     : null;
@@ -96,15 +97,19 @@ export function ownerLabels(doc: Record<string, unknown>): OwnerLabels {
   return { colours, layers, word, prose };
 }
 
-export function selectorFields(selector: string, labels?: OwnerLabels) {
-  const at = selector.lastIndexOf('@#');
-  const hex =
-    /^#[0-9a-f]{6}(?=\s|$)/i.exec(selector.slice(at + 1))?.[0].toLowerCase() ??
-    null;
-  const name = hex ? selector.slice(0, Math.max(0, at)) : selector;
-  const layer = name && name !== NO_LAYER ? name : null;
+function selectorFields(selector: string, labels?: OwnerLabels) {
+  const parts = selectorParts(selector);
+  const bare = parts.layer.startsWith('#') ? parseColor(parts.layer) : null;
+  const colour = parts.color ?? bare;
+  const hex = colour === null ? null : colorHex(colour);
+  const layer =
+    !parts.layer ||
+    parts.layer === NO_LAYER ||
+    (bare !== null && parts.color === null)
+      ? null
+      : parts.layer;
   const colour_key = hex ? nearest(hex) : null;
-  const colour = colour_key && (labels?.colours.get(colour_key) ?? colour_key);
+  const name = colour_key && (labels?.colours.get(colour_key) ?? colour_key);
   const purpose = layer && (labels?.layers.get(layer) ?? layer);
   return {
     selector,
@@ -112,11 +117,31 @@ export function selectorFields(selector: string, labels?: OwnerLabels) {
     hex,
     colour_key,
     owner_label: labels
-      ? colour && purpose
-        ? `${colour} (${purpose})`
-        : colour || purpose
+      ? name && purpose
+        ? `${name} (${purpose})`
+        : name || purpose
       : null,
   };
 }
 
-export type AskSelector = { code: string } & ReturnType<typeof selectorFields>;
+// A system can join selectors with '+'. Layer names can contain '+' too,
+// so only split after a complete colour selector. No layer list is saved.
+export function selectorList(selector: string, labels?: OwnerLabels) {
+  const parts = selector.split('+');
+  const fields = [];
+  let first = 0;
+  for (const [i, part] of parts.entries()) {
+    if (i < parts.length - 1 && selectorParts(part).color === null) continue;
+    const item = parts.slice(first, i + 1).join('+');
+    fields.push(
+      selectorFields(parts.length === 1 ? item : item.trim(), labels),
+    );
+    first = i + 1;
+  }
+  return fields;
+}
+
+export type AskSelector = {
+  code: string;
+  answer_row: number | null;
+} & ReturnType<typeof selectorFields>;

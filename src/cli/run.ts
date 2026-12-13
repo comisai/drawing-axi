@@ -1020,14 +1020,17 @@ export async function main(argv: string[], io: Io): Promise<number> {
       } = spec.flags;
       spec = { ...spec, flags };
     }
-    if (
-      spec.name === 'bill' &&
-      !beforeTerminator.some(
-        (arg) => arg === '--against' || arg.startsWith('--against='),
-      )
-    ) {
-      const { against: _against, ...flags } = spec.flags;
-      spec = { ...spec, flags };
+    if (spec.name === 'bill') {
+      for (const flag of ['against', 'owner-labels']) {
+        if (
+          beforeTerminator.some(
+            (arg) => arg === `--${flag}` || arg.startsWith(`--${flag}=`),
+          )
+        )
+          continue;
+        const { [flag]: _unused, ...flags } = spec.flags;
+        spec = { ...spec, flags };
+      }
     }
     usageText = usageLine(spec);
     const parsed = parseCommand(spec, rest);

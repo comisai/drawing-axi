@@ -40,6 +40,7 @@
 import type { Values } from '../cli/table.ts';
 import { type Storey, storeyRanges, storeysOfKey } from '../drawing/storeys.ts';
 import { usage } from '../errors.ts';
+import { feetText } from '../output/units.ts';
 import type { Row } from '../output/views.ts';
 import { NO_LAYER, round, str } from './common.ts';
 import type { NotesDiffer } from './notes.ts';
@@ -47,7 +48,7 @@ import type { LegendOverride } from './outside.ts';
 import {
   type AskSelector,
   type OwnerLabels,
-  selectorFields,
+  selectorList,
 } from './owner-labels.ts';
 import { captionWords, placedZeroOf } from './placed-zero.ts';
 
@@ -511,8 +512,7 @@ export function answerOf(a: AnswerInput): Answer {
     kind: 'total' | 'ask' | 'note',
     code: string | null,
     t: string,
-    ownerLabel?: string,
-  ) => lines.push({ kind, code, text: t, ownerLabel });
+  ) => lines.push({ kind, code, text: t });
   const mustAsk: string[] = [];
   // Several styles or layers may share one question. Keep every distinct
   // selector, even when the answer groups them under a shorter code.
@@ -520,14 +520,16 @@ export function answerOf(a: AnswerInput): Answer {
   const describe = (
     code: string,
     selectors: ReadonlySet<string>,
-    ask: boolean,
+    answerRow: number | null | undefined,
     fallback = code,
   ) => {
     const names = new Set<string>();
     for (const selector of selectors) {
-      const fields = selectorFields(selector, a.owner);
-      if (ask) askSelectors.push({ code, ...fields });
-      if (fields.owner_label) names.add(fields.owner_label);
+      for (const fields of selectorList(selector, a.owner)) {
+        if (answerRow !== undefined)
+          askSelectors.push({ code, answer_row: answerRow, ...fields });
+        if (fields.owner_label) names.add(fields.owner_label);
+      }
     }
     return names.size ? [...names].join(' / ') : fallback;
   };
@@ -642,12 +644,29 @@ export function answerOf(a: AnswerInput): Answer {
   const rest = coloursAll.filter((c) => !asked.includes(c));
   const where = (floors: Array<[string, number]>) =>
     floors.map(([f, m]) => w.metres(f, r1(m))).join(', ');
+  // In a labelled answer only the measurements change units. Names may
+  // themselves contain a length and two distinct names may read alike.
+  const colourLine = (
+    kind: 'ask' | 'note',
+    code: string,
+    floors: Array<[string, number]>,
+    format: (amounts: string) => string,
+  ) => {
+    const amounts = where(floors);
+    lines.push({
+      kind,
+      code,
+      text: format(amounts),
+      ...(a.owner ? { feet: format(feetText(amounts)) } : {}),
+    });
+  };
   // A colour whose labels bill did not file it by: its labels from every
   // sheet, and why.
   const evidence = (
     c: (typeof coloursAll)[number],
     ask: boolean,
     name: string,
+    amounts: string,
   ) => {
     const q = c.question as NonNullable<typeof c.question>;
     const more = q.labels.length - LABELS_EVIDENCE;
@@ -658,17 +677,14 @@ export function answerOf(a: AnswerInput): Answer {
         : q.reason === 'run'
           ? w.why.run(q.rows, a.labelRuns ?? 2)
           : w.why[q.reason](q.rows);
-    return w.evidence(name, where(c.floors), labels, why, ask);
+    return w.evidence(name, amounts, labels, why, ask);
   };
   for (const c of asked.slice(0, MAX_LINES)) {
-    const name = describe(c.code, c.selectors, true);
-    line(
-      'ask',
-      c.code,
+    const name = describe(c.code, c.selectors, lines.length + 1);
+    colourLine('ask', c.code, c.floors, (amounts) =>
       c.question
-        ? evidence(c, true, name)
-        : w.colour(name, where(c.floors), c.labels),
-      name,
+        ? evidence(c, true, name, amounts)
+        : w.colour(name, amounts, c.labels),
     );
     mustAsk.push(c.code);
   }
@@ -678,8 +694,10 @@ export function answerOf(a: AnswerInput): Answer {
   // named, with its evidence: a note, not a question.
   const noted = rest.filter((c) => c.question);
   for (const c of noted.slice(0, MAX_LINES)) {
-    const name = describe(c.code, c.selectors, false);
-    line('note', c.code, evidence(c, false, name), name);
+    const name = describe(c.code, c.selectors, undefined);
+    colourLine('note', c.code, c.floors, (amounts) =>
+      evidence(c, false, name, amounts),
+    );
   }
   if (noted.length > MAX_LINES)
     line('note', null, w.more(noted.length - MAX_LINES, w.colours));
@@ -891,11 +909,15 @@ export function answerOf(a: AnswerInput): Answer {
       for (const label of text(r.labels).split('; '))
         if (label) entry.labels.add(label);
     }
-  const boxed = [...boxedByColour].map(([code, entry]) => ({
+  const boxed = [...boxedByColour].map(([code, entry], i) => ({
     code,
     floors: [...entry.floors],
     labels: [...entry.labels].slice(0, LABELS_NAMED),
-    name: describe(code, entry.selectors, true),
+    name: describe(
+      code,
+      entry.selectors,
+      i < MAX_LINES ? lines.length + i + 1 : null,
+    ),
   }));
   const excluded = a.owner?.word('--exclude');
   const excludedText =
@@ -903,11 +925,11 @@ export function answerOf(a: AnswerInput): Answer {
       ? excluded
       : 'Boxed out with --exclude';
   for (const c of boxed.slice(0, MAX_LINES))
-    line(
+    colourLine(
       'ask',
       c.code,
-      `${excludedText}. ${w.colour(c.name, where(c.floors), c.labels)}`,
-      c.name,
+      c.floors,
+      (amounts) => `${excludedText}. ${w.colour(c.name, amounts, c.labels)}`,
     );
   for (const c of boxed) if (!mustAsk.includes(c.code)) mustAsk.push(c.code);
   if (boxed.length > MAX_LINES)
@@ -954,8 +976,10 @@ export function answerOf(a: AnswerInput): Answer {
   // What --confirm took in: the answer says whose word it rests on.
   const confirmed = a.confirmed ?? [];
   for (const c of confirmed) {
-    const name = describe(c.system, c.selectors, true, c.code);
-    line('ask', c.system, w.confirmed(c.system, name, where(c.floors)), name);
+    const name = describe(c.system, c.selectors, lines.length + 1, c.code);
+    colourLine('ask', c.system, c.floors, (amounts) =>
+      w.confirmed(c.system, name, amounts),
+    );
     if (!mustAsk.includes(c.system)) mustAsk.push(c.system);
   }
   const notQuantity = a.notQuantity ?? [];
