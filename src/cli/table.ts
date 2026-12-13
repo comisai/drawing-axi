@@ -44,6 +44,8 @@ export type Token =
 
 export interface CommandInput {
   values: Values;
+  /** Already parsed --outside entries, whose names and reasons can both contain '='. */
+  replayedOutside?: ReadonlyArray<{ name: string; reason: string }>;
   positionals: string[];
   /** Flags and arguments in the order given. */
   tokens: Token[];

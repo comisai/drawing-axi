@@ -2,7 +2,8 @@
 // read other files, overwrite outputs, or run another command.
 import type { CommandInput, CommandSpec, Values } from '../cli/table.ts';
 import { AxiError, usage } from '../errors.ts';
-import { readJson, sealedOk, str } from './common.ts';
+import { list, readJson, sealedOk, str } from './common.ts';
+import { outsideKey } from './outside.ts';
 
 type Command = 'summary' | 'bill';
 type Json = Record<string, unknown>;
@@ -35,7 +36,6 @@ const allowed = {
     'title',
     'note',
     'assign',
-    'outside',
     'bill-scope',
     'outside-legend',
     'storeys',
@@ -71,7 +71,11 @@ function count(value: Values[string]) {
   return Array.isArray(value) ? value.length : value === undefined ? 0 : 1;
 }
 
-export function replayOf(command: Command, values: Values) {
+export function replayOf(
+  command: Command,
+  values: Values,
+  outside?: CommandInput['replayedOutside'],
+) {
   const flags = Object.fromEntries(
     Object.keys(values)
       .sort()
@@ -83,7 +87,15 @@ export function replayOf(command: Command, values: Values) {
       .filter((k) => count(values[k]))
       .map((k) => [k, count(values[k])]),
   );
-  return { replay: { command, version: 1, flags, inputs } };
+  return {
+    replay: {
+      command,
+      version: 1,
+      flags,
+      inputs,
+      ...(outside?.length ? { outside } : {}),
+    },
+  };
 }
 
 function object(value: unknown): value is Json {
@@ -159,9 +171,6 @@ const named = new Set([
   'not-relevant',
 ]);
 function merge(key: string, prior: string[], added: string[]): string[] {
-  // --outside can have '=' on either side. Defer it until the group
-  // names are known, so the normal parser can find the right separator.
-  if (key === 'outside') return [...prior, ...added];
   const name = (s: string) => {
     if (!named.has(key)) return s;
     const at =
@@ -218,6 +227,21 @@ export function applyAgain(input: CommandInput, spec: CommandSpec): void {
       throw usage(
         `--again needs the file inputs supplied again: ${missing.join(', ')}.`,
       );
+    if (replay.outside !== undefined) {
+      if (command !== 'bill' || !Array.isArray(replay.outside)) throw invalid();
+      const included = new Set(list(input.values, 'in-total').map(outsideKey));
+      input.replayedOutside = replay.outside
+        .map((row: unknown) => {
+          if (
+            !object(row) ||
+            typeof row.name !== 'string' ||
+            typeof row.reason !== 'string'
+          )
+            throw invalid();
+          return { name: row.name, reason: row.reason };
+        })
+        .filter((row) => !included.has(outsideKey(row.name)));
+    }
     previous = replay.flags;
     if (command === 'summary' && input.values.save)
       input.values.remember = true;

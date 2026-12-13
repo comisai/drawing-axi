@@ -1484,25 +1484,32 @@ export function symbols(input: CommandInput, keepParts = false): string {
         if (!first) return null;
         let winner = first.spot;
         let best = 1;
+        let shapes = 0;
         let difference = Infinity;
         for (const spot of spots) {
           if (spot.parts.length < Math.max(2, best)) continue;
           const available = [...spot.parts];
           let delta = 0;
+          let exact = 0;
           for (const k of keys) {
             const item = outside.get(k);
             if (!item) continue;
-            const part = sampleOf(item, available);
+            const part =
+              sampleOf(item, available, false) ?? sampleOf(item, available);
             if (!part) continue;
+            if (part.shape === item.shape) exact++;
             available.splice(available.indexOf(part), 1);
             delta += Math.abs(part.size - item.size);
           }
           const score = spot.parts.length - available.length;
           if (
             score > best ||
-            (score > 1 && score === best && delta < difference)
+            (score > 1 &&
+              score === best &&
+              (exact > shapes || (exact === shapes && delta < difference)))
           ) {
             best = score;
+            shapes = exact;
             difference = delta;
             winner = spot;
           }

@@ -140,3 +140,23 @@ export function compositeKinds(split = false): Buffer {
   });
   return buildPdf([{ width: WIDTH, height: HEIGHT, content: c }]);
 }
+
+/** Same-size outer marks differ only in shape. Both enclose the same disc. */
+export function shapedKinds(): Buffer {
+  const c = new Content();
+  c.layer('MARKS');
+  const framed = (x: number, y: number) => {
+    c.pen(0x0000ff, 0.5);
+    c.square(x, y, 2 * RING);
+    c.pen(0xff0000, 0.1);
+    disc(c, x, y, DISC);
+  };
+  ringed(c, 60, 55);
+  framed(60, 80);
+  for (let i = 0; i < 2; i++) ringed(c, 120 + 60 * i, 250);
+  for (let i = 0; i < 3; i++) framed(120 + 60 * i, 350);
+  c.end();
+  c.text('Round', 90, 58, 9);
+  c.text('Square', 90, 83, 9);
+  return buildPdf([{ width: WIDTH, height: HEIGHT, content: c }]);
+}

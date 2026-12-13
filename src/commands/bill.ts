@@ -3267,11 +3267,12 @@ export async function bill(input: CommandInput): Promise<string> {
   const outsideNames = new Set(
     [...assign.keys(), ...assign.values()].map(outsideKey),
   );
-  const requestedOutside = new Set(
-    list(input.values, 'outside').map((value) =>
+  const requestedOutside = new Set([
+    ...(input.replayedOutside ?? []).map((e) => outsideKey(e.name)),
+    ...list(input.values, 'outside').map((value) =>
       outsideKey(outsideEntry(value, outsideNames).name),
     ),
-  );
+  ]);
   const ownerTargets = [...assign].flatMap(([key, system]) =>
     requestedOutside.has(outsideKey(key)) ||
     requestedOutside.has(outsideKey(system))
@@ -3589,7 +3590,9 @@ export async function bill(input: CommandInput): Promise<string> {
   >();
   const trackEvidence = list(input.values, 'outside-legend').length > 0;
   const protectAliases =
-    trackEvidence || list(input.values, 'outside').length > 0;
+    trackEvidence ||
+    !!input.replayedOutside?.length ||
+    list(input.values, 'outside').length > 0;
   const legendFor = (
     name: string,
     doc: Json,
@@ -5488,16 +5491,20 @@ export async function bill(input: CommandInput): Promise<string> {
         input.io,
         saveFlag,
         seal({
-          ...replayOf('bill', {
-            ...input.values,
-            ...(notQuantity.length
-              ? {
-                  'not-quantity': notQuantity.map(
-                    (n) => `${n.text}=${n.reason}`,
-                  ),
-                }
-              : {}),
-          }),
+          ...replayOf(
+            'bill',
+            {
+              ...input.values,
+              ...(notQuantity.length
+                ? {
+                    'not-quantity': notQuantity.map(
+                      (n) => `${n.text}=${n.reason}`,
+                    ),
+                  }
+                : {}),
+            },
+            outside.entries,
+          ),
           floors: floorRows,
           checks: allKinds
             ? checks.map((c) =>

@@ -258,6 +258,7 @@ export interface LegendOverride {
 }
 
 export interface Outside {
+  entries: ReadonlyArray<{ name: string; reason: string }>;
   /**
    * Why a group is outside the approved quantity, or null when it is in it.
    * A colour or layer named by its own key goes before its system.
@@ -300,20 +301,19 @@ export function readOutside(input: CommandInput, groups: GroupNames): Outside {
   };
   const outside = new Map<string, string>();
   const named: string[] = [];
-  let values = list(input.values, 'outside');
-  if (input.values.again && values.length) {
-    const added = input.tokens.filter(
-      (t) => t.kind === 'option' && t.name === 'outside',
-    ).length;
-    const split = values.length - added;
-    const key = (s: string) => outsideKey(outsideEntry(s, known).name);
-    const replaced = new Set(values.slice(split).map(key));
-    values = values.filter((s, i) => i >= split || !replaced.has(key(s)));
-    input.values.outside = values;
-  }
-  for (const value of values) {
-    // A name may hold an equals sign: the longest one the bill has.
-    const { name, reason } = outsideEntry(value, known);
+  // Parse only new flags against the current names. A new name can
+  // include the '=' that separated an older name from its reason.
+  const added = list(input.values, 'outside').map((s) =>
+    outsideEntry(s, known),
+  );
+  const replaced = new Set(added.map((e) => outsideKey(e.name)));
+  const entries = [
+    ...(input.replayedOutside ?? []).filter(
+      (e) => !replaced.has(outsideKey(e.name)),
+    ),
+    ...added,
+  ];
+  for (const { name, reason } of entries) {
     if (!name || !reason || reason.length > MAX_TEXT)
       throw usage(
         "--outside takes a group and the reason it is outside the approved quantity: --outside '<system>=<reason>', or a colour or layer as --assign files it.",
@@ -344,6 +344,7 @@ export function readOutside(input: CommandInput, groups: GroupNames): Outside {
     (key) => outside.has(key) || inTotal.has(key) || confirmed.has(key),
   );
   return {
+    entries,
     legendOverrides,
     reasonOf: (name, key) => {
       const k = key ? outsideKey(key) : null;

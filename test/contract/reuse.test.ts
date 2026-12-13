@@ -4,7 +4,12 @@ import { join } from 'node:path';
 import { it } from 'node:test';
 import { seal } from '../../src/commands/common.ts';
 import { KEY, keySheet } from '../fixtures/key.ts';
-import { compositeKinds, KINDS, kindsDrawing } from '../fixtures/kinds.ts';
+import {
+  compositeKinds,
+  KINDS,
+  kindsDrawing,
+  shapedKinds,
+} from '../fixtures/kinds.ts';
 import { wordedSheet } from '../fixtures/label-filing.ts';
 import { LINK_BOX, linkSheet } from '../fixtures/open-link.ts';
 import { HEAD_KEY, headKeySheet } from '../fixtures/placed-zero.ts';
@@ -579,4 +584,68 @@ it('uses complete composite kinds for keyed and unkeyed pricing', async () => {
       'pass',
     );
   }
+});
+
+it('prefers a matching shape for equal-size keyed composites', async () => {
+  const { write, ok, json } = setup();
+  write('p.pdf', shapedKinds());
+  await ok(
+    'symbols',
+    'p.pdf',
+    '--by',
+    'style',
+    '--key',
+    KINDS.key,
+    '--for-bill',
+    '--save',
+    'k.json',
+  );
+  assert.deepEqual(
+    json('k.json').bill_counts.map(
+      (c: { places: unknown[] }) => c.places.length,
+    ),
+    [2, 3],
+  );
+});
+
+it('keeps a saved outside reason separate from new group names', async () => {
+  const { write, ok } = setup();
+  write(
+    's.json',
+    JSON.stringify(
+      seal({
+        file: 'p.pdf',
+        page: 1,
+        rooms: [],
+        checks: [],
+        systems: [],
+        unassigned: [],
+        legend: [],
+      }),
+    ),
+  );
+  const csv = 'floor,description,unit,quantity,basis\nF,Link,m,5,vertical';
+  const args = ['bill', 'F=s.json', '--rows', 'r.csv'];
+  write('r.csv', csv);
+  await ok(
+    ...args,
+    '--outside',
+    'Link=A=existing',
+    '--save',
+    'b.json',
+    '--xlsx',
+    'b.xlsx',
+  );
+  write('r.csv', `${csv}\nF,Link=A,m,3,vertical`);
+  const result = await ok(
+    ...args,
+    '--again',
+    'b.json',
+    '--outside',
+    'Link=revised',
+    '--xlsx',
+    'new.xlsx',
+  );
+  assert.equal(result.outside_total_m, 5);
+  assert.equal(result.set_total_m, 3);
 });
