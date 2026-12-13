@@ -107,6 +107,14 @@ const GAP: FlagSpec = {
   value: '<mm>',
   summary: 'Join pieces this far apart on paper, default 8',
 };
+const ID_FLAGS = {
+  'id-series-min': {
+    type: 'string',
+    value: '<n>',
+    summary: 'Unsized series minimum, default 3',
+  },
+  reach: { type: 'string', value: '<mm>', summary: 'Tag to symbol, default 5' },
+} as const;
 const GROUP_GAP: FlagSpec = {
   type: 'string',
   multiple: true,
@@ -196,6 +204,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         ...AREA_FLAGS.exclude,
         summary: 'Leave a box out',
       },
+      ...ID_FLAGS,
       'keep-drawn-text': {
         type: 'boolean',
         summary: 'Keep text, frames and clouds',
@@ -402,6 +411,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'tags',
     args: FILE,
     flags: {
+      ...ID_FLAGS,
       loose: {
         type: 'boolean',
         summary:
@@ -539,6 +549,16 @@ export const COMMANDS: readonly CommandSpec[] = [
     ],
     flags: {
       ...BILL_OPTIONS,
+      'tag-identity': {
+        type: 'string',
+        value: '<number|place>',
+        summary: 'Across sheets, default number',
+      },
+      'count-ids': {
+        type: 'string',
+        value: '<points|numbers>',
+        summary: 'Joined tags, default points',
+      },
       ...BAND_FLAGS,
       xlsx: {
         type: 'string',
@@ -1096,7 +1116,18 @@ export async function main(argv: string[], io: Io): Promise<number> {
       'keep-drawn-text': _keep,
       ...diagnostic
     } = spec.flags;
-    usageText = usageLine({ ...spec, flags: diagnostic });
+    const omit =
+      spec.name === 'tags' || spec.name === 'summary'
+        ? Object.keys(ID_FLAGS)
+        : spec.name === 'bill'
+          ? ['tag-identity', 'count-ids']
+          : [];
+    usageText = usageLine({
+      ...spec,
+      flags: Object.fromEntries(
+        Object.entries(diagnostic).filter(([k]) => !omit.includes(k)),
+      ),
+    });
     const parsed = parseCommand(spec, rest);
     if (spec.name === 'help') {
       const target = parsed.positionals[0];

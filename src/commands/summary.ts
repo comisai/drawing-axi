@@ -42,6 +42,7 @@ import {
   styleText,
 } from '../drawing/model.ts';
 import { notesOf } from '../drawing/notes.ts';
+import { numberedPoints, sequence } from '../drawing/numbered.ts';
 import {
   NEAR_LABEL_PT,
   type OverlayMark,
@@ -73,12 +74,7 @@ import {
   storeyWords,
   titleWords,
 } from '../drawing/storeys.ts';
-import {
-  findRisers,
-  findTags,
-  tagFrames,
-  tagSeriesOf,
-} from '../drawing/tags.ts';
+import { findRisers, tagFrames, tagIds, tagSeriesOf } from '../drawing/tags.ts';
 import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
 import { feetDoc, feetTables, unitsOf } from '../output/units.ts';
@@ -110,9 +106,12 @@ import {
   openSheet,
   PICTURE_NOTE,
   PICTURED,
+  paperMm,
   parseBox,
   percent,
   pickLayers,
+  positiveInt,
+  positiveNumber,
   type Resemblance,
   resemblance,
   resemblanceText,
@@ -3691,20 +3690,56 @@ export async function summary(input: CommandInput): Promise<string> {
       y <= legendBox[3] + margin
     );
   };
-  const series = tagSeriesOf(
-    findTags(
-      labels.filter(
-        (l) =>
-          !inLegend(l, 0) &&
-          !excluded.some((b) => inBox(b, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)),
-      ),
-      // As `tags` reads them: an id pairs with a size in a tag frame, a
-      // referenced plan's frames among them, and a letter alone or a number
-      // with a sub-number is a tag where it shares a frame with its size.
-      tagFrames(sheet, { xrefs: true }),
+  const points = numberedPoints(
+    sheet,
+    labels.filter(
+      (l) =>
+        !inLegend(l, 0) &&
+        !excluded.some((b) => inBox(b, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)),
     ),
-    legendBox ? labels.filter((l) => inLegend(l, LEGEND_MARGIN)) : null,
+    // As `tags` reads them: an id pairs with a size in a tag frame, a
+    // referenced plan's frames among them, and a letter alone or a number
+    // with a sub-number is a tag where it shares a frame with its size.
+    tagFrames(sheet, { xrefs: true }),
+    {
+      min: positiveInt(input.values, 'id-series-min', 3, 1000),
+      reach: paperMm(positiveNumber(input.values, 'reach', 5, 100)),
+    },
   );
+  const series = tagSeriesOf(
+    points.tags,
+    legendBox ? labels.filter((l) => inLegend(l, LEGEND_MARGIN)) : null,
+  ).map((s) => {
+    if (!points.active.has(s.series)) return s;
+    const table = points.extra.ids?.filter((r) => r.series === s.series) ?? [];
+    const { numbers, missing } = sequence(table.map((r) => r.number));
+    const shared = points.tags
+      .filter((t) => t.series === s.series && tagIds(t.id).length > 1)
+      .map((t) => ({
+        x: Math.round(t.x),
+        y: Math.round(t.y),
+        ids: tagIds(t.id),
+      }));
+    if (missing.length)
+      checks.push({
+        check: 'missing_ids',
+        result: 'look',
+        detail: `${s.series} skips ${missing.join(', ')}. Check the drawing before counting.`,
+      });
+    return {
+      ...s,
+      ids: table.map((r) => r.id),
+      ...(numbers.length ? { numbers } : {}),
+      ...(missing.length ? { missing } : {}),
+      ...(shared.length ? { shared_points: shared } : {}),
+    };
+  });
+  for (const t of points.extra.ambiguous_ids ?? [])
+    checks.push({
+      check: 'ambiguous_ids',
+      result: 'look',
+      detail: `${t.id} at ${t.x},${t.y} may be a range. Left out.`,
+    });
   const seriesLine = (list: typeof series) =>
     list
       .slice(0, SERIES_SHOWN)

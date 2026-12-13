@@ -35,6 +35,7 @@ import {
 } from '../output/views.ts';
 import { replayOf } from './again.ts';
 import { MAX_CSV_BYTES, MAX_CSV_ROWS, parseCsv } from './csv.ts';
+import { idsAt, TagIdentity } from './tag-identity.ts';
 
 export { parseCsv } from './csv.ts';
 
@@ -318,6 +319,8 @@ const WORDS = {
     tagText: (series: string, frame: string, legend: string | null) =>
       `${legend ? `${legend}: ` : ''}${series} tags${frame === 'none' ? ', no frame' : `, frame: ${frame}`}`,
     riserText: (series: string) => `${series} riser`,
+    countOnceById: (n: number) =>
+      `${n} drawn on two sheets, counted once by number`,
     countOnce: (n: number) => `${n} drawn on two sheets, counted once`,
     countLeftOut: (n: number) =>
       `${n} in the legend box or a box left out, not counted`,
@@ -549,6 +552,8 @@ const WORDS = {
     tagText: (series: string, frame: string, legend: string | null) =>
       `${legend ? `${legend}: ` : ''}תגי ${series}${frame === 'none' ? ', ללא מסגרת' : `, מסגרת ${frameHe(frame)}`}`,
     riserText: (series: string) => `זקף ${series}`,
+    countOnceById: (n: number) =>
+      `${n} drawn on two sheets, counted once by number`,
     countOnce: (n: number) => `${n} מצוירות בשני גיליונות, נספרו פעם אחת`,
     countLeftOut: (n: number) => `${n} בתיבת המקרא או בתיבה שהושמטה, לא נספרו`,
     countNone: 'אין תווית בנוסח הזה: ראו פערים',
@@ -1251,6 +1256,7 @@ interface CountsIn {
   rows: Array<{
     text: string;
     size: string | null;
+    ids?: Map<[number, number], string>;
     /** Places outside the legend box and the boxes the summary left out. */
     places: Array<[number, number]>;
     leftOut: number;
@@ -1331,9 +1337,11 @@ function tagRows(
   text: string;
   size: string | null;
   names: Set<string>;
+  ids?: Map<[number, number], string>;
   places: Array<[number, number]>;
 }> {
-  const out = rows(doc, 'tags').map((r) => {
+  const out: ReturnType<typeof tagRows> = rows(doc, 'tags').map((r) => {
+    const ids = new Map<[number, number], string>();
     const series = text(r.series);
     const size = text(r.size) || null;
     const frame = text(r.frame) || 'none';
@@ -1344,13 +1352,18 @@ function tagRows(
           (text(p.size) || null) === size &&
           (text(p.frame) || 'none') === frame,
       )
-      .map(pointOf)
+      .map((p) => {
+        const place = pointOf(p);
+        if (place) ids.set(place, text(p.tag));
+        return place;
+      })
       .filter((p): p is [number, number] => p !== null);
     return {
       text: w.tagText(series, frame, text(r.legend) || null),
       size,
       names: new Set<string>(),
       places,
+      ids,
     };
   });
   for (const r of rows(doc, 'risers')) {
@@ -1556,6 +1569,7 @@ function readCounts(
         rows: tagRows(doc, w).map((r) => ({
           text: r.text,
           size: r.size,
+          ...(r.ids ? { ids: r.ids } : {}),
           ...keep(r.names, r.places),
         })),
       };
@@ -1755,6 +1769,8 @@ function readRooms(
 }
 
 interface CountLine {
+  byId?: number;
+  joined?: Set<string>;
   kind: CountsIn['kind'];
   text: string;
   size: string | null;
@@ -1774,6 +1790,7 @@ interface CountLine {
 function countLines(
   counts: CountsIn[],
   overlaps: OverlapIn[],
+  identity?: TagIdentity,
 ): Map<string, CountLine[]> {
   const out = new Map<string, CountLine[]>();
   const lineOf = (
@@ -1852,6 +1869,41 @@ function countLines(
       laid.set(c.key, { general: c.key, transform: null });
       order.push(...(byKey.get(c.key) ?? []));
     }
+  if (identity?.byNumber && !identity.numbers)
+    for (const c of order)
+      for (const row of c.rows)
+        if (row.ids)
+          for (const p of row.places)
+            identity.join(c.floor, row.text, idsAt(row.ids, p));
+  // Resolve the size on all representations before the first sheet
+  // consumes a point. A conflicting pair leaves its size cell blank.
+  if (identity?.byNumber)
+    for (const c of order)
+      for (const row of c.rows)
+        if (row.ids)
+          for (const p of row.places)
+            identity.recordSize(c.floor, row.text, idsAt(row.ids, p), row.size);
+  function bySize(c: CountsIn) {
+    if (!identity?.byNumber || c.kind !== 'tags') return c.rows;
+    return c.rows.flatMap((row) => {
+      if (!row.ids || !row.places.length) return [row];
+      const groups = new Map<string | null, typeof row>();
+      for (const p of row.places) {
+        const size =
+          identity?.size(c.floor, row.text, idsAt(row.ids, p), row.size) ??
+          null;
+        const group = groups.get(size) ?? {
+          ...row,
+          size,
+          places: [],
+          leftOut: groups.size ? 0 : row.leftOut,
+        };
+        group.places.push(p);
+        groups.set(size, group);
+      }
+      return [...groups.values()];
+    });
+  }
   // The places counted so far on each general sheet, by text.
   const placed = new Map<string, Array<[number, number]>>();
   for (const c of order) {
@@ -1860,25 +1912,50 @@ function countLines(
       transform: { a: number; b: number; tx: number; ty: number } | null;
     };
     const fresh = new Map<string, Array<[number, number]>>();
-    for (const r of c.rows) {
+    for (const r of bySize(c)) {
       const line = lineOf(c.floor, c.kind, r.text, r.size);
       line.leftOut += r.leftOut;
       // A tag is placed by its series, size and frame: its row's text.
       const k = `${at.general}\u0000${c.kind}\u0000${r.text}\u0000${c.kind !== 'counted' ? (r.size ?? '') : ''}`;
       const before = placed.get(k) ?? [];
       let n = 0;
-      for (const [x, y] of r.places) {
+      for (const place of r.places) {
+        const [x, y] = place;
         const t = at.transform;
         const gx = t ? t.a * x - t.b * y + t.tx : x;
         const gy = t ? t.b * x + t.a * y + t.ty : y;
+        const ids = r.ids ? idsAt(r.ids, place) : [];
+        const weight = identity?.numbers && ids.length ? ids.length : 1;
+        if (ids.length > 1) {
+          line.joined ??= new Set();
+          line.joined.add(
+            `${ids.length} numbers at one point: ${ids.join(', ')}`,
+          );
+        }
+        if (identity?.byNumber && ids.length) {
+          const added = identity.place(
+            c,
+            r.text,
+            ids,
+            place,
+            at.general,
+            gx,
+            gy,
+            SAME_LABEL,
+          );
+          n += added;
+          line.once += weight - added;
+          line.byId = (line.byId ?? 0) + weight - added;
+          continue;
+        }
         if (
           t &&
           before.some(([px, py]) => Math.hypot(px - gx, py - gy) <= SAME_LABEL)
         ) {
-          line.once++;
+          line.once += weight;
           continue;
         }
-        n++;
+        n += weight;
         const list = fresh.get(k);
         if (list) list.push([gx, gy]);
         else fresh.set(k, [[gx, gy]]);
@@ -3301,7 +3378,17 @@ export async function bill(input: CommandInput): Promise<string> {
   ];
   const overlaps = readOverlaps(input, sheets);
   const counts = readCounts(input, sheets, w);
-  const counted = countLines(counts, overlaps);
+  const identity = new TagIdentity(input.values);
+  const counted = countLines(counts, overlaps, identity);
+  identity.finish();
+  for (const c of counts)
+    for (const t of rows(c.doc, 'ambiguous_ids'))
+      identity.checks.push({
+        floor: c.floor,
+        check: 'ambiguous_ids',
+        result: 'look',
+        detail: `${text(t.id)} at ${t.x},${t.y} in ${c.file} may be a range. Left out.`,
+      });
   checkAssign(assign, sheets, confirmedKeys);
   checkMetreRows(extra, sheets, w);
   checkRepeatRows(extra, sheets, w, input);
@@ -3965,7 +4052,12 @@ export async function bill(input: CommandInput): Promise<string> {
               ? `${word('symbols')}: 0`
               : w.countNone
             : null,
-          l.once ? w.countOnce(l.once) : null,
+          l.byId
+            ? w.countOnceById(l.byId)
+            : l.once
+              ? w.countOnce(l.once)
+              : null,
+          ...(l.joined ?? []),
           l.leftOut ? w.countLeftOut(l.leftOut) : null,
         ]
           .filter(Boolean)
@@ -4950,6 +5042,7 @@ export async function bill(input: CommandInput): Promise<string> {
     if (!c.summary && !c.ownLegend)
       gap(c.floor, c.file, w.gap.counts, w.countNoSummaryText);
   }
+  for (const r of identity.checks) gap(r.floor, null, r.check, r.detail);
   const countsApart: string[] = [];
   for (const [floor, files] of countSheets) {
     // A symbol count and a label count of one sheet need no overlap.
@@ -4957,6 +5050,15 @@ export async function bill(input: CommandInput): Promise<string> {
       ? [...new Map(files.map((c) => [c.key, c])).values()]
       : files;
     if (here.length < 2) continue;
+    if (
+      identity.byNumber &&
+      files.every(
+        (c) =>
+          c.kind === 'tags' &&
+          c.rows.every((r) => r.places.every((p) => idsAt(r.ids, p).length)),
+      )
+    )
+      continue;
     const placedOn = new Set<string>();
     for (const o of overlaps) {
       if (!here.some((c) => c.key === o.general.key)) continue;
@@ -5189,6 +5291,8 @@ export async function bill(input: CommandInput): Promise<string> {
   const roomsRead = roomsIn.asked?.length === 0 ? 0 : roomLabelsRead(sheets);
   const pricingM = storeys.size ? r1(buildingM) : setMetres;
   const answer = answerOf({
+    sharedIds: identity.shared,
+    pointCounts: identity.points,
     lang,
     owner,
     pricingM,
@@ -5375,6 +5479,12 @@ export async function bill(input: CommandInput): Promise<string> {
           : 'each floor has one measured sheet',
     },
   ];
+  for (const c of identity.checks)
+    checks.push({
+      check: c.check,
+      detail: `${c.floor} ${c.detail}`,
+      result: c.result,
+    });
   const countRows = [...counted.values()].flat();
   const countedAll = countRows.reduce((a, l) => a + l.quantity, 0);
   const countedOnce = countRows.reduce((a, l) => a + l.once, 0);

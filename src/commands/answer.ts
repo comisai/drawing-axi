@@ -38,7 +38,9 @@
 // tolerance; smaller colours are summed in one line, still with metres.
 
 import type { Values } from '../cli/table.ts';
+import { JoinedIds, sequence } from '../drawing/numbered.ts';
 import { type Storey, storeyRanges, storeysOfKey } from '../drawing/storeys.ts';
+import { tagIds } from '../drawing/tags.ts';
 import { usage } from '../errors.ts';
 import { feetText } from '../output/units.ts';
 import type { Row } from '../output/views.ts';
@@ -330,6 +332,8 @@ const WORDS = {
 } as const;
 
 export interface AnswerInput {
+  pointCounts?: ReadonlyMap<string, number>;
+  sharedIds?: import('./tag-identity.ts').TagIdentity['shared'];
   pricingM: number;
   pricingSheet: string;
   totalDifferences: ReadonlyArray<{
@@ -741,6 +745,12 @@ export function answerOf(a: AnswerInput): Answer {
       sizes: string[];
       floors: string[];
       unwritten: boolean;
+      numbers: Map<string, Set<number>>;
+      joins: Map<string, JoinedIds>;
+      pointIds: Map<string, Set<string>>;
+      shared: boolean;
+      repeats: Map<string, number>;
+      numbered: boolean;
     }
   >();
   for (const s of a.sheets)
@@ -758,9 +768,43 @@ export function answerOf(a: AnswerInput): Answer {
         sizes: [],
         floors: [],
         unwritten: false,
+        numbers: new Map<string, Set<number>>(),
+        joins: new Map<string, JoinedIds>(),
+        pointIds: new Map<string, Set<string>>(),
+        shared: false,
+        repeats: new Map<string, number>(),
+        numbered: false,
       };
       series.set(key, e);
       e.count += num(t.count);
+      e.numbered ||= Array.isArray(t.numbers);
+      const groups = e.joins.get(s.floor) ?? new JoinedIds();
+      const points = e.pointIds.get(s.floor) ?? new Set<string>();
+      e.pointIds.set(s.floor, points);
+      e.joins.set(s.floor, groups);
+      const numbers = e.numbers.get(s.floor) ?? new Set<number>();
+      for (const id of Array.isArray(t.ids) ? t.ids : [])
+        if (typeof id === 'string' && tagIds(id).length === 1) {
+          points.add(id);
+          numbers.add(Number(id.match(/\d+/)?.[0]));
+        }
+      e.numbers.set(s.floor, numbers);
+      // Each set of joined numbers removes k-1 places, once per floor.
+      // A repeat on the same sheet is still a separate point.
+      let joined = 0;
+      for (const point of rows(t, 'shared_points')) {
+        if (!Array.isArray(point.ids) || point.ids.length < 2) continue;
+        groups.join(
+          point.ids.filter((id): id is string => typeof id === 'string'),
+        );
+        e.shared = true;
+        joined += point.ids.length - 1;
+      }
+      if (Array.isArray(t.ids)) {
+        const extra = num(t.count) + joined - t.ids.length;
+        if (extra > 0)
+          e.repeats.set(s.floor, Math.max(extra, e.repeats.get(s.floor) ?? 0));
+      }
       if (t.legend === false) e.unwritten = true;
       for (const id of Array.isArray(t.ids) ? t.ids : [])
         if (typeof id === 'string' && !e.ids.includes(id)) e.ids.push(id);
@@ -768,6 +812,21 @@ export function answerOf(a: AnswerInput): Answer {
         if (typeof z === 'string' && !e.sizes.includes(z)) e.sizes.push(z);
       if (!e.floors.includes(s.floor)) e.floors.push(s.floor);
     }
+  function pointCount(
+    key: string,
+    e: NonNullable<ReturnType<typeof series.get>>,
+  ) {
+    const counted = a.pointCounts?.get(key);
+    if (counted !== undefined) return counted;
+    let distinct = 0;
+    for (const [floor, ids] of e.pointIds) {
+      const groups = e.joins.get(floor);
+      distinct += new Set([...ids].map((id) => groups?.key(id))).size;
+    }
+    if (!distinct) return e.count;
+    const repeated = [...e.repeats.values()].reduce((sum, n) => sum + n, 0);
+    return distinct + repeated;
+  }
   const order = (ids: string[]) =>
     [...ids].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
   const tagsAsked = [...series]
@@ -780,7 +839,7 @@ export function answerOf(a: AnswerInput): Answer {
       e.code,
       w.tags(
         w.kinds[k] ?? k,
-        e.count,
+        pointCount(k, e),
         `${ids.slice(0, IDS_NAMED).join(', ')}${ids.length > IDS_NAMED ? '…' : ''}`,
         e.floors.join(', '),
       ),
@@ -1170,14 +1229,32 @@ export function answerOf(a: AnswerInput): Answer {
           m: r1(summed.reduce((t, c) => t + c.total, 0)),
         }
       : null,
-    tag_series: tagsAsked.map(([series, e]) => ({
-      code: e.code,
-      series,
-      count: e.count,
-      ids: order(e.ids),
-      sizes: e.sizes,
-      floors: e.floors,
-    })),
+    ...(a.sharedIds?.length ? { tag_ids: a.sharedIds } : {}),
+    tag_series: tagsAsked.map(([series, e]) => {
+      const numbers = [
+        ...new Set([...e.numbers.values()].flatMap((n) => [...n])),
+      ].sort((a, b) => a - b);
+      const missing = [
+        ...new Set([...e.numbers.values()].flatMap((n) => sequence(n).missing)),
+      ];
+      const points = pointCount(series, e);
+      return {
+        ...(numbers.length && (e.shared || points !== e.count)
+          ? { points, numbers }
+          : {}),
+        ...(numbers.length &&
+        missing.length &&
+        (e.numbered || points !== e.count)
+          ? { missing }
+          : {}),
+        code: e.code,
+        series,
+        count: e.count,
+        ids: order(e.ids),
+        sizes: e.sizes,
+        floors: e.floors,
+      };
+    }),
     tag_series_unchecked: unchecked.map(([, e]) => e.code),
     storeys: listed.length
       ? {

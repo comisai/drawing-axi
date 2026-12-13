@@ -226,21 +226,23 @@ try {
     await check(pdf, ['symbols', pdf, '--by', 'style']);
     if (!code)
       for (const he of [false, true])
-        for (const owner of [false, true]) {
-          await check(
-            pdf,
-            [
-              'bill',
-              '1=plan.json',
-              '--xlsx',
-              'bill.xlsx',
-              ...(he ? ['--lang', 'he'] : []),
-              ...(owner ? ['--owner-labels', 'words.json'] : []),
-            ],
-            ['bill.xlsx'],
-            (he ? '-he' : '') + (owner ? '-owner' : ''),
-          );
-        }
+        for (const owner of [false, true])
+          for (const place of record ? [false] : [false, true]) {
+            await check(
+              pdf,
+              [
+                'bill',
+                '1=plan.json',
+                '--xlsx',
+                'bill.xlsx',
+                ...(place ? ['--tag-identity', 'place'] : []),
+                ...(he ? ['--lang', 'he'] : []),
+                ...(owner ? ['--owner-labels', 'words.json'] : []),
+              ],
+              ['bill.xlsx'],
+              (he ? '-he' : '') + (owner ? '-owner' : ''),
+            );
+          }
   }
   if (record) {
     mkdirSync(folder, { recursive: true });

@@ -1,4 +1,6 @@
 // Entirely invented sheets. Expected lengths come from the geometry below.
+import { seal } from '../../src/commands/common.ts';
+import { circle, disc } from './cut-key.ts';
 import { WORDED } from './label-filing.ts';
 import { buildPdf, type Comment, Content, turnPage } from './pdf.ts';
 
@@ -233,5 +235,125 @@ export function filedColoursSheet(o: SheetOptions, k: typeof filedColours) {
     legend: box,
     words,
     expect: { notes, rows: notes + Number(k.asked) },
+  };
+}
+
+interface TagInput {
+  series: string;
+  numbers: number[];
+  onBoth: number[];
+  shared: number[][];
+  sizes?: boolean;
+  moved?: Record<number, number>;
+  repeated?: number[];
+  floors?: 1 | 2;
+  join?: string;
+  grid?: boolean;
+  range?: string;
+  ceilingSizes?: boolean;
+  nearRun?: boolean;
+  stray?: boolean;
+  split?: boolean;
+  suffixes?: [string, string];
+}
+export function tagSet(o: SheetOptions, t: TagInput) {
+  const [dx, dy] = o.shift ?? [0, 0];
+  const draw = (other: boolean) => {
+    const { c, comments, legend, words, random, finish } = plan({
+      ...o,
+      rotate: other ? o.rotate : 0,
+    });
+    const box = legend(0x0040d9, words.legend[0]);
+    const nums = other ? t.onBoth : t.numbers;
+    const sized = other ? (t.ceilingSizes ?? t.sizes) : t.sizes;
+    if (t.stray)
+      comments.push({ text: 'V8+V9', x0: 20, y0: 10, x1: 50, y1: 16 });
+    c.grey(0, 0.6);
+    const label = (text: string, x: number, y: number) => {
+      const w = Math.min(13, Math.max(5, text.length * 2.1));
+      comments.push({ text, x0: x - w, y0: y - 4, x1: x + w, y1: y + 4 });
+    };
+    const point = (ns: number[], i: number) => {
+      const x =
+        140 +
+        (i % 5) * 122 +
+        (t.grid ? 0 : Math.floor(random() * 10)) +
+        (other ? dx + ((t.moved?.[ns[0] as number] ?? 0) * 72) / 25.4 : 0);
+      const y =
+        (t.grid
+          ? 60
+          : 180 + Math.floor(i / 5) * 105 + Math.floor(random() * 30)) +
+        (other ? dy : 0);
+      if (!ns.every((n) => nums.includes(n))) return;
+      circle(c, x, y, 15);
+      if (t.grid) c.line(x, y + 15, x, y + 650);
+      else disc(c, x + 20, y, 2);
+      label(
+        t.range ??
+          ns
+            .map((n) => t.series + n + (t.suffixes?.[other ? 1 : 0] ?? ''))
+            .join(t.join ?? '+'),
+        x,
+        y - (sized ? 5 : 0),
+      );
+      if (t.nearRun && i === 0) {
+        c.pen(0x0040d9, 1).line(x - 65, y + 10, x + 65, y + 10);
+        c.grey(0, 0.6);
+      }
+      if (sized) label(o.units === 'inch' ? '3"' : 'Ø110', x, y + 5);
+    };
+    for (const [i, n] of t.numbers.entries()) {
+      const shared =
+        other && t.split ? undefined : t.shared.find((ns) => ns.includes(n));
+      if (!shared || n === shared[0]) point(shared ?? [n], i);
+    }
+    if (!other)
+      for (const [i, n] of (t.repeated ?? []).entries())
+        point([n], t.numbers.length + i);
+    return { pdf: finish(), box };
+  };
+  const floor = draw(false),
+    ceiling = draw(true);
+  const [a, b, tx, ty] =
+    o.rotate === 90
+      ? [0, -1, -dx, height - dy]
+      : o.rotate === 270
+        ? [0, 1, width - dx, -dy]
+        : o.rotate === 180
+          ? [-1, 0, width - dx, height - dy]
+          : [1, 0, -dx, -dy];
+  const overlap = seal({
+    general: { file: 'floor.pdf', page: 1 },
+    details: [
+      {
+        file: 'ceiling.pdf',
+        page: 1,
+        placed: true,
+        detail_m: 10,
+        shared_m: 8,
+        fit: { text: 'synthetic', scale: 1, transform: { a, b, tx, ty } },
+      },
+    ],
+    totals: {},
+    systems: [],
+    runs: [],
+  });
+  const missing: number[] = [];
+  for (let i = Math.min(...t.numbers); i < Math.max(...t.numbers); i++)
+    if (!t.numbers.includes(i)) missing.push(i);
+  const points =
+    t.numbers.length +
+    (t.repeated?.length ?? 0) -
+    t.shared.reduce((sum, g) => sum + g.length - 1, 0);
+  return {
+    floor: floor.pdf,
+    ceiling: ceiling.pdf,
+    legends: [floor.box, ceiling.box] as const,
+    overlap,
+    expect: {
+      points: points + (t.floors === 2 ? t.onBoth.length : 0),
+      numbers: t.numbers.length,
+      missing,
+    },
   };
 }

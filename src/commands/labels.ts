@@ -14,6 +14,12 @@ import {
   type LabelSource,
   type Sheet,
 } from '../drawing/model.ts';
+import {
+  numberedPoints,
+  numberRows,
+  sequence,
+  type PointTag as Tag,
+} from '../drawing/numbered.ts';
 import { sizeLabels } from '../drawing/sizes.ts';
 import {
   findRisers,
@@ -23,7 +29,6 @@ import {
   RISER_WORDS,
   samplesOf,
   sizeInFrame,
-  type Tag,
   tagFrames,
 } from '../drawing/tags.ts';
 import { usage } from '../errors.ts';
@@ -38,7 +43,9 @@ import {
   list,
   NO_LAYER,
   openSheet,
+  paperMm,
   positiveInt,
+  positiveNumber,
   round,
   save,
   seal,
@@ -1100,10 +1107,47 @@ export function tags(input: CommandInput): string {
   // A referenced plan's frames count: its tags come with it.
   const loose = input.values.loose === true;
   const frames = tagFrames(sheet, { xrefs: true });
-  const found = findTags(picked, frames, { loose });
+  // Match the id, while keeping nearby size evidence in the same area
+  // and source. The size text need not match the id's expression.
+  const selected =
+    input.values.match === undefined ? undefined : new Set(picked);
+  const context = selected
+    ? pickLabels(
+        { ...input, values: { ...input.values, match: undefined } },
+        sheet.labels,
+        true,
+      ).picked
+    : picked;
+  const min = positiveInt(input.values, 'id-series-min', 3, 1000);
+  const reach = positiveNumber(input.values, 'reach', 5, 100);
+  const {
+    tags: found,
+    sized,
+    active,
+    extra,
+  } = numberedPoints(sheet, context, frames, {
+    selected,
+    loose,
+    min,
+    reach: paperMm(reach),
+    match: input.values.match !== undefined,
+  });
+  const missing = [...active].flatMap((series) => {
+    const seq = sequence(
+      (extra.ids ?? []).filter((r) => r.series === series).map((r) => r.number),
+    );
+    return seq.missing.length
+      ? [`${series} ${seq.missing.join(', ')} (look)`]
+      : [];
+  });
+  const report = {
+    ...(missing.length ? { missing: missing.join('; ') } : {}),
+    ...(extra.ambiguous_ids ? { ambiguous_ids: extra.ambiguous_ids } : {}),
+  };
   const unframed = loose
     ? 0
-    : findTags(picked, frames, { loose: true }).length - found.length;
+    : findTags(context, frames, { loose: true, selected }).length -
+      sized.length;
   const unframedNote = unframed
     ? `${plural(unframed, 'id and size pair')} stacked one line apart left out: no tag frame holds both, and the id has no frame of its own on a layer the sheet's office drew (a number in a circle on an architect's or a referenced layer is a room, grid line or stair). Run with --loose to count them as tags`
     : null;
@@ -1154,6 +1198,7 @@ export function tags(input: CommandInput): string {
     source: str(input.values, 'source') ?? 'all',
     risers: words.length ? words.join('|') : 'none',
     loose,
+    ...(active.size ? { id_series_min: min, reach_mm: reach } : {}),
   };
   const help =
     found.length || risers.length
@@ -1188,6 +1233,7 @@ export function tags(input: CommandInput): string {
     const saved = save(input.io, str(input.values, 'save'), {
       file: name,
       ...fontTextStatus,
+      ...extra,
       tags: places,
       risers: riserPlaces,
     });
@@ -1195,12 +1241,13 @@ export function tags(input: CommandInput): string {
     return listOutput({
       key: 'tags',
       summary: rows.length
-        ? `${countLine(shown.length, rows.length, 'tag')} with a size${risers.length ? `, ${plural(risers.length, 'riser label')} among them` : ''}`
+        ? `${countLine(shown.length, rows.length, 'tag')}${active.size ? '' : ' with a size'}${risers.length ? `, ${plural(risers.length, 'riser label')} among them` : ''}`
         : '0 tags with a size',
       head: {
         file: name,
         ...fontTextStatus,
         ...heights,
+        ...report,
         left_out: unframedNote,
         risers_unclear: unclearLine,
         saved,
@@ -1214,7 +1261,7 @@ export function tags(input: CommandInput): string {
   }
   const groups = new Map<
     string,
-    { series: string; size: string; frame: string; tags: Tag[] }
+    { series: string; size: string | null; frame: string; tags: Tag[] }
   >();
   for (const t of found) {
     const key = `${t.series}|${t.size}|${frameName(t)}`;
@@ -1239,12 +1286,21 @@ export function tags(input: CommandInput): string {
     if (!captions.length) unmatched.add(g.frame);
     return captions.length ? captions.join(' | ') : null;
   };
+  const numberText = (points: Tag[]) => {
+    const { numbers, missing } = sequence(
+      numberRows(points).map((t) => t.number),
+    );
+    return numbers.length < 2
+      ? numbers.join('')
+      : `${numbers[0]}-${numbers.at(-1)}${missing.length ? `, no ${missing.join(', ')}` : ''}`;
+  };
   const tagRows = [...groups.values()]
     .map((g) => ({
       series: g.series,
       size: g.size,
       frame: g.frame,
       count: g.tags.length,
+      ...(active.size ? { numbers: numberText(g.tags) } : {}),
       legend: legendOfGroup(g),
       tags: g.tags
         .map((t) => t.id)
@@ -1254,7 +1310,9 @@ export function tags(input: CommandInput): string {
     .sort(
       (a, b) =>
         a.series.localeCompare(b.series) ||
-        a.size.localeCompare(b.size, undefined, { numeric: true }) ||
+        (a.size ?? '').localeCompare(b.size ?? '', undefined, {
+          numeric: true,
+        }) ||
         a.frame.localeCompare(b.frame),
     );
   const riserGroups = new Map<
@@ -1278,6 +1336,7 @@ export function tags(input: CommandInput): string {
       size: g.size,
       frame: 'riser label',
       count: g.directions.length,
+      ...(active.size ? { numbers: '' } : {}),
       legend: null,
       tags: g.directions.join(' '),
     }))
@@ -1294,13 +1353,16 @@ export function tags(input: CommandInput): string {
       file: name,
       page: sheet.page,
       ...fontTextStatus,
-      counted: TAGGED,
+      counted: active.size
+        ? `Numbered points with or without a size. ${TAGGED}`
+        : TAGGED,
       settings,
       legend_samples: samples.map((s) => ({
         shape: s.shape,
         caption: s.caption,
         at: `${Math.round(s.x)},${Math.round(s.y)}`,
       })),
+      ...extra,
       tags: tagRows,
       places,
       risers: riserRows.map(({ frame: _, legend: __, ...r }) => r),
@@ -1313,12 +1375,13 @@ export function tags(input: CommandInput): string {
   return listOutput({
     key: 'tags',
     summary: rows.length
-      ? `${plural(found.length, 'tag')} with a size${framedN ? `, ${framedN} of them in a frame` : ''}${risers.length ? `, and ${plural(risers.length, 'riser label')}` : ''}, in ${countLine(shown.length, rows.length, 'row')} by series, size and frame`
+      ? `${plural(found.length, 'tag')}${active.size ? '' : ' with a size'}${framedN ? `, ${framedN} of them in a frame` : ''}${risers.length ? `, and ${plural(risers.length, 'riser label')}` : ''}, in ${countLine(shown.length, rows.length, 'row')} by series, size and frame`
       : '0 tags with a size: the sheet marks no identifier with a size beside it, and no label names a riser with a size and a direction',
     head: {
       file: name,
       ...fontTextStatus,
       ...heights,
+      ...report,
       left_out: unframedNote,
       legend_samples: samples.length
         ? samples
@@ -1334,9 +1397,15 @@ export function tags(input: CommandInput): string {
       saved,
     },
     rows: shown,
-    columns: full
-      ? ['series', 'size', 'frame', 'count', 'legend', 'tags']
-      : ['series', 'size', 'frame', 'count', 'legend'],
+    columns: [
+      'series',
+      'size',
+      'frame',
+      'count',
+      'legend',
+      ...(active.size ? ['numbers'] : []),
+      ...(full ? ['tags'] : []),
+    ],
     full,
     narrower: 'drawing-axi tags <file.pdf> --region <x0,y0,x1,y1>',
     help,
