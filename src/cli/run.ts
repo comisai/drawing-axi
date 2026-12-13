@@ -107,6 +107,25 @@ const GAP: FlagSpec = {
   value: '<mm>',
   summary: 'Join pieces this far apart on paper, default 8',
 };
+const FRAME_FLAGS = {
+  'no-items': { type: 'boolean', summary: 'Keep frames as runs' },
+  'item-width': { type: 'string', value: '<m-m>', summary: '0.05-1.0 m' },
+  'item-aspect': {
+    type: 'string',
+    value: '<n>',
+    summary: 'Length/width, min 4',
+  },
+  'item-gap': {
+    type: 'string',
+    value: '<mm>',
+    summary: 'Corners, default 0.5',
+  },
+  'item-tolerance': {
+    type: 'string',
+    value: '<%>',
+    summary: 'Caps, default 15',
+  },
+} as const;
 const SIZE_FLAGS = {
   'bend-angle': {
     type: 'string',
@@ -226,6 +245,13 @@ export const COMMANDS: readonly CommandSpec[] = [
       exclude: {
         ...AREA_FLAGS.exclude,
         summary: 'Leave a box out',
+      },
+      ...FRAME_FLAGS,
+      item: {
+        type: 'string',
+        value: '<selector>=<caption>',
+        multiple: true,
+        summary: 'Name frames',
       },
       ...ID_FLAGS,
       ...SIZE_FLAGS,
@@ -524,6 +550,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       { name: '<detail.pdf>', required: true, variadic: true },
     ],
     flags: {
+      ...FRAME_FLAGS,
       layer: {
         ...LAYER,
         summary:
@@ -1144,6 +1171,12 @@ export async function main(argv: string[], io: Io): Promise<number> {
       'why-unsized': _why,
       'chamber-width': _chamber,
       'bend-angle': _bend,
+      'no-items': _off,
+      item: _item,
+      'item-width': _width,
+      'item-aspect': _aspect,
+      'item-gap': _gap,
+      'item-tolerance': _tol,
       aside: _aside,
       'keep-drawn-text': _keep,
       ...diagnostic

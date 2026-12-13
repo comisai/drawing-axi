@@ -23,6 +23,7 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { CommandInput } from '../cli/table.ts';
+import { apply, type Transform } from '../drawing/register.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { FIELD_LIMIT } from '../output/toon.ts';
@@ -734,6 +735,99 @@ interface OverlapIn {
     /** Netted only as a view at the general sheet's scale. */
     sameScale: boolean;
   }>;
+}
+
+// Match both ends of a piece in the general sheet's coordinates. Each
+// earlier place can match at most once on each subsequent sheet.
+function frameLines(
+  sheets: SheetIn[],
+  overlaps: OverlapIn[],
+  nameOf: (s: SheetIn) => string,
+) {
+  const fits = new Map<string, { general: string; t: Transform }>();
+  for (const o of overlaps)
+    for (const d of o.details) {
+      if (!d.placed || d.sheet.floor !== o.general.floor) continue;
+      const fit = (d.doc.fit as Json | undefined)?.transform as
+        | Json
+        | undefined;
+      if (fit)
+        fits.set(d.sheet.key, {
+          general: o.general.key,
+          t: { a: num(fit.a), b: num(fit.b), tx: num(fit.tx), ty: num(fit.ty) },
+        });
+    }
+  type Point = [number, number];
+  type Piece = { start: Point; end: Point };
+  const near = (p: Point, q: Point) =>
+    Math.hypot(p[0] - q[0], p[1] - q[1]) <= SAME_LABEL;
+  const seen = new Map<string, Piece[]>();
+  const framed = new Map<
+    string,
+    {
+      caption: string;
+      section: string;
+      count: number;
+      length: number;
+      sheets: Set<string>;
+    }
+  >();
+  const ordered = sheets
+    .filter((s) => !fits.has(s.key))
+    .concat(sheets.filter((s) => fits.has(s.key)));
+  for (const s of ordered)
+    for (const r of rows(s.doc, 'items')) {
+      const key = JSON.stringify([
+        r.caption,
+        r.code,
+        r.section,
+        r.selector,
+        r.inner,
+        r.width_m,
+      ]);
+      const item = framed.get(key) ?? {
+        caption: text(r.caption),
+        section: text(r.section),
+        count: 0,
+        length: 0,
+        sheets: new Set<string>(),
+      };
+      const at = fits.get(s.key);
+      const register = (p: Json): Point =>
+        at ? apply(at.t, num(p.x), num(p.y)) : [num(p.x), num(p.y)];
+      const placeKey = JSON.stringify([at?.general ?? s.key, key]);
+      const earlier = seen.get(placeKey) ?? [];
+      const available = new Set(earlier);
+      const added: Piece[] = [];
+      let shared = 0,
+        duplicates = 0;
+      for (const p of rows(r, 'places')) {
+        if (!p.start || !p.end) continue;
+        const start = register(p.start as Json),
+          end = register(p.end as Json);
+        const same =
+          available.size &&
+          earlier.find(
+            (m) =>
+              available.has(m) &&
+              ((near(start, m.start) && near(end, m.end)) ||
+                (near(start, m.end) && near(end, m.start))),
+          );
+        if (same) {
+          available.delete(same);
+          shared += num(p.length_m);
+          duplicates++;
+        } else added.push({ start, end });
+      }
+      seen.set(placeKey, earlier.concat(added));
+      const fresh = num(r.count) - duplicates;
+      item.count += fresh;
+      if (fresh) item.length += num(r.length_m) - shared;
+      item.sheets.add(nameOf(s));
+      framed.set(key, item);
+    }
+
+  return framed;
 }
 
 const sheetKey = (file: string, page: number) => `${file}#${page}`;
@@ -4034,6 +4128,21 @@ export async function bill(input: CommandInput): Promise<string> {
           text: w.unsizedText(l.system, r1(l.length)),
         });
     }
+    // These rows are priced alongside the pipes, but only pipe metres
+    // belong in the floor and building length formulas.
+    const framed = frameLines(sheetsOf(floor), overlaps, nameOf);
+    for (const item of framed.values())
+      for (const length of [false, true]) {
+        const cells: Cell[] = new Array(w.billColumns.length).fill(null);
+        cells[C.floor] = floor;
+        cells[C.description] = item.caption;
+        cells[C.size] = item.section || null;
+        cells[C.unit] = length ? w.metre : w.each;
+        cells[C.quantity] = length ? round(item.length, 3) : item.count;
+        cells[C.basis] = length ? 'measured items' : 'counted items';
+        cells[C.sheet] = [...item.sheets].join('; ');
+        put(cells, { name: item.caption, code: null }, null);
+      }
     for (const l of counted.get(floor) ?? []) {
       const cells: Cell[] = new Array(w.billColumns.length).fill(null);
       cells[C.floor] = floor;
@@ -4119,7 +4228,9 @@ export async function bill(input: CommandInput): Promise<string> {
     total[C.quantity] =
       last >= first
         ? {
-            formula: `SUMIF(${u}${first}:${u}${last},"${w.metre}",${q}${first}:${q}${last})`,
+            formula: framed.size
+              ? `SUMIFS(${q}${first}:${q}${last},${u}${first}:${u}${last},"${w.metre}",${col(C.basis)}${first}:${col(C.basis)}${last},"<>measured items")`
+              : `SUMIF(${u}${first}:${u}${last},"${w.metre}",${q}${first}:${q}${last})`,
             value: round(metres, 1),
           }
         : 0;
@@ -4261,6 +4372,7 @@ export async function bill(input: CommandInput): Promise<string> {
         value: number;
         floors: string[];
         outside: boolean;
+        frame: boolean;
         overrideReason: string | null;
       }
     >();
@@ -4271,10 +4383,12 @@ export async function bill(input: CommandInput): Promise<string> {
         (c) => cells[c] ?? null,
       );
       const isOutside = outsideSet.has(cells);
+      const frame = cells[C.basis] === 'measured items';
       if (isOutside) named[0] = w.outsideItem(String(named[0] ?? ''));
       const overrideReason = overrideReasons.get(cells) ?? null;
       const key = [
         isOutside,
+        frame,
         ...named.map((v) => v ?? ''),
         overrideReason,
       ].join('\u0000');
@@ -4284,6 +4398,7 @@ export async function bill(input: CommandInput): Promise<string> {
         value: 0,
         floors: [],
         outside: isOutside,
+        frame,
         overrideReason,
       };
       items.set(key, it);
@@ -4316,6 +4431,7 @@ export async function bill(input: CommandInput): Promise<string> {
       return it.cells[2] === w.metre ? value : 0;
     };
     // A total of the rows from `first` to `last`: its metres and its price.
+    let itemStart = 0;
     const totalRow = (
       name: string,
       first: number,
@@ -4327,7 +4443,10 @@ export async function bill(input: CommandInput): Promise<string> {
       w.metre,
       last >= first
         ? {
-            formula: `SUMIF(C${first}:C${last},"${w.metre}",D${first}:D${last})`,
+            formula:
+              itemStart && first < itemStart && last >= itemStart
+                ? `SUMIF(C${first}:C${itemStart - 1},"${w.metre}",D${first}:D${itemStart - 1})`
+                : `SUMIF(C${first}:C${last},"${w.metre}",D${first}:D${last})`,
             value: round(m, 1),
           }
         : 0,
@@ -4336,7 +4455,12 @@ export async function bill(input: CommandInput): Promise<string> {
       last >= first ? { formula: `SUM(G${first}:G${last})`, value: 0 } : null,
     ];
     for (const it of items.values())
-      if (!it.outside) buildingM += writeItem(it);
+      if (!it.outside && !it.frame) buildingM += writeItem(it);
+    for (const it of items.values())
+      if (it.frame) {
+        itemStart ||= summaryRows.length + otherFirst;
+        writeItem(it);
+      }
     const last = summaryRows.length + otherFirst - 1;
     if (outsideRows.length) {
       for (const it of items.values()) if (it.outside) writeItem(it);

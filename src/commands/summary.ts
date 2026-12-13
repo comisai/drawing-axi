@@ -13,6 +13,7 @@ import {
 } from '../drawing/annotations.ts';
 import { SheetCache } from '../drawing/cache.ts';
 import { isFill } from '../drawing/hatch.ts';
+import { framedItems } from '../drawing/items.ts';
 import {
   captionBeside,
   cutBoxes,
@@ -136,6 +137,7 @@ import {
   styleWords,
 } from './empties.ts';
 import { lengthWarning, scaleLine } from './info.ts';
+import { itemGeometry } from './item-geometry.ts';
 import {
   countText,
   legend,
@@ -1586,6 +1588,73 @@ export async function summary(input: CommandInput): Promise<string> {
   ];
   // Preserve the source page (and its cache) for scale, legend, tags,
   // area and symbols. Every length pass reads the same filtered strokes.
+  const itemFields: Json = {};
+  if (scale && !input.values['no-items']) {
+    const given = new Map<string, string>();
+    for (const row of list(input.values, 'item')) {
+      const i = row.indexOf('=');
+      if (i <= 0 || !row.slice(i + 1).trim())
+        throw usage('--item takes <selector>=<caption>.');
+      given.set(row.slice(0, i).trim(), row.slice(i + 1).trim());
+    }
+    const samples = [
+      ...(legendGiven ? [parseBox(legendGiven, 'legend')] : []),
+      ...legendBoxes.map((b) => parseBox(b, 'legend')),
+      ...(keyGiven ? [keyGiven] : []),
+    ];
+    const mainScale = scale.ptPerM;
+    const { items, unnamed, removed } = framedItems(
+      sheet.strokes,
+      sheet.labels,
+      {
+        scale: ({ x, y }) => {
+          const own = apart.find((v) => inBox(v.box, x, y));
+          return own
+            ? own.detail
+              ? null
+              : nominalPtPerM(own.ratio)
+            : mainScale;
+        },
+        ...itemGeometry(input.values),
+        bar: scale.bar,
+        reach: paperMm(positiveNumber(input.values, 'reach', 5, 100)),
+        given,
+        selector: (stroke) => {
+          const layer = sheet.layers[stroke.layer]?.name ?? NO_LAYER;
+          if (layer.includes('|')) return null;
+          const key = `${layer}@${colorHex(stroke.color)}`;
+          if (
+            (isGrey(stroke.color) || isPale(stroke.color)) &&
+            !given.has(key) &&
+            !legendRows.some(
+              (r) => key === `${text(r.layer)}@${text(r.color)}`,
+            ) &&
+            !namedSystems.some((n) => n.picks.some((p) => takes(p, stroke)))
+          )
+            return null;
+          return key;
+        },
+        sample: ({ x, y }) => samples.some((b) => inBox(b, x, y)),
+        exclude: ({ x, y }) => excluded.some((b) => inBox(b, x, y)),
+      },
+    );
+    if (items.length) itemFields.items = items;
+    if (unnamed.length) itemFields.framed_unnamed = unnamed;
+    if (items.length || unnamed.length)
+      checks.push({
+        check: 'framed items',
+        result: unnamed.length ? 'look' : 'pass',
+        detail: `${items.length} named kinds, ${unnamed.length} unnamed. Counted apart from pipe lengths.`,
+      });
+    if (removed.size)
+      pipePage = {
+        ...sourcePage,
+        sheet: {
+          ...sheet,
+          strokes: sheet.strokes.filter((s) => !removed.has(s)),
+        },
+      };
+  }
   const setAside: AsideRow[] = [];
   if (scale && !input.values['keep-drawn-text']) {
     const protectedSelectors = new Set([
@@ -1600,7 +1669,7 @@ export async function summary(input: CommandInput): Promise<string> {
       `${sheet.layers[s.layer]?.name ?? NO_LAYER}@${colorHex(s.color)}`;
     const sourceScale = scale.ptPerM;
     const result = annotations(
-      sheet,
+      pipePage.sheet,
       asideOptions,
       (x, y) => {
         const view = apart.find((v) => inBox(v.box, x, y));
@@ -1626,7 +1695,7 @@ export async function summary(input: CommandInput): Promise<string> {
         ...sourcePage,
         sheet: {
           ...sheet,
-          strokes: sheet.strokes.filter((s) => !result.removed.has(s)),
+          strokes: pipePage.sheet.strokes.filter((s) => !result.removed.has(s)),
         },
       };
       setAside.push(...result.apart);
@@ -2638,7 +2707,7 @@ export async function summary(input: CommandInput): Promise<string> {
   });
   // Each total is the sum of the rows listed under it, to the centimetre.
   const totals =
-    measureDoc || setAside.length
+    measureDoc || setAside.length || Object.keys(itemFields).length
       ? {
           assigned: lengthOf(systems),
           ...(setAside.length
@@ -4478,6 +4547,20 @@ export async function summary(input: CommandInput): Promise<string> {
     ...(conflicts.length
       ? { size_conflicts: full ? conflicts : conflicts.slice(0, 8) }
       : {}),
+    ...(full
+      ? itemFields
+      : Object.fromEntries(
+          Object.entries(itemFields).map(([key, value]) => [
+            key,
+            Array.isArray(value)
+              ? value
+                  .slice(0, bare ? 1 : 4)
+                  .map((r) =>
+                    r.places ? { ...r, places: r.places.slice(0, 1) } : r,
+                  )
+              : value,
+          ]),
+        )),
     ...(setAside.length
       ? { set_aside: full ? setAside : setAside.slice(0, UNASSIGNED_ROWS) }
       : {}),
@@ -4645,6 +4728,7 @@ export async function summary(input: CommandInput): Promise<string> {
           }
         : {}),
       totals,
+      ...itemFields,
       ...annotationFields,
       ...(conflicts.length ? { size_conflicts: conflicts } : {}),
       systems: systems.map((row) => {

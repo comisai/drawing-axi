@@ -13,6 +13,9 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import {
   captionSheet,
   captions,
+  carrySheet,
+  channelSheet,
+  channels,
   conventions,
 } from '../test/fixtures/accuracy.ts';
 import { BANDS, PLAN } from '../test/fixtures/sample.ts';
@@ -171,7 +174,7 @@ try {
     const summary = ['summary', pdf, ...same];
     if (pdf === 'annotations.pdf') summary.push('--legend', sample.legend);
     // Some summaries seal the absolute workbook path. Keep the two outputs independent.
-    const keep = [...summary, '--keep-drawn-text'];
+    const keep = [...summary, '--keep-drawn-text', '--no-items'];
     const options = !record && pdf === 'annotations.pdf' ? keep : summary;
     const code = await check(
       pdf,
@@ -253,6 +256,47 @@ try {
             );
           }
   }
+  // Two dedicated switch-off cases. Record against a built 0.4.2
+  // dispatcher, with the new synthetic generators available as input.
+  const first = [...conventions()][0];
+  const channel = channelSheet(first, channels);
+  const carry = carrySheet(first, {
+    legsM: [6, 4, 8, 3, 5],
+    bendGapPt: 2,
+    slopeForm: 'dash',
+    chamber: false,
+    branch: false,
+    pressure: false,
+  });
+  data('closedItems', channel.pdf);
+  data('shortBends', carry.pdf);
+  await check(
+    'closedItems.pdf',
+    [
+      'summary',
+      'closedItems.pdf',
+      '--key',
+      channel.key,
+      ...(record ? [] : ['--no-items']),
+      '--save',
+      'old.json',
+    ],
+    ['old.json'],
+  );
+  await check(
+    'shortBends.pdf',
+    [
+      'measure',
+      'shortBends.pdf',
+      '--exclude',
+      carry.legend,
+      '--group',
+      'G=(no layer)@#0040d9',
+      '--save',
+      'old.json',
+    ],
+    ['old.json'],
+  );
   if (record) {
     mkdirSync(folder, { recursive: true });
     writeFileSync(file, gzipSync(JSON.stringify(golden), { level: 9 }));

@@ -1013,9 +1013,49 @@ export function answerOf(a: AnswerInput): Answer {
   if (boxed.length > MAX_LINES)
     line('note', null, w.more(boxed.length - MAX_LINES, w.colours));
 
+  const phrase = a.owner?.prose ?? ((s: string) => s);
   for (const s of a.sheets)
     for (const r of rows(s.doc, 'size_conflicts'))
-      line('note', null, `${s.floor} ${s.file} ${conflictText(r)}`);
+      line('note', null, `${s.floor} ${s.file} ${phrase(conflictText(r))}`);
+  const frames = new Map<
+    string,
+    { selector: string; inner: string; width: number; count: number; m: number }
+  >();
+  for (const sheet of a.sheets)
+    for (const r of rows(sheet.doc, 'framed_unnamed')) {
+      const selector = text(r.selector),
+        inner = text(r.inner),
+        width = num(r.width_m),
+        key = JSON.stringify([selector, inner, width]);
+      const frame = frames.get(key) ?? {
+        selector,
+        inner,
+        width,
+        count: 0,
+        m: 0,
+      };
+      frame.count += num(r.count);
+      frame.m += num(r.length_m);
+      frames.set(key, frame);
+    }
+  for (const { selector, inner, width, count, m } of frames.values()) {
+    const code = `${selector} (${inner}, ${width} m)`;
+    const name = describe(
+      code,
+      new Set([selector]),
+      lines.length + 1,
+      selector,
+    );
+    const ask = askSelectors.at(-1);
+    if (ask && !ask.owner_label)
+      ask.owner_label = ask.colour_key ?? ask.layer ?? selector;
+    line(
+      'ask',
+      code,
+      `${phrase('What are the')} ${count} ${phrase('framed pieces in')} ${name} (${phrase(inner)}, ${width} ${phrase('m wide')}, ${round(m, 3)} m)?`,
+    );
+    mustAsk.push(code);
+  }
   const aside = a.sheets.flatMap((s) =>
     rows(s.doc, 'set_aside').map((r) => ({
       floor: s.floor,
@@ -1032,7 +1072,7 @@ export function answerOf(a: AnswerInput): Answer {
     line(
       'note',
       null,
-      `${asideM} m of annotation strokes set aside, outside all totals.`,
+      `${asideM} ${phrase('m of annotation strokes set aside, outside all totals.')}`,
     );
   // Systems a summary emptied with a reason (--empties '<system>=<reason>'):
   // runs the boxes left out that may be its pipe, asked with their metres.

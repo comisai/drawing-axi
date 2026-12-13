@@ -3,6 +3,7 @@ import { seal } from '../../src/commands/common.ts';
 import { circle, disc } from './cut-key.ts';
 import { WORDED } from './label-filing.ts';
 import { buildPdf, type Comment, Content, turnPage } from './pdf.ts';
+import { PT_PER_M, samplePages } from './sample.ts';
 
 export interface SheetOptions {
   seed: number;
@@ -475,4 +476,199 @@ export function carrySheet(
       after: { size: null, m: 3 },
     },
   };
+}
+
+export const channels = {
+  pieces: [
+    { lengthM: 5, angle: 0 },
+    { lengthM: 3.5, angle: 90 },
+    { lengthM: 2, angle: 0 },
+  ],
+  widthM: 0.15,
+  inner: 'bars' as 'bars' | 'hatch' | 'none',
+  sample: true,
+  code: true,
+  catalogue: true,
+  endToEndMm: 2,
+  contrast: true,
+};
+export function channelSheet(
+  o: SheetOptions,
+  k: Omit<typeof channels, 'endToEndMm'> & {
+    endToEndMm?: number;
+    cornerGap?: number;
+    leader?: boolean;
+  },
+) {
+  const { m, c, comments, words, random, finish } = plan(o);
+  const caption = o.lang === 'he' ? words.cold : 'Narrow assembly';
+  const section = o.units === 'inch' ? '6" wide' : '150';
+  const row = `CH-1 ${caption} ${section}`;
+  const width = k.widthM * m;
+  const colour = 0x0040d9;
+  const draw = (x: number, y: number, deg: number, length: number) => {
+    const a = (deg * Math.PI) / 180;
+    const point = (u: number, v: number): [number, number] => [
+      x + u * Math.cos(a) - v * Math.sin(a),
+      y + u * Math.sin(a) + v * Math.cos(a),
+    ];
+    c.pen(colour, 0.6);
+    const gap = k.cornerGap ?? 0;
+    c.line(...point(0, 0), ...point(length, 0));
+    c.line(...point(0, width), ...point(length, width));
+    for (const u of [gap, length - gap])
+      c.line(...point(u, 0), ...point(u, width));
+    if (k.inner !== 'none')
+      for (let u = 0.1 * m; u < length - 0.05 * m; u += 0.1 * m) {
+        const dx = k.inner === 'hatch' ? 1.2 : 0;
+        c.line(...point(u - dx, 0), ...point(u + dx, width));
+        if (dx) c.line(...point(u + dx, 0), ...point(u - dx, width));
+      }
+  };
+  const start = 100 + Math.round(random() * 40);
+  for (const [i, p] of k.pieces.entries()) {
+    const u =
+      i === 2
+        ? (k.pieces[0]?.lengthM ?? 0) * m + ((k.endToEndMm ?? 2) * 72) / 25.4
+        : 0;
+    const a = ((k.pieces[0]?.angle ?? 0) * Math.PI) / 180;
+    draw(
+      i === 1 ? 580 : start + u * Math.cos(a),
+      i === 1 ? 310 : 270 + u * Math.sin(a),
+      p.angle,
+      p.lengthM * m,
+    );
+  }
+  if (k.code) {
+    const offset = k.leader ? 70 : 4;
+    comments.push({
+      text: 'CH-1',
+      x0: start - 3,
+      x1: start + 19,
+      y0: 270 - offset - 6,
+      y1: 270 - offset,
+    });
+    if (k.leader) c.grey(0, 0.3).line(start + 8, 270 - offset, start, 270);
+  }
+  if (k.catalogue) {
+    comments.push(
+      { text: row, x0: 850, x1: 980, y0: 548, y1: 556 },
+      { text: `FD-1 ${words.hot}`, x0: 850, x1: 974, y0: 562, y1: 570 },
+    );
+  }
+  if (k.sample) {
+    draw(830, 130, 0, 53);
+    comments.push({ text: row, x0: 892, x1: 1025, y0: 128, y1: 136 });
+  }
+  if (k.contrast) {
+    c.pen(0xce0033, 1)
+      .line(100, 640, 100 + 5 * m, 640)
+      .line(100, 644, 100 + 5 * m, 644);
+    c.pen(0x229900, 1).polyline(
+      [
+        [550, 620],
+        [580, 620],
+        [580, 640],
+        [550, 640],
+      ],
+      's',
+    );
+  }
+  const key =
+    o.rotate === 90
+      ? [height - 150, 820, height - 110, 1040]
+      : o.rotate === 270
+        ? [110, 1200 - 1040, 150, 1200 - 820]
+        : o.rotate === 180
+          ? [1200 - 1040, height - 150, 1200 - 820, height - 110]
+          : [820, 110, 1040, 150];
+  return {
+    pdf: finish(),
+    key: key.join(','),
+    caption,
+    section,
+    expect: {
+      count: k.pieces.length,
+      lengthM: k.pieces.reduce((s, p) => s + p.lengthM, 0),
+    },
+  };
+}
+
+export function framedViews() {
+  const comments: Comment[] = [];
+  const c = new Content();
+  const m = (72 / 25.4) * 10;
+  c.pen(0xcc2200, 1);
+  for (const [y, scale, length] of [
+    [200, m, 10],
+    [260, m, 10],
+    [520, m * 2, 6],
+  ] as const) {
+    for (let x = 80; x < 80 + length * scale; x += 100)
+      c.line(x, y, Math.min(x + 100, 80 + length * scale), y);
+    const w = 0.15 * scale;
+    c.pen(0x0040d9, 0.6).polyline(
+      [
+        [120, y + 10],
+        [120 + 2 * scale, y + 10],
+        [120 + 2 * scale, y + 10 + w],
+        [120, y + 10 + w],
+      ],
+      's',
+    );
+    c.pen(0xff8000, 0.5).line(200, y + 3, 200 + scale * 0.2, y + 3);
+    comments.push({
+      text: 'Caption',
+      x0: 200,
+      x1: 200 + scale * 0.2,
+      y0: y + 1,
+      y1: y + 5,
+    });
+    c.pen(0xcc2200, 1);
+  }
+  c.text('GROUND FLOOR PLAN  SCALE 1:100', 80, 300, 10);
+  c.text('ROOF PLAN  SCALE 1:50', 80, 560, 10);
+  return buildPdf([{ width: 1280, height: 800, content: c, comments }]);
+}
+export function cappedBar() {
+  const pages = samplePages();
+  const c = pages[0]?.content;
+  c?.layer('TITLE').grey(0, 0.7);
+  for (const x of [1090, 1090 + PT_PER_M * 10]) c?.line(x, 820, x, 826);
+  c?.end();
+  return buildPdf(pages, { hidden: ['OLD'] });
+}
+export function registeredItems(secondWidth = false, caption = false) {
+  const c = new Content();
+  const m = (72 / 25.4) * 10;
+  c.grey(0.5, 0.4);
+  for (let i = 0; i < 24; i++) {
+    const x = 80 + 29 * i,
+      y = 87 + 23 * i;
+    c.line(x, 180 + (i % 3) * 10, x, 430 - i * 3);
+    c.line(110 + 2 * i, y, 740 - i * 4, y);
+  }
+  c.pen(0x0040d9, 0.6);
+  c.line(180, 255, 180 + 10 * m, 255);
+  for (const [y, w] of (secondWidth
+    ? [
+        [360, 0.15],
+        [445, 0.4],
+      ]
+    : [[360, 0.15]]) as [number, number][]) {
+    c.polyline(
+      [
+        [170, y],
+        [170 + 5 * m, y],
+        [170 + 5 * m, y + w * m],
+        [170, y + w * m],
+      ],
+      's',
+    );
+  }
+  c.grey(0).text('1:100', 950, 760, 8);
+  const comments = caption
+    ? [{ text: 'CH-1 Assembly 150', x0: 320, y0: 358, x1: 395, y1: 366 }]
+    : [];
+  return buildPdf([{ width, height, content: c, comments }]);
 }

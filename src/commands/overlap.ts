@@ -5,7 +5,14 @@
 // sheet only the pipe that no sheet before it draws.
 
 import type { CommandInput } from '../cli/table.ts';
-import { colorHex, type Sheet, type Stroke } from '../drawing/model.ts';
+import { findFrames } from '../drawing/items.ts';
+import {
+  colorHex,
+  isGrey,
+  isPale,
+  type Sheet,
+  type Stroke,
+} from '../drawing/model.ts';
 import {
   apply,
   generalLines,
@@ -42,6 +49,7 @@ import {
   wholeSheet,
 } from './common.ts';
 import { scaleLine } from './info.ts';
+import { itemGeometry } from './item-geometry.ts';
 import {
   bandGroups,
   type Group,
@@ -403,12 +411,35 @@ export function overlap(input: CommandInput): string {
         ? 'bands'
         : 'layers';
 
+  // Keep all linework for registration. The length passes on both sides
+  // must omit capped pieces just as summary does, before joining runs.
+  function pipes(sheet: Sheet, scale: Scale): Sheet {
+    if (input.values['no-items']) return sheet;
+    const { found } = findFrames(sheet.strokes, {
+      ...itemGeometry(input.values),
+      scale: () => scale.ptPerM,
+      selector: (stroke) => {
+        const layer = sheet.layers[stroke.layer]?.name ?? NO_LAYER;
+        if (
+          layer.includes('|') ||
+          (which !== 'groups' && (isGrey(stroke.color) || isPale(stroke.color)))
+        )
+          return null;
+        return `${layer}@${colorHex(stroke.color)}`;
+      },
+    });
+    if (!found.length) return sheet;
+    const removed = new Set<Stroke>();
+    for (const f of found) for (const stroke of f.ink) removed.add(stroke);
+    return { ...sheet, strokes: sheet.strokes.filter((s) => !removed.has(s)) };
+  }
+  const generalPipes = pipes(general.sheet, gScale);
   // The general sheet's own systems, for its length and for pipe of another system.
   const gSystems =
     which === 'groups'
       ? []
       : systemsOf(which, input, general.sheet, general.sheet.strokes, whole);
-  const gAll = centred(runsOf(general.sheet, gSystems, whole));
+  const gAll = centred(runsOf(generalPipes, gSystems, whole));
   const gByName = byName(gAll, gSystems);
 
   const tallies = new Map<string, Tally>();
@@ -441,7 +472,7 @@ export function overlap(input: CommandInput): string {
         .filter((p): p is LayerPick => p !== null),
     }));
     // In groups mode, the general sheet's systems are the first detail's, mapped.
-    const sameRuns = centred(runsOf(general.sheet, mapped, whole));
+    const sameRuns = centred(runsOf(generalPipes, mapped, whole));
     const sameByGroup = new Map<number, GroupedRun[]>();
     for (const r of sameRuns) {
       const l = sameByGroup.get(r.group);
@@ -459,7 +490,7 @@ export function overlap(input: CommandInput): string {
     const fitted = reg !== null && reg.closeShare >= PLACED;
     const fell = fitted && collapsed(reg, prior, sheet);
     const placed = fitted && !fell;
-    const dRuns = runsOf(sheet, groups, settings);
+    const dRuns = runsOf(pipes(sheet, d.scale), groups, settings);
     const dm = (pt: number) => pt / d.scale.ptPerM;
     let sheetDetail = 0;
     let sheetShared = 0;

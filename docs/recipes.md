@@ -153,6 +153,12 @@ The shape names an outline and what is drawn in it or round it: `circle`, `squar
 
 A pipe drawn as a filled band is left out, and so are the fills it was read from: pipe of the heads' own colour never joins them into one group, and never counts as a symbol.
 
+### Count and measure framed pieces
+
+Point `summary --key` or `--legend` at the sample and caption. A matching style, width and inner pattern identify the kind. A code beside one piece or at its leader can also link the kind to a catalogue row. Confirm that the measured `width_m` and the written `section` make sense together. A written section never sets the measured width.
+
+For each `framed_unnamed` kind, render its `first_at` point. After the owner names it, rerun with `--item '(no layer)@#0040d9=Assembly A'`. The bill prices the count and length on separate rows and keeps both out of pipe lengths. Compare with `--no-items` to inspect the original runs.
+
 ### Level tags, chambers and pits
 
 ```sh
