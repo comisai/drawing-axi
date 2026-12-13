@@ -44,6 +44,8 @@ export interface Table {
   rowKinds?: RowKind[];
   unitColumn?: number;
   decimalUnits?: string[];
+  /** Caller-defined units with fractions at the precision of the summary. */
+  fineUnits?: ReadonlySet<string>;
   status?: Record<string, Level>;
   freeze?: number;
   family?: number;

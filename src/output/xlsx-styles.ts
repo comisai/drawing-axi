@@ -100,10 +100,11 @@ export function bodyStyle(
   if (column === 'quantity') {
     const cell = row[table.unitColumn ?? -1];
     const unit = cell && typeof cell === 'object' ? cell.value : cell;
-    style.format =
-      typeof unit === 'string' && table.decimalUnits?.includes(unit)
-        ? formats.length
-        : formats.count;
+    style.format = formats.count;
+    if (typeof unit === 'string') {
+      if (table.decimalUnits?.includes(unit)) style.format = formats.length;
+      else if (table.fineUnits?.has(unit)) style.format = formats.fine;
+    }
   } else if (number) style.format = formats[column as keyof typeof formats];
   if (column === 'difference' && table.countDifferences?.[col])
     style.format = '+#,##0;-#,##0;0';

@@ -35,7 +35,18 @@ export function parseCsv(
         if (s[i + 1] === '"') {
           cell += '"';
           i++;
-        } else quoted = false;
+        } else {
+          const next = s[i + 1];
+          if (
+            mode === 'table' &&
+            next !== undefined &&
+            ![',', '\n', '\r'].includes(next)
+          )
+            throw usage(
+              `Follow the closing quote in CSV row ${out.length + 1} with a comma or the end of the record.`,
+            );
+          quoted = false;
+        }
       } else cell += ch;
       continue;
     }

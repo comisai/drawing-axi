@@ -275,23 +275,35 @@ it('keeps empty CSV records in place for linked figures', async () => {
   assert.equal(book.sheets.get('Index')?.[2]?.[0], '');
 });
 
-it('rejects an unterminated quoted CSV field without writing a workbook', async () => {
+it('rejects a malformed quoted CSV field without writing a workbook', async () => {
+  for (const record of [
+    '"West,10\nEast,20',
+    '"West,10\n"East",20',
+    '"West"text,10',
+  ]) {
+    const { run, read } = setup(
+      { sheets: [{ name: 'Data', csv: 'items.csv' }] },
+      `name,qty\n${record}\n`,
+    );
+    const result = await run();
+    assert.equal(result.code, 2, result.stdout);
+    assert.match(String(body(result.stdout).message), /quot/i);
+    assert.throws(read, { code: 'ENOENT' });
+  }
+});
+
+it('keeps line breaks and escaped quotes within one CSV record', async () => {
   const { run, read } = setup(
-    {
-      sheets: [
-        {
-          name: 'Data',
-          csv: 'items.csv',
-          columns: [{ csv: 'name', header: 'Name' }],
-        },
-      ],
-    },
-    'name,qty\n"West,10\nEast,20\n',
+    { sheets: [{ name: 'Data', csv: 'items.csv' }] },
+    'name,qty\r\n"West,\n""East""",10\r\n"",20',
   );
   const result = await run();
-  assert.equal(result.code, 2, result.stdout);
-  assert.match(String(body(result.stdout).message), /quot/i);
-  assert.throws(read, { code: 'ENOENT' });
+  assert.equal(result.code, 0, result.stdout);
+  assert.deepEqual(read().sheets.get('Data'), [
+    ['name', 'qty'],
+    ['West,\n"East"', 10],
+    [null, 20],
+  ]);
 });
 
 it('infers types and keeps CSV order for a two-field layout', async () => {
