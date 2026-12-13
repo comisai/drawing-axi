@@ -615,3 +615,135 @@ it('leaves both names literal when a confirmed system and a label have the same 
     /^Level 3 m takes in Level 3 m .*65\.6 ft/,
   );
 });
+
+it('keeps overlap warnings in Coverage and Gaps even when a dictionary gives the sentence a passing name', async () => {
+  const warning =
+    'no --overlap places this sheet, and its floor has 2 sheets: pipe drawn on both may be counted twice';
+  save('pass.json', { words: { [warning]: 'pass', '--overlap': 'placement' } });
+  save('second.json', seal({ ...sheet, file: 'second.pdf' }));
+  const doc = await ok(
+    '1=sample.json',
+    '1=second.json',
+    '--owner-labels',
+    'pass.json',
+    '--xlsx',
+    'coverage.xlsx',
+  );
+  assert.equal(
+    rowsOf(doc, 'checks').find((c) => c.check === 'coverage')?.result,
+    'fail',
+  );
+  for (const name of ['Coverage', 'Gaps']) {
+    const cells = book('coverage.xlsx').sheets.find(
+      (s) => s.name === name,
+    )?.cells;
+    assert.equal(
+      cells?.filter(
+        (c) => c.value === warning.replace('--overlap', 'placement'),
+      ).length,
+      2,
+    );
+  }
+});
+
+it('verifies a stamped answer with over 9999 parts and refuses an impossible part count', async () => {
+  const answer = JSON.stringify({ must_ask: [], padding: 'x'.repeat(2550000) });
+  const file = stampedWorkbook(
+    [{ name: 'Bill', columns: ['item'], rows: [] }],
+    'bill',
+    answer,
+  );
+  writeFileSync(join(dir, 'large.xlsx'), file);
+  assert.equal(
+    readAnswer(readWorkbookValues(file).properties)?.length,
+    answer.length,
+  );
+  assert.equal((await ok('--check', 'large.xlsx')).check, 'pass');
+  assert.equal(
+    readAnswer(new Map([['drawing-axi-answer', 'parts 100000000000']])),
+    undefined,
+  );
+});
+
+it('retains selector metadata for colour questions beyond the display limit', async () => {
+  const unassigned = Array.from({ length: 21 }, (_, i) => ({
+    selector: `A${i}@#ff0000`,
+    length_m: 2,
+  }));
+  save(
+    'limit.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      excluded_runs: [],
+      unassigned,
+      totals: { assigned: 20, unassigned: 42 },
+    }),
+  );
+  const doc = await ok('1=limit.json', '--xlsx', 'limit.xlsx');
+  const check = await ok('--check', 'limit.xlsx');
+  assert.equal(
+    rowsOf(doc, 'answer').filter((r) => r.kind === 'ask').length,
+    20,
+  );
+  assert.deepEqual(doc.ask_selectors, check.ask_selectors);
+  assert.equal(rowsOf(doc, 'ask_selectors').length, 21);
+  assert.equal(rowsOf(doc, 'ask_selectors')[20]?.answer_row, null);
+});
+
+it('preserves literal layer names, quoted systems and status text in a feet workbook', async () => {
+  const layer = 'A@#123456+B';
+  save(
+    'quoted.json',
+    seal({
+      ...sheet,
+      unassigned: [{ selector: `${layer}@#ff0000`, length_m: 12 }],
+      checks: [
+        { check: 'scale', result: 'look', detail: "Check --confirm 'Line on'" },
+      ],
+    }),
+  );
+  save('literal.json', {
+    layers: { [layer]: 'outline' },
+    words: { '--exclude': 'Zone 3 m', on: 'yes', Check: 'Verify' },
+  });
+  const doc = await ok(
+    '1=quoted.json',
+    '--owner-labels',
+    'literal.json',
+    '--units',
+    'ft',
+    '--xlsx',
+    'literal.xlsx',
+  );
+  const check = await ok('--check', 'literal.xlsx');
+  assert.deepEqual(doc.ask_selectors, check.ask_selectors);
+  assert.equal(rowsOf(doc, 'ask_selectors').length, 2);
+  assert.equal(rowsOf(doc, 'ask_selectors')[0]?.owner_label, 'red (outline)');
+  const values = book('literal.xlsx').sheets.flatMap((s) =>
+    s.cells.map((c) => c.value),
+  );
+  assert.ok(values.includes("Verify --confirm 'Line on'"));
+  assert.ok(values.includes('Zone 3 m'));
+});
+
+it('keeps a large selector table in the stamp when it cannot fit in --full', async () => {
+  const excluded_runs = Array.from({ length: 1550 }, (_, i) => ({
+    selector: `${'X'.repeat(90) + i}@#00ffff`,
+    length_m: 1,
+  }));
+  save(
+    'many.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      unassigned: [],
+      totals: { assigned: 20, unassigned: 0 },
+      excluded_runs,
+    }),
+  );
+  const doc = await ok('1=many.json', '--full', '--xlsx', 'many.xlsx');
+  assert.equal(doc.ask_selectors_in_workbook, 1550);
+  const check = await ok('--check', 'many.xlsx');
+  assert.equal(rowsOf(check, 'ask_selectors').length, 1550);
+});

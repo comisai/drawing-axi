@@ -59,10 +59,14 @@ export function readAnswer(
   properties: ReadonlyMap<string, string>,
 ): string | undefined {
   const head = properties.get(ANSWER);
-  const m = head === undefined ? null : /^parts (\d{1,4})$/.exec(head);
+  const m = head === undefined ? null : /^parts (\d+)$/.exec(head);
   if (!m) return head;
+  // A workbook needs the header plus one property for each part. Bound
+  // the loop by what was read, even for an implausibly large declaration.
+  const count = Number(m[1]);
+  if (count < 1 || count >= properties.size) return undefined;
   let out = '';
-  for (let i = 1; i <= Number(m[1]); i++) {
+  for (let i = 1; i <= count; i++) {
     const part = properties.get(`${ANSWER}-${i}`);
     if (part === undefined) return undefined;
     out += part;
@@ -502,7 +506,11 @@ function answerFields(
     const selectors = fields.flatMap((r) => {
       if (typeof r?.code !== 'string') return [];
       const selector = typeof r.selector === 'string' ? r.selector : r.code;
-      return selectorList(selector, owner).map((fields) => ({
+      return selectorList(
+        selector,
+        owner,
+        !Array.isArray(doc.ask_selectors),
+      ).map((fields) => ({
         code: r.code,
         answer_row: Number.isSafeInteger(r.answer_row) ? r.answer_row : null,
         ...fields,

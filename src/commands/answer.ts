@@ -522,10 +522,11 @@ export function answerOf(a: AnswerInput): Answer {
     selectors: ReadonlySet<string>,
     answerRow: number | null | undefined,
     fallback = code,
+    system = false,
   ) => {
     const names = new Set<string>();
     for (const selector of selectors) {
-      for (const fields of selectorList(selector, a.owner)) {
+      for (const fields of selectorList(selector, a.owner, system)) {
         if (answerRow !== undefined)
           askSelectors.push({ code, answer_row: answerRow, ...fields });
         if (fields.owner_label) names.add(fields.owner_label);
@@ -590,6 +591,7 @@ export function answerOf(a: AnswerInput): Answer {
     key,
     leftOut: [] as string[],
     selectors: new Set<string>(),
+    system: false,
   });
   const byCode = new Map<string, ReturnType<typeof fresh>>();
   for (const s of a.sheets)
@@ -605,6 +607,7 @@ export function answerOf(a: AnswerInput): Answer {
       const e = byCode.get(code) ?? fresh(a.keyOf(u));
       byCode.set(code, e);
       e.selectors.add(selector);
+      e.system ||= !!text(u.asked_as);
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
       // A legend row the summary's --legend box left out draws this line.
       for (const r of rows(s.doc, 'legend_left_out'))
@@ -631,6 +634,7 @@ export function answerOf(a: AnswerInput): Answer {
       question: questionOf.get(e.key) ?? null,
       leftOut: e.leftOut,
       selectors: e.selectors,
+      system: e.system,
     }))
     .filter((c) => c.floors.length)
     .sort((x, y) => y.total - x.total);
@@ -680,7 +684,13 @@ export function answerOf(a: AnswerInput): Answer {
     return w.evidence(name, amounts, labels, why, ask);
   };
   for (const c of asked.slice(0, MAX_LINES)) {
-    const name = describe(c.code, c.selectors, lines.length + 1);
+    const name = describe(
+      c.code,
+      c.selectors,
+      lines.length + 1,
+      c.code,
+      c.system,
+    );
     colourLine('ask', c.code, c.floors, (amounts) =>
       c.question
         ? evidence(c, true, name, amounts)
@@ -688,13 +698,15 @@ export function answerOf(a: AnswerInput): Answer {
     );
     mustAsk.push(c.code);
   }
+  for (const c of asked.slice(MAX_LINES))
+    describe(c.code, c.selectors, null, c.code, c.system);
   if (asked.length > MAX_LINES)
     line('note', null, w.more(asked.length - MAX_LINES, w.colours));
   // Under the share asked about, a colour with labels along it is still
   // named, with its evidence: a note, not a question.
   const noted = rest.filter((c) => c.question);
   for (const c of noted.slice(0, MAX_LINES)) {
-    const name = describe(c.code, c.selectors, undefined);
+    const name = describe(c.code, c.selectors, undefined, c.code, c.system);
     colourLine('note', c.code, c.floors, (amounts) =>
       evidence(c, false, name, amounts),
     );
@@ -976,7 +988,13 @@ export function answerOf(a: AnswerInput): Answer {
   // What --confirm took in: the answer says whose word it rests on.
   const confirmed = a.confirmed ?? [];
   for (const c of confirmed) {
-    const name = describe(c.system, c.selectors, lines.length + 1, c.code);
+    const name = describe(
+      c.system,
+      c.selectors,
+      lines.length + 1,
+      c.code,
+      true,
+    );
     colourLine('ask', c.system, c.floors, (amounts) =>
       w.confirmed(c.system, name, amounts),
     );

@@ -407,6 +407,7 @@ Give the owner every total and one question per `ask`.
 For a colour, describe the line by its colour and ask what the layer represents.
 Use `answer_row` in `ask_selectors` from `bill` or `bill --check` to find the question in the answer table, counting from 1.
 Two questions may share a code, for example when some lines of the same colour are inside an excluded box.
+If the selector table would push `bill --full` over the output limit, `ask_selectors_in_workbook` gives its row count. Read the table with `bill --check` without `--full`.
 A code can cover several selectors, for example two line styles on one layer.
 The stamp covers the selectors and the answer.
 

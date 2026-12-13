@@ -92,8 +92,16 @@ export function ownerLabels(doc: Record<string, unknown>): OwnerLabels {
         'gu',
       )
     : null;
+  // Quoted arguments in a saved instruction must still name exactly
+  // what the sheet says, even when a name contains a translatable word.
   const prose = (text: string) =>
-    pattern ? text.slice(0, 32767).replace(pattern, word) : text;
+    pattern
+      ? text
+          .slice(0, 32767)
+          .split(/((?<![\p{L}\p{N}])(?:'[^'\n]*'|"[^"\n]*"))/gu)
+          .map((piece, i) => (i % 2 ? piece : piece.replace(pattern, word)))
+          .join('')
+      : text;
   return { colours, layers, word, prose };
 }
 
@@ -126,16 +134,24 @@ function selectorFields(selector: string, labels?: OwnerLabels) {
 
 // A system can join selectors with '+'. Layer names can contain '+' too,
 // so only split after a complete colour selector. No layer list is saved.
-export function selectorList(selector: string, labels?: OwnerLabels) {
+export function selectorList(
+  selector: string,
+  labels?: OwnerLabels,
+  system = false,
+) {
+  if (
+    !system ||
+    !selector.includes('+') ||
+    labels?.layers.has(selectorParts(selector).layer)
+  )
+    return [selectorFields(selector, labels)];
   const parts = selector.split('+');
   const fields = [];
   let first = 0;
   for (const [i, part] of parts.entries()) {
     if (i < parts.length - 1 && selectorParts(part).color === null) continue;
     const item = parts.slice(first, i + 1).join('+');
-    fields.push(
-      selectorFields(parts.length === 1 ? item : item.trim(), labels),
-    );
+    fields.push(selectorFields(item.trim(), labels));
     first = i + 1;
   }
   return fields;

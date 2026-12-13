@@ -4549,8 +4549,11 @@ export async function bill(input: CommandInput): Promise<string> {
         }
       } else if (measuredHere.length > 1) {
         roleText = w.roles.alone;
-        check = prose(w.coverageText(measuredHere.length));
-        coverageFails.push(`${nameOf(s)}: ${check}`);
+        // The warning itself determines status. Only the flag is a
+        // display word. A dictionary cannot turn the whole check into "pass".
+        const warning = w.coverageText(measuredHere.length);
+        check = warning.replace('--overlap', () => word('--overlap'));
+        coverageFails.push(`${nameOf(s)}: ${warning}`);
       } else {
         roleText = w.roles.only;
         net = round(s.assigned, 1);
@@ -4596,6 +4599,7 @@ export async function bill(input: CommandInput): Promise<string> {
   // Unassigned colours: each sheet's, in no total.
   const unassigned: Cell[][] = [];
   const boxedUnassigned: Cell[][] = [];
+  const systemRows = new Set<number>();
   let unassignedAll = 0;
   let unassignedStyles = false;
   const colours = new Set<string>();
@@ -4608,6 +4612,7 @@ export async function bill(input: CommandInput): Promise<string> {
         colours.add(rowKey(u));
         unassignedStyles ||= u.style_remainder === true;
       }
+      if (text(u.asked_as)) systemRows.add(unassigned.length);
       unassigned.push([
         s.floor,
         s.file,
@@ -5196,8 +5201,11 @@ export async function bill(input: CommandInput): Promise<string> {
       for (const [i, row] of sheet.rows.entries()) {
         if (sheet.rowKinds?.[i] === 'total') continue;
         const selector = text(source.rows[i]?.[2]);
-        const fields = selectorList(selector, owner);
-        if (owner) row[2] = selector;
+        const fields = selectorList(selector, owner, systemRows.has(i));
+        if (owner) {
+          row[2] = selector;
+          if (i >= unassigned.length) row[10] = word('--exclude');
+        }
         for (const [j, key] of keys.entries()) {
           const values = fields.map((f) => f[key]).filter(Boolean);
           row[offset + j] = values.join(' / ') || null;
@@ -5556,7 +5564,29 @@ export async function bill(input: CommandInput): Promise<string> {
     full: input.values.full === true,
     narrower: 'fewer summaries',
   };
-  if (units !== 'ft') return listOutput(view);
+  // Keep the original full bill available when only the extra selector
+  // table exceeds the encoded byte limit. The stamp always holds all rows.
+  const output = (shown: ListView) => {
+    try {
+      return listOutput(shown);
+    } catch (error) {
+      if (
+        !(error instanceof AxiError) ||
+        error.code !== 'output_too_large' ||
+        !answer.askSelectors.length
+      )
+        throw error;
+      return listOutput({
+        ...shown,
+        head: {
+          ...shown.head,
+          ask_selectors_in_workbook: answer.askSelectors.length,
+        },
+        tables: (shown.tables ?? []).filter((t) => t.key !== 'ask_selectors'),
+      });
+    }
+  };
+  if (units !== 'ft') return output(view);
   const feet = feetDoc(view);
   // Evidence and selector names are identifiers, even in a bill in feet.
   if (feet.tables)
@@ -5572,7 +5602,7 @@ export async function bill(input: CommandInput): Promise<string> {
       });
       return { ...t, rows };
     });
-  return listOutput(feet);
+  return output(feet);
 }
 
 /** The row's total: its quantity times its unit price, empty until priced. */
