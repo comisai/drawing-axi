@@ -10,11 +10,12 @@
 // - Filing rules: the rules bill filed colours by, each with its default.
 // Every one of them is a list or a gap, never a change to a figure.
 
+import { readFileSync, statSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
 import { NEAR_LABEL_PT, PointGrid } from '../drawing/overlays.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
-import { list, str } from './common.ts';
+import { list, resolvePath, str } from './common.ts';
 import { type LegendRow, rowsNamed } from './filing.ts';
 import { countText, foldText } from './labels.ts';
 
@@ -167,6 +168,35 @@ export function readLabels(
   });
 }
 
+/** File entries follow the command-line entries in diagnostic numbering. */
+function quantityLines(input: CommandInput): string[] {
+  const file = str(input.values, 'not-quantity-file');
+  if (!file) return [];
+  const path = resolvePath(input.io, file);
+  let bytes: Buffer;
+  try {
+    const stat = statSync(path);
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024)
+      throw usage('--not-quantity-file takes a regular file up to 4 MB.');
+    bytes = readFileSync(path);
+  } catch (error) {
+    if (error instanceof AxiError) throw error;
+    throw new AxiError('not_found', 'The --not-quantity-file cannot be read.');
+  }
+  let lines: string[];
+  try {
+    lines = new TextDecoder('utf-8', { fatal: true })
+      .decode(bytes)
+      .split(/\r?\n/)
+      .filter((line) => line.trim());
+  } catch {
+    throw usage('--not-quantity-file needs UTF-8 text.');
+  }
+  if (lines.length > 20000)
+    throw usage('Give at most 20000 --not-quantity-file entries.');
+  return lines;
+}
+
 /**
  * --not-quantity '<text>=<reason>': a label kind that is no quantity, with
  * the reason, such as a note or a room use.
@@ -175,7 +205,10 @@ export function readNotQuantity(
   input: CommandInput,
 ): Array<{ text: string; reason: string }> {
   const out: Array<{ text: string; reason: string }> = [];
-  for (const a of list(input.values, 'not-quantity')) {
+  for (const a of [
+    ...list(input.values, 'not-quantity'),
+    ...quantityLines(input),
+  ]) {
     const at = a.indexOf('=');
     const t = at < 0 ? '' : a.slice(0, at).trim();
     const reason = at < 0 ? '' : a.slice(at + 1).trim();

@@ -6,7 +6,9 @@ import {
   closeSync,
   fstatSync,
   openSync,
+  readFileSync,
   readSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -832,6 +834,39 @@ export function inkText(ink: Ink): string {
 
 /** The command that tells systems apart on a sheet in greys. */
 export const STYLE_SPLIT = 'drawing-axi layers <file.pdf> --split --by style';
+
+/** Read a saved JSON file, or say which argument could not be read. */
+export function readJson(
+  input: CommandInput,
+  file: string,
+  what: string,
+  maxBytes = MAX_FILE_BYTES,
+): Record<string, unknown> {
+  const path = resolvePath(input.io, file);
+  let raw: string;
+  try {
+    if (statSync(path).size > maxBytes)
+      throw new AxiError(
+        'too_large',
+        `${what} is larger than ${maxBytes / 1024 / 1024} MB.`,
+      );
+    raw = readFileSync(path, 'utf8');
+  } catch (error) {
+    if (error instanceof AxiError) throw error;
+    throw new AxiError(
+      'not_found',
+      `${what} cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
+    );
+  }
+  try {
+    const doc = JSON.parse(raw) as unknown;
+    if (doc && typeof doc === 'object' && !Array.isArray(doc))
+      return doc as Record<string, unknown>;
+  } catch {
+    // Said below.
+  }
+  throw new AxiError('unsupported', `${what} is not a JSON object.`);
+}
 
 /** Write the complete result as JSON for a program to read. */
 export function save(

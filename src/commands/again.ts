@@ -1,0 +1,188 @@
+// Replay only data options. Even a well-formed seal is not authority to
+// read other files, overwrite outputs, or run another command.
+import type { CommandInput, CommandSpec, Values } from '../cli/table.ts';
+import { AxiError } from '../errors.ts';
+import { readJson, sealedOk, str } from './common.ts';
+
+type Command = 'summary' | 'bill';
+type Json = Record<string, unknown>;
+const allowed = {
+  summary: new Set([
+    'page',
+    'scale',
+    'pt-per-m',
+    'title',
+    'note',
+    'units',
+    'risers',
+    'exclude',
+    'main-view',
+    'storey-box',
+    'storey-word',
+    'sheet-floors',
+    'list-layer',
+    'legend',
+    'key',
+    'open',
+    'empties',
+    'legend-style-m',
+    'resemble-within',
+    'part-mm',
+    'cut-share',
+    'system',
+  ]),
+  bill: new Set([
+    'title',
+    'note',
+    'assign',
+    'outside',
+    'bill-scope',
+    'outside-legend',
+    'in-total',
+    'storeys',
+    'own-title',
+    'rooms',
+    'no-rooms',
+    'room-names',
+    'lang',
+    'ask-over',
+    'labelled-share',
+    'label-words',
+    'min-label-runs',
+    'confirm',
+    'not-quantity',
+    'pipe-words',
+    'not-relevant',
+    'not-repeat',
+    'kind-labels',
+    'heads',
+    'head-range',
+    'not-symbol',
+    'units',
+    'preflight',
+  ]),
+};
+
+export function replayOf(command: Command, values: Values) {
+  const flags = Object.fromEntries(
+    Object.keys(values)
+      .sort()
+      .filter((k) => allowed[command].has(k))
+      .map((k) => [k, values[k]]),
+  );
+  return { replay: { command, version: 1, flags } };
+}
+
+function object(value: unknown): value is Json {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Older saves only distinguish a few caller choices from measured data.
+// Never turn an inferred box or rounded scale into an override.
+function summaryFlags(doc: Json): Values {
+  const flags: Values = {};
+  const page = String(doc.page).split(' ')[0];
+  if (page && /^\d+$/.test(page)) flags.page = page;
+  if (
+    object(doc.main_view) &&
+    doc.main_view.basis === 'given' &&
+    Array.isArray(doc.main_view.box)
+  )
+    flags['main-view'] = doc.main_view.box.join(',');
+  if (
+    object(doc.sheet_floors) &&
+    doc.sheet_floors.how === 'given' &&
+    typeof doc.sheet_floors.text === 'string'
+  )
+    flags['sheet-floors'] = doc.sheet_floors.text;
+  if (typeof doc.legend_given === 'string') flags.legend = doc.legend_given;
+  if (typeof doc.legend_style_m === 'number')
+    flags['legend-style-m'] = String(doc.legend_style_m);
+  if (Array.isArray(doc.excluded))
+    flags.exclude = doc.excluded.filter(Array.isArray).map((b) => b.join(','));
+  if (Array.isArray(doc.symbol_key)) {
+    const given = doc.symbol_key.find((k) => object(k) && k.how === 'given');
+    if (given && Array.isArray(given.box)) flags.key = given.box.join(',');
+  }
+  if (object(doc.named_systems) && Array.isArray(doc.named_systems.flags))
+    flags.system = doc.named_systems.flags
+      .filter(object)
+      .map((f) => `${f.system}=${f.selector}`);
+  return flags;
+}
+
+const named = new Set([
+  'system',
+  'open',
+  'empties',
+  'assign',
+  'outside',
+  'outside-legend',
+  'own-title',
+  'storeys',
+  'not-quantity',
+  'not-relevant',
+]);
+function merge(key: string, prior: string[], added: string[]): string[] {
+  const name = (s: string) => (named.has(key) ? s.split('=', 1)[0]?.trim() : s);
+  const keys = new Set(added.map(name));
+  return [...prior.filter((s) => !keys.has(name(s))), ...added];
+}
+
+export function applyAgain(input: CommandInput, spec: CommandSpec): void {
+  const file = str(input.values, 'again');
+  if (file === undefined) return;
+  const command = spec.name;
+  if (command !== 'summary' && command !== 'bill') return;
+  const doc = readJson(input, file, '--again');
+  const invalid = () =>
+    new AxiError('unsupported', `--again needs an unchanged ${command} save.`);
+  if (!sealedOk(doc)) throw invalid();
+  let previous: Json;
+  if (
+    doc.replay === undefined &&
+    command === 'summary' &&
+    typeof doc.file === 'string' &&
+    Array.isArray(doc.checks)
+  ) {
+    previous = summaryFlags(doc);
+  } else {
+    const replay = doc.replay;
+    if (
+      !object(replay) ||
+      replay.command !== command ||
+      replay.version !== 1 ||
+      !object(replay.flags)
+    )
+      throw invalid();
+    previous = replay.flags;
+    if (command === 'summary' && input.values.save)
+      input.values.remember = true;
+  }
+  const now = input.values;
+  // Giving one alternative replaces the saved choice of the other.
+  if (now.scale !== undefined || now['pt-per-m'] !== undefined) {
+    delete previous.scale;
+    delete previous['pt-per-m'];
+  }
+  if (now['no-rooms']) {
+    delete previous.rooms;
+    delete previous['room-names'];
+  }
+  if (now.rooms || now['room-names'] !== undefined) delete previous['no-rooms'];
+  for (const [key, value] of Object.entries(previous)) {
+    if (!allowed[command].has(key)) throw invalid();
+    const flag = spec.flags[key];
+    if (!flag) throw invalid();
+    const valid = (v: unknown) =>
+      typeof v === 'string' && (v !== '' || flag.allowEmpty);
+    if (flag.multiple) {
+      if (!Array.isArray(value) || !value.every(valid)) throw invalid();
+      now[key] = merge(key, value, (now[key] as string[] | undefined) ?? []);
+    } else {
+      if (flag.type === 'boolean' ? value !== true : !valid(value))
+        throw invalid();
+      now[key] ??= value as string | boolean;
+    }
+  }
+}

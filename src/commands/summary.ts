@@ -84,6 +84,7 @@ import {
   recordOutput,
 } from '../output/views.ts';
 import type { Cell, Table } from '../output/xlsx.ts';
+import { replayOf } from './again.ts';
 import { UNITS_EN } from './answer.ts';
 import { area, wallBandRows } from './area.ts';
 import { LABEL_RUNS, labelFilings, rowKey } from './bill.ts';
@@ -1047,6 +1048,7 @@ async function filledSummary(
     input.io,
     str(input.values, 'save'),
     seal({
+      ...remembered(input),
       summary: head,
       file: name,
       page,
@@ -1201,7 +1203,13 @@ function ownFloorsText(groups: StoreyGroup[], own: SheetFloors | null): string {
   return `this sheet: ${here.join(', ')} (${from}); listed elsewhere: ${elsewhere.length ? `${elsewhere.join(', ')}. ${UNITS_EN}` : 'none'}`;
 }
 
+function remembered(input: CommandInput) {
+  return input.values.remember ? replayOf('summary', input.values) : {};
+}
+
 export async function summary(input: CommandInput): Promise<string> {
+  if (input.values.remember && !input.values.save)
+    throw usage('--remember needs --save.');
   bands(input.values);
   const full = input.values.full === true;
   const outFlag = str(input.values, 'out');
@@ -1432,7 +1440,11 @@ export async function summary(input: CommandInput): Promise<string> {
           ),
         ]),
       );
-    const saved = save(input.io, str(input.values, 'save'), seal(record));
+    const saved = save(
+      input.io,
+      str(input.values, 'save'),
+      seal({ ...remembered(input), ...record }),
+    );
     if (saved) record.saved = saved;
     return recordOutput(
       inUnits(input, record),
@@ -4405,6 +4417,7 @@ export async function summary(input: CommandInput): Promise<string> {
     input.io,
     str(input.values, 'save'),
     seal({
+      ...remembered(input),
       file: name,
       page: sheet.page,
       scale: scale

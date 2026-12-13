@@ -496,6 +496,7 @@ export interface AnswerInput {
 }
 
 export interface Answer {
+  placedZero: ReturnType<typeof placedZeroOf>;
   rows: Row[];
   /** The property's value. */
   json: string;
@@ -1249,7 +1250,7 @@ export function answerOf(a: AnswerInput): Answer {
     ...(askSelectors.length ? { ask_selectors: askSelectors } : {}),
     lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
   });
-  return { rows: lines, json, buildingM, mustAsk, askSelectors };
+  return { rows: lines, json, buildingM, mustAsk, askSelectors, placedZero };
 }
 
 /**

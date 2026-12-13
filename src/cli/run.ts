@@ -2,6 +2,7 @@
 // Everything goes to stdout. Exit codes: 0 ok, 1 error, 2 usage.
 
 import { encode } from '@toon-format/toon';
+import { applyAgain } from '../commands/again.ts';
 import { area } from '../commands/area.ts';
 import { bill } from '../commands/bill.ts';
 import {
@@ -37,6 +38,24 @@ import {
   usageLine,
 } from './table.ts';
 
+const AGAIN: FlagSpec = {
+  type: 'string',
+  value: '<json>',
+  summary: 'Reuse options, give files again',
+};
+const BILL_OPTIONS = {
+  again: AGAIN,
+  save: { type: 'string', value: '<json>', summary: 'Save checks and options' },
+  preflight: {
+    type: 'boolean',
+    summary: 'Check omitted rooms and zero placements',
+  },
+  'not-quantity-file': {
+    type: 'string',
+    value: '<file>',
+    summary: 'UTF-8 text=reason lines',
+  },
+} as const;
 const BAND_FLAGS = {
   title: { type: 'string', value: '<text>', summary: 'Title on all sheets' },
   note: { type: 'string', value: '<text>', summary: 'First sheet note' },
@@ -150,6 +169,8 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'summary',
     args: FILE,
     flags: {
+      again: AGAIN,
+      remember: { type: 'boolean', summary: 'Save options for --again' },
       ...SCALE_FLAGS,
       'pt-per-m': {
         ...SCALE_FLAGS['pt-per-m'],
@@ -507,6 +528,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       { name: '[<floor>=]<summary.json>', required: true, variadic: true },
     ],
     flags: {
+      ...BILL_OPTIONS,
       ...BAND_FLAGS,
       xlsx: {
         type: 'string',
@@ -518,24 +540,24 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<overlap.json>',
-        summary: 'Net a floor’s shared pipe once',
+        summary: 'Net overlaps',
       },
       rows: {
         type: 'string',
         value: '<rows.csv>',
-        summary: 'Extra bill or gap rows with outside reasons',
+        summary: 'Bill and gap rows',
       },
       counts: {
         type: 'string',
         multiple: true,
         value: "'<floor>=<counts.json>'",
-        summary: 'Saved label or tag counts, netted by --overlap',
+        summary: 'Label, tag or --for-bill symbol counts',
       },
       assign: {
         type: 'string',
         multiple: true,
         value: "'<#rrggbb|selector>=<system>'",
-        summary: 'File a colour or layer by system',
+        summary: 'File by system',
       },
       outside: {
         type: 'string',
@@ -549,7 +571,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<group>',
-        summary: 'Add up a group whose name says it is outside',
+        summary: 'Include this group',
       },
       storeys: {
         type: 'string',
@@ -561,17 +583,17 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<title>=<sheet.csv>'",
-        summary: 'Add a CSV sheet and check restated metre totals',
+        summary: 'Add a CSV sheet',
       },
       'own-title': {
         type: 'string',
         multiple: true,
         value: "'<own>=<new>'",
-        summary: 'Retitle a sheet of the bill',
+        summary: 'Rename a sheet',
       },
       rooms: {
         type: 'boolean',
-        summary: 'Rooms by floor and building, on if found',
+        summary: 'Include rooms if found',
       },
       'no-rooms': {
         type: 'boolean',
@@ -581,44 +603,43 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         allowEmpty: true,
         value: "'<name>|<name>'",
-        summary: "Only these room names, or '' for no rooms",
+        summary: "Only these, '' for none",
       },
       lang: {
         type: 'string',
         value: '<en|he>',
-        summary: 'Headers, notes and answer, default en',
+        summary: 'Language, default en',
       },
       'owner-labels': {
         type: 'string',
         value: '<json>',
-        summary: 'Colour names, layer purposes and sheet words',
+        summary: 'Owner wording',
       },
       'ask-over': {
         type: 'string',
         value: '<pct>',
-        summary: 'Ask about colours over this % of floor metres, default 5',
+        summary: 'Ask above % of floor metres, default 5',
       },
       'labelled-share': {
         type: 'string',
         value: '<pct>',
-        summary:
-          'Minimum % of a colour’s run length to file by labels, default 10',
+        summary: 'Min labelled %, default 10',
       },
       'label-words': {
         type: 'string',
         value: '<on|off>',
-        summary: 'File by words shared with a legend row, default on',
+        summary: 'Use legend words, default on',
       },
       'min-label-runs': {
         type: 'string',
         value: '<n>',
-        summary: 'Minimum labelled runs to file a colour, default 2',
+        summary: 'Min labelled runs, default 2',
       },
       confirm: {
         type: 'string',
         multiple: true,
         value: '<system>',
-        summary: 'Owner identification for a held or excluded filing',
+        summary: 'Owner confirmation',
       },
       labels: {
         type: 'string',
@@ -630,7 +651,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<text>=<reason>'",
-        summary: 'A --labels kind that is no quantity, and why',
+        summary: 'Uncounted kind and reason',
       },
       'pipe-words': {
         type: 'string',
@@ -641,35 +662,34 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<words>=<reason>'",
-        summary: 'A differing note that is no question, and why',
+        summary: 'Ignore differing note',
       },
       'not-repeat': {
         type: 'string',
         multiple: true,
         value: '<row>[,<row>]',
-        summary: 'A --rows row that is another pipe',
+        summary: 'Distinct --rows pipe',
       },
       'kind-labels': {
         type: 'string',
         value: '<n>',
-        summary: 'A text written n times is a kind to file, default 2',
+        summary: 'Kind threshold, default 2',
       },
       heads: {
         type: 'string',
         value: "'<word>|<word>'",
-        summary:
-          'Head-row words for pipe per head; default head, also in Hebrew',
+        summary: 'Head words, default head in en and he',
       },
       'head-range': {
         type: 'string',
         value: '<min>-<max>',
-        summary: 'Pipe metres per head; outside fails the check, default 2-5',
+        summary: 'Metres per head, default 2-5',
       },
       'not-symbol': {
         type: 'string',
         multiple: true,
         value: "'<title|view>=<word>'",
-        summary: 'Ignore a caption by title word or opening view word',
+        summary: 'Ignore title or view word',
       },
       units: {
         ...UNITS_FLAG,
@@ -677,13 +697,13 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       force: {
         type: 'boolean',
-        summary: 'Replace the --xlsx file if it exists',
+        summary: 'Replace workbook',
       },
       check: {
         type: 'string',
         alone: true,
         value: '<file.xlsx>',
-        summary: 'Verify the stamped workbook',
+        summary: 'Verify stamp',
       },
       ...BILL_PAIR_FLAGS,
       full: FULL_FLAG,
@@ -717,6 +737,10 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'symbols',
     args: FILE,
     flags: {
+      'for-bill': {
+        type: 'boolean',
+        summary: 'Seal symbol counts for bill --counts with --save',
+      },
       layer: {
         ...LAYER,
         summary:
@@ -934,7 +958,7 @@ export function topHelp(all = false): string {
     positions:
       'x,y in points from the top-left corner of the sheet, x right and y down; 72 points are one inch on paper',
     settings:
-      'COMIS_DEADLINE (epoch ms): stop reading and say so before this time. DRAWING_AXI_CACHE: the folder that keeps sheets already read, by their content (default ~/.cache/drawing-axi), or off',
+      'COMIS_DEADLINE (epoch ms): stop reading and say so before this time. DRAWING_AXI_CACHE: sheet, summary step and Node cache folder (default ~/.cache/drawing-axi), or off',
   })}\n${
     all
       ? ''
@@ -1004,6 +1028,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       io.stdout(commandHelp(spec));
       return 0;
     }
+    const command = spec;
     // Keep the bill's diagnostic usage and flags as before for existing calls.
     if (
       spec.name === 'bill' &&
@@ -1032,6 +1057,28 @@ export async function main(argv: string[], io: Io): Promise<number> {
         spec = { ...spec, flags };
       }
     }
+    // Existing refusals keep their usage lines until a new option is used.
+    const additions =
+      spec.name === 'bill'
+        ? Object.keys(BILL_OPTIONS)
+        : spec.name === 'summary'
+          ? ['again', 'remember']
+          : spec.name === 'symbols'
+            ? ['for-bill']
+            : [];
+    if (
+      additions.length &&
+      !additions.some((k) =>
+        beforeTerminator.some((a) => a === `--${k}` || a.startsWith(`--${k}=`)),
+      )
+    ) {
+      spec = {
+        ...spec,
+        flags: Object.fromEntries(
+          Object.entries(spec.flags).filter(([k]) => !additions.includes(k)),
+        ),
+      };
+    }
     usageText = usageLine(spec);
     const parsed = parseCommand(spec, rest);
     if (spec.name === 'help') {
@@ -1047,7 +1094,9 @@ export async function main(argv: string[], io: Io): Promise<number> {
       io.stdout(commandHelp(found));
       return 0;
     }
-    io.stdout(await spec.run({ ...parsed, io }));
+    const input = { ...parsed, io };
+    if (input.values.again !== undefined) applyAgain(input, command);
+    io.stdout(await spec.run(input));
     return 0;
   } catch (thrown) {
     const error = readerError(thrown);
