@@ -293,9 +293,27 @@ export interface SizedRun extends GroupedRun {
    * or not its size won the run: the labels lying along the pipe.
    */
   placed?: string[];
+  conflict?: {
+    given: string;
+    own: string[];
+    labels: string[];
+    outcome: 'own' | 'unsized';
+  };
+}
+
+interface Evidence {
+  label: SizeLabel;
+  score: number;
+  rank: { best: number; next: number };
 }
 
 export interface SizeOptions {
+  // A label may be inadmissible as a vote yet contradict a proposed size.
+  guard?: {
+    extra: SizeLabel[];
+    margin: number;
+    same: (a: string, b: string) => boolean;
+  };
   /** A label beside a run may leave this much clear space to it, in points. */
   reach: number;
   /** Runs within this distance touch, in points. */
@@ -390,7 +408,11 @@ export function sizeRuns(
     }
   });
   const votes: Array<Map<string, Vote>> = out.map(() => new Map());
-  for (const label of labels) {
+  const evidence = new Map<SizedRun, Evidence[]>();
+  const guard = options.guard;
+  const candidates = guard ? [...labels, ...guard.extra] : labels;
+  for (const [at, label] of candidates.entries()) {
+    const rank = { best: Infinity, next: Infinity };
     const cx = (label.x0 + label.x1) / 2;
     const cy = (label.y0 + label.y1) / 2;
     const gx = Math.floor(cx / cell);
@@ -403,6 +425,19 @@ export function sizeRuns(
         for (const index of grid.get(keyOf(gx + dx, gy + dy)) ?? []) {
           if (tried.has(index)) continue;
           tried.add(index);
+          const candidate = out[index] as SizedRun;
+          const score = fit(label, cx, cy, candidate, options);
+          if (!Number.isFinite(score)) continue;
+          if (guard) {
+            if (score < rank.best) {
+              rank.next = rank.best;
+              rank.best = score;
+            } else if (score < rank.next) rank.next = score;
+            const list = evidence.get(candidate) ?? [];
+            list.push({ label, score, rank });
+            evidence.set(candidate, list);
+            if (at >= labels.length) continue;
+          }
           if (label.bandOnly && !(out[index] as SizedRun).width) continue;
           // A band far wider or narrower than the label's pipe is not it.
           if (
@@ -414,7 +449,6 @@ export function sizeRuns(
           // written alone; never a slope label, which is a gravity pipe's.
           if (groupCode !== null && label.code !== groupCode && !label.alone)
             continue;
-          const score = fit(label, cx, cy, out[index] as SizedRun, options);
           // A label written in a break of an unnamed group's line is that
           // line's. Beside a line, a coded label belongs to the group of its
           // code, when there is one.
@@ -432,6 +466,7 @@ export function sizeRuns(
         }
       }
     }
+    if (at >= labels.length) continue;
     if (best < 0) {
       placed?.missed?.push(label);
       continue;
@@ -483,10 +518,69 @@ export function sizeRuns(
     }
   });
 
+  function report(
+    run: SizedRun,
+    given: string,
+    own: Evidence[],
+    outcome: 'own' | 'unsized',
+  ) {
+    run.conflict = {
+      given,
+      own: [...new Set(own.map((e) => e.label.size))],
+      labels: [...new Set(own.map((e) => e.label.text))],
+      outcome,
+    };
+  }
+  if (guard)
+    for (const [run, own] of evidence) {
+      if (!run.size) continue;
+      const given = run.size;
+      const others = own.filter((e) => !guard.same(e.label.size, given));
+      if (!others.length) continue;
+      // A tie gives no reason to disregard the plain label. A label
+      // fitting another pipe better is disclosed without moving the vote.
+      const block =
+        own.some((e) => e.label.onRun && e.label.size === given) &&
+        others.some((e) => e.label.alone && e.score === e.rank.best);
+      report(run, given, others, block ? 'unsized' : 'own');
+      if (block) {
+        run.size = null;
+        run.label = null;
+        run.basis = 'none';
+      }
+    }
+  function blocked(run: SizedRun, given: string) {
+    const own = evidence.get(run);
+    if (
+      !guard ||
+      !own?.length ||
+      own.some((e) => guard.same(e.label.size, given))
+    )
+      return false;
+    const clear = own.find(
+      (e) =>
+        e.label.alone &&
+        e.score === e.rank.best &&
+        e.score < e.rank.next &&
+        e.score <= e.rank.next * guard.margin,
+    );
+    if (
+      clear &&
+      own.every((e) => guard.same(e.label.size, clear.label.size)) &&
+      fitsBand(clear.label.size, run.width, options.odMm)
+    ) {
+      run.size = clear.label.size;
+      run.label = clear.label.text;
+      run.basis = 'plain';
+    }
+    report(run, given, own, run.size ? 'own' : 'unsized');
+    return true;
+  }
+
   // A band pipe is as wide as the pipe: its width names its size.
   if (options.bandSize)
     for (const run of out) {
-      if (run.size || !run.width) continue;
+      if (run.size || run.conflict || !run.width) continue;
       const size = options.bandSize(run.width);
       if (size) {
         run.size = size;
@@ -529,7 +623,7 @@ export function sizeRuns(
   for (let round = 0; round < 40; round++) {
     const taken: Array<[SizedRun, string]> = [];
     for (const item of boxed) {
-      if (item.run.size) continue;
+      if (item.run.size || item.run.conflict) continue;
       const sizes = new Set<string>();
       // A size written alone sizes the run it lies on and no further: it is
       // weaker than a run label, and one stray size would otherwise spread
@@ -549,6 +643,7 @@ export function sizeRuns(
     }
     if (!taken.length) break;
     for (const [run, size] of taken) {
+      if (blocked(run, size)) continue;
       run.size = size;
       run.basis = 'neighbour';
     }
@@ -829,6 +924,33 @@ const DN_OD: ReadonlyArray<[string, number]> = [
 const METRIC_OD: ReadonlyArray<[string, number]> = [
   16, 20, 25, 32, 40, 50, 63, 75, 90, 110, 125, 160, 200, 250, 315, 400,
 ].map((od) => [`\u00d8${od}`, od]);
+
+// The nominal mating bore is a convention, not a conversion of units.
+// See the joint and valve tables linked in drawing-axi-design §7.5.
+const plasticDN = [
+  10, 15, 20, 25, 32, 40, 50, 65, 80, 100, 100, 150, 200, 250, 300, 400,
+];
+const nominal = new Map<string, string>();
+for (const [i, [inch]] of INCH_OD.entries())
+  nominal.set(inch, DN_OD[i]?.[0] as string);
+for (const [i, [metric]] of METRIC_OD.entries())
+  nominal.set(metric, `DN${plasticDN[i]}`);
+export function sameSize(pairs: readonly [string, string][]) {
+  return (a: string, b: string) => {
+    if (
+      a === b ||
+      pairs.some(([x, y]) => (a === x && b === y) || (b === x && a === y))
+    )
+      return true;
+    // Two distinct ODs can mate with the same DN. Keep them distinct.
+    if (
+      a.startsWith('Ø') === b.startsWith('Ø') &&
+      a.endsWith('"') === b.endsWith('"')
+    )
+      return false;
+    return (nominal.get(a) ?? a) === (nominal.get(b) ?? b);
+  };
+}
 
 const TABLES: Record<SizeFamily, ReadonlyArray<[string, number]>> = {
   inch: INCH_OD,

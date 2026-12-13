@@ -107,6 +107,19 @@ const GAP: FlagSpec = {
   value: '<mm>',
   summary: 'Join pieces this far apart on paper, default 8',
 };
+const SIZE_FLAGS = {
+  'size-same': {
+    type: 'string',
+    multiple: true,
+    value: '<a>=<b>',
+    summary: 'Equivalent sizes, repeatable',
+  },
+  'size-margin': {
+    type: 'string',
+    value: '<ratio>',
+    summary: 'Best/next fit, default 0.5',
+  },
+} as const;
 const ID_FLAGS = {
   'id-series-min': {
     type: 'string',
@@ -205,6 +218,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary: 'Leave a box out',
       },
       ...ID_FLAGS,
+      ...SIZE_FLAGS,
       'keep-drawn-text': {
         type: 'boolean',
         summary: 'Keep text, frames and clouds',
@@ -472,6 +486,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<mm>',
         summary: 'Gap from size label to run, default 1.5',
       },
+      ...SIZE_FLAGS,
       plain: {
         type: 'boolean',
         summary: 'Include standalone sizes unclaimed by riser tags',
@@ -487,7 +502,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       full: FULL_FLAG,
       save: SAVE_FLAG,
     },
-    summary: 'Run length by group and pipe size for a bill of quantities',
+    summary: 'Run length by group and pipe size. Read size_conflicts with sized_by',
     run: measure,
   },
   {
@@ -1112,6 +1127,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
     // Reading errors, including a locked PDF, keep the same usage with
     // the annotation filter on or off. Help always lists the full command.
     const {
+      'size-same': _same,
+      'size-margin': _margin,
       aside: _aside,
       'keep-drawn-text': _keep,
       ...diagnostic

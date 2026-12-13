@@ -357,3 +357,47 @@ export function tagSet(o: SheetOptions, t: TagInput) {
     },
   };
 }
+
+export function conflictSheet(
+  o: SheetOptions,
+  k: {
+    branch: '3"' | 'DN80' | 'Ø90' | 'Ø75';
+    dropped: boolean;
+    bothOnOne: boolean;
+    tie: boolean;
+  },
+) {
+  const { m, c, comments, words, random, legend, finish } = plan(o);
+  const region = legend(0x0040d9, words.legend[0]);
+  const x = 380 + Math.round(random() * 30);
+  const y = 200;
+  const gravity = k.branch === '3"';
+  const main = gravity ? (o.lang === 'he' ? '%2-200Ø' : 'Ø200-2%') : '3" 2%';
+  c.pen(0x0040d9, 1).line(100, y, 100 + 20 * m, y);
+  comments.push({ text: main, x0: 140, x1: 188, y0: y - 6, y1: y });
+  if (k.bothOnOne)
+    comments.push({ text: k.branch, x0: x - 12, x1: x + 12, y0: y - 6, y1: y });
+  else {
+    c.line(x, y, x, y + 6 * m);
+    if (k.dropped) c.line(x + 10, y + 55, x + 10, y + 6 * m);
+    const offset = k.tie ? 5 : 3;
+    comments.push({
+      text: k.branch,
+      x0: x + offset - 3,
+      x1: x + offset + 3,
+      y0: y + 75,
+      y1: y + 99,
+    });
+  }
+  const conflicts = Number(gravity || k.branch === 'Ø75');
+  return {
+    pdf: finish(),
+    legend: region,
+    expect: {
+      conflicts,
+      sizes: {
+        branch: k.tie || k.bothOnOne ? null : conflicts ? k.branch : '3"',
+      },
+    },
+  };
+}

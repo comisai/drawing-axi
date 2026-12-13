@@ -34,11 +34,13 @@ import {
   type SizeGrammar,
   type SizeLabel,
   STATUS_WORDS,
+  sameSize,
   sizeFamilies,
   sizeLabels,
+  sizeOf,
   sizeRuns,
 } from '../drawing/sizes.ts';
-import { findTags } from '../drawing/tags.ts';
+import { findTags, tagFrames } from '../drawing/tags.ts';
 import { usage } from '../errors.ts';
 import { bounded, render } from '../output/toon.ts';
 import {
@@ -966,14 +968,30 @@ export function measure(
   // pipe drawn as a filled band, one no tag claims always counts, alone or
   // in a caption: a band is pipe, not a fixture.
   const anyBand = found.some((r) => r.width);
-  const claimed =
-    plain || plainOne || anyBand
-      ? new Set(findTags(inside).map((t) => t.sizeLabel))
-      : new Set<Label>();
+  const claimed = new Set(findTags(inside).map((t) => t.sizeLabel));
+  // A rotated pair stacks across the page. Only a shared frame can
+  // establish the relation in that direction.
+  if (inside.some((l) => l.vertical))
+    for (const tag of findTags(inside, tagFrames(sheet, { xrefs: true })))
+      claimed.add(tag.sizeLabel);
+  const extra: SizeLabel[] = [];
+  const pairs = list(input.values, 'size-same').map(
+    (pair): [string, string] => {
+      const sizes = pair.split('=').map((s) => sizeOf(s.trim()));
+      if (sizes.length !== 2 || !sizes[0] || !sizes[1])
+        throw usage('--size-same takes two sizes joined by =.');
+      return [sizes[0], sizes[1]];
+    },
+  );
+  const guard = {
+    extra,
+    margin: positiveNumber(input.values, 'size-margin', 0.5, 1),
+    same: sameSize(pairs),
+  };
   const labels: SizeLabel[] = [];
   let plainCount = 0;
   for (const label of inside) {
-    if (plain && claimed.has(label)) continue;
+    if (claimed.has(label)) continue;
     const [size] = sizeLabels([label], grammar);
     if (!size) continue;
     // A metric size under 12 mm written alone is a piece of a broken label.
@@ -990,6 +1008,7 @@ export function measure(
       plainCount++;
     } else if (anyBand && !claimed.has(label) && pipeSize(size.size))
       labels.push({ ...size, bandOnly: true });
+    else if (pipeSize(size.size)) extra.push(size);
   }
   // A group named by the code its labels carry (F, CW, HF) takes only those
   // labels, and gives them to no other group.
@@ -1003,7 +1022,7 @@ export function measure(
   let sized = sizeRuns(
     found,
     labels,
-    { reach: paperMm(reachMm), codes, bandSize, odMm },
+    { reach: paperMm(reachMm), codes, bandSize, odMm, guard },
     placed,
   );
   // A label written away from its pipe, with a leader line drawn to it,
@@ -1022,7 +1041,7 @@ export function measure(
     sized = sizeRuns(
       found,
       [...labels.filter((l) => !missed.has(l)), ...led],
-      { reach: paperMm(reachMm), codes, bandSize, odMm },
+      { reach: paperMm(reachMm), codes, bandSize, odMm, guard },
       again,
     );
     byLeader = again.count - placed.count;
@@ -1055,6 +1074,21 @@ export function measure(
     (pt) => pt / scale.ptPerM,
   );
   const m = (pt: number) => pt / scale.ptPerM;
+  const conflicts = sized.flatMap((r) =>
+    r.conflict
+      ? [
+          {
+            group: (groups[r.group] as Group).name,
+            at: {
+              x: round((r.x0 + r.x1) / 2, 1),
+              y: round((r.y0 + r.y1) / 2, 1),
+            },
+            length_m: round(m(r.length), 3),
+            ...r.conflict,
+          },
+        ]
+      : [],
+  );
   const coloursLine = coloursText(notes, groups, m);
   const hatched = hatchRows(notes, groups, m);
   const hatchLine = hatched.length ? hatchText(hatched) : null;
@@ -1265,7 +1299,7 @@ export function measure(
     `${l.text}|${l.x0}|${l.y0}`;
   const sizing = new Set(labels.map(at));
   const unplaced = new Set(placed.missed.map(at));
-  const tagged = new Set(findTags(inside).map((t) => t.sizeLabel));
+  const tagged = claimed;
   const evidence = sizeRuns(
     found,
     sizeLabels(inside.filter((l) => !tagged.has(l))).filter(
@@ -1357,6 +1391,7 @@ export function measure(
       x: Math.round((l.x0 + l.x1) / 2),
       y: Math.round((l.y0 + l.y1) / 2),
     })),
+    ...(conflicts.length ? { size_conflicts: conflicts } : {}),
     sizes: sizeRows,
     labels: labelRows,
     labels_apart: apartRows,
@@ -1437,6 +1472,9 @@ export function measure(
               fieldLimit,
             ),
           ),
+          ...(conflicts.length
+            ? { size_conflicts: full ? conflicts : conflicts.slice(0, 12) }
+            : {}),
           sizes: screen(sizeRows)
             .slice(0, Math.min(shown, cap))
             .map((r) => tableRow(r, columns, fieldLimit)),

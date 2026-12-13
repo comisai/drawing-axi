@@ -1013,6 +1013,9 @@ export function answerOf(a: AnswerInput): Answer {
   if (boxed.length > MAX_LINES)
     line('note', null, w.more(boxed.length - MAX_LINES, w.colours));
 
+  for (const s of a.sheets)
+    for (const r of rows(s.doc, 'size_conflicts'))
+      line('note', null, `${s.floor} ${s.file} ${conflictText(r)}`);
   const aside = a.sheets.flatMap((s) =>
     rows(s.doc, 'set_aside').map((r) => ({
       floor: s.floor,
@@ -1413,4 +1416,9 @@ export function levelsNotSent(
     ranges: storeyRanges(left),
     blind,
   };
+}
+
+export function conflictText(r: Record<string, unknown>) {
+  const at = r.at as { x: number; y: number };
+  return `${text(r.group)} at ${at?.x},${at?.y} (${num(r.length_m)} m) got ${text(r.given)} against ${Array.isArray(r.own) ? r.own.join(', ') : ''} on the drawing. Check the design (${text(r.outcome)}).`;
 }

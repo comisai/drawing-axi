@@ -159,7 +159,16 @@ try {
     .sort()) {
     const isSample = ['plan.pdf', 'plan-packed.pdf'].includes(pdf);
     await check(pdf, ['info', pdf]);
-    const summary = ['summary', pdf];
+    // Two captions already disagree with the size of a nearby run.
+    // Only declare those pairs equivalent in the switch-off comparison.
+    const pair =
+      pdf === 'namedDrawing.pdf'
+        ? 'Ø160=3"'
+        : pdf === 'odd.pdf'
+          ? 'Ø63=4"'
+          : null;
+    const same = !record && pair ? ['--size-same', pair] : [];
+    const summary = ['summary', pdf, ...same];
     if (pdf === 'annotations.pdf') summary.push('--legend', sample.legend);
     // Some summaries seal the absolute workbook path. Keep the two outputs independent.
     const keep = [...summary, '--keep-drawn-text'];
@@ -218,7 +227,7 @@ try {
     seen.add(`${pdf}/groups`);
     await check(
       pdf,
-      ['measure', pdf, ...JSON.parse(flags), '--save', 'measure.json'],
+      ['measure', pdf, ...JSON.parse(flags), ...same, '--save', 'measure.json'],
       ['measure.json'],
     );
     await check(pdf, ['tags', pdf, '--save', 'tags.json'], ['tags.json']);

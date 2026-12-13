@@ -20,6 +20,8 @@ const allowed = {
     'main-view',
     'keep-drawn-text',
     'aside',
+    'size-same',
+    'size-margin',
     'id-series-min',
     'reach',
     'storey-box',

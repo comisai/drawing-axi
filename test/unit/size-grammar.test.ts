@@ -13,6 +13,7 @@ import {
   onOneRun,
   type SizeLabel,
   STATUS_WORDS,
+  sameSize,
   sizeLabels,
   sizeOf,
   sizeRuns,
@@ -256,4 +257,21 @@ describe('a size written alone on one run', () => {
       [[null, 'none']],
     );
   });
+});
+it('cannot rescue a size rejected by the system code', () => {
+  const runs = [
+    run(0, 0, 200, 0),
+    run(200, 0, 400, 0),
+    run(0, 100, 400, 100, 1),
+  ];
+  const labels = sizeLabels([
+    label('F-3"', 20, -10, 60, 0),
+    label('CW-Ø50', 260, -10, 295, 0),
+  ]);
+  const result = sizeRuns(runs, labels, {
+    reach: 4,
+    codes: ['F', 'CW'],
+    guard: { extra: [], margin: 0.5, same: sameSize([]) },
+  });
+  assert.equal(result[1]?.size, null);
 });

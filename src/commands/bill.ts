@@ -34,6 +34,7 @@ import {
   type Row,
 } from '../output/views.ts';
 import { replayOf } from './again.ts';
+import { conflictText } from './answer.ts';
 import { MAX_CSV_BYTES, MAX_CSV_ROWS, parseCsv } from './csv.ts';
 import { idsAt, TagIdentity } from './tag-identity.ts';
 
@@ -4741,6 +4742,8 @@ export async function bill(input: CommandInput): Promise<string> {
         roleText = w.roles.only;
         net = round(s.assigned, 1);
       }
+      for (const r of rows(s.doc, 'size_conflicts'))
+        gap(floor, nameOf(s), 'own size', conflictText(r));
       coverage.push([
         floor,
         s.file,

@@ -1359,6 +1359,8 @@ export async function summary(input: CommandInput): Promise<string> {
   // A size written alone sizes a run when it lies on that run and on no
   // other (basis plain). measure leaves it out unless --plain is given.
   const sizing: Values = { 'plain-one': true };
+  for (const key of ['size-same', 'size-margin'])
+    if (input.values[key] !== undefined) sizing[key] = input.values[key];
   const cache = SheetCache.open(io.env);
   const deadline = deadlineOf(io);
   const readScale = () =>
@@ -1396,7 +1398,13 @@ export async function summary(input: CommandInput): Promise<string> {
       else if (command === layers) layers(nested, pipePage, sheet);
       else await command(nested);
     } catch (error) {
-      if (!(error instanceof AxiError) || error.code === 'timed_out')
+      if (
+        !(error instanceof AxiError) ||
+        error.code === 'timed_out' ||
+        (error.code === 'usage' &&
+          command === measure &&
+          /^--(?:size-|bend-angle|chamber-width)/.test(error.message))
+      )
         throw error;
       gaps.push(`${key}: ${error.message}`);
       return null;
@@ -2291,6 +2299,7 @@ export async function summary(input: CommandInput): Promise<string> {
     ].join(', ')})`;
   const viewRows: Row[] = [];
   const planGroups: Json[] = [];
+  const conflicts = [...rows(measureDoc, 'size_conflicts')];
   const planSizes: Json[] = [];
   const planLabels: Json[] = [];
   const planLabelSets: Json[] = [];
@@ -2326,6 +2335,7 @@ export async function summary(input: CommandInput): Promise<string> {
       const counted = assigned(measured);
       if (!view.detail) {
         planGroups.push(...measured);
+        conflicts.push(...rows(doc, 'size_conflicts'));
         planSizes.push(...rows(doc, 'sizes'));
         planLabels.push(...rows(doc, 'run_labels'));
         planLabelSets.push(...rows(doc, 'run_label_sets'));
@@ -2981,6 +2991,12 @@ export async function summary(input: CommandInput): Promise<string> {
   }
   // Short parallel lines in a system's colour, such as the hatch of a tank,
   // are left out of its length; whoever reads the total is told where.
+  if (conflicts.length)
+    checks.push({
+      check: 'own size',
+      result: 'look',
+      detail: `Check ${conflicts.length} runs against their written sizes in size_conflicts.`,
+    });
   const hatched = rows(measureDoc, 'hatch_fields').filter((h) =>
     isAssigned(text(h.group)),
   );
@@ -4458,6 +4474,9 @@ export async function summary(input: CommandInput): Promise<string> {
       ? `${emptied.map((e) => `${e.system} ${e.length_m} m (${e.why})`).join('; ')}: the boxes leave out all of ${emptied.length === 1 ? 'it' : 'them'} on this sheet`
       : null,
     totals,
+    ...(conflicts.length
+      ? { size_conflicts: full ? conflicts : conflicts.slice(0, 8) }
+      : {}),
     ...(setAside.length
       ? { set_aside: full ? setAside : setAside.slice(0, UNASSIGNED_ROWS) }
       : {}),
@@ -4626,6 +4645,7 @@ export async function summary(input: CommandInput): Promise<string> {
         : {}),
       totals,
       ...annotationFields,
+      ...(conflicts.length ? { size_conflicts: conflicts } : {}),
       systems: systems.map((row) => {
         const { asked, ...r } = row;
         return {
