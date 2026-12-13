@@ -22,7 +22,7 @@ export type ErrorCode =
   | 'not_bill'
   | 'internal_error';
 
-export type ErrorFields = Record<string, string | number>;
+export type ErrorFields = Record<string, string | number | readonly number[]>;
 
 export class AxiError extends Error {
   readonly code: ErrorCode;

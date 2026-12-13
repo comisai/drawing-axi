@@ -147,6 +147,16 @@ it('lists all kinds, batches misses, reads UTF-8 reasons and reuses a saved bill
     assert.ok(String(coverage[0]?.not_filed).includes(text));
   }
   assert.equal(json('bill.json').not_filed.length, kinds.length);
+  const missing = await run(
+    'bill',
+    'F=s.json',
+    '--again',
+    'bill.json',
+    '--xlsx',
+    'oops.xlsx',
+  );
+  assert.equal(missing.code, 2);
+  assert.match(String(body(missing.stdout).message), /--labels/);
   const brief = await ok(...args, '--xlsx', 'brief.xlsx');
   assert.match(
     String(
@@ -164,6 +174,20 @@ it('lists all kinds, batches misses, reads UTF-8 reasons and reuses a saved bill
   );
   assert.equal(bad.code, 2);
   assert.match(String(body(bad.stdout).message), /1, 3/);
+  write('bad.txt', 'Missing=note\n'.repeat(300));
+  const many = await run(
+    ...args,
+    '--xlsx',
+    'bad.xlsx',
+    '--not-quantity-file',
+    'bad.txt',
+    '--full',
+  );
+  assert.equal(many.code, 2);
+  assert.deepEqual(
+    body(many.stdout).missing_entries,
+    Array.from({ length: 300 }, (_, i) => i + 1),
+  );
   write('bad.txt', Buffer.from([255, 61, 65]));
   assert.equal(
     (await run(...args, '--xlsx', 'bad.xlsx', '--not-quantity-file', 'bad.txt'))
@@ -327,5 +351,30 @@ it('counts combined marks once without a key, alongside labels on the same page'
     (await run(...args, '--counts', 'F=marks.json', '--xlsx', 'duplicate.xlsx'))
       .code,
     2,
+  );
+});
+
+it('bills one combined mark once and distinguishes samples with a shared part', async () => {
+  const { ok, write, json } = setup();
+  write('p.pdf', kindsDrawing());
+  const args = ['symbols', 'p.pdf', '--by', 'style', '--for-bill'];
+  await ok(...args, '--key', KINDS.key, '--save', 'key.json');
+  const keyed = json('key.json');
+  assert.deepEqual(
+    keyed.bill_counts.map((c: { text: string; places: unknown[] }) => [
+      c.text,
+      c.places.length,
+    ]),
+    KINDS.captions.map((text, i) => [
+      text,
+      [KINDS.ringed, KINDS.rayed, KINDS.squares][i],
+    ]),
+  );
+  await ok(...args, '--region', '100,230,140,270', '--save', 'one.json');
+  assert.deepEqual(
+    json('one.json').bill_counts.map(
+      (c: { places: unknown[] }) => c.places.length,
+    ),
+    [1],
   );
 });

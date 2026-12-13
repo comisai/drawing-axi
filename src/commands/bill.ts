@@ -24,6 +24,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
+import { FIELD_LIMIT } from '../output/toon.ts';
 import { FEET_PER_M, feetDoc, feetTables, unitsOf } from '../output/units.ts';
 import {
   type ListView,
@@ -4375,8 +4376,15 @@ export async function bill(input: CommandInput): Promise<string> {
         missing.length === 1
           ? `${missing[0]} names a text`
           : `entries ${missing.join(', ')} name texts`;
-      throw usage(
-        `--not-quantity ${which} no --labels save lists. Name a label kind as the sheet writes it.`,
+      const message = `--not-quantity ${which} no --labels save lists. Name a label kind as the sheet writes it.`;
+      if (message.length <= FIELD_LIMIT) throw usage(message);
+      // Keep the complete list out of a text field, which the error
+      // renderer shortens even in a full view.
+      const show = input.values.full === true || missing.length <= 200;
+      throw new AxiError(
+        'usage',
+        `${missing.length} --not-quantity entries name texts no --labels save lists. ${show ? 'See missing_entries.' : 'Use --full for every entry number.'}`,
+        show ? { missing_entries: missing } : {},
       );
     }
   }

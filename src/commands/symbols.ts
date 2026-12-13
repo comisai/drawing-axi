@@ -1358,12 +1358,22 @@ export function symbols(input: CommandInput, keepParts = false): string {
   const billCounts: Array<{ text: string; size: string; places: number[][] }> =
     [];
   if (forBill && !key) {
-    for (const c of combinedRows)
+    // The display threshold for repeated shapes does not apply to a bill.
+    const singles = [...combinedMembers.keys()].filter(
+      (c) => c.count < COMBINED_LEAST,
+    );
+    for (const c of [...combinedRows, ...singles]) {
+      const members = combinedMembers.get(c) ?? [];
       billCounts.push({
         text: `${c.shape} (${c.layer})`,
         size: c.size,
-        places: c.places.map((p) => [p.x, p.y]),
+        places: members.map((indices) => {
+          for (const i of indices) inCombined.add(i);
+          const { x, y } = centreOf(indices[0] as number);
+          return [x, y];
+        }),
       });
+    }
     for (const k of kept) {
       if (k.shape === 'line' || k.w < SMALLEST_KIND_MM) continue;
       const positions = k.at
@@ -1404,7 +1414,7 @@ export function symbols(input: CommandInput, keepParts = false): string {
       parts: Part[];
     }
     const spots: KeySpot[] = [];
-    const positions = new Map<string, number[][]>();
+    const kindsAt = new Map<number, string>();
     const outside = new Map<
       string,
       {
@@ -1415,7 +1425,7 @@ export function symbols(input: CommandInput, keepParts = false): string {
         first: string;
       }
     >();
-    for (const { layer, g } of counted) {
+    for (const [at, { layer, g }] of counted.entries()) {
       if (g.shape === 'line') continue;
       const x = (g.x0 + g.x1) / 2;
       const y = (g.y0 + g.y1) / 2;
@@ -1423,11 +1433,7 @@ export function symbols(input: CommandInput, keepParts = false): string {
       const h = Math.round(g.short * MM_PER_PT * 2) / 2;
       if (!inKey(x, y)) {
         const k = `${layer}|${g.shape}|${w}|${h}`;
-        if (forBill) {
-          const list = positions.get(k) ?? [];
-          list.push([x, y]);
-          positions.set(k, list);
-        }
+        if (forBill) kindsAt.set(at, k);
         const had = outside.get(k);
         if (had) had.count++;
         else
@@ -1466,6 +1472,47 @@ export function symbols(input: CommandInput, keepParts = false): string {
     for (const [k, o] of outside) {
       const m = sampleOf(o, parts);
       if (m) matched.set(k, m);
+    }
+    const positions = new Map<string, number[][]>();
+    if (forBill) {
+      // A disc shared by two different samples must not bill the first
+      // caption again inside the second mark. Prefer the sample matching
+      // most parts together, breaking ties by the outermost part.
+      for (const members of combinedMembers.values()) {
+        for (const indices of members) {
+          const placed = indices.flatMap((at) => {
+            const kind = kindsAt.get(at);
+            const sample = kind && matched.get(kind);
+            return sample ? [{ at, kind, sample }] : [];
+          });
+          const candidates = new Set(placed.map(({ sample }) => sample.spot));
+          if (candidates.size < 2) continue;
+          let best = 0;
+          let winner: KeySpot | undefined;
+          for (const spot of candidates) {
+            const score = placed.filter(({ kind }) => {
+              const item = outside.get(kind);
+              return item && sampleOf(item, spot.parts);
+            }).length;
+            if (score > best) {
+              best = score;
+              winner = spot;
+            }
+          }
+          for (const { at, kind, sample } of placed) {
+            if (sample.spot === winner) continue;
+            kindsAt.delete(at);
+            const item = outside.get(kind);
+            if (item) item.count--;
+          }
+        }
+      }
+      for (const [at, kind] of kindsAt) {
+        const { x, y } = centreOf(at);
+        const list = positions.get(kind) ?? [];
+        list.push([x, y]);
+        positions.set(kind, list);
+      }
     }
     keyRows = spots.map((spot) => {
       const own = parts.filter((p) => p.spot === spot);

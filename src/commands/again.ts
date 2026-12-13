@@ -1,7 +1,7 @@
 // Replay only data options. Even a well-formed seal is not authority to
 // read other files, overwrite outputs, or run another command.
 import type { CommandInput, CommandSpec, Values } from '../cli/table.ts';
-import { AxiError } from '../errors.ts';
+import { AxiError, usage } from '../errors.ts';
 import { readJson, sealedOk, str } from './common.ts';
 
 type Command = 'summary' | 'bill';
@@ -63,6 +63,17 @@ const allowed = {
   ]),
 };
 
+// Remember how many inputs are needed, never their paths. A rerun must
+// not silently lose a count, overlap fit, or external legend.
+const fileFlags = {
+  summary: ['legend-from'],
+  bill: ['overlap', 'rows', 'counts', 'sheet', 'owner-labels', 'labels'],
+};
+
+function count(value: Values[string]) {
+  return Array.isArray(value) ? value.length : value === undefined ? 0 : 1;
+}
+
 export function replayOf(command: Command, values: Values) {
   const flags = Object.fromEntries(
     Object.keys(values)
@@ -70,7 +81,12 @@ export function replayOf(command: Command, values: Values) {
       .filter((k) => allowed[command].has(k))
       .map((k) => [k, values[k]]),
   );
-  return { replay: { command, version: 1, flags } };
+  const inputs = Object.fromEntries(
+    fileFlags[command]
+      .filter((k) => count(values[k]))
+      .map((k) => [k, count(values[k])]),
+  );
+  return { replay: { command, version: 1, flags, inputs } };
 }
 
 function object(value: unknown): value is Json {
@@ -155,6 +171,22 @@ export function applyAgain(input: CommandInput, spec: CommandSpec): void {
       !object(replay.flags)
     )
       throw invalid();
+    if (!object(replay.inputs)) throw invalid();
+    const missing = [];
+    for (const [key, n] of Object.entries(replay.inputs)) {
+      if (
+        !fileFlags[command].includes(key) ||
+        typeof n !== 'number' ||
+        !Number.isSafeInteger(n) ||
+        n < 1
+      )
+        throw invalid();
+      if (count(input.values[key]) < n) missing.push(`--${key} (${n})`);
+    }
+    if (missing.length)
+      throw usage(
+        `--again needs the file inputs supplied again: ${missing.join(', ')}.`,
+      );
     previous = replay.flags;
     if (command === 'summary' && input.values.save)
       input.values.remember = true;

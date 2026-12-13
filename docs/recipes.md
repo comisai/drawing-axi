@@ -23,14 +23,14 @@ drawing-axi summary plan.pdf --xlsx takeoff.xlsx   # the same tables as a workbo
 ## Repeat a takeoff after one change
 
 ```sh
-drawing-axi summary plan.pdf --system A=L1 --remember --save first.json
-drawing-axi summary plan.pdf --again first.json --system B=L2 --save second.json
+drawing-axi summary plan.pdf --system A=SEWER --remember --save first.json
+drawing-axi summary plan.pdf --again first.json --system B=RAIN --save second.json
 drawing-axi labels plan.pdf --save labels.json
 drawing-axi bill F1=second.json --labels labels.json --preflight --full --save first-bill.json --xlsx first.xlsx
-drawing-axi bill F1=second.json --labels labels.json --again first-bill.json --not-quantity-file notes.txt --xlsx revised.xlsx
+drawing-axi bill F1=second.json --labels labels.json --again first-bill.json --not-quantity '1 : 100=Scale' --xlsx revised.xlsx
 ```
 
-Use the actual layer names on the sheet. The second summary keeps system A and adds B. The first bill lists all unfiled kinds and checks for omitted rooms and zero placements. Put decisions such as `Drawing number=Title block reference` in a UTF-8 file, one per line. The tool checks each against the saved labels. Supply the file inputs and outputs again on every run.
+Use the actual layer names on the sheet. The second summary keeps system A and adds B. The first bill lists all unfiled kinds and checks for omitted rooms and zero placements. To give several decisions together, put each `text=reason` on its own line in a UTF-8 file and use `--not-quantity-file notes.txt`. The tool checks each against the saved labels. Supply the file inputs and outputs again on every run.
 
 ## Which layer is which system?
 
@@ -129,12 +129,12 @@ When the plan marks fixtures, boxes or riser tags by a written text, count the t
 ## How many of this symbol?
 
 ```sh
-drawing-axi summary plan.pdf --key 40,40,320,200 --save floor.json
-drawing-axi symbols plan.pdf --by style --key 40,40,320,200 --for-bill --save items.json
+drawing-axi summary plan.pdf --save floor.json
+drawing-axi symbols plan.pdf --layer SYMBOLS --for-bill --save items.json
 drawing-axi bill F1=floor.json --counts F1=items.json --xlsx counted.xlsx
 ```
 
-Set the box around the key on your sheet. Review the sample captions and placed counts before using them. Without a key use `--layer` to limit the kinds you want to price. The bill matches the sealed counts to the summary by file and page.
+When a key names the symbols, add `--key 40,40,320,200` to both commands with the box around your key. Review the sample captions and placed counts before using them. Without a key use `--layer` to limit the kinds you want to price. The bill matches the sealed counts to the summary by file and page.
 
 ```sh
 drawing-axi symbols plan.pdf --layer SYMBOLS
