@@ -6,6 +6,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, it } from 'node:test';
 import { buildingSheet, generalPlan } from '../fixtures/overlap.ts';
+import { readWorkbook } from '../fixtures/xlsx.ts';
 import { body, fixtureFolder, runBinary } from '../helpers.ts';
 
 /** Split a shell line into arguments: spaces, with single quotes kept whole. */
@@ -36,6 +37,19 @@ before(() => {
   // The recipe for a building drawn again on its own sheet.
   writeFileSync(join(dir, 'site.pdf'), generalPlan());
   writeFileSync(join(dir, 'building.pdf'), buildingSheet());
+  const example = recipes
+    .split('## A comparison workbook from two CSV tables')[1]
+    ?.split('\n## ')[0];
+  assert.ok(example);
+  const layout = /```json\n([\s\S]+?)```/.exec(example)?.[1];
+  assert.ok(layout);
+  writeFileSync(join(dir, 'layout.json'), layout);
+  for (const [, csv, file] of example.matchAll(
+    /printf '([^']+)' > (\w+\.csv)/g,
+  )) {
+    assert.ok(csv && file);
+    writeFileSync(join(dir, file), csv.replaceAll('\\n', '\n'));
+  }
 });
 
 it('finds the recipes', () => {
@@ -48,6 +62,17 @@ it('every recipe command succeeds on the sample sheet', async () => {
     assert.equal(r.code, 0, `drawing-axi ${args.join(' ')}: ${r.stdout}`);
     assert.equal(r.stderr, '', args.join(' '));
     assert.doesNotThrow(() => body(r.stdout), args.join(' '));
+    if (args[0] === 'workbook') {
+      const book = readWorkbook(readFileSync(join(dir, 'comparison.xlsx')));
+      assert.deepEqual(book.names, ['Overview', 'West', 'East']);
+      assert.deepEqual(
+        book.sheets
+          .get('Overview')
+          ?.filter((r) => typeof r[3] === 'number')
+          .map((r) => r[3]),
+        [2, 0],
+      );
+    }
   }
 });
 
