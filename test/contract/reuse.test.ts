@@ -112,7 +112,7 @@ it('reuses summary options, appends exclusions and systems and overrides scalars
 it('lists all kinds, batches misses, reads UTF-8 reasons and reuses a saved bill', async () => {
   const { ok, run, write, read, json } = setup();
   const kinds = Array.from({ length: 14 }, (_, i) => `Fixture ${i + 1}`);
-  kinds.push('ארון');
+  kinds.push('מחסן');
   write(
     's.json',
     JSON.stringify(
@@ -201,7 +201,7 @@ it('lists all kinds, batches misses, reads UTF-8 reasons and reuses a saved bill
       .code,
     2,
   );
-  write('kinds.txt', '\ufeffFixture 1=existing\r\nארון=הערה\r\n');
+  write('kinds.txt', '\ufeffFixture 1=existing\r\nמחסן=חדר\r\n');
   await ok(
     ...args,
     '--not-quantity',
