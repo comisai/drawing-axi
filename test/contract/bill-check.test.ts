@@ -550,3 +550,35 @@ it('keeps rooms, unassigned amounts and outside rows separate under bands', asyn
     }
   }
 });
+
+it('shows fractional custom units in both bill and summary quantities', async () => {
+  writeFileSync(
+    join(dir, 'freight.csv'),
+    'floor,description,unit,quantity\nB1,Freight,t,1.5\n',
+  );
+  const r = await run(
+    'bill',
+    'B1=a.json',
+    '--rows',
+    'freight.csv',
+    '--storeys',
+    'B1=2',
+    '--xlsx',
+    'freight.xlsx',
+  );
+  assert.equal(r.code, 0, r.stdout);
+  const book = readWorkbook(readFileSync(join(dir, 'freight.xlsx')));
+  const bill = book.sheets.get('Bill') ?? [];
+  const summary = book.sheets.get('Summary') ?? [];
+  const i = bill.findIndex((row) => row[2] === 'Freight');
+  const j = summary.findIndex((row) => row[0] === 'Freight');
+  assert.equal(bill[i]?.[5], 1.5);
+  assert.equal(summary[j]?.[3], 3);
+  const n = i + 1;
+  assert.equal(
+    book.formulas.get('Bill')?.get(`J${n}`),
+    `IF(I${n}="","",F${n}*I${n})`,
+  );
+  assert.match(styleOf(book, 1, `F${n}`).code ?? '', /^#,##0\.0/);
+  assert.match(styleOf(book, 2, `D${j + 1}`).code ?? '', /^#,##0\.0/);
+});

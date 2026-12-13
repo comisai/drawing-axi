@@ -220,11 +220,11 @@ drawing-axi bill L1=one.json L2=two.json --title "Takeoff | Building A" --note "
 drawing-axi summary zones.pdf --title "Zone review" --xlsx zones.xlsx
 ```
 
-**Reading a workbook.** The first row of the sheet’s `autoFilter` range is its header row. Use row 1 when there is no filter. Body rows start immediately below the header. Title and note bands sit above it. For example, `A3:M12` puts the headers on row 3 and the first data on row 4. The bill stays first and its columns keep their order. `bill --check` still checks cell positions, values and formulas, along with the saved answer. Formatting is not in the stamp.
+**Reading a workbook.** The first row of the sheet’s `autoFilter` range is its header row. Use row 1 when there is no filter. Body rows start immediately below the header. Title and note bands sit above it. On `bill` and `summary` exports each of these rows has at most one non-empty cell. The other merged cells are empty and there is no back link. The stamp does not cover the filter. Readers checking these exports should trust a shifted filter only when every preceding row meets that condition, otherwise read from row 1. For example, `A3:M12` puts the headers on row 3 and the first data on row 4. The bill stays first and its columns keep their order. `bill --check` still checks cell positions, values and formulas, along with the saved answer. Formatting is not in the stamp.
 
 #### A workbook from CSV files
 
-Run `drawing-axi workbook --layout layout.json --xlsx review.xlsx` for your own tables. For example, put this layout beside `areas.csv`, a file with the header `zone,old,new` and a row such as `West,12,15`.
+Run `drawing-axi workbook --layout layout.json --xlsx review.xlsx` for your own tables. A minimal layout is `{"sheets":[{"name":"Areas","csv":"areas.csv"}]}`. This uses the CSV headers in order and infers formats. To compare two columns, put the following layout beside `areas.csv`, a file with the header `zone,old,new` and a row such as `West,12,15`.
 
 ```json
 {
@@ -244,7 +244,8 @@ Run `drawing-axi workbook --layout layout.json --xlsx review.xlsx` for your own 
 ```
 
 - Give `sheets` 1 to 50 tables. CSV paths resolve from the layout’s folder. Use a unique sheet name of at most 31 characters without `[]:*?/\`. Each file can be up to 4 MB and each CSV can have 20,000 body rows. The combined table limit is one million cells and 32 million characters.
-- Each `header` is your display text. `csv` names the source field. Text kinds are `text` (default), `location`, `item`, `unit`, `note` and `status`. Map exact status text to `good`, `info`, `neutral` or `warn` with a sheet’s `status` object. Unmapped values are neutral. Text starting with `=` stays text.
+- Each `header` defaults to the source field named by `csv`. Without a `kind`, numeric columns use `count` or `length` if any value has a fraction. Empty cells stay empty. Long text (over 60 characters) uses `note`. The first two short text columns become `location` and `item` when both are present. Set `kind` to `text` to preserve values such as `007`.
+- Text kinds are `text`, `location`, `item`, `unit`, `note` and `status`. Map exact status text to `good`, `info`, `neutral` or `warn` with a sheet’s `status` object. Unmapped values are neutral. Text starting with `=` stays text.
 - Number kinds are `length`, `count`, `fine`, `quantity`, `money`, `percent`, `difference` and `change`. Use a decimal point and omit thousands separators. Leave unavailable values empty. For `quantity` set the sheet’s zero-based `unitColumn` and `decimalUnits`, such as `["m"]`. Other units display as counts. `percent` takes a fraction. Tint a number column with `a`, `b` or `result`.
 - With `"of": ["First", "Second"]`, the two names refer to numeric headers. `difference` computes second minus first. `change` divides this difference by the first value. Missing inputs leave the result blank, as does a zero denominator.
 - Set `rowKind` to a separate CSV field containing `body`, `subtotal`, `apart` or `total`. With `"sum": true` an empty subtotal sums the preceding group of body rows. An empty total sums the subtotals, or the body rows when there are no subtotals. Rows marked `apart` stay separate. Supplied numbers take precedence.
@@ -381,8 +382,6 @@ drawing-axi bill 3-7=l3.json --counts 3-7=l3-tags.json --xlsx bill.xlsx
 The workbook carries a stamp of its cells: the custom document property `drawing-axi-bill`, the first 32 hex digits of the SHA-256 of every cell value of every sheet, in order (each sheet's name, then each cell's place, kind and value, a formula cell by its formula), with `drawing-axi-bill-sheet-<n>` for each sheet and `drawing-axi-bill-by` naming the command. `summary --xlsx` stamps its workbook the same way. `drawing-axi bill --check <file.xlsx>`, on its own, reads a workbook back and says whether it still holds those cells, so a hand-in can refuse a workbook a script wrote or rewrote:
 
 ```sh
-drawing-axi workbook --layout layout.json --xlsx review.xlsx
-                                          style one or more CSV tables, with an optional linked summary
 drawing-axi bill --check bill.xlsx
 ```
 

@@ -3700,6 +3700,7 @@ export async function bill(input: CommandInput): Promise<string> {
     WORDS.en.billColumns.map((c, i) => [c, i] as const),
   ) as Record<(typeof WORDS.en.billColumns)[number], number>;
   const billRows: Cell[][] = [];
+  const decimalUnits = new Set<string>([w.metre]);
   const billTable: Table = {
     name: w.bill,
     columns: [...w.billColumns],
@@ -3722,7 +3723,6 @@ export async function bill(input: CommandInput): Promise<string> {
       'note',
     ],
     unitColumn: C.unit,
-    decimalUnits: [w.metre],
     tints: [null, null, null, null, null, 'result'],
   };
   const billAt = (index: number) => bodyRow(billTable, index);
@@ -3891,6 +3891,13 @@ export async function bill(input: CommandInput): Promise<string> {
       const unit = unitOf(v.unit ?? '', w);
       cells[C.unit] = unit || null;
       const q = numberOr(v.quantity ?? '');
+      if (
+        unit &&
+        unit !== w.each &&
+        typeof q === 'number' &&
+        !Number.isInteger(q)
+      )
+        decimalUnits.add(unit);
       cells[C.quantity] = q === '' ? null : q;
       cells[C.labelled_m] = v.labelled_m ? numberOr(v.labelled_m) : null;
       cells[C.sheet] = v.sheet || null;
@@ -4046,6 +4053,7 @@ export async function bill(input: CommandInput): Promise<string> {
   }
   special.set(set, 'total');
   billRows.push(set);
+  billTable.decimalUnits = [...decimalUnits];
   billTable.rowKinds = billRows.map(kindOf);
 
   // The building: each item once, a typical floor as many times as the
@@ -4890,7 +4898,7 @@ export async function bill(input: CommandInput): Promise<string> {
         ...(legendOverrides.length ? ['note' as const] : []),
       ],
       unitColumn: 2,
-      decimalUnits: [w.metre],
+      decimalUnits: [...decimalUnits],
       tints: [null, null, null, 'result'],
       rowKinds: summaryRows.map((_, i) =>
         i === summaryRows.length - 1

@@ -22,7 +22,7 @@ import {
 } from '../output/xlsx.ts';
 import { numeric, palette, widths } from '../output/xlsx-styles.ts';
 import { resolvePath, str } from './common.ts';
-import { MAX_CSV_BYTES, MAX_CSV_ROWS, parseCsv } from './csv.ts';
+import { MAX_CSV_BYTES, parseCsv } from './csv.ts';
 import { line } from './workbook-bands.ts';
 
 type ObjectValue = Record<string, unknown>;
@@ -149,25 +149,74 @@ interface Column {
   sum: boolean;
   of?: [number, number];
 }
+function decimal(raw: string) {
+  return (
+    /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw.trim()) &&
+    Number.isFinite(Number(raw))
+  );
+}
+
+function inferKind(body: string[][], index: number): ColumnKind {
+  let numbers = true;
+  let fractional = false;
+  let longest = 0;
+  for (const row of body) {
+    const value = row[index];
+    if (!value) continue;
+    longest = Math.max(longest, value.length);
+    if (!decimal(value)) numbers = false;
+    else if (!Number.isInteger(Number(value))) fractional = true;
+  }
+  if (numbers) return fractional ? 'length' : 'count';
+  return longest > 60 ? 'note' : 'text';
+}
+
 function columnsOf(
   table: Table,
   spec: ObjectValue,
-  headers?: Map<string, number>,
+  csv?: { headers: Map<string, number>; body: string[][] },
 ) {
-  const raw = list(spec.columns, 'columns');
+  const headers = csv?.headers;
+  const raw =
+    headers && spec.columns === undefined
+      ? [...headers.keys()]
+          .filter((key) => key !== spec.rowKind)
+          .map((csv) => ({ csv }))
+      : list(spec.columns, 'columns');
   const max = headers ? 16384 : 8;
   if (!raw.length || raw.length > max)
     throw usage(`Give from 1 to ${max} columns.`);
   const columns = raw.map((v) => object(v, 'column'));
-  table.columns = columns.map((c) => text(c.header, 'column header'));
+  table.columns = columns.map((c) =>
+    text(headers && c.header === undefined ? c.csv : c.header, 'column header'),
+  );
   const indexes = new Map(table.columns.map((header, i) => [header, i]));
   if (indexes.size !== columns.length)
     throw usage('Use a different header for each column.');
-  const kinds = columns.map((c) =>
-    c.kind === undefined
-      ? 'text'
-      : choice(c.kind, Object.keys(widths) as ColumnKind[], 'column kind'),
+  const sources = columns.map((c, i) => {
+    if (!headers || c.of !== undefined) return -1;
+    const source = headers.get(text(c.csv, 'csv column'));
+    if (source === undefined)
+      throw usage(`Column ${i + 1} needs a header present in the CSV file.`);
+    return source;
+  });
+  const inferred = new Map<number, ColumnKind>();
+  const kinds = columns.map((c, i): ColumnKind => {
+    if (c.kind !== undefined)
+      return choice(c.kind, Object.keys(widths) as ColumnKind[], 'column kind');
+    const source = sources[i] as number;
+    if (!csv || source < 0) return 'text';
+    const kind = inferred.get(source) ?? inferKind(csv.body, source);
+    inferred.set(source, kind);
+    return kind;
+  });
+  const [first, second] = kinds.flatMap((kind, i) =>
+    kind === 'text' ? [i] : [],
   );
+  if (csv && first !== undefined && second !== undefined) {
+    if (columns[first]?.kind === undefined) kinds[first] = 'location';
+    if (columns[second]?.kind === undefined) kinds[second] = 'item';
+  }
   table.kinds = kinds;
   table.tints = columns.map((c) =>
     c.tint == null
@@ -190,7 +239,7 @@ function columnsOf(
     const kind = kinds[i] as ColumnKind;
     const column: Column = {
       kind,
-      source: -1,
+      source: sources[i] as number,
       sum: flag(c.sum, 'sum'),
     };
     if (column.sum && !numeric(kind))
@@ -214,12 +263,6 @@ function columnsOf(
       if (pair.length !== 2)
         throw usage('Give of exactly two number column headers.');
       column.of = [indexOf(pair[0]), indexOf(pair[1])];
-    } else if (headers) {
-      const key = text(c.csv, 'csv column');
-      const source = headers.get(key);
-      if (source === undefined)
-        throw usage(`Column ${i + 1} needs a header present in the CSV file.`);
-      column.source = source;
     }
     return column;
   });
@@ -272,10 +315,7 @@ function comparisons(columns: Column[]) {
 function csvValue(raw: string, column: Column, position: string) {
   if (raw === '') return null;
   if (!numeric(column.kind)) return raw;
-  if (
-    !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw.trim()) ||
-    !Number.isFinite(Number(raw))
-  )
+  if (!decimal(raw))
     throw usage(
       `${position} needs a number with a decimal point and no grouping, or an empty cell.`,
     );
@@ -357,17 +397,15 @@ function addCsv(
   budget: Budget,
 ) {
   const path = resolve(folder, text(spec.csv, 'sheet csv'));
-  const [head, ...body] = parseCsv(readFile(path, `sheet ${index} CSV`));
+  const [head, ...body] = parseCsv(
+    readFile(path, `sheet ${index} CSV`),
+    'table',
+  );
   if (!head) throw usage(`Add the missing CSV header row for sheet ${index}.`);
-  if (body.length > MAX_CSV_ROWS)
-    throw new AxiError(
-      'too_large',
-      `Keep sheet ${index} within ${MAX_CSV_ROWS} CSV data rows.`,
-    );
   const headers = new Map(head.map((v, i) => [v.trim(), i]));
   if (headers.size !== head.length)
     throw usage(`Use unique CSV headers for sheet ${index}.`);
-  const columns = columnsOf(table, spec, headers);
+  const columns = columnsOf(table, spec, { headers, body });
   const compare = comparisons(columns);
   if (spec.freeze !== undefined)
     table.freeze = integer(

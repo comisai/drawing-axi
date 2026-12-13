@@ -238,3 +238,125 @@ it('keeps a return link beside a single column and distinguishes an empty cell f
   assert.equal(book.sheets.get('Index')?.[4]?.[0], '');
   assert.equal(book.sheets.get('Index')?.[5]?.[0], 0);
 });
+
+it('keeps empty CSV records in place for linked figures', async () => {
+  const { run, read } = setup(
+    {
+      summary: {
+        name: 'Index',
+        figures: {
+          heading: 'Readings',
+          columns: [{ header: 'Result', kind: 'count' }],
+          rows: [[{ sheet: 'Data', row: 2, column: 'a' }]],
+        },
+      },
+      sheets: [
+        {
+          name: 'Data',
+          csv: 'items.csv',
+          columns: [
+            { csv: 'a', header: 'a', kind: 'count' },
+            { csv: 'b', header: 'b', kind: 'count' },
+          ],
+        },
+      ],
+    },
+    'a,b\r\n1,2\r\n,\r\n3,4\r\n',
+  );
+  const result = await run();
+  assert.equal(result.code, 0, result.stdout);
+  const book = read();
+  assert.equal(book.sheets.get('Data')?.length, 4);
+  assert.deepEqual(book.sheets.get('Data')?.[3], [3, 4]);
+  assert.equal(
+    book.formulas.get('Index')?.get('A3'),
+    "IF(ISBLANK('Data'!A3),\"\",'Data'!A3)",
+  );
+  assert.equal(book.sheets.get('Index')?.[2]?.[0], '');
+});
+
+it('rejects an unterminated quoted CSV field without writing a workbook', async () => {
+  const { run, read } = setup(
+    {
+      sheets: [
+        {
+          name: 'Data',
+          csv: 'items.csv',
+          columns: [{ csv: 'name', header: 'Name' }],
+        },
+      ],
+    },
+    'name,qty\n"West,10\nEast,20\n',
+  );
+  const result = await run();
+  assert.equal(result.code, 2, result.stdout);
+  assert.match(String(body(result.stdout).message), /quot/i);
+  assert.throws(read, { code: 'ENOENT' });
+});
+
+it('infers types and keeps CSV order for a two-field layout', async () => {
+  const notes = 'x'.repeat(61);
+  const { run, read } = setup(
+    {
+      rtl: true,
+      title: 'רשימה',
+      sheets: [{ name: 'דוגמה', csv: 'items.csv' }],
+    },
+    `מקום,פריט,מספר,אורך,פרטים,סימן\nצפון,קו,2,1,${notes},=1+1\nדרום,דרך,,1.5,,א`,
+  );
+  const result = await run();
+  assert.equal(result.code, 0, result.stdout);
+  const book = read();
+  const rows = book.sheets.get('דוגמה');
+  assert.deepEqual(rows?.[0], [
+    'מקום',
+    'פריט',
+    'מספר',
+    'אורך',
+    'פרטים',
+    'סימן',
+  ]);
+  assert.deepEqual(rows?.[1], ['צפון', 'קו', 2, 1, notes, '=1+1']);
+  assert.deepEqual(rows?.[2], ['דרום', 'דרך', null, 1.5, null, 'א']);
+  assert.match(
+    book.parts.get('xl/worksheets/sheet1.xml') ?? '',
+    /rightToLeft="1".*topLeftCell="C2".*ht="42"/,
+  );
+  assert.match(styleOf(book, 1, 'B2').font, /<b\/>/);
+  assert.match(styleOf(book, 1, 'C2').code ?? '', /^#,##0;/);
+  assert.match(styleOf(book, 1, 'D2').code ?? '', /^#,##0\.0;/);
+  assert.match(styleOf(book, 1, 'E2').font, /sz val="9"/);
+  assert.equal(book.formulas.get('דוגמה')?.size, 0);
+});
+
+it('uses inferred headers and kinds in sums and comparisons, respecting overrides', async () => {
+  const { run, read } = setup(
+    {
+      sheets: [
+        {
+          name: 'List',
+          csv: 'items.csv',
+          rowKind: 'row',
+          columns: [
+            { csv: 'code', kind: 'text' },
+            { csv: 'x', sum: true },
+            { csv: 'y', sum: true },
+            { header: 'Delta', kind: 'difference', of: ['x', 'y'] },
+          ],
+        },
+        { name: 'Raw', csv: 'items.csv', rowKind: 'row' },
+      ],
+    },
+    'row,code,x,y\nbody,007,0,4\nsubtotal,,,\n',
+  );
+  const r = await run();
+  assert.equal(r.code, 0, r.stdout);
+  const book = read();
+  assert.deepEqual(book.sheets.get('List'), [
+    ['code', 'x', 'y', 'Delta'],
+    ['007', 0, 4, 4],
+    [null, 0, 4, 4],
+  ]);
+  assert.deepEqual(book.sheets.get('Raw')?.[0], ['code', 'x', 'y']);
+  assert.equal(styleOf(book, 1, 'D2').code, '+#,##0;-#,##0;0');
+});

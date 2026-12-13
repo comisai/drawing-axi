@@ -694,7 +694,8 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         required: true,
         value: '<layout.json>',
-        summary: 'Sheets and columns, with CSV paths relative to the layout',
+        summary:
+          'JSON such as {"sheets":[{"name":"Areas","csv":"areas.csv"}]}. CSV paths are relative to the layout',
       },
       xlsx: {
         type: 'string',
