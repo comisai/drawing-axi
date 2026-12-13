@@ -469,8 +469,8 @@ const boxText = (b: { x0: number; y0: number; x1: number; y1: number }) =>
 
 const at = (x: number, y: number) => `${Math.round(x)},${Math.round(y)}`;
 
-export function area(input: CommandInput): string {
-  const { sheet, name } = openSheet(input);
+export function area(input: CommandInput, opened = openSheet(input)): string {
+  const { sheet, name } = opened;
   const scale = scaleOf(input.values, sheet);
   const scaleText = scaleLine(scale);
   const ptPerM = scale.ptPerM;

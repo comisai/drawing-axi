@@ -206,6 +206,35 @@ describe('bill: a --rows length that repeats a centre-line run', () => {
       );
     });
 
+  it('does not replay duplicate exceptions on a different CSV row', async () => {
+    const args = ['bill', '1=pair.json', '--rows', 'run.csv'];
+    await ok(
+      ...args,
+      '--not-repeat',
+      '2',
+      '--save',
+      'except.json',
+      '--xlsx',
+      'except.xlsx',
+    );
+    writeFileSync(
+      join(dir, 'changed.csv'),
+      'floor,description,size,unit,quantity,basis\n1,Drainage second pipe,Ø110,m,2.1,vertical',
+    );
+    const result = await run(
+      'bill',
+      '1=pair.json',
+      '--rows',
+      'changed.csv',
+      '--again',
+      'except.json',
+      '--xlsx',
+      'changed.xlsx',
+    );
+    assert.equal(result.code, 2);
+    assert.match(result.stdout, /--not-repeat 2/);
+  });
+
   it('takes a length no centre line has, and refuses a bad --not-repeat', async () => {
     await ok('bill', '1=pair.json', '--rows', 'riser.csv', '--xlsx', 'r.xlsx');
     const bad = await run(

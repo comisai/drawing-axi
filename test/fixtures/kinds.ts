@@ -117,3 +117,46 @@ export function kindsDrawing(): Buffer {
   c.end();
   return buildPdf([{ width: WIDTH, height: HEIGHT, content: c }]);
 }
+
+/** The key offers both plain parts as well as the combination. */
+export function compositeKinds(split = false): Buffer {
+  const c = new Content();
+  c.layer('MARKS');
+  c.pen(0x0000ff, 0.5);
+  circle(c, 60, 55, RING);
+  c.pen(0xff0000, 0.1);
+  disc(c, 60, 80, DISC);
+  ringed(c, 60, 105);
+  for (let i = 0; i < (split ? 4 : 3); i++) {
+    const x = 120 + 60 * i;
+    c.pen(0x0000ff, 0.5);
+    circle(c, x, 250, RING);
+    c.pen(0xff0000, 0.1);
+    disc(c, x, 250, split && i >= 2 ? 4 : DISC);
+  }
+  c.end();
+  ['Ring', 'Disc', 'Combined'].forEach((caption, i) => {
+    c.text(caption, 90, 58 + i * 25, 9);
+  });
+  return buildPdf([{ width: WIDTH, height: HEIGHT, content: c }]);
+}
+
+/** Same-size outer marks differ only in shape. Both enclose the same disc. */
+export function shapedKinds(): Buffer {
+  const c = new Content();
+  c.layer('MARKS');
+  const framed = (x: number, y: number) => {
+    c.pen(0x0000ff, 0.5);
+    c.square(x, y, 2 * RING);
+    c.pen(0xff0000, 0.1);
+    disc(c, x, y, DISC);
+  };
+  ringed(c, 60, 55);
+  framed(60, 80);
+  for (let i = 0; i < 2; i++) ringed(c, 120 + 60 * i, 250);
+  for (let i = 0; i < 3; i++) framed(120 + 60 * i, 350);
+  c.end();
+  c.text('Round', 90, 58, 9);
+  c.text('Square', 90, 83, 9);
+  return buildPdf([{ width: WIDTH, height: HEIGHT, content: c }]);
+}

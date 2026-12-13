@@ -21,9 +21,11 @@
 // `bill --check <file.xlsx>` says whether a workbook still holds them.
 
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { CommandInput } from '../cli/table.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
+import { FIELD_LIMIT } from '../output/toon.ts';
 import { FEET_PER_M, feetDoc, feetTables, unitsOf } from '../output/units.ts';
 import {
   type ListView,
@@ -31,6 +33,7 @@ import {
   plural,
   type Row,
 } from '../output/views.ts';
+import { replayOf } from './again.ts';
 import { MAX_CSV_BYTES, MAX_CSV_ROWS, parseCsv } from './csv.ts';
 
 export { parseCsv } from './csv.ts';
@@ -67,10 +70,12 @@ import {
 } from './checks.ts';
 import {
   list,
-  MAX_FILE_BYTES,
   NO_LAYER,
+  readJson,
   resolvePath,
   round,
+  save,
+  seal,
   sealedOk,
   str,
 } from './common.ts';
@@ -741,39 +746,6 @@ const isPicture = (doc: Json): boolean =>
   !('knockout_walls' in doc) &&
   doc.summary !== 'no lines on this page';
 
-/** Read a saved JSON file, or say which argument could not be read. */
-function readJson(
-  input: CommandInput,
-  file: string,
-  what: string,
-  maxBytes = MAX_FILE_BYTES,
-): Json {
-  const path = resolvePath(input.io, file);
-  let raw: string;
-  try {
-    if (statSync(path).size > maxBytes)
-      throw new AxiError(
-        'too_large',
-        `${what} is larger than ${maxBytes / 1024 / 1024} MB.`,
-      );
-    raw = readFileSync(path, 'utf8');
-  } catch (error) {
-    if (error instanceof AxiError) throw error;
-    throw new AxiError(
-      'not_found',
-      `${what} cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
-    );
-  }
-  try {
-    const doc = JSON.parse(raw) as unknown;
-    if (doc && typeof doc === 'object' && !Array.isArray(doc))
-      return doc as Json;
-  } catch {
-    // Said below.
-  }
-  throw new AxiError('unsupported', `${what} is not a JSON object.`);
-}
-
 /** The boxes a summary's --exclude left out, as x0,y0,x1,y1; ... */
 const excludedText = (doc: Json): string =>
   (Array.isArray(doc.excluded) ? doc.excluded : [])
@@ -1265,8 +1237,8 @@ const SAME_LABEL = (3 * 72) / 25.4;
 
 interface CountsIn {
   index: number;
-  /** counted: a `labels --count` save; tags: a `tags` save. */
-  kind: 'counted' | 'tags';
+  /** The command that counted the places, kept distinct when netting. */
+  kind: 'counted' | 'tags' | 'symbols';
   floor: string;
   file: string;
   page: number;
@@ -1425,7 +1397,14 @@ function readCounts(
       ? 'counted'
       : Array.isArray(doc.tags)
         ? 'tags'
-        : null;
+        : Array.isArray(doc.symbols) && Array.isArray(doc.bill_counts)
+          ? 'symbols'
+          : null;
+    if (!kind && Array.isArray(doc.symbols))
+      throw new AxiError(
+        'unsupported',
+        `${what} needs sealed symbol counts. Run symbols with --for-bill --save and give that file to --counts.`,
+      );
     if (!name || !kind)
       throw new AxiError(
         'unsupported',
@@ -1440,18 +1419,26 @@ function readCounts(
       doc,
       what,
       file,
-      kind === 'tags' ? 'tags' : 'labels --count',
-      kind === 'tags'
-        ? 'bill takes saved tags unchanged; run tags again to change what it counts.'
-        : 'bill takes saved counts unchanged; run labels --count again to change what it counts.',
+      kind === 'symbols'
+        ? 'symbols --for-bill'
+        : kind === 'tags'
+          ? 'tags'
+          : 'labels --count',
+      kind === 'symbols'
+        ? 'Save the symbols again with --for-bill.'
+        : kind === 'tags'
+          ? 'bill takes saved tags unchanged; run tags again to change what it counts.'
+          : 'bill takes saved counts unchanged; run labels --count again to change what it counts.',
     );
     const page = pageOf(doc.page);
     const key = sheetKey(name, page);
     if (seen.has(`${kind}|${key}`))
       throw usage(
-        kind === 'tags'
-          ? `${what} is the same sheet and page as an earlier --counts tags file. Give one tags save a sheet.`
-          : `${what} is the same sheet and page as an earlier --counts file. Count every text of a sheet in one labels call.`,
+        kind === 'symbols'
+          ? `${what} repeats a symbols save. Give one per sheet and page.`
+          : kind === 'tags'
+            ? `${what} is the same sheet and page as an earlier --counts tags file. Give one tags save a sheet.`
+            : `${what} is the same sheet and page as an earlier --counts file. Count every text of a sheet in one labels call.`,
       );
     seen.add(`${kind}|${key}`);
     const summary = byKey.get(key) ?? null;
@@ -1471,6 +1458,57 @@ function readCounts(
           : []
         ).filter((b): b is number[] => b !== null)
       : [];
+    if (kind === 'symbols') {
+      if (!summary)
+        throw usage(
+          `${what} needs its sheet's summary to leave out legend and key samples.`,
+        );
+      const boxes = [
+        ...excluded,
+        ...rows(summary.doc, 'symbol_key')
+          .map((k) => boxArray(k.box))
+          .filter((b): b is number[] => !!b),
+      ];
+      if (legendBox) boxes.push(legendBox);
+      return {
+        index: i + 1,
+        kind,
+        floor: here,
+        file: name,
+        page,
+        key,
+        doc,
+        summary,
+        ownLegend: true,
+        near: [],
+        rows: rows(doc, 'bill_counts').map((r) => {
+          if (!text(r.text) || !Array.isArray(r.places))
+            throw new AxiError(
+              'unsupported',
+              `${what} has an invalid symbol count.`,
+            );
+          const places: Array<[number, number]> = [];
+          for (const p of r.places) {
+            if (
+              !Array.isArray(p) ||
+              !Number.isFinite(p[0]) ||
+              !Number.isFinite(p[1])
+            )
+              throw new AxiError(
+                'unsupported',
+                `${what} has an invalid symbol position.`,
+              );
+            if (!inBoxes(boxes, p[0], p[1])) places.push([p[0], p[1]]);
+          }
+          return {
+            text: text(r.text),
+            size: text(r.size) || null,
+            places,
+            leftOut: r.places.length - places.length,
+          };
+        }),
+      };
+    }
     // A label the summary read as a legend line's caption is no sample: a
     // callout on the plan beside the legend can be read so.
     const captions = summary
@@ -1717,7 +1755,7 @@ function readRooms(
 }
 
 interface CountLine {
-  kind: 'counted' | 'tags';
+  kind: CountsIn['kind'];
   text: string;
   size: string | null;
   quantity: number;
@@ -1740,7 +1778,7 @@ function countLines(
   const out = new Map<string, CountLine[]>();
   const lineOf = (
     floor: string,
-    kind: 'counted' | 'tags',
+    kind: CountsIn['kind'],
     t: string,
     size: string | null,
   ) => {
@@ -1826,7 +1864,7 @@ function countLines(
       const line = lineOf(c.floor, c.kind, r.text, r.size);
       line.leftOut += r.leftOut;
       // A tag is placed by its series, size and frame: its row's text.
-      const k = `${at.general}\u0000${c.kind}\u0000${r.text}\u0000${c.kind === 'tags' ? (r.size ?? '') : ''}`;
+      const k = `${at.general}\u0000${c.kind}\u0000${r.text}\u0000${c.kind !== 'counted' ? (r.size ?? '') : ''}`;
       const before = placed.get(k) ?? [];
       let n = 0;
       for (const [x, y] of r.places) {
@@ -3160,6 +3198,17 @@ function checkAssign(
   });
 }
 
+function sameFile(a: string, b: string): boolean {
+  if (resolve(a) === resolve(b)) return true;
+  try {
+    const left = statSync(a);
+    const right = statSync(b);
+    return left.dev === right.dev && left.ino === right.ino;
+  } catch {
+    return false;
+  }
+}
+
 export async function bill(input: CommandInput): Promise<string> {
   const ownerFile = str(input.values, 'owner-labels');
   const owner =
@@ -3183,6 +3232,9 @@ export async function bill(input: CommandInput): Promise<string> {
   const lang = langFlag as Lang;
   const units = unitsOf(input.values.units);
   const xlsxPath = resolvePath(input.io, xlsxFlag);
+  const saveFlag = str(input.values, 'save');
+  if (saveFlag && sameFile(resolvePath(input.io, saveFlag), xlsxPath))
+    throw usage('--save and --xlsx need different files.');
   if (input.values.force !== true && existsSync(xlsxPath))
     throw new AxiError(
       'exists',
@@ -3215,11 +3267,12 @@ export async function bill(input: CommandInput): Promise<string> {
   const outsideNames = new Set(
     [...assign.keys(), ...assign.values()].map(outsideKey),
   );
-  const requestedOutside = new Set(
-    list(input.values, 'outside').map((value) =>
+  const requestedOutside = new Set([
+    ...(input.replayedOutside ?? []).map((e) => outsideKey(e.name)),
+    ...list(input.values, 'outside').map((value) =>
       outsideKey(outsideEntry(value, outsideNames).name),
     ),
-  );
+  ]);
   const ownerTargets = [...assign].flatMap(([key, system]) =>
     requestedOutside.has(outsideKey(key)) ||
     requestedOutside.has(outsideKey(system))
@@ -3537,7 +3590,9 @@ export async function bill(input: CommandInput): Promise<string> {
   >();
   const trackEvidence = list(input.values, 'outside-legend').length > 0;
   const protectAliases =
-    trackEvidence || list(input.values, 'outside').length > 0;
+    trackEvidence ||
+    !!input.replayedOutside?.length ||
+    list(input.values, 'outside').length > 0;
   const legendFor = (
     name: string,
     doc: Json,
@@ -3721,6 +3776,9 @@ export async function bill(input: CommandInput): Promise<string> {
     WORDS.en.billColumns.map((c, i) => [c, i] as const),
   ) as Record<(typeof WORDS.en.billColumns)[number], number>;
   const billRows: Cell[][] = [];
+  // The owner may give counts and measurements the same wording.
+  const measuredRows = new Set<Cell[]>();
+  let pipeRows = 0;
   const fineUnits = new Set<string>();
   const billTable: Table = {
     name: w.bill,
@@ -3869,6 +3927,8 @@ export async function bill(input: CommandInput): Promise<string> {
       const reason = lineReasonOf(l);
       const override = overrideOf(l);
       if (override) overrideReasons.set(cells, override.reason);
+      measuredRows.add(cells);
+      if (l.size !== w.allSizes || l.filed) pipeRows++;
       put(cells, { name: l.system, code: l.filed }, reason);
       if (reason === null) {
         metres += quantity;
@@ -3892,10 +3952,19 @@ export async function bill(input: CommandInput): Promise<string> {
         own.length > 1
           ? own.map(([s, q]) => `${s} ${q}`).join('; ')
           : (own[0]?.[0] ?? ([...l.sheets.keys()].join('; ') || null));
-      cells[C.basis] = l.kind === 'tags' ? w.tagsBasis : w.countedBasis;
+      cells[C.basis] =
+        l.kind === 'symbols'
+          ? word('symbols')
+          : l.kind === 'tags'
+            ? w.tagsBasis
+            : w.countedBasis;
       cells[C.remarks] =
         [
-          l.quantity === 0 && !l.leftOut && !l.once ? w.countNone : null,
+          l.quantity === 0 && !l.leftOut && !l.once
+            ? l.kind === 'symbols'
+              ? `${word('symbols')}: 0`
+              : w.countNone
+            : null,
           l.once ? w.countOnce(l.once) : null,
           l.leftOut ? w.countLeftOut(l.leftOut) : null,
         ]
@@ -4249,9 +4318,16 @@ export async function bill(input: CommandInput): Promise<string> {
     (Array.isArray(r.variants) ? r.variants : [r.text])
       .filter((v): v is string => typeof v === 'string')
       .map(kindKey);
+  const symbolKeys = (c: CountsIn) =>
+    c.rows.filter((r) => r.places.length).map((r) => kindKey(r.text));
   const countKeys = (c: CountsIn) =>
-    c.kind === 'counted' ? rows(c.doc, 'counts').flatMap(variants) : [];
+    c.kind === 'counted'
+      ? rows(c.doc, 'counts').flatMap(variants)
+      : c.kind === 'symbols'
+        ? symbolKeys(c)
+        : [];
   const actualCountKeys = (c: CountsIn) => {
+    if (c.kind === 'symbols') return symbolKeys(c);
     if (c.kind !== 'counted') return [];
     // readCounts keeps each named row in order and removes excluded places.
     return rows(c.doc, 'counts')
@@ -4319,15 +4395,30 @@ export async function bill(input: CommandInput): Promise<string> {
       return [l.key, unfiledKinds(l, kindIn, { suspect, filedHere })] as const;
     }),
   );
-  for (const [i, n] of notQuantity.entries())
-    if (
-      !labelSaves.some((l) =>
-        [...l.texts.keys()].some((t) => kindKey(t) === kindKey(n.text)),
-      )
-    )
-      throw usage(
-        `--not-quantity ${i + 1} names a text no --labels save lists. Name a label kind as the sheet writes it.`,
+  if (notQuantity.length) {
+    const known = new Set(
+      labelSaves.flatMap((l) => [...l.texts.keys()].map(kindKey)),
+    );
+    const missing = notQuantity.flatMap((n, i) =>
+      known.has(kindKey(n.text)) ? [] : [i + 1],
+    );
+    if (missing.length) {
+      const which =
+        missing.length === 1
+          ? `${missing[0]} names a text`
+          : `entries ${missing.join(', ')} name texts`;
+      const message = `--not-quantity ${which} no --labels save lists. Name a label kind as the sheet writes it.`;
+      if (message.length <= FIELD_LIMIT) throw usage(message);
+      // Keep the complete list out of a text field, which the error
+      // renderer shortens even in a full view.
+      const show = input.values.full === true || missing.length <= 200;
+      throw new AxiError(
+        'usage',
+        `${missing.length} --not-quantity entries name texts no --labels save lists. ${show ? 'See missing_entries.' : 'Use --full for every entry number.'}`,
+        show ? { missing_entries: missing } : {},
       );
+    }
+  }
   // A label naming a pipe system marks a point to price, however unsure
   // the count at it: it is no note.
   const pipeWords = pipeWordsOf(
@@ -4834,6 +4925,7 @@ export async function bill(input: CommandInput): Promise<string> {
           `${o.general.file}: ${prose(text(fit?.text))}`,
         );
     }
+  const countsSymbols = counts.some((c) => c.kind === 'symbols');
   const countSheets = new Map<string, CountsIn[]>();
   for (const c of counts)
     countSheets.set(c.floor, [...(countSheets.get(c.floor) ?? []), c]);
@@ -4844,7 +4936,11 @@ export async function bill(input: CommandInput): Promise<string> {
       gap(c.floor, c.file, w.gap.counts, w.countNoSummaryText);
   }
   const countsApart: string[] = [];
-  for (const [floor, here] of countSheets) {
+  for (const [floor, files] of countSheets) {
+    // A symbol count and a label count of one sheet need no overlap.
+    const here = files.some((c) => c.kind === 'symbols')
+      ? [...new Map(files.map((c) => [c.key, c])).values()]
+      : files;
     if (here.length < 2) continue;
     const placedOn = new Set<string>();
     for (const o of overlaps) {
@@ -5234,22 +5330,8 @@ export async function bill(input: CommandInput): Promise<string> {
     .reduce((a, l) => a + onceOf(l, w.allSizes), 0);
   const billM = floorRows.reduce((a, r) => a + num(r.length_m), 0);
   const expected = assignedAll + filedAll - onceAll;
-  const pipeRows = billRows.filter(
-    (r) =>
-      r[C.basis] === w.measured ||
-      r[C.basis] === w.filed ||
-      r[C.basis] === w.legendBasis ||
-      r[C.basis] === w.resembledBasis,
-  ).length;
   const measuredBill = billRows
-    .filter(
-      (r) =>
-        r[C.basis] === w.measured ||
-        r[C.basis] === w.filed ||
-        r[C.basis] === w.legendBasis ||
-        r[C.basis] === w.resembledBasis ||
-        r[C.basis] === w.overlapBasis,
-    )
+    .filter((row) => measuredRows.has(row))
     .reduce((a, r) => a + num(r[C.quantity]), 0);
   const slack = 0.05 * (pipeRows + 1) + SUM_SLACK * sheets.length;
   const notMeasured = sheets.filter((s) => !s.measured);
@@ -5282,9 +5364,9 @@ export async function bill(input: CommandInput): Promise<string> {
   const countedOut = countRows.reduce((a, l) => a + l.leftOut, 0);
   if (counts.length)
     checks.push({
-      check: 'counted labels',
+      check: countsSymbols ? 'counted items' : 'counted labels',
       result: countsNone.length || countsApart.length ? 'look' : 'pass',
-      detail: `${plural(countedAll, 'label')} in ${plural(countRows.length, 'row')} from ${plural(counts.length, 'sheet')}${countedOnce ? `, ${countedOnce} drawn on two sheets counted once` : ''}${countedOut ? `, ${countedOut} in a legend box or a box left out not counted` : ''}${countsNone.length ? `; no label reads ${countsNone.join(', ')}: see ${seen.gaps}` : ''}${countsApart.length ? `; not netted, no overlap places their sheets: ${countsApart.join(', ')}` : ''}`,
+      detail: `${plural(countedAll, countsSymbols ? 'item' : 'label')} in ${plural(countRows.length, 'row')} from ${plural(countsSymbols ? new Set(counts.map((c) => c.key)).size : counts.length, 'sheet')}${countedOnce ? `, ${countedOnce} drawn on two sheets counted once` : ''}${countedOut ? `, ${countedOut} in a legend box or a box left out not counted` : ''}${countsNone.length ? `; no label reads ${countsNone.join(', ')}: see ${seen.gaps}` : ''}${countsApart.length ? `; not netted, no overlap places their sheets: ${countsApart.join(', ')}` : ''}`,
     });
   if (roomsIn.rooms.length) {
     const named = roomList.reduce((a, r) => a + Number(r.count), 0);
@@ -5321,20 +5403,23 @@ export async function bill(input: CommandInput): Promise<string> {
           '; ',
         )}${outsideSheets.length > OUTSIDE_SHOWN ? `; and ${outsideSheets.length - OUTSIDE_SHOWN} more` : ''}. A key plan or title area? Exclude it with --exclude <box> in that sheet's summary, or confirm it is drawing with the --main-view it names; see ${seen.coverage}`,
     });
+  let allKinds: string | undefined;
   if (kindsShown) {
     const kinds = new Set(notFiled.map((k) => kindKey(k.text))).size;
+    const texts = [...new Set(notFiled.map((k) => k.text))];
+    const more = input.values.full !== true && texts.length > 8;
+    const shown = more
+      ? `${texts.slice(0, 8).join(', ')} and ${texts.length - 8} more (all in ${seen.coverage} or --full)`
+      : texts.join(', ');
+    const detail = (names: string) =>
+      kinds
+        ? `${plural(kinds, 'label kind')} on ${plural(new Set(notFiled.map((k) => k.sheet)).size, 'sheet')} in no row, size, system or room: ${names}. Count each with labels --count and pass it with --counts, add it with --rows, or give --not-quantity '<text>=<reason>'; see ${seen.coverage}`
+        : `every label kind written ${kindLabels} or more times on the ${plural(labelSaves.length, 'sheet')} given is counted, sized, a system, a room, a row${notQuantity.length ? ' or not a quantity' : ''}`;
+    if (more && saveFlag) allKinds = detail(texts.join(', '));
     checks.push({
       check: 'label kinds',
       result: kinds ? 'look' : 'pass',
-      detail: kinds
-        ? `${plural(kinds, 'label kind')} on ${plural(new Set(notFiled.map((k) => k.sheet)).size, 'sheet')} in no row, size, system or room: ${[
-            ...new Set(notFiled.map((k) => k.text)),
-          ]
-            .slice(0, 8)
-            .join(
-              ', ',
-            )}${kinds > 8 ? ` and ${kinds - 8} more` : ''}. Count each with labels --count and pass it with --counts, add it with --rows, or give --not-quantity '<text>=<reason>'; see ${seen.coverage}`
-        : `every label kind written ${kindLabels} or more times on the ${plural(labelSaves.length, 'sheet')} given is counted, sized, a system, a room, a row${notQuantity.length ? ' or not a quantity' : ''}`,
+      detail: detail(shown),
     });
   }
   if (risersUncounted.length)
@@ -5382,6 +5467,55 @@ export async function bill(input: CommandInput): Promise<string> {
       result: 'look',
       detail: `${plural(notMeasured.length, 'sheet')} with no lengths: ${notMeasured.map(nameOf).join(', ')}`,
     });
+  if (input.values.preflight) {
+    if (roomsRead && input.values['no-rooms'])
+      checks.push({
+        check: 'rooms',
+        result: 'fail',
+        detail: `The summaries name ${plural(roomsRead, 'room')}. Leave out --no-rooms to include the Rooms sheet.`,
+      });
+    if (answer.placedZero.length)
+      checks.push({
+        check: 'zero placements',
+        result: 'look',
+        detail: answer.placedZero
+          .map(
+            (z) =>
+              `${z.floor}: ${z.caption} (${z.shape}, ${z.colour}) placed 0 times`,
+          )
+          .join('; '),
+      });
+  }
+  const saved = saveFlag
+    ? save(
+        input.io,
+        saveFlag,
+        seal({
+          ...replayOf(
+            'bill',
+            {
+              ...input.values,
+              ...(notQuantity.length
+                ? {
+                    'not-quantity': notQuantity.map(
+                      (n) => `${n.text}=${n.reason}`,
+                    ),
+                  }
+                : {}),
+            },
+            outside.entries,
+          ),
+          floors: floorRows,
+          checks: allKinds
+            ? checks.map((c) =>
+                c.check === 'label kinds' ? { ...c, detail: allKinds } : c,
+              )
+            : checks,
+          not_filed: notFiled,
+          answer: JSON.parse(answer.json),
+        }),
+      )
+    : null;
   const help: string[] = [];
   if (coverageFails.length)
     help.push(
@@ -5428,9 +5562,10 @@ export async function bill(input: CommandInput): Promise<string> {
   ).size;
   const view: ListView = {
     key: 'floors',
-    summary: `bill of ${plural(floors.length, 'floor')} from ${plural(sheets.length, 'sheet')}: ${round(billM, 1)} m in ${plural(systemsN, 'system')}${onceAll ? `, ${round(onceAll, 1)} m drawn on two sheets counted once` : ''}${anyOutside ? `; ${outsideMetres} m outside the approved quantity, in no total` : ''}${unassignedAll > 0 ? `; ${round(unassignedAll, 1)} m unassigned, in no total` : ''}${counts.length ? `; ${plural(countedAll, 'counted label')} in ${plural(countRows.length, 'row')}` : ''}${storeys.size ? `; the building with its storeys: ${round(buildingM, 1)} m` : ''}`,
+    summary: `bill of ${plural(floors.length, 'floor')} from ${plural(sheets.length, 'sheet')}: ${round(billM, 1)} m in ${plural(systemsN, 'system')}${onceAll ? `, ${round(onceAll, 1)} m drawn on two sheets counted once` : ''}${anyOutside ? `; ${outsideMetres} m outside the approved quantity, in no total` : ''}${unassignedAll > 0 ? `; ${round(unassignedAll, 1)} m unassigned, in no total` : ''}${counts.length ? `; ${plural(countedAll, countsSymbols ? 'counted item' : 'counted label')} in ${plural(countRows.length, 'row')}` : ''}${storeys.size ? `; the building with its storeys: ${round(buildingM, 1)} m` : ''}`,
     head: {
       workbook: xlsxPath,
+      ...(saved ? { saved } : {}),
       workbook_sheets: workbookSheets,
       set_total_m: setMetres,
       ...(storeys.size ? { building_total_m: round(buildingM, 1) } : {}),

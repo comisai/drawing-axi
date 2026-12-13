@@ -81,6 +81,7 @@ import {
   round,
   save,
   scaleOf,
+  seal,
   str,
   strokesOf,
 } from './common.ts';
@@ -894,6 +895,8 @@ export const symbolParts = (input: CommandInput): string =>
 
 export function symbols(input: CommandInput, keepParts = false): string {
   // The kinds sheet is checked before the sheet is read.
+  const forBill = input.values['for-bill'] === true;
+  if (forBill && !input.values.save) throw usage('--for-bill needs --save.');
   const kindsFlag = str(input.values, 'kinds-out');
   const keyFlag = str(input.values, 'key');
   if (kindsFlag !== undefined && !/\.png$/i.test(kindsFlag))
@@ -1349,6 +1352,44 @@ export function symbols(input: CommandInput, keepParts = false): string {
       first_at: `${Math.round(k.x)},${Math.round(k.y)}`,
       layer: k.layer,
     }));
+  // Keep positions for bill's exclusions and overlap fits. Without a
+  // specified key, use the same combined symbols and standalone kinds
+  // as the nearby-label pass, never both a mark and its component parts.
+  const billCounts: Array<{ text: string; size: string; places: number[][] }> =
+    [];
+  if (forBill && !key) {
+    // The display threshold for repeated shapes does not apply to a bill.
+    const singles = [...combinedMembers.keys()].filter(
+      (c) => c.count < COMBINED_LEAST,
+    );
+    for (const c of [...combinedRows, ...singles]) {
+      const members = combinedMembers.get(c) ?? [];
+      billCounts.push({
+        text: `${c.shape} (${c.layer})`,
+        size: c.parts,
+        places: members.map((indices) => {
+          for (const i of indices) inCombined.add(i);
+          const { x, y } = centreOf(indices[0] as number);
+          return [x, y];
+        }),
+      });
+    }
+    for (const k of kept) {
+      if (k.shape === 'line' || k.w < SMALLEST_KIND_MM) continue;
+      const positions = k.at
+        .filter((i) => !inCombined.has(i))
+        .map((i) => {
+          const { x, y } = centreOf(i);
+          return [x, y];
+        });
+      if (positions.length)
+        billCounts.push({
+          text: `${k.shape}, ${plural(k.parts, 'part')} (${k.layer})`,
+          size: sizeText(k.w, k.h),
+          places: positions,
+        });
+    }
+  }
   // The key's samples: each symbol in the --key box with the caption beside
   // it (right or left), the parts of one at one place as one, and how many
   // the area outside the key places of each, as `summary` counts a legend
@@ -1373,6 +1414,7 @@ export function symbols(input: CommandInput, keepParts = false): string {
       parts: Part[];
     }
     const spots: KeySpot[] = [];
+    const kindsAt = new Map<number, string>();
     const outside = new Map<
       string,
       {
@@ -1383,7 +1425,7 @@ export function symbols(input: CommandInput, keepParts = false): string {
         first: string;
       }
     >();
-    for (const { layer, g } of counted) {
+    for (const [at, { layer, g }] of counted.entries()) {
       if (g.shape === 'line') continue;
       const x = (g.x0 + g.x1) / 2;
       const y = (g.y0 + g.y1) / 2;
@@ -1391,6 +1433,7 @@ export function symbols(input: CommandInput, keepParts = false): string {
       const h = Math.round(g.short * MM_PER_PT * 2) / 2;
       if (!inKey(x, y)) {
         const k = `${layer}|${g.shape}|${w}|${h}`;
+        if (forBill) kindsAt.set(at, k);
         const had = outside.get(k);
         if (had) had.count++;
         else
@@ -1430,6 +1473,77 @@ export function symbols(input: CommandInput, keepParts = false): string {
       const m = sampleOf(o, parts);
       if (m) matched.set(k, m);
     }
+    const positions = new Map<string, number[][]>();
+    const grouped = new Map<KeySpot, number[][]>();
+    if (forBill) {
+      // A key may show both parts individually as well as the combined
+      // mark. Match each whole kind once, taking each sample part at most
+      // once. Fall back to the outermost matched part for a partial key.
+      const matchGroup = (keys: string[]) => {
+        const first = keys.map((k) => matched.get(k)).find((p) => p);
+        if (!first) return null;
+        let winner = first.spot;
+        let best = 1;
+        let shapes = 0;
+        let difference = Infinity;
+        for (const spot of spots) {
+          if (spot.parts.length < Math.max(2, best)) continue;
+          const available = [...spot.parts];
+          let delta = 0;
+          let exact = 0;
+          for (const k of keys) {
+            const item = outside.get(k);
+            if (!item) continue;
+            const part =
+              sampleOf(item, available, false) ?? sampleOf(item, available);
+            if (!part) continue;
+            if (part.shape === item.shape) exact++;
+            available.splice(available.indexOf(part), 1);
+            delta += Math.abs(part.size - item.size);
+          }
+          const score = spot.parts.length - available.length;
+          if (
+            score > best ||
+            (score > 1 &&
+              score === best &&
+              (exact > shapes || (exact === shapes && delta < difference)))
+          ) {
+            best = score;
+            shapes = exact;
+            difference = delta;
+            winner = spot;
+          }
+        }
+        return winner;
+      };
+      for (const members of combinedMembers.values()) {
+        const winners = new Map<string, KeySpot | null>();
+        for (const indices of members) {
+          const keys = indices.flatMap((i) => kindsAt.get(i) ?? []);
+          if (keys.length < 2) continue;
+          const key = JSON.stringify(keys);
+          if (!winners.has(key)) winners.set(key, matchGroup(keys));
+          const spot = winners.get(key);
+          if (!spot) continue;
+          const { x, y } = centreOf(indices[0] as number);
+          const points = grouped.get(spot) ?? [];
+          points.push([x, y]);
+          grouped.set(spot, points);
+          for (const at of indices) {
+            const kind = kindsAt.get(at);
+            const item = kind && outside.get(kind);
+            if (item) item.count--;
+            kindsAt.delete(at);
+          }
+        }
+      }
+      for (const [at, kind] of kindsAt) {
+        const { x, y } = centreOf(at);
+        const list = positions.get(kind) ?? [];
+        list.push([x, y]);
+        positions.set(kind, list);
+      }
+    }
     keyRows = spots.map((spot) => {
       const own = parts.filter((p) => p.spot === spot);
       const byPart = own.map((p) => ({
@@ -1439,6 +1553,17 @@ export function symbols(input: CommandInput, keepParts = false): string {
           .reduce((t, [, o]) => t + o.count, 0),
       }));
       const main = byPart.reduce((a, b) => (b.n > a.n ? b : a));
+      if (forBill) {
+        const points = [...matched]
+          .flatMap(([k, p]) => (p === main.p ? (positions.get(k) ?? []) : []))
+          .concat(grouped.get(spot) ?? []);
+        main.n = points.length;
+        billCounts.push({
+          text: spot.label?.text.trim() || `${main.p.shape} (${main.p.style})`,
+          size: main.p.sizeText,
+          places: points,
+        });
+      }
       const others =
         main.n > 0
           ? []
@@ -1482,7 +1607,7 @@ export function symbols(input: CommandInput, keepParts = false): string {
     y: Math.round((t.box.y0 + t.box.y1) / 2),
   }));
   // The saved copy holds every symbol's place, not only the first of a kind.
-  const saved = save(input.io, str(input.values, 'save'), {
+  const record = {
     file: name,
     symbols: rows,
     ...(candidateRows.length ? { candidates: candidateRows } : {}),
@@ -1504,7 +1629,14 @@ export function symbols(input: CommandInput, keepParts = false): string {
       : {}),
     ...(levelTags.length ? { level_tags: levelPlaces } : {}),
     ...(key ? { key: keyRows } : {}),
-  });
+  };
+  const saved = save(
+    input.io,
+    str(input.values, 'save'),
+    forBill
+      ? seal({ ...record, page: sheet.page, bill_counts: billCounts })
+      : record,
+  );
   const pairs = pairsOf(levelTags);
   const levelLine = levelTags.length
     ? `${plural(levelTags.length, 'level tag')} (T.L./I.L.${pairs ? `, ${pairs} of them pairs` : ''}): pipe levels, not manholes, drains or fixtures. ${levels.size ? `${plural(levels.size, 'group')} drawn round them ${levels.size === 1 ? 'is' : 'are'} left out of the counts` : 'No group is drawn round them'}`

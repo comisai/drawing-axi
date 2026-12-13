@@ -51,8 +51,8 @@ export const CACHE_BYTES = 1024 * 1024 * 1024;
 export const CACHE_ENTRIES = 256;
 /** A temporary file left by a command that was stopped is removed after this. */
 const STALE_MS = 60 * 60 * 1000;
-const ENTRY = /^[0-9a-f]{64}\.sheet$/;
-const TEMPORARY = /^[0-9a-f]{64}\.sheet\.[0-9a-f]+\.tmp$/;
+const ENTRY = /^[0-9a-f]{64}\.(?:sheet|step)$/;
+const TEMPORARY = /^[0-9a-f]{64}\.(?:sheet|step)\.[0-9a-f]+\.tmp$/;
 
 /**
  * The folder entries are kept in, or null when the cache is off.
@@ -78,6 +78,25 @@ export function cacheFolder(env: NodeJS.ProcessEnv): string | null {
 export interface CacheOptions {
   maxBytes?: number;
   maxEntries?: number;
+}
+
+/** The entry's name: the file's bytes, the page, and what wrote it. */
+export function sheetKeyOf(
+  data: Uint8Array,
+  page: number,
+  includeOff = false,
+): string {
+  return createHash('sha256')
+    .update(
+      `drawing-axi ${VERSION} sheet ${FORMAT} page ${page} includeOff ${includeOff}\n`,
+    )
+    .update(data)
+    .digest('hex');
+}
+
+export interface Step<T> {
+  get(): T | null;
+  put(record: T): void;
 }
 
 export class SheetCache {
@@ -122,19 +141,45 @@ export class SheetCache {
     );
   }
 
-  /** The entry's name: the file's bytes, the page, and what wrote it. */
-  keyOf(data: Uint8Array, page: number, includeOff = false): string {
-    return createHash('sha256')
+  readonly keyOf = sheetKeyOf;
+
+  /** Inputs are flat command options. Order keys, never repeated flag values. */
+  step<T extends object>(
+    sheetKey: string,
+    name: 'area' | 'scale',
+    values: Record<string, unknown>,
+  ): Step<T> {
+    const args = JSON.stringify(values, Object.keys(values).sort());
+    const key = createHash('sha256')
       .update(
-        `drawing-axi ${VERSION} sheet ${FORMAT} page ${page} includeOff ${includeOff}\n`,
+        `drawing-axi ${VERSION} step ${FORMAT} ${sheetKey}\n${name}\n${args}`,
       )
-      .update(data)
       .digest('hex');
+    return {
+      get: () =>
+        this.read(key, 'step', (data) => {
+          const value = new Reader(data).text();
+          return value && typeof value === 'object' && !Array.isArray(value)
+            ? (value as T)
+            : null;
+        }),
+      put: (record) => this.write(key, 'step', (w) => w.text(record)),
+    };
   }
 
   /** The sheet kept under this key, or null. */
   get(key: string): Sheet | null {
-    const path = join(this.dir, `${key}.sheet`);
+    return this.read(key, 'sheet', (payload) =>
+      readPayload(new Reader(payload)),
+    );
+  }
+
+  private read<T>(
+    key: string,
+    kind: 'sheet' | 'step',
+    decode: (data: Uint8Array) => T | null,
+  ): T | null {
+    const path = join(this.dir, `${key}.${kind}`);
     let fd: number;
     try {
       fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -157,29 +202,44 @@ export class SheetCache {
     } catch {
       return null;
     } finally {
-      closeSync(fd);
+      try {
+        closeSync(fd);
+      } catch {}
     }
     if (keyIn(data) !== key) return null;
-    const sheet = decodeSheet(data);
-    if (sheet) {
+    let result: T | null;
+    try {
+      const payload = checkedPayload(data);
+      if (!payload) return null;
+      result = decode(payload);
+    } catch {
+      return null;
+    }
+    if (result) {
       // Recently used: the last entries dropped.
       try {
         const now = new Date();
         utimesSync(path, now, now);
       } catch {}
     }
-    return sheet;
+    return result;
   }
 
   /** Keep the sheet under this key. Never fails the command. */
   put(key: string, sheet: Sheet): void {
+    if (pointsOf(sheet) * 8 > this.maxBytes / 4) return;
+    this.write(key, 'sheet', (w) => writeSheet(sheet, w));
+  }
+
+  private write(
+    key: string,
+    kind: 'sheet' | 'step',
+    encode: (writer: Writer) => void,
+  ): void {
     let temporary: string | undefined;
     let fd: number | undefined;
     try {
-      // Most of an entry is its points; a sheet that would take more than
-      // a quarter of the cache is not kept.
-      if (pointsOf(sheet) * 8 > this.maxBytes / 4) return;
-      const path = join(this.dir, `${key}.sheet`);
+      const path = join(this.dir, `${key}.${kind}`);
       // Written whole under another name, then moved into place, so a
       // command running beside this one never reads half an entry.
       temporary = `${path}.${randomBytes(6).toString('hex')}.tmp`;
@@ -192,7 +252,7 @@ export class SheetCache {
       };
       write(new Uint8Array(HEADER));
       const w = new Writer(write);
-      writeSheet(sheet, w);
+      encode(w);
       if (HEADER + w.size > this.maxBytes / 4) return;
       writeAll(out, headerOf(w.size, w.crc, key), 0);
       closeSync(out);
@@ -594,19 +654,25 @@ function keyIn(data: Uint8Array): string {
   return Buffer.from(data.buffer, data.byteOffset + 16, 32).toString('hex');
 }
 
+function checkedPayload(data: Uint8Array): Uint8Array | null {
+  if (data.length < HEADER) return null;
+  const head = new DataView(data.buffer, data.byteOffset, HEADER);
+  if (head.getUint32(0, true) !== MAGIC) return null;
+  if (head.getUint32(4, true) !== FORMAT) return null;
+  const size = head.getUint32(8, true);
+  if (HEADER + size !== data.length) return null;
+  let payload = data.subarray(HEADER);
+  if (crc32(payload) !== head.getUint32(12, true)) return null;
+  // Columns are read in place, which needs them on a multiple of 8.
+  if (payload.byteOffset % 8) payload = Uint8Array.from(payload);
+  return payload;
+}
+
 /** The sheet in an entry, or null when it is not a whole, valid entry. */
 export function decodeSheet(data: Uint8Array): Sheet | null {
   try {
-    if (data.length < HEADER) return null;
-    const head = new DataView(data.buffer, data.byteOffset, HEADER);
-    if (head.getUint32(0, true) !== MAGIC) return null;
-    if (head.getUint32(4, true) !== FORMAT) return null;
-    const size = head.getUint32(8, true);
-    if (HEADER + size !== data.length) return null;
-    let payload = data.subarray(HEADER);
-    if (crc32(payload) !== head.getUint32(12, true)) return null;
-    // Columns are read in place, which needs them on a multiple of 8.
-    if (payload.byteOffset % 8) payload = Uint8Array.from(payload);
+    const payload = checkedPayload(data);
+    if (!payload) return null;
     return readPayload(new Reader(payload));
   } catch {
     return null;
