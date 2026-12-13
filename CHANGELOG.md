@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.2
+
+- Trace each room and pocket inside its own bounds, scan grid rows consecutively and index symbol captions once per sheet. Grid resolution and measurement rules stay the same.
+- Reuse scale and area results between summaries when their inputs match. Node can reuse compiled modules in the private cache. `DRAWING_AXI_CACHE=off` disables both.
+- `summary --remember` and `bill --save` record reusable options for `--again`. Give file paths again on every call.
+- `bill --full` now lists every unfiled kind. The short check points to the complete list. Unmatched `--not-quantity` entries are reported together. `--not-quantity-file` accepts UTF-8 lines.
+- `symbols --for-bill --save` writes sealed counts for `bill --counts`. `bill --preflight` checks for omitted rooms and zero placements.
+
 ## 0.4.1
 
 - `bill` and `bill --check` report the layer, hex colour and nearest colour key for each selector behind a question. Unassigned includes those fields alongside the original measurements.
