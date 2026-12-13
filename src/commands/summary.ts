@@ -6,6 +6,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
+import { SheetCache } from '../drawing/cache.ts';
 import { isFill } from '../drawing/hatch.ts';
 import {
   captionBeside,
@@ -91,6 +92,7 @@ import {
   bandsOf,
   captionName,
   clipStrokes,
+  deadlineOf,
   inBox,
   knockoutRows,
   knockoutsOf,
@@ -834,7 +836,7 @@ interface Filled {
  * to read as a picture page.
  */
 function filledSheet(
-  values: Values,
+  readScale: () => Scale,
   sheet: Sheet,
   excluded: Box[],
 ): Filled | null {
@@ -842,7 +844,7 @@ function filledSheet(
   if (!sheet.fills.some((f) => !isPale(f.color))) return null;
   let scale: Scale | null = null;
   try {
-    scale = scaleOf(values, sheet);
+    scale = readScale();
   } catch (error) {
     if (!(error instanceof AxiError) || error.code !== 'scale_unknown')
       throw error;
@@ -1286,7 +1288,7 @@ export async function summary(input: CommandInput): Promise<string> {
     } catch (error) {
       legendFromError(error, legendFrom.file);
     }
-  const { sheet, name } = openSheet(input);
+  const { sheet, name, sheetKey } = openSheet(input);
   // Systems the caller names: by --system, and the rows of the legend on
   // another sheet that match a plan layer. A --system wins where both take
   // one line.
@@ -1326,6 +1328,10 @@ export async function summary(input: CommandInput): Promise<string> {
   // A size written alone sizes a run when it lies on that run and on no
   // other (basis plain). measure leaves it out unless --plain is given.
   const sizing: Values = { 'plain-one': true };
+  const cache = SheetCache.open(io.env);
+  const deadline = deadlineOf(io);
+  const readScale = () =>
+    scaleOf(shared, sheet, cache?.step<Scale>(sheetKey, 'scale', shared));
   // Each reading command runs on the page already read, and its --save
   // record is kept in memory. A command that cannot answer leaves a gap.
   const gaps: string[] = [];
@@ -1334,9 +1340,20 @@ export async function summary(input: CommandInput): Promise<string> {
     values: Values,
     key: string,
   ): Promise<Json | null> => {
+    const args = { ...shared, ...values };
+    // Area saves include the file name. Only the nested command's inputs
+    // count here, so a new system or key does not invalidate its floor.
+    const step =
+      command === area
+        ? cache?.step<Json>(sheetKey, 'area', { ...args, file: name })
+        : undefined;
+    const inTime = () =>
+      deadline === undefined || io.now().getTime() <= deadline;
+    const cached = step && inTime() ? step.get() : null;
+    if (cached) return cached;
     try {
       await command({
-        values: { ...shared, ...values, save: key },
+        values: { ...args, save: key },
         positionals: [file],
         tokens: [],
         io,
@@ -1347,7 +1364,10 @@ export async function summary(input: CommandInput): Promise<string> {
       gaps.push(`${key}: ${error.message}`);
       return null;
     }
-    return (kept.get(key) as Json | undefined) ?? null;
+    const record = (kept.get(key) as Json | undefined) ?? null;
+    // A deadline can interrupt the search for wall candidates.
+    if (step && record && inTime()) step.put(record);
+    return record;
   };
   const picture = async (values: Values): Promise<Json | null> => {
     if (outFlag === undefined) return null;
@@ -1360,7 +1380,7 @@ export async function summary(input: CommandInput): Promise<string> {
     return decode(shown) as Json;
   };
 
-  const filled = filledSheet(input.values, sheet, excluded);
+  const filled = filledSheet(readScale, sheet, excluded);
   if (filled)
     return filledSummary(
       input,
@@ -1424,7 +1444,7 @@ export async function summary(input: CommandInput): Promise<string> {
 
   let scale: Scale | null = null;
   try {
-    scale = scaleOf(input.values, sheet);
+    scale = readScale();
   } catch (error) {
     if (!(error instanceof AxiError) || error.code !== 'scale_unknown')
       throw error;

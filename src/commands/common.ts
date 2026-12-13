@@ -12,7 +12,7 @@ import {
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import type { CommandInput, Io, Values } from '../cli/table.ts';
-import { SheetCache } from '../drawing/cache.ts';
+import { SheetCache, type Step, sheetKeyOf } from '../drawing/cache.ts';
 import {
   DeadlinePassed,
   DrawingTooLarge,
@@ -340,6 +340,7 @@ export function deadlineOf(io: Io): number | undefined {
 }
 
 export interface OpenedSheet extends Opened {
+  sheetKey: string;
   sheet: Sheet;
 }
 
@@ -380,31 +381,40 @@ export function openSheet(
       throw new DeadlinePassed();
     // A sheet read by an earlier command of this process is kept in memory.
     const includeOff = input.values['include-off'] === true;
-    const memoKey = `${includeOff}:${page}:${createHash('sha256').update(opened.doc.buf).digest('hex')}`;
-    if (sheetMemo?.key === memoKey)
-      return { ...opened, sheet: sheetMemo.sheet };
-    // A sheet read by an earlier command on the same file is kept.
+    const sheetKey = sheetKeyOf(opened.doc.buf, page, includeOff);
+    if (sheetMemo?.key === sheetKey)
+      return { ...opened, sheetKey, sheet: sheetMemo.sheet };
     const cache = SheetCache.open(input.io.env);
-    const key = cache?.keyOf(opened.doc.buf, page, includeOff);
-    const kept = key === undefined ? null : (cache?.get(key) ?? null);
+    const kept = cache?.get(sheetKey);
     if (kept) {
-      remember(memoKey, kept);
-      return { ...opened, sheet: kept };
+      remember(sheetKey, kept);
+      return { ...opened, sheetKey, sheet: kept };
     }
     const sheet = readSheet(opened.doc, page - 1, {
       includeOff,
       ...(deadline === undefined ? {} : { deadline }),
       now: () => input.io.now().getTime(),
     });
-    if (key !== undefined) cache?.put(key, sheet);
-    remember(memoKey, sheet);
-    return { ...opened, sheet };
+    cache?.put(sheetKey, sheet);
+    remember(sheetKey, sheet);
+    return { ...opened, sheetKey, sheet };
   } catch (error) {
     throw readerError(error);
   }
 }
 
-export function scaleOf(values: Values, sheet: Sheet): Scale {
+// The commands within a summary ask for the same scale repeatedly.
+// A view may give a different ratio, so match both overrides.
+const scales = new WeakMap<
+  Sheet,
+  { ratio: number | undefined; ptPerM: number | undefined; scale: Scale }
+>();
+
+export function scaleOf(
+  values: Values,
+  sheet: Sheet,
+  step?: Step<Scale>,
+): Scale {
   const scaleText = str(values, 'scale');
   let ratio: number | undefined;
   if (scaleText !== undefined) {
@@ -418,10 +428,19 @@ export function scaleOf(values: Values, sheet: Sheet): Scale {
       ? undefined
       : positiveNumber(values, 'pt-per-m', 1, 1_000_000);
   try {
-    return sheetScale(sheet, {
-      ...(ratio === undefined ? {} : { ratio }),
-      ...(ptPerM === undefined ? {} : { ptPerM }),
-    });
+    const memo = scales.get(sheet);
+    if (memo && memo.ratio === ratio && memo.ptPerM === ptPerM)
+      return memo.scale;
+    const cached = step?.get();
+    const scale =
+      cached ??
+      sheetScale(sheet, {
+        ...(ratio === undefined ? {} : { ratio }),
+        ...(ptPerM === undefined ? {} : { ptPerM }),
+      });
+    if (!cached) step?.put(scale);
+    scales.set(sheet, { ratio, ptPerM, scale });
+    return scale;
   } catch (error) {
     if (error instanceof ScaleUnknown) {
       const caption = error.bar ? [...error.bar].slice(0, 80).join('') : '';

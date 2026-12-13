@@ -7,13 +7,16 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { SheetCache } from '../../src/drawing/cache.ts';
 import type { Sheet } from '../../src/drawing/model.ts';
+import { roomPlan } from '../fixtures/plan.ts';
 import { oddDrawing, sampleDrawing } from '../fixtures/sample.ts';
 import { body, rowsOf, runBinary, sampleSheet, tempDir } from '../helpers.ts';
 
@@ -152,4 +155,76 @@ describe('Cache: between commands', () => {
     // And keeps a good copy again.
     assert.ok(statSync(entry).size > 100);
   });
+});
+
+it('reuses area and scale across systems, but remeasures changed geometry', async () => {
+  const dir = tempDir(),
+    cache = join(dir, 'cache');
+  const plan = join(dir, 'plan.pdf');
+  writeFileSync(plan, roomPlan(2, 3, 16));
+  const steps = () =>
+    readdirSync(cache)
+      .filter((n) => n.endsWith('.step'))
+      .sort();
+  async function run(flags: string[], folder = cache) {
+    const result = await runBinary(
+      [
+        'summary',
+        'plan.pdf',
+        '--save',
+        's.json',
+        '--xlsx',
+        's.xlsx',
+        '--force',
+        ...flags,
+      ],
+      dir,
+      { DRAWING_AXI_CACHE: folder },
+    );
+    assert.equal(result.code, 0, result.stdout);
+    return [
+      result.stdout,
+      readFileSync(join(dir, 's.json')),
+      readFileSync(join(dir, 's.xlsx')),
+    ];
+  }
+  const flags = ['--system', 'First=P-PIPE-0'];
+  assert.deepEqual(await run(flags), await run(flags, 'off'));
+  const initial = steps();
+  assert.equal(initial.length, 2);
+  const changed = ['--system', 'Other=P-PIPE-1'];
+  const cold = await run(changed, 'off');
+  assert.deepEqual(await run(changed), cold);
+  assert.deepEqual(steps(), initial);
+  for (const n of initial) writeFileSync(join(cache, n), 'broken');
+  assert.deepEqual(await run(changed), cold);
+  for (const n of initial) assert.ok(statSync(join(cache, n)).size > 48);
+  const exclude = [...changed, '--exclude', '1,1,5,5'];
+  assert.deepEqual(await run(exclude), await run(exclude, 'off'));
+  assert.equal(steps().length, 3);
+  const scale = ['--scale', '1:90'];
+  assert.deepEqual(await run(scale), await run(scale, 'off'));
+  assert.equal(steps().length, 5);
+  writeFileSync(plan, roomPlan(2, 4, 16));
+  assert.deepEqual(await run(flags), await run(flags, 'off'));
+  assert.equal(steps().length, 7);
+});
+
+it('starts with a private compile cache and skips an unsafe compile folder', async () => {
+  const dir = tempDir(),
+    cache = join(dir, 'cache'),
+    compile = join(cache, 'compile');
+  const run = () => runBinary(['help'], dir, { DRAWING_AXI_CACHE: cache });
+  const cold = await runBinary(['help'], dir, { DRAWING_AXI_CACHE: 'off' });
+  assert.equal(existsSync(cache), false);
+  assert.deepEqual(await run(), cold);
+  assert.equal(statSync(compile).mode & 0o777, 0o700);
+  const unsafe = tempDir(),
+    other = tempDir();
+  symlinkSync(other, join(unsafe, 'compile'));
+  assert.deepEqual(
+    await runBinary(['help'], dir, { DRAWING_AXI_CACHE: unsafe }),
+    cold,
+  );
+  assert.deepEqual(readdirSync(other), []);
 });

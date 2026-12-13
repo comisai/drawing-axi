@@ -257,3 +257,43 @@ describe('Cache: where it is kept', () => {
     );
   });
 });
+
+it('checks step keys, complete payloads and the shared eviction limits', () => {
+  const dir = tempDir();
+  const cache = SheetCache.at(dir, { maxEntries: 2 });
+  assert.ok(cache);
+  const sheet = cache.keyOf(sampleDrawing(), 1);
+  const step = cache.step(sheet, 'area', {
+    scale: '1:50',
+    exclude: ['a', 'b'],
+  });
+  step.put({ rooms: [1, 2] });
+  const file = join(dir, readdirSync(dir)[0] as string);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(
+    cache.step(sheet, 'area', { exclude: ['a', 'b'], scale: '1:50' }).get(),
+    { rooms: [1, 2] },
+  );
+  assert.equal(
+    cache.step(sheet, 'area', { exclude: ['b', 'a'], scale: '1:50' }).get(),
+    null,
+  );
+  assert.equal(
+    cache.step(sheet, 'scale', { scale: '1:50', exclude: ['a', 'b'] }).get(),
+    null,
+  );
+  const data = readFileSync(file);
+  data[data.length - 1] = 1;
+  writeFileSync(file, data);
+  assert.equal(step.get(), null);
+  utimesSync(file, 1, 1);
+  cache.put(sheet, sampleSheet());
+  cache.step(sheet, 'scale', {}).put({ ratio: 50 });
+  assert.equal(readdirSync(dir).length, 2);
+  assert.ok(cache.get(sheet));
+  const tiny = SheetCache.at(tempDir(), { maxBytes: 512 });
+  assert.ok(tiny);
+  const large = tiny.step(sheet, 'area', {});
+  large.put({ rooms: 'a'.repeat(512) });
+  assert.equal(large.get(), null);
+});
