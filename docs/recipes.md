@@ -303,6 +303,65 @@ drawing-axi bill G=site.json G=building.json --overlap overlap.json --rooms --xl
 
 When the owner asks for fixtures and a sheet shows rooms but no fixture symbols, give its rooms by name and count. `--rooms` adds a `Rooms` sheet: each room name the summaries read, its count per floor by named closed spaces, and the building's count by storeys, with sheets of one floor netted through their overlap. Names that read as codes (no word of three letters, or a pipe size) are left out and named in `rooms_left_out`; when the sheet names rooms by short codes such as `WC`, give `--room-names 'WC|Bath'` to count exactly those. If the closed spaces only hold equipment, give `--room-names ''`. When `bill --labels` flags a room label that sits near a symbol or is counted on another floor, check whether it needs a quantity row on this floor.
 
+## A comparison workbook from two CSV tables
+
+Put the following files together. Each compares two revisions for one area. The first data row is the figure to show on the opening sheet.
+
+```sh
+printf 'item,a,b\nPanels,10,12\n' > west.csv
+printf 'item,a,b\nPanels,8,8\n' > east.csv
+```
+
+Save this as `layout.json` in the same folder.
+
+```json
+{
+  "title": "Revision check",
+  "summary": {
+    "name": "Overview",
+    "title": "Panels by area",
+    "note": "Counts from the two revisions",
+    "callouts": [{"label": "Scope", "text": "West and east areas only."}],
+    "figures": {
+      "heading": "Revision totals",
+      "columns": [
+        {"header": "Area", "kind": "item"},
+        {"header": "First", "kind": "count", "tint": "a"},
+        {"header": "Second", "kind": "count", "tint": "b"},
+        {"header": "Delta", "kind": "difference", "of": ["First", "Second"]}
+      ],
+      "rows": [
+        ["West", {"sheet": "West", "row": 1, "column": "A"}, {"sheet": "West", "row": 1, "column": "B"}, null],
+        ["East", {"sheet": "East", "row": 1, "column": "A"}, {"sheet": "East", "row": 1, "column": "B"}, null]
+      ]
+    },
+    "findings": {"heading": "Review", "rows": [{"label": "West", "text": "Check the two additions."}]},
+    "links": {"heading": "Source tables"},
+    "legend": "Zero means the two counts agree."
+  },
+  "sheets": [
+    {"name": "West", "title": "West area", "back": "Overview", "csv": "west.csv",
+      "columns": [
+        {"csv": "item", "header": "Item", "kind": "item"},
+        {"csv": "a", "header": "A", "kind": "count"},
+        {"csv": "b", "header": "B", "kind": "count"}
+      ]},
+    {"name": "East", "title": "East area", "back": "Overview", "csv": "east.csv",
+      "columns": [
+        {"csv": "item", "header": "Item", "kind": "item"},
+        {"csv": "a", "header": "A", "kind": "count"},
+        {"csv": "b", "header": "B", "kind": "count"}
+      ]}
+  ]
+}
+```
+
+```sh
+drawing-axi workbook --layout layout.json --xlsx comparison.xlsx
+```
+
+Open `Overview`. West shows +2 and East shows 0. A figure reference uses a sheet name, a body row counted from 1 and a displayed column header. Adding title or note rows leaves the reference pointing to the same data. Use `null` in the computed position. The figures table fits up to eight columns. Each link opens the corresponding source sheet, and `back` in its title row returns to the overview.
+
 ## Changing the drawing
 
 `edit` writes a new PDF. It never replaces the file you name. Pass `--check` to read what changed, and `--save` to write that same record as JSON. Confirm from the check. Render only when the check is not enough.

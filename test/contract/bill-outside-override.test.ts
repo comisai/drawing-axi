@@ -156,7 +156,7 @@ before(async () => {
   );
 });
 
-it('keeps the 0.3.28 bill output and workbook bytes without an override', async () => {
+it('keeps the 0.3.28 bill output, cells and stamp without an override', async () => {
   const r = await bill(
     'F1=code.json',
     'F2=he.json',
@@ -168,11 +168,17 @@ it('keeps the 0.3.28 bill output and workbook bytes without an override', async 
   assert.equal(r.code, 0, r.stdout);
   const sha = (data: string | Buffer) =>
     createHash('sha256').update(data).digest('hex');
+  // The 0.4.0 styles change the zip bytes. Compare the contents read from
+  // the original workbook, including formula text and all custom properties.
+  const { sheets, properties } = readWorkbookValues(read('baseline.xlsx'));
   assert.deepEqual(
-    [sha(r.stdout.replaceAll(dir, '<worktree>')), sha(read('baseline.xlsx'))],
+    [
+      sha(r.stdout.replaceAll(dir, '<worktree>')),
+      sha(JSON.stringify([sheets, [...properties]])),
+    ],
     [
       '0e47cc0f79d4f2259cc64533d60e18837879b8ee42a6ec2091fd0697a26266de',
-      'a1d6fb2b68874a8c6ffeb99206d0d5e2bc428da3e88e066be329b545a9c5f015',
+      '11ea893e94f6a2b7d15a65feca79bc5a3c9160a28d24dc6f395fa2ebb77f20ef',
     ],
   );
 });

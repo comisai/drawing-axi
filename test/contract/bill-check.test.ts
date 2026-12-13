@@ -9,7 +9,13 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { seal } from '../../src/commands/common.ts';
-import { type Resave, readWorkbook, resave } from '../fixtures/xlsx.ts';
+import {
+  type Resave,
+  readWorkbook,
+  resave,
+  styleOf,
+  type Workbook,
+} from '../fixtures/xlsx.ts';
 import { body, fixtureFolder, type Ran, runBinary } from '../helpers.ts';
 
 let dir: string;
@@ -287,4 +293,260 @@ describe('bill --check', () => {
     assert.equal(r.code, 1);
     assert.equal(body(r.stdout).code, 'not_found');
   });
+});
+
+/** Read every operand (including interior range cells) from the saved workbook. */
+function evaluated(book: Workbook, name: string, formula: string) {
+  const inputs: unknown[] = [];
+  function get(ref: string | undefined) {
+    assert.ok(ref);
+    const match = /^(?:'(.+)'!)?([A-Z])(\d+)$/.exec(ref);
+    assert.ok(match, ref);
+    const sheet = match[1]?.replaceAll("''", "'") ?? name;
+    const rows = book.sheets.get(sheet);
+    assert.ok(rows);
+    const row = Number(match[3]);
+    assert.ok(match[2]);
+    const value = rows[row - 1]?.[match[2].charCodeAt(0) - 65] ?? null;
+    const header = rows.findIndex((r) => r[1] != null);
+    inputs.push([sheet, match[2], row - header, value]);
+    return value;
+  }
+  function range(ref: string | undefined) {
+    assert.ok(ref);
+    const match = /^([A-Z])(\d+):\1(\d+)$/.exec(ref);
+    assert.ok(match, ref);
+    return Array.from(
+      { length: Number(match[3]) - Number(match[2]) + 1 },
+      (_, i) => get(match[1] + String(Number(match[2]) + i)),
+    );
+  }
+  const add = (xs: unknown[]) =>
+    xs.reduce<number>((total, v) => total + Number(v), 0);
+  function calculate() {
+    const conditional = /^IF\((\w+)="","",(\w+)\*(\w+)\)$/.exec(formula);
+    if (conditional) {
+      const price = get(conditional[1]);
+      const product = Number(get(conditional[2])) * Number(get(conditional[3]));
+      return price == null ? '' : product;
+    }
+    const sum = /^SUM\((.+)\)$/.exec(formula);
+    if (sum) return add(range(sum[1]));
+    const sumIf = /^SUMIF\(([^,]+),"(.*)",(.+)\)$/.exec(formula);
+    if (sumIf) {
+      const keys = range(sumIf[1]);
+      return add(
+        range(sumIf[3]).filter((_, i) => (keys[i] ?? '') === sumIf[2]),
+      );
+    }
+    return add(
+      formula
+        .split('+')
+        .map((term) =>
+          term
+            .split('*')
+            .reduce((p, f) => p * Number(/^\d+$/.test(f) ? f : get(f)), 1),
+        ),
+    );
+  }
+  return { value: calculate(), inputs };
+}
+
+it('moves every formula and operand with its table, preserving values and answer', async () => {
+  for (const lang of ['en', 'he']) {
+    const base = lang === 'en' ? 'bill.xlsx' : 'bill-he.xlsx';
+    const file = `shift-${lang}.xlsx`;
+    const title = lang === 'en' ? 'Review' : 'בדיקה';
+    const r = await run(
+      'bill',
+      'B1=a.json',
+      '2-3=b.json',
+      '--rows',
+      'rows.csv',
+      '--sheet',
+      'Risks=risks.csv',
+      '--lang',
+      lang,
+      '--title',
+      title,
+      '--note',
+      'Draft',
+      '--xlsx',
+      file,
+    );
+    assert.equal(r.code, 0, r.stdout);
+    await passes(file);
+    const repeated = await run('bill', '--check', file, '--against', base);
+    assert.equal(repeated.code, 1);
+    assert.match(repeated.stdout, /both bills/i);
+    // A spreadsheet editor can remove a filter without changing a stamped cell.
+    again(file, 'filtered.xlsx', {
+      sheet: (_, xml) => xml.replace(/<autoFilter [^>]*\/>/, ''),
+    });
+    await passes('filtered.xlsx');
+    const unfiltered = await run(
+      'bill',
+      '--check',
+      'filtered.xlsx',
+      '--against',
+      base,
+    );
+    assert.match(unfiltered.stdout, /both bills/i);
+    const load = (f: string) => readWorkbook(readFileSync(join(dir, f)));
+    const original = load(base),
+      shifted = load(file);
+    const answer = (b: Workbook) =>
+      b.parts
+        .get('docProps/custom.xml')
+        ?.match(/name="drawing-axi-answer[^<]*<vt:lpwstr>[^<]*/g);
+    assert.deepEqual(answer(shifted), answer(original));
+    for (const [i, name] of original.names.entries()) {
+      const offset = i === 0 ? 2 : 1;
+      const rows = shifted.sheets.get(name);
+      assert.ok(rows);
+      assert.equal(rows[0]?.[0], title);
+      assert.deepEqual(rows.slice(offset), original.sheets.get(name));
+      assert.equal(
+        shifted.formulas.get(name)?.size,
+        original.formulas.get(name)?.size,
+      );
+      for (const [ref, f] of original.formulas.get(name) ?? []) {
+        const row = Number(ref.slice(1)) + offset;
+        const moved = shifted.formulas.get(name)?.get(ref[0] + String(row));
+        assert.ok(moved, ref);
+        const got = evaluated(shifted, name, moved);
+        assert.deepEqual(got, evaluated(original, name, f));
+        assert.equal(got.value, rows[row - 1]?.[ref.charCodeAt(0) - 65]);
+      }
+    }
+    assert.match(styleOf(shifted, 1, 'F4').fill, /FFE4F3EE/);
+    assert.match(styleOf(shifted, 2, 'A3').font, /<b\/>/);
+    assert.match(styleOf(shifted, 3, 'L3').fill, /FFDDF1EC/);
+    assert.match(styleOf(shifted, 4, 'D3').font, /sz val="9"/);
+    again(file, 'edited.xlsx', {
+      sheet: (name, xml) =>
+        name === original.names[0]
+          ? xml.replace(/(<c r="F4"[^>]*><v>)[^<]*/, '$1999')
+          : xml,
+    });
+    await fails('edited.xlsx');
+  }
+});
+
+it('styles summary and rejects multi-line or oversized bands', async () => {
+  const result = await run(
+    'summary',
+    'plan.pdf',
+    '--title',
+    'Draft A',
+    '--note',
+    'Sample',
+    '--xlsx',
+    'title.xlsx',
+  );
+  assert.equal(result.code, 0, result.stdout);
+  await passes('title.xlsx', 'drawing-axi summary');
+  const book = readWorkbook(readFileSync(join(dir, 'title.xlsx')));
+  for (const [i, name] of book.names.entries()) {
+    const rows = book.sheets.get(name);
+    assert.ok(rows);
+    assert.equal(rows[0]?.[0], 'Draft A');
+    assert.equal(rows[1]?.[0] === 'Sample', i === 0);
+  }
+  for (const args of [
+    ['bill', 'B1=a.json', '--title', 'a\nb'],
+    ['summary', 'plan.pdf', '--note', 'x'.repeat(401)],
+  ]) {
+    const r = await run(...args, '--xlsx', 'bad.xlsx');
+    assert.equal(r.code, 2);
+    assert.match(r.stdout, /one line|400/);
+  }
+});
+
+it('keeps rooms, unassigned amounts and outside rows separate under bands', async () => {
+  writeFileSync(
+    join(dir, 'mixed.json'),
+    JSON.stringify(
+      seal({
+        ...summary('mixed.pdf'),
+        room_names: [
+          {
+            room: 'Studio',
+            places: [
+              [100, 100],
+              [300, 100],
+            ],
+          },
+        ],
+        totals: { assigned: 55, unassigned: 10, unassigned_share_pct: 15.4 },
+        unassigned: [
+          {
+            selector: 'X@#888888',
+            length_m: 10,
+            runs: 1,
+            share_pct: 15.4,
+            labels: '-',
+            legend: false,
+          },
+        ],
+      }),
+    ),
+  );
+  writeFileSync(
+    join(dir, 'extra.csv'),
+    'floor,description,unit,quantity,outside\nF1,Add-on,each,7,by others\n',
+  );
+  for (const [name, flags] of [
+    ['short', []],
+    ['long', ['--title', 'Review', '--note', 'Pending']],
+    ['note', ['--note', 'Draft']],
+  ] as const) {
+    const r = await run(
+      'bill',
+      'F1=mixed.json',
+      '--storeys',
+      'F1=2',
+      '--rows',
+      'extra.csv',
+      ...flags,
+      '--xlsx',
+      `${name}.xlsx`,
+    );
+    assert.equal(r.code, 0, r.stdout);
+    const book = readWorkbook(readFileSync(join(dir, `${name}.xlsx`)));
+    assert.deepEqual(book.names, [
+      'Bill',
+      'Summary',
+      'Rooms',
+      'Coverage',
+      'Unassigned',
+      'Gaps',
+    ]);
+    const first = name === 'long' ? 3 : 2;
+    const billFirst = 2 + flags.length / 2;
+    assert.equal(
+      book.formulas.get('Rooms')?.get(`E${first}`),
+      `C${first}*D${first}`,
+    );
+    assert.equal(
+      book.formulas.get('Unassigned')?.get(`D${first + 1}`),
+      `SUMIF(J${first}:J${first},"",D${first}:D${first})`,
+    );
+    assert.match(styleOf(book, 3, `C${first}`).code ?? '', /^#,##0;/);
+    assert.match(styleOf(book, 5, `E${first}`).code ?? '', /^#,##0\.0##;/);
+    assert.match(styleOf(book, 1, `C${billFirst + 4}`).font, /<i\/>/);
+    assert.match(styleOf(book, 2, `A${first + 3}`).font, /<i\/>/);
+    for (const [sheet, formulas] of book.formulas) {
+      for (const [ref, formula] of formulas) {
+        const result = evaluated(book, sheet, formula);
+        assert.equal(
+          result.value,
+          book.sheets.get(sheet)?.[Number(ref.slice(1)) - 1]?.[
+            ref.charCodeAt(0) - 65
+          ],
+          formula,
+        );
+      }
+    }
+  }
 });

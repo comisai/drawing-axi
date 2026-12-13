@@ -22,6 +22,7 @@ import { measure, runs } from '../commands/measure.ts';
 import { overlap } from '../commands/overlap.ts';
 import { summary } from '../commands/summary.ts';
 import { renderCommand, symbols } from '../commands/symbols.ts';
+import { writeLayout } from '../commands/workbook.ts';
 import { AxiError, usage } from '../errors.ts';
 import { errorText, helpBlock } from '../output/toon.ts';
 import { VERSION } from '../version.ts';
@@ -36,11 +37,16 @@ import {
   usageLine,
 } from './table.ts';
 
+const BAND_FLAGS = {
+  title: { type: 'string', value: '<text>', summary: 'Title on all sheets' },
+  note: { type: 'string', value: '<text>', summary: 'First sheet note' },
+} as const;
+
 const BILL_SCOPE_FLAGS = {
   'bill-scope': {
     type: 'string',
     value: '<scope>',
-    summary: 'Name the trade or scope this bill covers, for --outside-legend',
+    summary: 'Scope for --outside-legend',
   },
   'outside-legend': {
     type: 'string',
@@ -152,17 +158,18 @@ export const COMMANDS: readonly CommandSpec[] = [
       out: {
         type: 'string',
         value: '<file.png|file.svg>',
-        summary: 'Also draw it, labelled',
+        summary: 'Draw with labels',
       },
       risers: {
         type: 'string',
         value: '<words>',
         summary: 'Riser words, default UP|DN|DOWN',
       },
+      ...BAND_FLAGS,
       xlsx: {
         type: 'string',
         value: '<file.xlsx>',
-        summary: 'Also write a workbook',
+        summary: 'Write workbook',
       },
       exclude: {
         ...AREA_FLAGS.exclude,
@@ -171,12 +178,12 @@ export const COMMANDS: readonly CommandSpec[] = [
       'main-view': {
         type: 'string',
         value: '<x0,y0,x1,y1>',
-        summary: "The plan's field",
+        summary: 'Plan field',
       },
       'storey-box': {
         type: 'string',
         value: '<x0,y0,x1,y1>',
-        summary: 'Storeys only in this box',
+        summary: 'Storey box',
       },
       'storey-word': {
         type: 'string',
@@ -187,23 +194,23 @@ export const COMMANDS: readonly CommandSpec[] = [
       'sheet-floors': {
         type: 'string',
         value: '<floors>',
-        summary: "This sheet's own floors",
+        summary: 'Floors shown',
       },
       'list-layer': {
         type: 'string',
         multiple: true,
         value: '<layer>',
-        summary: 'Grey layer to list',
+        summary: 'List grey layer',
       },
       legend: {
         type: 'string',
         value: '<x0,y0,x1,y1>',
-        summary: 'Whole legend box',
+        summary: 'Legend box',
       },
       key: {
         type: 'string',
         value: '<x0,y0,x1,y1>',
-        summary: "The symbol key's box",
+        summary: 'Symbol key box',
       },
       open: {
         type: 'string',
@@ -215,7 +222,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<system>[=<why>]',
-        summary: 'A caller-named system the boxes may empty',
+        summary: 'System the boxes may empty',
       },
       'legend-style-m': {
         type: 'string',
@@ -229,7 +236,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'part-mm': {
         type: 'string',
         value: '<mm>',
-        summary: 'Plan part box mm, default 50',
+        summary: 'Part mm, default 50',
       },
       'cut-share': {
         type: 'string',
@@ -244,20 +251,19 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<name>=<layer>',
-        summary:
-          'Name a system, as --group. Leftover legend styles stay unassigned.',
+        summary: 'Name a system as in --group',
       },
       'legend-from': {
         type: 'string',
         value: '<pdf[:page]>',
-        summary: 'Legend on another sheet',
+        summary: 'Other legend sheet',
       },
       units: { ...UNITS_FLAG, summary: 'Feet; saves stay in metres' },
       page: PAGE_FLAG,
       full: FULL_FLAG,
       save: SAVE_FLAG,
     },
-    summary: 'Scale, systems, symbols, rooms and checks in one call',
+    summary: 'Scale, systems, symbols, rooms and checks',
     run: summary,
   },
   {
@@ -386,7 +392,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       save: SAVE_FLAG,
     },
     summary:
-      'Riser tags with the size written beside each, by series, size and frame, with the legend line of the frame',
+      'Riser tags by series, size and frame, with the frame’s legend line',
     run: tags,
   },
   {
@@ -501,6 +507,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       { name: '[<floor>=]<summary.json>', required: true, variadic: true },
     ],
     flags: {
+      ...BAND_FLAGS,
       xlsx: {
         type: 'string',
         required: true,
@@ -511,13 +518,12 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<overlap.json>',
-        summary: 'A saved overlap of a floor: pipe on both sheets counts once',
+        summary: 'Net a floor’s shared pipe once',
       },
       rows: {
         type: 'string',
         value: '<rows.csv>',
-        summary:
-          'CSV of extra bill or gap rows, with reasons in the outside column',
+        summary: 'Extra bill or gap rows with outside reasons',
       },
       counts: {
         type: 'string',
@@ -529,7 +535,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<#rrggbb|selector>=<system>'",
-        summary: 'File an unassigned colour or layer under a system',
+        summary: 'File a colour or layer by system',
       },
       outside: {
         type: 'string',
@@ -549,7 +555,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<floor>=<n>'",
-        summary: 'Repeat a typical floor n times in the building total',
+        summary: 'Count a floor n times',
       },
       sheet: {
         type: 'string',
@@ -677,8 +683,29 @@ export const COMMANDS: readonly CommandSpec[] = [
       ...BILL_PAIR_FLAGS,
       full: FULL_FLAG,
     },
-    summary: 'A bill workbook from saved summaries, per floor',
+    summary: 'Bill by floor from saved summaries',
     run: bill,
+  },
+  {
+    name: 'workbook',
+    args: [],
+    flags: {
+      layout: {
+        type: 'string',
+        required: true,
+        value: '<layout.json>',
+        summary: 'Sheets and columns, with CSV paths relative to the layout',
+      },
+      xlsx: {
+        type: 'string',
+        required: true,
+        value: '<out.xlsx>',
+        summary: 'Styled workbook to write',
+      },
+      force: { type: 'boolean', summary: 'Replace the output if it exists' },
+    },
+    summary: 'Style CSV tables as a workbook',
+    run: writeLayout,
   },
   {
     name: 'symbols',
@@ -868,7 +895,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       page: PAGE_FLAG,
     },
     summary:
-      'Change labels, pipe widths, lines, arrows, clouds and comments, written to a new PDF and checked by reading it again',
+      'Edit labels, widths, lines, arrows, clouds and comments in a new PDF, then verify it',
     run: edit,
   },
   {

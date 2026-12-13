@@ -7,8 +7,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { stampedWorkbook, stampOf } from '../../src/commands/stamp.ts';
 import { workbook } from '../../src/output/xlsx.ts';
-import { NotWorkbook, readWorkbookValues } from '../../src/output/xlsx-read.ts';
-import { storedZip } from '../fixtures/xlsx.ts';
+import {
+  headerRowOf,
+  NotWorkbook,
+  readWorkbookValues,
+} from '../../src/output/xlsx-read.ts';
+import { resave, storedZip } from '../fixtures/xlsx.ts';
 
 const tables = [
   {
@@ -61,6 +65,7 @@ describe('readWorkbookValues', () => {
     assert.deepEqual(sheets, [
       {
         name: 'Bill',
+        headerRow: 1,
         cells: [
           { ref: 'A1', kind: 's', value: 'item' },
           { ref: 'B1', kind: 's', value: 'quantity' },
@@ -119,7 +124,28 @@ describe('readWorkbookValues', () => {
     // The CRC the zip directory gives the workbook part, made wrong.
     const damaged = Buffer.from(workbook(tables));
     const crc = damaged.lastIndexOf('xl/workbook.xml') - 30;
-    damaged.writeUInt32LE(damaged.readUInt32LE(crc) ^ 1, crc);
+    damaged.writeUInt32LE((damaged.readUInt32LE(crc) ^ 1) >>> 0, crc);
     assert.throws(() => readWorkbookValues(damaged), NotWorkbook);
   });
+});
+
+it('finds the first filtered row and reads moved cells across a resave', () => {
+  assert.equal(headerRowOf('<x:autoFilter ref="$A$4:$D$42"/>'), 4);
+  assert.equal(headerRowOf('<sheetData/>'), 1);
+  assert.ok(tables[0]);
+  const data = workbook([{ ...tables[0], title: 'Review', note: 'Version A' }]);
+  const original = readWorkbookValues(workbook(tables)).sheets[0];
+  assert.ok(original);
+  for (const file of [data, resave(data, { shared: true })]) {
+    const sheet = readWorkbookValues(file).sheets[0];
+    assert.ok(sheet);
+    assert.equal(sheet.headerRow, 3);
+    assert.deepEqual(
+      sheet.cells.slice(2),
+      original.cells.map((c) => ({
+        ...c,
+        ref: c.ref.replace(/\d+$/, (n) => String(Number(n) + 2)),
+      })),
+    );
+  }
 });

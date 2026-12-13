@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- Workbooks have banded rows, number formats by kind, frozen headers, filters and print setup. `bill` and `summary` take `--title` and `--note`. The new `workbook` command turns CSV tables and a JSON layout into a workbook.
+- Readers should take the header row from the start of the sheet’s autofilter range and use row 1 when there is no filter.
+
 ## 0.3.32
 
 - Pair codes and words beside the same legend sample for scope exclusions, including on rotated sheets. Link bare codes through legend wording and recognize Hebrew prefixes and clipped endings in scope evidence.
