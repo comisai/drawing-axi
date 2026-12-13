@@ -440,6 +440,7 @@ export interface AnswerInput {
    * row's text and their metres per floor.
    */
   legendFiled?: ReadonlyArray<{
+    selectors: ReadonlySet<string>;
     code: string;
     row: string;
     floors: Array<[string, number]>;
@@ -460,6 +461,7 @@ export interface AnswerInput {
    * with its distance and the setting, and their metres per floor.
    */
   resembled?: ReadonlyArray<{
+    selectors: ReadonlySet<string>;
     code: string;
     system: string;
     distance: number;
@@ -707,7 +709,13 @@ export function answerOf(a: AnswerInput): Answer {
   // named, with its evidence: a note, not a question.
   const noted = rest.filter((c) => c.question);
   for (const c of noted.slice(0, MAX_LINES)) {
-    const name = describe(c.code, c.selectors, undefined, c.code, c.system);
+    const name = describe(
+      c.code,
+      c.selectors,
+      a.owner ? lines.length + 1 : undefined,
+      c.code,
+      c.system,
+    );
     colourLine('note', c.code, c.floors, (amounts) =>
       evidence(c, false, name, amounts),
     );
@@ -856,16 +864,16 @@ export function answerOf(a: AnswerInput): Answer {
     line('note', null, w.more(notesDiffer.length - MAX_LINES, w.notesWord));
   // Colours filed by the legend's colour: always named, any length.
   const legendFiled = a.legendFiled ?? [];
-  for (const f of legendFiled)
-    line(
-      'note',
+  for (const f of legendFiled) {
+    const name = describe(
       f.code,
-      w.legendFiled(
-        f.code,
-        f.row,
-        f.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
-      ),
+      f.selectors,
+      a.owner ? lines.length + 1 : undefined,
     );
+    colourLine('note', f.code, f.floors, (amounts) =>
+      w.legendFiled(name, f.row, amounts),
+    );
+  }
   // Pipe whose building or floor is open: each name once, always asked.
   const open = a.open ?? [];
   for (const o of open) {
@@ -888,18 +896,16 @@ export function answerOf(a: AnswerInput): Answer {
   }
   // Colours filed by resemblance: always named, any length.
   const resembled = a.resembled ?? [];
-  for (const f of resembled)
-    line(
-      'note',
+  for (const f of resembled) {
+    const name = describe(
       f.code,
-      w.resembled(
-        f.code,
-        f.system,
-        f.distance,
-        f.within,
-        f.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
-      ),
+      f.selectors,
+      a.owner ? lines.length + 1 : undefined,
     );
+    colourLine('note', f.code, f.floors, (amounts) =>
+      w.resembled(name, f.system, f.distance, f.within, amounts),
+    );
+  }
   const boxedByColour = new Map<
     string,
     { floors: Map<string, number>; labels: Set<string>; selectors: Set<string> }

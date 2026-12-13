@@ -185,3 +185,53 @@ export function captionSheet(o: SheetOptions, k: typeof captions) {
     },
   };
 }
+
+export const filedColours = {
+  legendFiled: true,
+  resembled: true,
+  noted: true,
+  asked: true,
+};
+
+export function filedColoursSheet(o: SheetOptions, k: typeof filedColours) {
+  const { m, c, comments, words, random, legend, finish } = plan(o);
+  const box = legend(0x0040d9, words.legend[0]);
+  const x = 80 + Math.round(random() * 10);
+  const line = (colour: number, y: number, length: number) =>
+    c.pen(colour, 1).line(x, y, x + m * length, y);
+  for (let i = 0; i < 6; i++) line(0x0040d9, 100 + i * 45, 18);
+  if (k.legendFiled) line(0x0040d9, 390, 3);
+  if (k.resembled) {
+    c.pen(0x0050df, 0.1);
+    c.polyline(
+      [
+        [x, 430],
+        [x + 5 * m, 430],
+        [x + 5 * m, 435],
+        [x, 435],
+      ],
+      'f',
+    );
+  }
+  if (k.noted) {
+    for (const y of [490, 540]) {
+      line(0x00bfff, y, 2);
+      comments.push({
+        x0: x + 3,
+        x1: x + 42,
+        y0: y - 8,
+        y1: y - 1,
+        text: `${words.cold} ${o.units === 'inch' ? '3"' : 'Ø90'}`,
+      });
+    }
+    line(0x00bfff, 590, 1);
+  }
+  if (k.asked) line(0xff00ff, 650, 10);
+  const notes = Number(k.legendFiled) + Number(k.resembled) + Number(k.noted);
+  return {
+    pdf: finish(),
+    legend: box,
+    words,
+    expect: { notes, rows: notes + Number(k.asked) },
+  };
+}

@@ -623,7 +623,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'owner-labels': {
         type: 'string',
         value: '<json>',
-        summary: 'Owner wording',
+        summary: 'Label colour questions and filing notes',
       },
       'ask-over': {
         type: 'string',

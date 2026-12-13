@@ -327,6 +327,7 @@ drawing-axi bill --check priced.xlsx
 ```
 
 Match each colour question to the `ask_selectors` rows with its `answer_row`, counting the answer table from 1.
+Read the linked line’s `kind`. A `note` names a colour filed by the legend, filed by resemblance or labelled below the threshold. Ask only about `ask` lines and the remaining codes in `must_ask`.
 Keep the selector for filing. Give the owner the label and the measured length, then ask what the layer represents.
 For example, “The pink outline measures 8 m on the ground floor. What does it mark, and should we include it?”
 If the workbook already exists, `drawing-axi bill --check priced.xlsx --owner-labels words.json` gives the labels without changing the file.

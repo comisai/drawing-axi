@@ -5245,6 +5245,7 @@ export async function bill(input: CommandInput): Promise<string> {
         ? [
             {
               code: key,
+              selectors: filedSelectors.get(key) ?? new Set([key]),
               system: r.system,
               distance: r.distance,
               within: r.within,
@@ -5262,6 +5263,7 @@ export async function bill(input: CommandInput): Promise<string> {
     ),
     legendFiled: [...legendFiled].map(([key, f]) => ({
       code: f.code,
+      selectors: filedSelectors.get(key) ?? new Set([key]),
       row: f.row,
       floors: floors
         .map((floor): [string, number] => [

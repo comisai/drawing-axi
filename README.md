@@ -451,6 +451,8 @@ All three maps are optional. Use at least one.
 - `words` supplies the new column headings, status and filing words, and literal phrases in saved checks, settings and instructions. Include the dashes in flag names such as `--overlap` or `--counts`. Matching is case sensitive and uses the longest phrase first. Omitted words keep the existing text for `--lang`.
 
 The file can be up to 1 MB, with at most 1,000 layers and 128 words. Keys and values are non-empty strings up to 160 UTF-16 units each.
+With a file, colour notes for legend filings, resemblance filings and labelled colours under the question threshold also use owner wording. Their `ask_selectors` rows retain the codes from the stamped answer. Follow the one-based `answer_row` to distinguish a note from a question. These notes leave `must_ask` unchanged.
+
 Without a file the answer keeps its existing text and `owner_label` is null.
 Pass a file to `bill --check` to supply new display names for that check alone. Older workbooks can only report the layer and colour their saved codes identify.
 
@@ -492,6 +494,10 @@ At most 20 asks of one kind are listed, then a `note` with how many more. The wo
 | `not_quantity` | `{text, reason}` for each kind `--not-quantity` marks |
 | `rooms` | `{read, sheet}` whenever a summary names a room: the room labels the summaries read, summed over the sheets, and whether this workbook has its Rooms sheet; with `--no-rooms` a `note` (code `rooms`) names the count |
 | `notes_differ` | `{note, versions: {sheets, text}[], words, not_relevant?}` for each note that differs between sheets: the words the versions share, each version with the sheets writing it, and the words that differ; `not_relevant` is the reason `--not-relevant` gave |
+| `resembled` | The code, system, colour distance, threshold and metres per floor of a filing by resemblance |
+| `open` | Pipe awaiting a building or floor, by name with its systems, sheets and floors |
+| `excluded_runs` | The code, metres by floor and labels of runs left out by a box |
+| `set_aside` | Annotation metres as `total_m` and `groups`, outside the bill |
 | `legend_filed` | `{code, legend_row, floors: {floor, m, share_pct}[]}` for each colour filed under the legend row whose colour it is |
 | `placed_zero` | `{floor, caption, shape, colour, others, others_at?}` for each floor where the summaries place none of a counted legend symbol: a caption a sheet's `legend_placed` lists, with `placed` 0 beside every sample under it on every sheet of the floor that writes it, and none of the sample's shape and size in its colour on another layer (a key on a layer of its own leaves the zero in doubt). The same shape and size in another colour is not the symbol's: `others` counts those marks on the floor and `others_at` names the first (`{sheet, at}`), as a question for the owner. A caption that names no symbol is not listed: a pipe row's (a line legend row's text, or opening with the legend's word for pipe, `--pipe-words`), a title's (the sheet's title, a caption only in title-block words, or one carrying a firm's legal form such as `Ltd` or `בע"מ`), a view's (opening with `section`, `detail`, `elevation`, `view` or their Hebrew words), a tint's (every sample under it too pale to print) and a referenced file's layer (its 0 is no count). The title-block and view words are English and Hebrew defaults; `--not-symbol 'title=<word>'` and `--not-symbol 'view=<word>'`, repeatable, add an office's own. The answer states such a floor as 0 placed on its sheet, not as unknown. Left out when there is none |
 | `emptied` | `{code, reasons, floors: {floor, m, share_pct}[]}` for each system a summary emptied with a reason (`summary --empties '<system>=<reason>'`), with the reasons given; asked, and in `must_ask`; only when there is one |
@@ -499,7 +505,7 @@ At most 20 asks of one kind are listed, then a `note` with how many more. The wo
 | `risers_uncounted` | `{floor, labels}`: riser labels and tags no `--counts` save counts |
 | `near_uncounted` | `{floor, text, near, labels}`: near spellings not counted |
 | `per_head` | `{range_m, floors: {floor, heads, m, m_per_head, in_range}[]}` on floors with heads and pipe |
-| `ask_selectors` | One row per selector behind a colour or layer question, with `code`, `answer_row` (null for older bills or a question beyond the displayed limit), `selector` (including any style), `layer` (null for no layer), `hex`, `colour_key` and `owner_label`. Omitted when there are none. |
+| `ask_selectors` | One row per selector behind a colour or layer question or a labelled colour note, with `code`, `answer_row` (null for older bills or a question beyond the displayed limit), `selector` (including any style), `layer` (null for no layer), `hex`, `colour_key` and `owner_label`. Omitted when there are none. |
 | `must_ask` | every code an `ask` row names: colours and layers, tag series, systems emptied with a reason, systems `--confirm` named, and each storey range |
 | `lines` | the rows, `{kind, code, text}` |
 
