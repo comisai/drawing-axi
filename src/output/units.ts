@@ -121,6 +121,20 @@ export function feetTables(
     const quantity = table.columns.indexOf(quantityColumn);
     return {
       ...table,
+      ...(table.decimalUnits
+        ? {
+            decimalUnits: table.decimalUnits.map((u) =>
+              u === metre ? LINEAR_FOOT : u,
+            ),
+          }
+        : {}),
+      ...(table.status
+        ? {
+            status: Object.fromEntries(
+              Object.entries(table.status).map(([k, v]) => [feetText(k), v]),
+            ),
+          }
+        : {}),
       columns: table.columns.map((c) => feetKey(c)?.key ?? feetText(c)),
       rows: table.rows.map((row) => {
         const pipe = unit >= 0 && metre !== '' && row[unit] === metre;

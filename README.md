@@ -12,7 +12,7 @@ drawing-axi is an AXI, an [agent experience interface](https://axi.md). Every co
 - prints compact [TOON](https://github.com/toon-format/toon) text on stdout, bounded in size;
 - refuses bad input and says exactly what is wrong;
 - ends with hints for the next command, as a TOON list, so the whole output decodes as one document;
-- reads one local file and never uses the network.
+- reads local files and never uses the network.
 
 It was built to run inside Comis, and it also works on its own.
 
@@ -89,6 +89,8 @@ drawing-axi bill ... --storeys '6-9=4' --sheet 'Risks=risks.csv'
 drawing-axi bill ... --rooms              a Rooms sheet: each named room per floor and for the building
 drawing-axi bill ... --ask-over 5        the answer: totals, and a question on each colour, tag series and
                                           storey left open, also kept in the workbook under its stamp
+drawing-axi workbook --layout layout.json --xlsx review.xlsx
+                                          style one or more CSV tables, with an optional linked summary
 drawing-axi bill --check bill.xlsx        pass if a workbook still holds the cells bill or summary --xlsx wrote,
                                           else which sheet is missing, added or changed
 drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and area, with their fills and the page's pictures
@@ -208,6 +210,47 @@ checks[4]{check,result,detail}:
 ```
 
 This is the made-up sheet in `test/fixtures/summary.ts`. On a crowded sheet the answer shows fewer symbol kinds and rooms rather than cut a field, says how many more `--save` holds, and keeps at least three systems. A sheet whose checks all pass needs no other command for these figures. A picture page says so and measures nothing. A sheet drawn only with filled shapes, with no stroked line, says that instead. It counts the walls read from them as `knockout_walls` and `wall_bands`, and gives the `area` and named `rooms` that `area` measures with those walls; no pipe length is measured there. Its `lines` check reads `look` when a floor is measured, and `fail` when the sheet states no scale, no filled shape reads as a wall, or the walls close no floor. The summary is a first look: the commands below measure with other groups, sizes, regions and settings.
+
+### Workbooks
+
+`bill` and `summary --xlsx` write banded tables with frozen headers, filters and number formats for lengths, counts and prices. A3 landscape pages fit the columns to one page across and repeat the heading rows. Add `--title` for a title on every sheet, in the document properties and in the footer. Add `--note` for a note on the first sheet. Each takes one line, up to 120 characters for the title and 400 for the note. Either may be used alone.
+
+```sh
+drawing-axi bill L1=one.json L2=two.json --title "Takeoff | Building A" --note "Draft for review" --xlsx bill.xlsx
+drawing-axi summary zones.pdf --title "Zone review" --xlsx zones.xlsx
+```
+
+**Reading a workbook.** The first row of the sheet’s `autoFilter` range is its header row. Use row 1 when there is no filter. Body rows start immediately below the header. Title and note bands sit above it. On `bill` and `summary` exports each of these rows has at most one non-empty cell. The other merged cells are empty and there is no back link. The stamp does not cover the filter. Readers checking these exports should trust a shifted filter only when every preceding row meets that condition, otherwise read from row 1. For example, `A3:M12` puts the headers on row 3 and the first data on row 4. The bill stays first and its columns keep their order. `bill --check` still checks cell positions, values and formulas, along with the saved answer. Formatting is not in the stamp.
+
+#### A workbook from CSV files
+
+Run `drawing-axi workbook --layout layout.json --xlsx review.xlsx` for your own tables. A minimal layout is `{"sheets":[{"name":"Areas","csv":"areas.csv"}]}`. This uses the CSV headers in order and infers formats. To compare two columns, put the following layout beside `areas.csv`, a file with the header `zone,old,new` and a row such as `West,12,15`.
+
+```json
+{
+  "title": "Area review",
+  "sheets": [{
+    "name": "Areas",
+    "csv": "areas.csv",
+    "title": "Area by zone",
+    "columns": [
+      {"csv": "zone", "header": "Zone", "kind": "location"},
+      {"csv": "old", "header": "First", "kind": "length", "tint": "a"},
+      {"csv": "new", "header": "Second", "kind": "length", "tint": "b"},
+      {"header": "Difference", "kind": "difference", "of": ["First", "Second"]}
+    ]
+  }]
+}
+```
+
+- Give `sheets` 1 to 50 tables. CSV paths resolve from the layout’s folder. Use a unique sheet name of at most 31 characters without `[]:*?/\`. Each file can be up to 4 MB and each CSV can have 20,000 body rows. The combined table limit is one million cells and 32 million characters.
+- Each `header` defaults to the source field named by `csv`. Without a `kind`, numeric columns use `count` or `length` if any value has a fraction. Empty cells stay empty. Long text (over 60 characters) uses `note`. The first two short text columns become `location` and `item` when both are present. Set `kind` to `text` to preserve values such as `007`.
+- Text kinds are `text`, `location`, `item`, `unit`, `note` and `status`. Map exact status text to `good`, `info`, `neutral` or `warn` with a sheet’s `status` object. Unmapped values are neutral. Text starting with `=` stays text.
+- Number kinds are `length`, `count`, `fine`, `quantity`, `money`, `percent`, `difference` and `change`. Use a decimal point and omit thousands separators. Leave unavailable values empty. For `quantity` set the sheet’s zero-based `unitColumn` and `decimalUnits`, such as `["m"]`. Other units display as counts. `percent` takes a fraction. Tint a number column with `a`, `b` or `result`.
+- With `"of": ["First", "Second"]`, the two names refer to numeric headers. `difference` computes second minus first. `change` divides this difference by the first value. Missing inputs leave the result blank, as does a zero denominator.
+- Set `rowKind` to a separate CSV field containing `body`, `subtotal`, `apart` or `total`. With `"sum": true` an empty subtotal sums the preceding group of body rows. An empty total sums the subtotals, or the body rows when there are no subtotals. Rows marked `apart` stay separate. Supplied numbers take precedence.
+- At layout level, set `rtl`, `font`, `paper` (`a3`, `a4`, `letter` or `tabloid`), the zero-based `active` sheet or a `palette` of six-digit RGB colours such as `{"ink":"17324D","accent":"20736A"}`. Put `start` and `end` text in `header` and `footer`. Use `{page}` and `{pages}` for page numbers. Each sheet can set `title`, `note`, `rtl`, `zoom`, tab colour index `family` and the number of columns to `freeze`.
+- Add a `summary` for figures, findings and links. See [A comparison workbook from two CSV tables](docs/recipes.md#a-comparison-workbook-from-two-csv-tables). The command prints the path and sheet row counts and writes no stamp or saved answer. Use `--force` to replace an existing workbook.
 
 #### The tables as a workbook
 

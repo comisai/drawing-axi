@@ -150,6 +150,7 @@ import {
   systemFlags,
   type Unmatched,
 } from './systems.ts';
+import { bands } from './workbook-bands.ts';
 
 type Json = Record<string, unknown>;
 type Result = 'pass' | 'fail' | 'look' | 'unchecked';
@@ -508,6 +509,32 @@ function tableOf(name: string, columns: string[], list: Row[]): Table {
   return {
     name,
     columns,
+    kinds: columns.map((key, i) => {
+      if (key.endsWith('_m')) return 'length';
+      if (key.endsWith('_m2') || key.endsWith('_pct')) return 'fine';
+      if (
+        (name === 'Rooms' && i >= 3) ||
+        ['count', 'runs', 'systems', 'symbols'].includes(key)
+      )
+        return 'count';
+      if (
+        [
+          'scale_warning',
+          'detail',
+          'next',
+          'labels',
+          'caption',
+          'overlays',
+          'value',
+        ].includes(key)
+      )
+        return 'note';
+      if (key === 'result') return 'status';
+      return 'text';
+    }),
+    ...(name === 'Checks'
+      ? { status: { pass: 'good', fail: 'warn' } as const }
+      : {}),
     rows: list.map((r) =>
       columns.map((c): Cell => {
         const v = r[c];
@@ -529,12 +556,20 @@ function writeWorkbook(
   tables: Table[],
 ): Row {
   const path = resolvePath(input.io, file);
+  const { title, note } = bands(input.values);
+  for (const [i, table] of tables.entries()) {
+    if (title) table.title = title;
+    if (note && i === 0) table.note = note;
+  }
   const shown =
     unitsOf(input.values.units) === 'ft'
       ? feetTables(tables, '', '', '')
       : tables;
   try {
-    writeFileSync(path, stampedWorkbook(shown, 'summary'));
+    writeFileSync(
+      path,
+      stampedWorkbook(shown, 'summary', undefined, title ? { title } : {}),
+    );
   } catch (error) {
     throw new AxiError(
       'not_found',
@@ -1165,6 +1200,7 @@ function ownFloorsText(groups: StoreyGroup[], own: SheetFloors | null): string {
 }
 
 export async function summary(input: CommandInput): Promise<string> {
+  bands(input.values);
   const full = input.values.full === true;
   const outFlag = str(input.values, 'out');
   if (outFlag !== undefined && !/\.(png|svg)$/i.test(outFlag))

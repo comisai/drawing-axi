@@ -31,7 +31,18 @@ import {
   plural,
   type Row,
 } from '../output/views.ts';
-import type { Cell, Formula, Table } from '../output/xlsx.ts';
+import { MAX_CSV_BYTES, MAX_CSV_ROWS, parseCsv } from './csv.ts';
+
+export { parseCsv } from './csv.ts';
+
+import {
+  bodyRow,
+  type Cell,
+  columnName as col,
+  type Formula,
+  type RowKind,
+  type Table,
+} from '../output/xlsx.ts';
 import {
   type AnswerInput,
   answerOf,
@@ -83,6 +94,7 @@ import {
   saysOutside,
 } from './outside.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
+import { bands } from './workbook-bands.ts';
 
 type Json = Record<string, unknown>;
 
@@ -94,9 +106,6 @@ const MAX_FILES = 500;
  */
 const TAGS_BASIS =
   /(?<![A-Za-z])tags?(?![A-Za-z])|\u05EA\u05D2(?:\u05D9\u05EA)?\u05D9\u05DD|\u05EA\u05D2\u05D9\u05D5\u05EA/iu;
-/** A CSV of extra rows is at most this large, and this many rows. */
-const MAX_CSV_BYTES = 4 * 1024 * 1024;
-const MAX_CSV_ROWS = 20_000;
 /**
  * A detail at another scale that shares less than this share of its length
  * shows other pipe.
@@ -1855,41 +1864,6 @@ function countLines(
   return out;
 }
 
-/** A minimal CSV reader: commas, double quotes, and "" inside quotes. */
-export function parseCsv(source: string): string[][] {
-  const out: string[][] = [];
-  let row: string[] = [];
-  let cell = '';
-  let quoted = false;
-  const s = source.replace(/^﻿/, '');
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i] as string;
-    if (quoted) {
-      if (ch === '"') {
-        if (s[i + 1] === '"') {
-          cell += '"';
-          i++;
-        } else quoted = false;
-      } else cell += ch;
-      continue;
-    }
-    if (ch === '"' && cell === '') quoted = true;
-    else if (ch === ',') {
-      row.push(cell);
-      cell = '';
-    } else if (ch === '\n' || ch === '\r') {
-      if (ch === '\r' && s[i + 1] === '\n') i++;
-      row.push(cell);
-      cell = '';
-      if (row.some((c) => c.trim() !== '')) out.push(row);
-      row = [];
-    } else cell += ch;
-  }
-  row.push(cell);
-  if (row.some((c) => c.trim() !== '')) out.push(row);
-  return out;
-}
-
 const CSV_COLUMNS = [
   'to',
   'floor',
@@ -2959,14 +2933,6 @@ function unitOf(unit: string, w: Words): string {
 const numberOr = (v: string): number | string =>
   /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
 
-/** The column letters of an index from 0: A, B, ... Z, AA. */
-function col(index: number): string {
-  let name = '';
-  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26))
-    name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
-  return name;
-}
-
 interface Line {
   system: string;
   size: string;
@@ -3192,6 +3158,8 @@ export async function bill(input: CommandInput): Promise<string> {
   if (input.values.check !== undefined) return billCheck(input);
   if (input.values.against !== undefined)
     throw usage('--against goes with --check.');
+  const firstBands = bands(input.values);
+  const otherBands = firstBands.title ? { title: firstBands.title } : {};
   const xlsxFlag = str(input.values, 'xlsx');
   if (xlsxFlag === undefined)
     throw usage('Name the workbook to write: --xlsx <file.xlsx>.');
@@ -3732,6 +3700,37 @@ export async function bill(input: CommandInput): Promise<string> {
     WORDS.en.billColumns.map((c, i) => [c, i] as const),
   ) as Record<(typeof WORDS.en.billColumns)[number], number>;
   const billRows: Cell[][] = [];
+  const fineUnits = new Set<string>();
+  const billTable: Table = {
+    name: w.bill,
+    columns: [...w.billColumns],
+    rows: billRows,
+    rtl,
+    ...firstBands,
+    kinds: [
+      'text',
+      'location',
+      'item',
+      'text',
+      'unit',
+      'quantity',
+      'length',
+      'length',
+      'money',
+      'money',
+      'text',
+      'text',
+      'note',
+    ],
+    unitColumn: C.unit,
+    decimalUnits: [w.metre],
+    fineUnits,
+    tints: [null, null, null, null, null, 'result'],
+  };
+  const billAt = (index: number) => bodyRow(billTable, index);
+  const otherFirst = bodyRow(otherBands, 0);
+  const special = new Map<Cell[], RowKind>();
+  const kindOf = (row: Cell[]): RowKind => special.get(row) ?? 'body';
   const floorTotals: Array<{ row: number; metres: number }> = [];
   const floorRows: Row[] = [];
   const unsizedGaps: Array<{ floor: string; text: string }> = [];
@@ -3746,7 +3745,7 @@ export async function bill(input: CommandInput): Promise<string> {
       0,
     );
   floors.forEach((floor, f) => {
-    const first = billRows.length + 2;
+    const first = billAt(billRows.length);
     let n = 0;
     let metres = 0;
     let once = 0;
@@ -3762,7 +3761,7 @@ export async function bill(input: CommandInput): Promise<string> {
       if (reason === null) {
         n++;
         cells[C.item] ??= `${f + 1}.${String(n).padStart(2, '0')}`;
-        cells[C.total] = priceFormula(billRows.length + 2);
+        cells[C.total] = priceFormula(billAt(billRows.length));
         billRows.push(cells);
         return;
       }
@@ -3894,6 +3893,14 @@ export async function bill(input: CommandInput): Promise<string> {
       const unit = unitOf(v.unit ?? '', w);
       cells[C.unit] = unit || null;
       const q = numberOr(v.quantity ?? '');
+      if (
+        unit &&
+        unit !== w.each &&
+        unit !== w.metre &&
+        typeof q === 'number' &&
+        !Number.isInteger(q)
+      )
+        fineUnits.add(unit);
       cells[C.quantity] = q === '' ? null : q;
       cells[C.labelled_m] = v.labelled_m ? numberOr(v.labelled_m) : null;
       cells[C.sheet] = v.sheet || null;
@@ -3910,8 +3917,8 @@ export async function bill(input: CommandInput): Promise<string> {
       cells[C.item] ??= `${f + 1}.${String(n).padStart(2, '0')}`;
       outsideRows.push(cells);
     }
-    const last = billRows.length + 1;
-    const r = billRows.length + 2;
+    const last = billAt(billRows.length) - 1;
+    const r = billAt(billRows.length);
     const un = r1(unassignedOf(floor));
     const total: Cell[] = new Array(w.billColumns.length).fill(null);
     total[C.floor] = floor;
@@ -3941,6 +3948,7 @@ export async function bill(input: CommandInput): Promise<string> {
       ]
         .filter(Boolean)
         .join('; ') || null;
+    special.set(total, 'subtotal');
     billRows.push(total);
     floorTotals.push({ row: r, metres: round(metres, 1) });
     floorRows.push({
@@ -4011,12 +4019,12 @@ export async function bill(input: CommandInput): Promise<string> {
   const outsideMetres = outsideOf(() => 1);
   const outsideBuilding = outsideOf(timesOf);
   if (outsideRows.length) {
-    const first = billRows.length + 2;
+    const first = billAt(billRows.length);
     for (const cells of outsideRows) {
-      cells[C.total] = priceFormula(billRows.length + 2);
+      cells[C.total] = priceFormula(billAt(billRows.length));
       billRows.push(cells);
     }
-    const last = billRows.length + 1;
+    const last = billAt(billRows.length) - 1;
     const range = (c: number) => `${col(c)}${first}:${col(c)}${last}`;
     const sub: Cell[] = new Array(w.billColumns.length).fill(null);
     sub[C.description] = w.outsideTotal;
@@ -4026,6 +4034,7 @@ export async function bill(input: CommandInput): Promise<string> {
       value: outsideMetres,
     };
     sub[C.total] = { formula: `SUM(${range(C.total)})`, value: 0 };
+    special.set(sub, 'apart');
     billRows.push(sub);
   }
   const set: Cell[] = new Array(w.billColumns.length).fill(null);
@@ -4045,7 +4054,9 @@ export async function bill(input: CommandInput): Promise<string> {
       value: 0,
     };
   }
+  special.set(set, 'total');
   billRows.push(set);
+  billTable.rowKinds = billRows.map(kindOf);
 
   // The building: each item once, a typical floor as many times as the
   // storeys it stands for, by formulas on the bill's own cells.
@@ -4089,7 +4100,7 @@ export async function bill(input: CommandInput): Promise<string> {
       items.set(key, it);
       const floor = String(cells[C.floor]);
       const times = timesOf(floor);
-      it.refs.push(`${ref}${i + 2}${times > 1 ? `*${times}` : ''}`);
+      it.refs.push(`${ref}${billAt(i)}${times > 1 ? `*${times}` : ''}`);
       it.value += q * times;
       const storeyed = times > 1 ? `${floor} ×${times}` : floor;
       if (!it.floors.includes(storeyed)) it.floors.push(storeyed);
@@ -4101,7 +4112,7 @@ export async function bill(input: CommandInput): Promise<string> {
       floors: string[];
       overrideReason: string | null;
     }) => {
-      const r = summaryRows.length + 2;
+      const r = summaryRows.length + otherFirst;
       const value = round(it.value, 3);
       const formula = it.refs.join('+');
       summaryRows.push([
@@ -4137,14 +4148,14 @@ export async function bill(input: CommandInput): Promise<string> {
     ];
     for (const it of items.values())
       if (!it.outside) buildingM += writeItem(it);
-    const last = summaryRows.length + 1;
+    const last = summaryRows.length + otherFirst - 1;
     if (outsideRows.length) {
       for (const it of items.values()) if (it.outside) writeItem(it);
       summaryRows.push(
         totalRow(
           w.outsideTotal,
           last + 1,
-          summaryRows.length + 1,
+          summaryRows.length + otherFirst - 1,
           outsideBuilding,
         ),
       );
@@ -4152,7 +4163,7 @@ export async function bill(input: CommandInput): Promise<string> {
     summaryRows.push(
       totalRow(
         anyOutside ? w.buildingApproved : w.buildingTotal,
-        2,
+        otherFirst,
         last,
         buildingM,
       ),
@@ -4166,7 +4177,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const roomTotals = new Map<string, number>();
   for (const floor of floors)
     for (const l of roomLines.get(floor) ?? []) {
-      const r = roomRows.length + 2;
+      const r = roomRows.length + otherFirst;
       const times = timesOf(floor);
       const own = [...l.sheets].filter(([, q]) => q > 0);
       roomRows.push([
@@ -4197,7 +4208,7 @@ export async function bill(input: CommandInput): Promise<string> {
         (roomTotals.get(l.text) ?? 0) + l.quantity * times,
       );
     }
-  const roomLast = roomRows.length + 1;
+  const roomLast = roomRows.length + otherFirst - 1;
   for (const [room, n] of roomTotals)
     roomRows.push([
       w.allFloors,
@@ -4205,7 +4216,7 @@ export async function bill(input: CommandInput): Promise<string> {
       null,
       null,
       {
-        formula: `SUMIF(B2:B${roomLast},"${room.replace(/[~*?]/g, '~$&').replace(/"/g, '""')}",E2:E${roomLast})`,
+        formula: `SUMIF(B${otherFirst}:B${roomLast},"${room.replace(/[~*?]/g, '~$&').replace(/"/g, '""')}",E${otherFirst}:E${roomLast})`,
         value: n,
       },
       null,
@@ -4614,7 +4625,7 @@ export async function bill(input: CommandInput): Promise<string> {
       null,
       w.unassignedTotal,
       {
-        formula: `SUMIF(${J}2:${J}${unassigned.length + 1},"",${L}2:${L}${unassigned.length + 1})`,
+        formula: `SUMIF(${J}${otherFirst}:${J}${unassigned.length + otherFirst - 1},"",${L}${otherFirst}:${L}${unassigned.length + otherFirst - 1})`,
         value: round(unassignedAll, 1),
       },
       null,
@@ -4867,60 +4878,128 @@ export async function bill(input: CommandInput): Promise<string> {
         e.values.next || null,
       );
 
-  const tables: Table[] = [
-    { name: w.bill, columns: [...w.billColumns], rows: billRows, rtl },
-    ...(storeys.size
-      ? [
-          {
-            name: w.summary,
-            columns: [
-              ...w.summaryColumns,
-              ...(legendOverrides.length ? [w.billColumns[12]] : []),
-            ],
-            rows: summaryRows,
-            rtl,
-          },
-        ]
-      : []),
-    ...(roomRows.length
-      ? [
-          {
-            name: w.rooms,
-            columns: [...w.roomColumns],
-            rows: roomRows,
-            rtl,
-          },
-        ]
-      : []),
-    {
-      name: w.coverage,
+  const tables: Table[] = [billTable];
+  if (storeys.size)
+    tables.push({
+      name: w.summary,
       columns: [
-        ...w.coverageColumns,
-        ...(byLabelsShown ? w.labelColumns : []),
-        ...(leftOut ? w.excludedColumns : []),
-        ...(outsideShown ? w.outsideColumns : []),
-        ...(kindsShown ? w.notFiledColumns : []),
-        ...(headsShown ? w.headColumns : []),
+        ...w.summaryColumns,
+        ...(legendOverrides.length ? [w.billColumns[12]] : []),
       ],
-      rows: coverage,
+      rows: summaryRows,
       rtl,
+      zoom: 95,
+      kinds: [
+        'item',
+        'text',
+        'unit',
+        'quantity',
+        'text',
+        'money',
+        'money',
+        ...(legendOverrides.length ? ['note' as const] : []),
+      ],
+      unitColumn: 2,
+      decimalUnits: [w.metre],
+      fineUnits,
+      tints: [null, null, null, 'result'],
+      rowKinds: summaryRows.map((_, i) =>
+        i === summaryRows.length - 1
+          ? 'total'
+          : outsideRows.length && i === summaryRows.length - 2
+            ? 'apart'
+            : 'body',
+      ),
+    });
+  if (roomRows.length)
+    tables.push({
+      name: w.rooms,
+      columns: [...w.roomColumns],
+      rows: roomRows,
+      rtl,
+      kinds: ['location', 'text', 'count', 'count', 'count', 'text', 'note'],
+      rowKinds: roomRows.map((_, i) =>
+        i + otherFirst > roomLast ? 'total' : 'body',
+      ),
+    });
+  const status: NonNullable<Table['status']> = { [w.pass]: 'good' };
+  for (const row of coverage) {
+    const check = row[11];
+    if (row !== filingRow && typeof check === 'string' && check !== w.pass)
+      status[check] = 'warn';
+  }
+  tables.push({
+    name: w.coverage,
+    rtl,
+    rows: coverage,
+    status,
+    columns: [
+      ...w.coverageColumns,
+      ...(byLabelsShown ? w.labelColumns : []),
+      ...(leftOut ? w.excludedColumns : []),
+      ...(outsideShown ? w.outsideColumns : []),
+      ...(kindsShown ? w.notFiledColumns : []),
+      ...(headsShown ? w.headColumns : []),
+    ],
+    kinds: [
+      'location',
+      'text',
+      'count',
+      'text',
+      'text',
+      'length',
+      'length',
+      'length',
+      'length',
+      'length',
+      'length',
+      'status',
+      ...(byLabelsShown ? (['length', 'text'] as const) : []),
+      ...(leftOut ? (['text', 'length', 'fine'] as const) : []),
+      ...(outsideShown ? (['text'] as const) : []),
+      ...(kindsShown ? (['text'] as const) : []),
+      ...(headsShown ? (['count', 'length'] as const) : []),
+    ],
+  });
+  if (unassigned.length || boxedUnassigned.length) {
+    const rows = [...unassigned, ...boxedUnassigned];
+    tables.push({
+      name: w.unassigned,
+      columns: [
+        ...w.unassignedColumns,
+        ...(boxedUnassigned.length ? ['status'] : []),
+      ],
+      rows,
+      rtl,
+      kinds: [
+        'location',
+        'text',
+        'text',
+        'length',
+        'fine',
+        'note',
+        'text',
+        'text',
+        'length',
+        'text',
+        ...(boxedUnassigned.length ? (['text'] as const) : []),
+      ],
+      rowKinds: rows.map((_, i) =>
+        i === unassigned.length - 1 ? 'total' : 'body',
+      ),
+    });
+  }
+  tables.push(
+    {
+      name: w.gaps,
+      columns: [...w.gapColumns],
+      rows: gapRows,
+      rtl,
+      kinds: ['location', 'text', 'item', 'note', 'note'],
     },
-    ...(unassigned.length || boxedUnassigned.length
-      ? [
-          {
-            name: w.unassigned,
-            columns: [
-              ...w.unassignedColumns,
-              ...(boxedUnassigned.length ? ['status'] : []),
-            ],
-            rows: [...unassigned, ...boxedUnassigned],
-            rtl,
-          },
-        ]
-      : []),
-    { name: w.gaps, columns: [...w.gapColumns], rows: gapRows, rtl },
     ...extraSheets,
-  ];
+  );
+  for (const table of tables.slice(1)) Object.assign(table, otherBands);
   // The bill's own sheets it writes under another title.
   const ownWritten = new Set(
     tables.slice(0, tables.length - extraSheets.length).map((t) => t.name),
@@ -5070,7 +5149,10 @@ export async function bill(input: CommandInput): Promise<string> {
             ...extraSheets,
           ]
         : tables;
-    writeFileSync(xlsxPath, stampedWorkbook(shown, 'bill', answer.json));
+    writeFileSync(
+      xlsxPath,
+      stampedWorkbook(shown, 'bill', answer.json, otherBands),
+    );
   } catch (error) {
     throw new AxiError(
       'not_found',

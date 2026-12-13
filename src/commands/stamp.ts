@@ -20,7 +20,7 @@ import { storeysOfKey } from '../drawing/storeys.ts';
 import { AxiError, usage } from '../errors.ts';
 import { FEET_PER_M, LINEAR_FOOT } from '../output/units.ts';
 import { recordOutput } from '../output/views.ts';
-import { type Table, workbook } from '../output/xlsx.ts';
+import { type Table, type WorkbookOptions, workbook } from '../output/xlsx.ts';
 import {
   type CellValue,
   NotWorkbook,
@@ -105,20 +105,25 @@ export function stampedWorkbook(
   tables: Table[],
   by: Writer,
   answer?: string,
+  options: WorkbookOptions = {},
 ): Buffer {
-  const { sheets } = readWorkbookValues(workbook(tables));
-  return workbook(tables, [
-    [STAMP, stampOf(sheets, answer)],
-    ...sheets.map(
-      (s, i) =>
-        [`${SHEET_STAMP}${i + 1}`, `${sheetStampOf(s)} ${s.name}`] as [
-          string,
-          string,
-        ],
-    ),
-    [BY, by],
-    ...(answer === undefined ? [] : answerProperties(answer)),
-  ]);
+  const { sheets } = readWorkbookValues(workbook(tables, [], options));
+  return workbook(
+    tables,
+    [
+      [STAMP, stampOf(sheets, answer)],
+      ...sheets.map(
+        (s, i) =>
+          [`${SHEET_STAMP}${i + 1}`, `${sheetStampOf(s)} ${s.name}`] as [
+            string,
+            string,
+          ],
+      ),
+      [BY, by],
+      ...(answer === undefined ? [] : answerProperties(answer)),
+    ],
+    options,
+  );
 }
 
 /** How to change what each writer's workbook holds. */
@@ -317,17 +322,22 @@ type ApprovedLine = {
 function approvedLines(book: WorkbookValues): Map<string, ApprovedLine[]> {
   // The first sheet is the bill even if its tab was retitled. Coverage has
   // its own header in both languages and precedes the caller's extra sheets.
-  const coverage = book.sheets.find(
-    (s) =>
-      s.cells.some(
-        (c) => c.ref === 'C1' && ['page', 'עמוד'].includes(c.value),
-      ) &&
-      s.cells.some(
-        (c) => c.ref === 'D1' && ['role', 'תפקיד'].includes(c.value),
-      ),
-  );
+  // The filter is formatting, so a resave can remove or move it without
+  // affecting the stamp. Verify the header cells before using the row.
+  const coverageHeader = (s: SheetValues) =>
+    [s.headerRow, 1, 2].find(
+      (r) =>
+        s.cells.some(
+          (c) => c.ref === `C${r}` && ['page', 'עמוד'].includes(c.value),
+        ) &&
+        s.cells.some(
+          (c) => c.ref === `D${r}` && ['role', 'תפקיד'].includes(c.value),
+        ),
+    );
+  const coverage = book.sheets.find((s) => coverageHeader(s) !== undefined);
   const sourceRows = cellRows(coverage);
-  const headers = sourceRows.get('1');
+  const header = coverage ? (coverageHeader(coverage) ?? 1) : 1;
+  const headers = sourceRows.get(String(header));
   const cutColumn = [...(headers ?? [])].find(([, c]) =>
     ['left_out', 'אזורים שהושמטו'].includes(c.value),
   )?.[0];
@@ -336,7 +346,7 @@ function approvedLines(book: WorkbookValues): Map<string, ApprovedLine[]> {
     Array<{ file: string; page: string; partition: string }>
   >();
   for (const [index, row] of sourceRows) {
-    if (index === '1') continue;
+    if (Number(index) <= header) continue;
     const floor = row.get('A')?.value;
     const file = row.get('B')?.value;
     const page = row.get('C')?.value;

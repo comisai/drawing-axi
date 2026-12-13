@@ -111,6 +111,8 @@ export function readWorkbook(buf: Buffer): Workbook {
           cells.push(v === undefined ? null : Number(v));
         }
       }
+      // A styled empty cell is still empty. Keep the sparse row convention.
+      while (cells.at(-1) === null) cells.pop();
       rows.push(cells);
     }
     names.push(name);
@@ -127,7 +129,11 @@ export function records(
 ): Array<Record<string, Cell>> {
   const rows = book.sheets.get(name);
   if (!rows) throw new Error(`no sheet ${name}`);
-  const [head, ...rest] = rows;
+  const xml =
+    book.parts.get(`xl/worksheets/sheet${book.names.indexOf(name) + 1}.xml`) ??
+    '';
+  const header = Number(/<autoFilter ref="[A-Z]+(\d+)/.exec(xml)?.[1] ?? 1);
+  const [head, ...rest] = rows.slice(header - 1);
   return rest.map((r) =>
     Object.fromEntries(
       (head ?? []).map((h, i) => [String(h), r[i] ?? null] as const),
@@ -327,4 +333,33 @@ export function resave(buf: Buffer, o: Resave = {}): Buffer {
     ],
   ];
   return storedZip(files);
+}
+
+/** Resolve a cell's style through the workbook's indexed style collections. */
+export function styleOf(book: Workbook, sheet: number, ref: string) {
+  const xml = book.parts.get('xl/styles.xml') ?? '';
+  const page = book.parts.get(`xl/worksheets/sheet${sheet}.xml`) ?? '';
+  const index = Number(new RegExp(`<c r="${ref}" s="(\\d+)"`).exec(page)?.[1]);
+  const xfs = /<cellXfs[^>]*>(.*?)<\/cellXfs>/.exec(xml)?.[1] ?? '';
+  const xf =
+    [...xfs.matchAll(/<xf [^>]*?(?:\/>|>.*?<\/xf>)/g)][index]?.[0] ?? '';
+  function part(name: string) {
+    const id = Number(new RegExp(`${name}Id="(\\d+)"`).exec(xf)?.[1]);
+    return (
+      [...xml.matchAll(new RegExp(`<${name}>.*?</${name}>`, 'g'))][id]?.[0] ??
+      ''
+    );
+  }
+  const id = /numFmtId="(\d+)"/.exec(xf)?.[1];
+  const code = new RegExp(`<numFmt numFmtId="${id}" formatCode="([^"]*)"`).exec(
+    xml,
+  )?.[1];
+  return {
+    index,
+    xf,
+    font: part('font'),
+    fill: part('fill'),
+    border: part('border'),
+    code,
+  };
 }

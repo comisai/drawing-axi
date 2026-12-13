@@ -19,6 +19,7 @@ export interface CellValue {
 }
 
 export interface SheetValues {
+  headerRow: number;
   name: string;
   /** Every cell that holds something, by row then column. */
   cells: CellValue[];
@@ -208,6 +209,13 @@ const numberText = (v: string): string => {
   return Number.isFinite(n) ? String(n === 0 ? 0 : n) : v.trim();
 };
 
+/** The filter starts on the header. Older sheets have no filter. */
+export function headerRowOf(sheetXml: string): number {
+  const filter = elements(sheetXml, 'autoFilter')[0];
+  const ref = filter && attr(filter.attrs, 'ref');
+  return Number(/^\$?[A-Z]+\$?(\d+)/i.exec(ref ?? '')?.[1]) || 1;
+}
+
 function sheetCells(xml: string, shared: string[]): CellValue[] {
   const cells: Array<CellValue & { row: number; col: number }> = [];
   let rowAt = 0;
@@ -298,7 +306,11 @@ export function readWorkbookValues(buf: Buffer): WorkbookValues {
       rel && /\/worksheet$/.test(rel.type)
         ? text(resolveTarget(folder, rel.target))
         : undefined;
-    sheets.push({ name, cells: xml ? sheetCells(xml, shared) : [] });
+    sheets.push({
+      name,
+      headerRow: headerRowOf(xml ?? ''),
+      cells: xml ? sheetCells(xml, shared) : [],
+    });
   }
   const properties = new Map<string, string>();
   const customRel = root.find((r) => CUSTOM_PROPS.test(r.type));
