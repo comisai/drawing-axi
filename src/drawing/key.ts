@@ -137,6 +137,51 @@ export function styleFamily(style: string): string {
   return (m ? (m[1] as string) : style).toLowerCase();
 }
 
+interface Caption {
+  label: Label;
+  mid: number;
+  order: number;
+}
+
+const captions = new WeakMap<
+  readonly Label[],
+  { sorted: Caption[]; tallest: number }
+>();
+
+/** Index the immutable sheet labels once. Keep the original order for ties. */
+function captionsNear(
+  labels: readonly Label[],
+  y: number,
+  half: number,
+): Caption[] {
+  let index = captions.get(labels);
+  if (!index) {
+    const sorted: Caption[] = [];
+    let tallest = 0;
+    labels.forEach((label, order) => {
+      if ((label.text.match(/\p{L}/gu)?.length ?? 0) < CAPTION_LETTERS) return;
+      sorted.push({ label, mid: (label.y0 + label.y1) / 2, order });
+      tallest = Math.max(tallest, label.y1 - label.y0);
+    });
+    sorted.sort((a, b) => a.mid - b.mid);
+    index = { sorted, tallest };
+    captions.set(labels, index);
+  }
+  const { sorted, tallest } = index;
+  const reach = half + tallest;
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const k = (lo + hi) >>> 1;
+    if ((sorted[k] as Caption).mid - y < -reach) lo = k + 1;
+    else hi = k;
+  }
+  let end = lo;
+  while (end < sorted.length && (sorted[end] as Caption).mid - y <= reach)
+    end++;
+  return sorted.slice(lo, end).sort((a, b) => a.order - b.order);
+}
+
 /**
  * The caption beside a sample of `sizePt` at x, y: the nearest label of at
  * least CAPTION_LETTERS letters on its line whose near end starts just past
@@ -152,10 +197,9 @@ export function captionBeside(
   const half = sizePt / 2;
   const reach = half + Math.max(CAPTION_REACH * sizePt, 40);
   let best: { label: Label; side: 'right' | 'left'; dy: number } | null = null;
-  for (const l of labels) {
-    if ((l.text.match(/\p{L}/gu)?.length ?? 0) < CAPTION_LETTERS) continue;
+  for (const { label: l, mid } of captionsNear(labels, y, half)) {
     const lh = l.y1 - l.y0;
-    const dy = Math.abs((l.y0 + l.y1) / 2 - y);
+    const dy = Math.abs(mid - y);
     if (dy > half + lh) continue;
     let side: 'right' | 'left' | null = null;
     if (l.x0 >= x + half && l.x0 <= x + reach) side = 'right';
