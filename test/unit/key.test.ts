@@ -56,6 +56,15 @@ describe('captionBeside', () => {
       ['בקר זרימה', 'left'],
     );
   });
+  it('keeps drawing order at equal distances and includes tall captions at the boundary', () => {
+    const first = label('Lower', 120, 160, 109);
+    const other = label('Upper', 120, 160, 91);
+    const tall = { ...label('Tall', 120, 160, 230), y0: 217.5, y1: 242.5 };
+    const labels = [label('Left', 10, 90, 109), first, other, tall];
+    assert.equal(captionBeside(labels, 110, 100, 10, true)?.label, first);
+    assert.equal(captionBeside(labels, 110, 200, 10)?.label, tall);
+    assert.equal(captionBeside(labels, 110, 199, 10), null);
+  });
   it('takes no word of fewer than 3 letters', () => {
     assert.equal(captionBeside(labels, 110, 300, 10, true), null);
   });
