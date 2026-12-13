@@ -412,6 +412,9 @@ it('keeps layer names and display labels literal when converting measured length
   );
   const check = await ok('--check', 'level.xlsx');
   assert.deepEqual(doc.ask_selectors, check.ask_selectors);
+  const question = rowsOf(doc, 'answer').find((r) => r.kind === 'ask');
+  assert.equal(question?.code, selector);
+  assert.match(String(question?.text), /rouge \(Level 3 m\).*39.4 ft/);
   const cells = book('level.xlsx').sheets.find(
     (s) => s.name === 'Unassigned',
   )?.cells;

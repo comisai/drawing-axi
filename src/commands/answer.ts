@@ -511,7 +511,8 @@ export function answerOf(a: AnswerInput): Answer {
     kind: 'total' | 'ask' | 'note',
     code: string | null,
     t: string,
-  ) => lines.push({ kind, code, text: t });
+    ownerLabel?: string,
+  ) => lines.push({ kind, code, text: t, ownerLabel });
   const mustAsk: string[] = [];
   // Several styles or layers may share one question. Keep every distinct
   // selector, even when the answer groups them under a shorter code.
@@ -667,6 +668,7 @@ export function answerOf(a: AnswerInput): Answer {
       c.question
         ? evidence(c, true, name)
         : w.colour(name, where(c.floors), c.labels),
+      name,
     );
     mustAsk.push(c.code);
   }
@@ -675,12 +677,10 @@ export function answerOf(a: AnswerInput): Answer {
   // Under the share asked about, a colour with labels along it is still
   // named, with its evidence: a note, not a question.
   const noted = rest.filter((c) => c.question);
-  for (const c of noted.slice(0, MAX_LINES))
-    line(
-      'note',
-      c.code,
-      evidence(c, false, describe(c.code, c.selectors, false)),
-    );
+  for (const c of noted.slice(0, MAX_LINES)) {
+    const name = describe(c.code, c.selectors, false);
+    line('note', c.code, evidence(c, false, name), name);
+  }
   if (noted.length > MAX_LINES)
     line('note', null, w.more(noted.length - MAX_LINES, w.colours));
   const summed = rest.filter((c) => !c.question);
@@ -907,6 +907,7 @@ export function answerOf(a: AnswerInput): Answer {
       'ask',
       c.code,
       `${excludedText}. ${w.colour(c.name, where(c.floors), c.labels)}`,
+      c.name,
     );
   for (const c of boxed) if (!mustAsk.includes(c.code)) mustAsk.push(c.code);
   if (boxed.length > MAX_LINES)
@@ -954,7 +955,7 @@ export function answerOf(a: AnswerInput): Answer {
   const confirmed = a.confirmed ?? [];
   for (const c of confirmed) {
     const name = describe(c.system, c.selectors, true, c.code);
-    line('ask', c.system, w.confirmed(c.system, name, where(c.floors)));
+    line('ask', c.system, w.confirmed(c.system, name, where(c.floors)), name);
     if (!mustAsk.includes(c.system)) mustAsk.push(c.system);
   }
   const notQuantity = a.notQuantity ?? [];

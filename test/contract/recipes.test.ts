@@ -37,6 +37,15 @@ before(() => {
   // The recipe for a building drawn again on its own sheet.
   writeFileSync(join(dir, 'site.pdf'), generalPlan());
   writeFileSync(join(dir, 'building.pdf'), buildingSheet());
+  const readme = readFileSync(
+    new URL('../../README.md', import.meta.url),
+    'utf8',
+  );
+  const owner = /#### Owner labels\n[\s\S]*?```json\n([\s\S]+?)```/.exec(
+    readme,
+  )?.[1];
+  assert.ok(owner);
+  writeFileSync(join(dir, 'words.json'), owner);
   const example = recipes
     .split('## A comparison workbook from two CSV tables')[1]
     ?.split('\n## ')[0];

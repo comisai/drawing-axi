@@ -24,7 +24,13 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
-import { FEET_PER_M, feetDoc, feetTables, unitsOf } from '../output/units.ts';
+import {
+  FEET_PER_M,
+  feetDoc,
+  feetTables,
+  feetText,
+  unitsOf,
+} from '../output/units.ts';
 import {
   type ListView,
   listOutput,
@@ -5558,11 +5564,22 @@ export async function bill(input: CommandInput): Promise<string> {
   const feet = feetDoc(view);
   // Evidence and selector names are identifiers, even in a bill in feet.
   if (feet.tables)
-    feet.tables = feet.tables.map((t, i) =>
-      t.key === 'legend_overrides' || t.key === 'ask_selectors'
-        ? (view.tables?.[i] ?? t)
-        : t,
-    );
+    feet.tables = feet.tables.map((t, i) => {
+      if (t.key === 'legend_overrides' || t.key === 'ask_selectors')
+        return view.tables?.[i] ?? t;
+      if (t.key !== 'answer' || !owner) return t;
+      const rows = t.rows.map((row, index) => {
+        const original = answer.rows[index];
+        const label = text(original?.ownerLabel);
+        if (!label) return row;
+        return {
+          ...row,
+          code: original?.code,
+          text: text(row.text).replace(feetText(label), () => label),
+        };
+      });
+      return { ...t, rows };
+    });
   return listOutput(feet);
 }
 
