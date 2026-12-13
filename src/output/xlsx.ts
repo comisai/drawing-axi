@@ -173,6 +173,12 @@ function sheetXml(
         const arrow = !table.title && length > min ? 4 : 0;
         return Math.min(max, Math.max(min, Math.min(min, length) + 2 + arrow));
       });
+  // Leave a place beside a one-column title for its link. Keep this extra
+  // column outside the filter so readers still see the original table.
+  if (table.title && table.back && sizes.length === 1)
+    sizes.push(
+      Math.min(40, Math.max(10, [...cellText(table.back.text)].length + 2)),
+    );
   const last = sizes.length - 1;
   const rows: string[] = [],
     merges: string[] = [],

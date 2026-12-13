@@ -196,3 +196,45 @@ it('rejects invalid layouts and names the bad numeric cell by position', async (
     2,
   );
 });
+
+it('keeps a return link beside a single column and distinguishes an empty cell from zero', async () => {
+  const { run, read } = setup(
+    {
+      summary: {
+        name: 'Index',
+        title: 'Results',
+        figures: {
+          heading: 'Checks',
+          columns: [{ header: 'Read', kind: 'count' }],
+          rows: [
+            [{ sheet: 'List', row: 1, column: 'Value' }],
+            [{ sheet: 'List', row: 2, column: 'Value' }],
+          ],
+        },
+      },
+      sheets: [
+        {
+          name: 'List',
+          title: 'List',
+          csv: 'items.csv',
+          back: 'Return to index',
+          columns: [{ csv: 'qty', header: 'Value', kind: 'count' }],
+        },
+      ],
+    },
+    'key,qty\nwest,\neast,0\n',
+  );
+  const r = await run();
+  assert.equal(r.code, 0, r.stdout);
+  const book = read();
+  const xml = book.parts.get('xl/worksheets/sheet2.xml') ?? '';
+  assert.match(xml, /autoFilter ref="A2:A4"/);
+  assert.match(xml, /hyperlink ref="B1" location="'Index'!A1"/);
+  assert.deepEqual(book.sheets.get('List')?.[0], ['List', 'Return to index']);
+  assert.equal(
+    book.formulas.get('Index')?.get('A5'),
+    "IF(ISBLANK('List'!A3),\"\",'List'!A3)",
+  );
+  assert.equal(book.sheets.get('Index')?.[4]?.[0], '');
+  assert.equal(book.sheets.get('Index')?.[5]?.[0], 0);
+});

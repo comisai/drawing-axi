@@ -98,7 +98,8 @@ export function bodyStyle(
     size: column === 'note' ? 9 : 10,
   };
   if (column === 'quantity') {
-    const unit = row[table.unitColumn ?? -1];
+    const cell = row[table.unitColumn ?? -1];
+    const unit = cell && typeof cell === 'object' ? cell.value : cell;
     style.format =
       typeof unit === 'string' && table.decimalUnits?.includes(unit)
         ? formats.length
