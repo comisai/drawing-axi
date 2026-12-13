@@ -300,7 +300,7 @@ floors[2]{floor,sheets,length_m,counted_once_m,unassigned_m}:
 | --- | --- |
 | `Bill` | `item`, `floor`, `description` (the legend's words), `size`, `unit`, `quantity`, `labelled_m`, `counted_once_m`, `unit_price` (empty), `total` (a formula), `sheet`, `basis`, `remarks` (how each size was found). Each floor ends with its total in metres and its priced total, and the set with both, all formulas. With `--outside`, the groups outside the approved quantity stand after the floors with a subtotal of their own, before the set's total. |
 | `Coverage` | `floor`, `sheet`, `page`, `role`, `placed`, `sheet_m` (the legend's metres), `unassigned_m`, `general_m`, `detail_m`, `shared_m`, `net_m`, `check`; `by_labels_m` and `by_labels` (the metres the colours' own labels filed on the sheet, and per colour its metres, system and whether its labels gave a code or named a legend row) when a colour was filed by its labels; and `left_out`, `left_out_m` and `left_out_pct` (the boxes of `summary --exclude` and the share of the sheet's measured pipe they hold) when a summary left a box out; and `outside_main_view` (the summary's line for pipe outside the main view, until its box is excluded or confirmed) when a summary has one; `not_filed` (each label kind of the sheet no row files, with its count, or `pass`) with `--labels`; `heads` and `per_head_m` (the floor's heads and its bill metres per head, on its first row) when a floor has heads and pipe. The last row, `filing rules`, writes in its `check` cell the rules colours were filed by, each with its default: `filing: label words on (default on); labelled share 10% (default 10%); label runs 2 (default 2)`, a rule away from its default marked `, changed` |
-| `Unassigned` | colours no legend names, by sheet, with their labels and the metres counted once; a last row adds up those not filed, in no total |
+| `Unassigned` | The original selector and its figures, followed by `status` when a box left runs out, then `layer`, `hex`, `colour_key` and, with `--owner-labels`, `owner_label`. The subtotal adds up unfiled metres before any excluded rows. |
 | `Gaps` | `floor`, `sheet`, `item`, `detail`, `next`: scales, settings, the layers of each system, unsized pipe, checks that did not pass, sheets with no lengths (`not measured`, with the page), fits, riser labels no `--counts` save counts, near spellings not counted, label kinds not filed, pipe per head outside `--head-range`, levels no sent sheet covers, notes that differ between sheets, and gap rows from `--rows` |
 | `Summary` | with `--storeys` only, after `Bill`: `description`, `size`, `unit`, `quantity` (a formula on the `Bill` cells, such as `'Bill'!F12*4+'Bill'!F30`), `floors` (such as `B1; 6-9 ×4`), `unit_price` (empty), `total` (a formula); a last row adds up the building's metres |
 | `Rooms` | when a summary names a room, unless `--no-rooms` or `--room-names ''`, or when requested: `floor`, `room`, `count`, `storeys`, `building` (a formula, count times storeys), `sheet`, `remarks`; then a row a room for `all floors`. In no total. |
@@ -401,6 +401,40 @@ When handing in two bills, check them together with `--against`. It checks both 
 drawing-axi bill --check public.xlsx --against flats.xlsx
 ```
 
+#### Owner labels
+
+Give the owner every total and one question per `ask`.
+For a colour, describe the line by its colour and ask what the layer represents.
+Use the `code` to match the question to `ask_selectors` in `bill` or `bill --check`.
+A code can cover several selectors, for example two line styles on one layer.
+The stamp covers the selectors and the answer.
+
+`--owner-labels <json>` supplies display words. The separate `--labels` flag still reads saved drawing labels.
+All three maps are optional. Use at least one.
+
+```json
+{
+  "colours": { "magenta": "pink", "cyan": "light blue" },
+  "layers": { "A": "outline" },
+  "words": {
+    "layer": "Layer", "hex": "RGB", "colour_key": "Colour key",
+    "owner_label": "Name", "status": "Status", "--exclude": "Left out",
+    "--legend-style-m": "Style threshold", "filing": "Filing",
+    "label words": "Label words", "on": "yes", "off": "no",
+    "labelled share": "Labelled share", "label runs": "Labelled runs",
+    "default": "usual", "changed": "adjusted", "on paper": "on the sheet"
+  }
+}
+```
+
+- `colours` maps palette keys to names. The nearest swatch by RGB distance wins, with ties going to the first in this list. The swatches are `black` (#000000), `red` (#ff0000), `dark-red` (#8b0000), `magenta` (#ff00ff), `cyan` (#00ffff), `blue` (#0000ff), `green` (#008000 and #00ff00), `yellow` (#ffff00), `white` (#ffffff) and `grey` (#808080). This choice affects display only.
+- `layers` maps exact layer names to their purpose. For `A@#ff00fe w0.72 solid` the example gives `pink (outline)`. On no layer, the name is simply `pink`. Missing names fall back to the colour key and the drawing's layer name.
+- `words` supplies the new column headings, status and filing words, and literal phrases in saved checks, settings and instructions. Include the dashes in flag names such as `--overlap` or `--counts`. Matching is case sensitive and uses the longest phrase first. Omitted words keep the existing text for `--lang`.
+
+The file can be up to 1 MB, with at most 1,000 layers and 128 words. Keys and values are non-empty strings up to 160 UTF-16 units each.
+Without a file the answer keeps its existing text and `owner_label` is null.
+Pass a file to `bill --check` to supply new display names for that check alone. Older workbooks can only report the layer and colour their saved codes identify.
+
 #### The answer
 
 `bill` ends its output with an `answer` table, in the `--lang` language, that the worker gives the owner in its own words. It is never cut, and is printed on top of the output's 4,000-character bound, so the lines before it are cut and left out as they would be without it. The workbook keeps the same answer under its stamp, so a hand-in can check the answer given against it. Each row has a `kind`, `total`, `ask` or `note`, a `code` and its `text`:
@@ -445,6 +479,7 @@ At most 20 asks of one kind are listed, then a `note` with how many more. The wo
 | `risers_uncounted` | `{floor, labels}`: riser labels and tags no `--counts` save counts |
 | `near_uncounted` | `{floor, text, near, labels}`: near spellings not counted |
 | `per_head` | `{range_m, floors: {floor, heads, m, m_per_head, in_range}[]}` on floors with heads and pipe |
+| `ask_selectors` | One row per selector behind a colour or layer question, with `code`, `selector` (including any style), `layer` (null for no layer), `hex`, `colour_key` and `owner_label`. Omitted when there are none. |
 | `must_ask` | every code an `ask` row names: colours and layers, tag series, systems emptied with a reason, systems `--confirm` named, and each storey range |
 | `lines` | the rows, `{kind, code, text}` |
 

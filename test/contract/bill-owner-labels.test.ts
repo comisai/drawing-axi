@@ -1,0 +1,421 @@
+// Invented summaries only. These lines have no entry in the legend.
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { it } from 'node:test';
+import { seal } from '../../src/commands/common.ts';
+import { readAnswer } from '../../src/commands/stamp.ts';
+import { readWorkbookValues } from '../../src/output/xlsx-read.ts';
+import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
+
+const dir = tempDir();
+const save = (file: string, data: unknown) =>
+  writeFileSync(join(dir, file), JSON.stringify(data));
+const book = (file: string) =>
+  readWorkbookValues(readFileSync(join(dir, file)));
+const run = (...args: string[]) => runBinary(['bill', ...args], dir);
+async function ok(...args: string[]) {
+  const r = await run(...args);
+  assert.equal(r.code, 0, r.stdout);
+  return body(r.stdout);
+}
+
+const pink = 'A @ B@#FF00FE w0.72 solid';
+const black = 'Z@#000000 w0.72 solid';
+const red = '(no layer)@#ff0000';
+const boxed = 'Q@#00ffff';
+const sheet = {
+  file: 'sample.pdf',
+  page: 1,
+  scale: { text: '1:50, 20 mm on paper' },
+  totals: { assigned: 20, unassigned: 12 },
+  systems: [{ system: 'A', length_m: 20, selector: 'S@#0000ff' }],
+  sizes: [{ group: 'A', size: '25', length_m: 20, labelled_m: 20 }],
+  unassigned: [
+    { selector: pink, length_m: 5 },
+    { selector: black, layer: 'Z', length_m: 4 },
+    { selector: red, length_m: 3 },
+  ],
+  excluded_runs: [{ selector: boxed, length_m: 1 }],
+  legend_style_m: 0.3,
+  checks: [
+    {
+      check: 'scale',
+      result: 'look',
+      detail: '20 mm on paper',
+      next: '--exclude 1,2,3,4',
+    },
+  ],
+  tag_series: [
+    { series: 'Y', code: 'Y', ids: ['Y1'], count: 1, legend: false },
+  ],
+};
+save('sample.json', seal(sheet));
+const labels = {
+  colours: { magenta: 'rose', black: 'noir', red: 'rouge', cyan: 'turquoise' },
+  layers: { 'A @ B': 'contour', Z: 'fond', Q: 'limite' },
+  words: {
+    '--counts': 'compter',
+    '--save': 'garder',
+    status: 'état',
+    '--exclude': 'écarté',
+    '--legend-style-m': 'seuil',
+    filing: 'classement',
+    'label words': 'mots',
+    on: 'oui',
+    off: 'non',
+    default: 'normal',
+    changed: 'modifié',
+    'labelled share': 'part',
+    'label runs': 'lignes',
+    'on paper': 'sur papier',
+    layer: 'calque',
+    hex: 'code',
+    colour_key: 'clé',
+    owner_label: 'nom',
+  },
+};
+save('words.json', labels);
+
+it('keeps the codes and old text, with selector fields for colour asks only', async () => {
+  const bill = await ok('1=sample.json', '--xlsx', 'plain.xlsx');
+  const check = await ok('--check', 'plain.xlsx');
+  assert.equal(check.must_ask, 'A @ B@#FF00FE; Z; #ff0000; Y; #00ffff');
+  assert.equal(check.building_total_m, 20);
+  const fields = rowsOf(check, 'ask_selectors');
+  assert.deepEqual(fields, [
+    {
+      code: 'A @ B@#FF00FE',
+      selector: pink,
+      layer: 'A @ B',
+      hex: '#ff00fe',
+      colour_key: 'magenta',
+      owner_label: null,
+    },
+    {
+      code: 'Z',
+      selector: black,
+      layer: 'Z',
+      hex: '#000000',
+      colour_key: 'black',
+      owner_label: null,
+    },
+    {
+      code: '#ff0000',
+      selector: red,
+      layer: null,
+      hex: '#ff0000',
+      colour_key: 'red',
+      owner_label: null,
+    },
+    {
+      code: '#00ffff',
+      selector: boxed,
+      layer: 'Q',
+      hex: '#00ffff',
+      colour_key: 'cyan',
+      owner_label: null,
+    },
+  ]);
+  assert.deepEqual(bill.ask_selectors, fields);
+  const workbook = book('plain.xlsx');
+  assert.deepEqual(
+    JSON.parse(readAnswer(workbook.properties) ?? '').ask_selectors,
+    fields,
+  );
+  assert.match(
+    String(rowsOf(bill, 'answer').find((r) => r.code === 'Z')?.text),
+    /^Z is in no system/,
+  );
+  assert.match(String(bill.answer_note), /colour.*layer.*purpose/);
+  assert.doesNotMatch(String(bill.answer_note), /naming its code/);
+  const cells =
+    workbook.sheets.find((s) => s.name === 'Unassigned')?.cells ?? [];
+  for (const value of [
+    pink,
+    'status',
+    '--exclude',
+    'A @ B',
+    '#ff00fe',
+    'magenta',
+  ])
+    assert.ok(
+      cells.some((c) => c.value === value),
+      value,
+    );
+  assert.ok(
+    workbook.sheets.some((s) =>
+      s.cells.some((c) =>
+        c.value.startsWith('filing: label words on (default on)'),
+      ),
+    ),
+  );
+});
+
+it('uses owner words for questions and workbook cells while preserving the selectors under the stamp', async () => {
+  const doc = await ok(
+    '1=sample.json',
+    '--lang',
+    'he',
+    '--owner-labels',
+    'words.json',
+    '--label-words',
+    'off',
+    '--xlsx',
+    'owner.xlsx',
+  );
+  const check = await ok('--check', 'owner.xlsx');
+  assert.deepEqual(doc.ask_selectors, check.ask_selectors);
+  const names = [
+    'rose (contour)',
+    'noir (fond)',
+    'rouge',
+    'turquoise (limite)',
+  ];
+  assert.deepEqual(
+    rowsOf(check, 'ask_selectors').map((r) => r.owner_label),
+    names,
+  );
+  const asks = rowsOf(doc, 'answer')
+    .filter((r) => r.kind === 'ask')
+    .map((r) => r.text)
+    .join(' ');
+  for (const name of names) assert.ok(asks.includes(name), asks);
+  assert.doesNotMatch(asks, /#[a-f\d]{6}|--exclude|Boxed out/i);
+  const cells = book('owner.xlsx').sheets.flatMap((s) =>
+    s.cells.map((c) => c.value),
+  );
+  for (const value of [
+    ...names,
+    pink,
+    black,
+    red,
+    boxed,
+    'état',
+    'écarté',
+    'nom',
+    'clé',
+    'code',
+    'calque',
+  ])
+    assert.ok(cells.includes(value), value);
+  const text = cells.join('\n');
+  assert.match(
+    text,
+    /classement: mots non \(normal oui\), modifié; part 10% \(normal 10%\); lignes 2 \(normal 2\); seuil 0.3/,
+  );
+  assert.match(text, /20 mm sur papier/);
+  assert.match(text, /écarté 1,2,3,4/);
+  assert.doesNotMatch(
+    text,
+    /\bstatus\b|filing:|label words|\bdefault\b|--[a-z]|on paper/,
+  );
+});
+
+it('can label an existing bill at check time without writing it', async () => {
+  await ok('1=sample.json', '--xlsx', 'saved.xlsx');
+  const before = readFileSync(join(dir, 'saved.xlsx'));
+  const check = await ok(
+    '--check',
+    'saved.xlsx',
+    '--owner-labels',
+    'words.json',
+  );
+  assert.equal(
+    rowsOf(check, 'ask_selectors')[0]?.owner_label,
+    'rose (contour)',
+  );
+  assert.deepEqual(readFileSync(join(dir, 'saved.xlsx')), before);
+});
+
+it('rejects malformed owner dictionaries before writing the workbook', async () => {
+  for (const data of [
+    { colours: { red: 2 } },
+    { words: [] },
+    { layers: { Z: 'a'.repeat(501) } },
+    { labels: [] },
+  ]) {
+    save('bad.json', data);
+    const r = await run(
+      '1=sample.json',
+      '--owner-labels',
+      'bad.json',
+      '--xlsx',
+      'bad.xlsx',
+    );
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(
+      String(body(r.stdout).message),
+      /^--owner-labels.*(words|colours|layers)/,
+    );
+    assert.ok(!existsSync(join(dir, 'bad.xlsx')));
+  }
+});
+
+it('keeps each style and layer behind a shared ask, including a layer that looks like a colour', async () => {
+  const first = 'Z@#123456@#8b0000 w0.3 solid';
+  const second = 'Z@#123456@#8b0000 w0.7 solid';
+  save(
+    'styles.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      unassigned: [first, second].map((selector) => ({
+        selector,
+        length_m: 6,
+      })),
+      excluded_runs: [boxed, 'B@#00ffff'].map((selector) => ({
+        selector,
+        length_m: 1,
+      })),
+    }),
+  );
+  await ok('1=styles.json', '--xlsx', 'styles.xlsx');
+  const checked = await ok('--check', 'styles.xlsx');
+  assert.equal(checked.must_ask, 'Z@#123456@#8b0000; #00ffff');
+  assert.deepEqual(
+    rowsOf(checked, 'ask_selectors').map((r) => [
+      r.selector,
+      r.layer,
+      r.colour_key,
+    ]),
+    [
+      [first, 'Z@#123456', 'dark-red'],
+      [second, 'Z@#123456', 'dark-red'],
+      [boxed, 'Q', 'cyan'],
+      ['B@#00ffff', 'B', 'cyan'],
+    ],
+  );
+});
+
+it('keeps saved labels separate, treats caller strings as text and leaves sheet data alone', async () => {
+  save('read.json', {
+    file: sheet.file,
+    page: 1,
+    labels: [{ text: 'on paper', count: 3 }],
+  });
+  save('unsafe.json', {
+    colours: { red: '=3+4', magenta: 'a\u202eb' },
+    words: { 'on paper': 'sur papier', status: 'état' },
+  });
+  const doc = await ok(
+    '1=sample.json',
+    '--labels',
+    'read.json',
+    '--owner-labels',
+    'unsafe.json',
+    '--xlsx',
+    'text.xlsx',
+  );
+  const cells = book('text.xlsx').sheets.flatMap((s) => s.cells);
+  assert.ok(cells.some((c) => c.value === '=3+4' && c.kind === 's'));
+  assert.ok(cells.some((c) => c.value === 'on paper (3)'));
+  const checked = await ok('--check', 'text.xlsx');
+  assert.deepEqual(doc.ask_selectors, checked.ask_selectors);
+  assert.equal(
+    rowsOf(checked, 'ask_selectors')[0]?.owner_label,
+    'a\\u202eb (A @ B)',
+  );
+});
+
+it('names standard and nearby swatches, without guessing a colour from a bare layer', async () => {
+  const colours = [
+    ['#030405', 'black'],
+    ['#fe0000', 'red'],
+    ['#880000', 'dark-red'],
+    ['#ff00ff', 'magenta'],
+    ['#00ffff', 'cyan'],
+    ['#0000fd', 'blue'],
+    ['#00ff00', 'green'],
+    ['#008000', 'green'],
+    ['#ffff00', 'yellow'],
+    ['#ffffff', 'white'],
+    ['#818182', 'grey'],
+    ['Outline', null],
+  ];
+  save(
+    'swatches.json',
+    seal({
+      ...sheet,
+      excluded_runs: [],
+      tag_series: [],
+      unassigned: colours.map(([selector]) => ({ selector, length_m: 1 })),
+    }),
+  );
+  const doc = await ok(
+    '1=swatches.json',
+    '--ask-over',
+    '0',
+    '--xlsx',
+    'swatches.xlsx',
+  );
+  assert.deepEqual(
+    rowsOf(doc, 'ask_selectors').map((r) => [r.selector, r.colour_key]),
+    colours,
+  );
+  const last = rowsOf(doc, 'ask_selectors').at(-1);
+  assert.equal(last?.hex, null);
+  assert.equal(last?.layer, 'Outline');
+});
+
+it('keeps the original selector for an owner-confirmed ask', async () => {
+  save(
+    'confirm.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      excluded_runs: [],
+      unassigned: [],
+      totals: { assigned: 20, unassigned: 0 },
+      systems: [{ ...sheet.systems[0], selector: pink, asked: 'one label' }],
+    }),
+  );
+  const doc = await ok(
+    '1=confirm.json',
+    '--confirm',
+    'A',
+    '--owner-labels',
+    'words.json',
+    '--xlsx',
+    'confirm.xlsx',
+  );
+  const ask = rowsOf(doc, 'answer').find((r) => r.kind === 'ask');
+  assert.equal(ask?.code, 'A');
+  assert.match(String(ask?.text), /rose \(contour\)/);
+  const checked = await ok('--check', 'confirm.xlsx');
+  assert.equal(checked.must_ask, 'A');
+  assert.deepEqual(
+    rowsOf(checked, 'ask_selectors').map((r) => [r.code, r.selector]),
+    [['A', pink]],
+  );
+});
+
+it('keeps layer names and display labels literal when converting measured lengths to feet', async () => {
+  const selector = 'Level 3 m@#ff0000';
+  save(
+    'level.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      excluded_runs: [],
+      unassigned: [{ selector, length_m: 12 }],
+    }),
+  );
+  const doc = await ok(
+    '1=level.json',
+    '--units',
+    'ft',
+    '--owner-labels',
+    'words.json',
+    '--xlsx',
+    'level.xlsx',
+  );
+  const check = await ok('--check', 'level.xlsx');
+  assert.deepEqual(doc.ask_selectors, check.ask_selectors);
+  const cells = book('level.xlsx').sheets.find(
+    (s) => s.name === 'Unassigned',
+  )?.cells;
+  assert.equal(cells?.find((c) => c.ref === 'D2')?.value, '39.37');
+  assert.equal(cells?.find((c) => c.ref === 'K2')?.value, 'Level 3 m');
+  assert.equal(cells?.find((c) => c.ref === 'N2')?.value, 'rouge (Level 3 m)');
+});

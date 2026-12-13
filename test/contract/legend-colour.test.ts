@@ -194,7 +194,7 @@ describe('bill: a legend colour is filed under its row', () => {
         lang === 'en' ? 'Unassigned' : 'לא משויך',
       ).map((r) => Object.values(r).map(String));
       const filedUnder = (colour: string) =>
-        unassigned.find((r) => r.includes(colour))?.at(-1);
+        unassigned.find((r) => r[2] === colour)?.[9]; // filed_under stays in J
       assert.equal(filedUnder('(no layer)@#b04fc8'), k.combined);
       assert.equal(filedUnder('FURNITURE@#b04fc8'), 'null');
       assert.equal(filedUnder('(no layer)@#40c040'), 'null');

@@ -93,6 +93,7 @@ import {
   rowOutside,
   saysOutside,
 } from './outside.ts';
+import { ownerLabels, selectorFields } from './owner-labels.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 import { bands } from './workbook-bands.ts';
 
@@ -741,14 +742,19 @@ const isPicture = (doc: Json): boolean =>
   doc.summary !== 'no lines on this page';
 
 /** Read a saved JSON file, or say which argument could not be read. */
-function readJson(input: CommandInput, file: string, what: string): Json {
+function readJson(
+  input: CommandInput,
+  file: string,
+  what: string,
+  maxBytes = MAX_FILE_BYTES,
+): Json {
   const path = resolvePath(input.io, file);
   let raw: string;
   try {
-    if (statSync(path).size > MAX_FILE_BYTES)
+    if (statSync(path).size > maxBytes)
       throw new AxiError(
         'too_large',
-        `${what} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`,
+        `${what} is larger than ${maxBytes / 1024 / 1024} MB.`,
       );
     raw = readFileSync(path, 'utf8');
   } catch (error) {
@@ -3155,7 +3161,14 @@ function checkAssign(
 }
 
 export async function bill(input: CommandInput): Promise<string> {
-  if (input.values.check !== undefined) return billCheck(input);
+  const ownerFile = str(input.values, 'owner-labels');
+  const owner =
+    ownerFile === undefined
+      ? undefined
+      : ownerLabels(readJson(input, ownerFile, '--owner-labels', 1024 * 1024));
+  if (input.values.check !== undefined) return billCheck(input, owner);
+  const word = owner?.word ?? ((key: string) => key);
+  const prose = owner?.prose ?? ((text: string) => text);
   if (input.values.against !== undefined)
     throw usage('--against goes with --check.');
   const firstBands = bands(input.values);
@@ -3245,10 +3258,14 @@ export async function bill(input: CommandInput): Promise<string> {
   const roomsAsked =
     input.values.rooms === true ||
     str(input.values, 'room-names') !== undefined;
-  const rulesUsed = filingRules(rules, {
-    ...FILING_DEFAULTS,
-    labelRuns: LABEL_RUNS,
-  });
+  const rulesUsed = filingRules(
+    rules,
+    {
+      ...FILING_DEFAULTS,
+      labelRuns: LABEL_RUNS,
+    },
+    word,
+  );
   const notQuantity = readNotQuantity(input);
   const labelSaves = readLabels(
     input,
@@ -3323,7 +3340,7 @@ export async function bill(input: CommandInput): Promise<string> {
   // A sheet in a message: with its page when the file name alone is not enough.
   const nameOf = (s: SheetIn): string =>
     s.page > 1 || sheets.some((o) => o !== s && o.file === s.file)
-      ? `${s.file} page ${s.page}`
+      ? `${s.file} ${word('page')} ${s.page}`
       : s.file;
   const openItems = openPipe(sheets, nameOf);
 
@@ -3393,6 +3410,7 @@ export async function bill(input: CommandInput): Promise<string> {
         : null;
     if (!resembledKeys.has(filed.key) || !by) resembledKeys.set(filed.key, by);
   };
+  const filedSelectors = new Map<string, Set<string>>();
   const sumFails: string[] = [];
   for (const s of sheets) {
     if (!s.measured) continue;
@@ -3423,6 +3441,9 @@ export async function bill(input: CommandInput): Promise<string> {
       const filed = filedRow(assign, u);
       if (!filed) continue;
       noteResembled(filed, u, s.doc);
+      const selectors = filedSelectors.get(filed.key) ?? new Set<string>();
+      selectors.add(text(u.selector));
+      filedSelectors.set(filed.key, selectors);
       const line = lineOf(s.floor, filed.system, w.unsized, filed.key);
       line.length += num(u.length_m);
       line.sheets.set(s.file, (line.sheets.get(s.file) ?? 0) + num(u.length_m));
@@ -4528,7 +4549,7 @@ export async function bill(input: CommandInput): Promise<string> {
         }
       } else if (measuredHere.length > 1) {
         roleText = w.roles.alone;
-        check = w.coverageText(measuredHere.length);
+        check = prose(w.coverageText(measuredHere.length));
         coverageFails.push(`${nameOf(s)}: ${check}`);
       } else {
         roleText = w.roles.only;
@@ -4549,7 +4570,7 @@ export async function bill(input: CommandInput): Promise<string> {
         check,
         ...(byLabelsShown ? labelCells(s) : []),
         ...(leftOut ? [excludedText(s.doc) || null, ...excludedShare(s)] : []),
-        ...(outsideShown ? [outsideText(s.doc) || null] : []),
+        ...(outsideShown ? [prose(outsideText(s.doc)) || null] : []),
         ...(kindsShown
           ? [
               labelSaves.some((l) => l.key === s.key)
@@ -4615,7 +4636,7 @@ export async function bill(input: CommandInput): Promise<string> {
         null,
         null,
         null,
-        '--exclude',
+        word('--exclude'),
       ]);
   if (unassigned.length) {
     const L = col(3);
@@ -4640,11 +4661,12 @@ export async function bill(input: CommandInput): Promise<string> {
   // Gaps: what the figures rest on, and what they leave open.
   for (const s of sheets) {
     const scale = s.doc.scale as Json | null | undefined;
-    if (text(scale?.text)) gap(s.floor, s.file, w.gap.scale, text(scale?.text));
+    if (text(scale?.text))
+      gap(s.floor, s.file, w.gap.scale, prose(text(scale?.text)));
     if (text(s.doc.measured))
-      gap(s.floor, s.file, w.gap.measured, text(s.doc.measured));
+      gap(s.floor, s.file, w.gap.measured, prose(text(s.doc.measured)));
     if (text(s.doc.size_labels))
-      gap(s.floor, s.file, w.gap.sizeLabels, text(s.doc.size_labels));
+      gap(s.floor, s.file, w.gap.sizeLabels, prose(text(s.doc.size_labels)));
     for (const y of rows(s.doc, 'systems'))
       gap(
         s.floor,
@@ -4664,12 +4686,12 @@ export async function bill(input: CommandInput): Promise<string> {
         gap(
           s.floor,
           s.file,
-          `${text(c.check)}: ${text(c.result)}`,
-          text(c.detail),
-          text(c.next) || null,
+          `${prose(text(c.check))}: ${word(text(c.result))}`,
+          prose(text(c.detail)),
+          prose(text(c.next)) || null,
         );
     for (const t of Array.isArray(s.doc.not_read) ? s.doc.not_read : [])
-      if (typeof t === 'string') gap(s.floor, s.file, w.gap.notRead, t);
+      if (typeof t === 'string') gap(s.floor, s.file, w.gap.notRead, prose(t));
     const lost = unmatched.get(s.key);
     if (lost) gap(s.floor, s.file, w.gap.coverage, w.unmatchedText(r1(lost)));
   }
@@ -4688,7 +4710,7 @@ export async function bill(input: CommandInput): Promise<string> {
           .join('; '),
         o.sheets.join(', '),
       ),
-      w.openNext,
+      prose(w.openNext),
     );
   for (const floor of floors) {
     const here = sheetsOf(floor);
@@ -4714,9 +4736,9 @@ export async function bill(input: CommandInput): Promise<string> {
       : [],
   );
   filingRow[11] = [
-    filingText(rulesUsed),
+    filingText(rulesUsed, word),
     ...legendStyles.map(
-      (s) => `--legend-style-m ${s.metres} (${s.sheet}, ${s.floor})`,
+      (s) => `${word('--legend-style-m')} ${s.metres} (${s.sheet}, ${s.floor})`,
     ),
   ].join('; ');
   coverage.push(filingRow);
@@ -4733,7 +4755,7 @@ export async function bill(input: CommandInput): Promise<string> {
           k.length,
           k.map((x) => `${x.text} (${x.labels})`).join('; '),
         ),
-        w.kindsNext,
+        prose(w.kindsNext),
       );
   }
   // Notes one sheet writes one way and another sheet another way.
@@ -4750,14 +4772,14 @@ export async function bill(input: CommandInput): Promise<string> {
           .join('; '),
         n.words.join(', '),
       ),
-      n.not_relevant ?? w.notesNext,
+      n.not_relevant ?? prose(w.notesNext),
     );
   if (notesDiff.unread.length && sheets.length > 1)
     gap(
       null,
       notesDiff.unread.join('; '),
       w.gapNotes,
-      w.notesUnread(notesDiff.unread.length),
+      prose(w.notesUnread(notesDiff.unread.length)),
     );
   // Levels a level list names that no floor and no sheet's title covers.
   const levels = levelsNotSent(
@@ -4777,8 +4799,8 @@ export async function bill(input: CommandInput): Promise<string> {
       r.floor,
       r.sheets.join('; '),
       w.gapRisers,
-      w.risersText(r.labels),
-      w.risersNext,
+      prose(w.risersText(r.labels)),
+      prose(w.risersNext),
     );
   for (const n of nearUncounted)
     gap(
@@ -4786,7 +4808,7 @@ export async function bill(input: CommandInput): Promise<string> {
       n.sheets.join('; '),
       w.gapNear,
       w.nearText(n.near, n.text, n.labels),
-      w.nearNext(n.text, n.near),
+      prose(w.nearNext(n.text, n.near)),
     );
   for (const h of perHead)
     if (!h.in_range)
@@ -4804,7 +4826,7 @@ export async function bill(input: CommandInput): Promise<string> {
           d.sheet.floor,
           d.sheet.file,
           w.gap.fit,
-          `${o.general.file}: ${text(fit?.text)}`,
+          `${o.general.file}: ${prose(text(fit?.text))}`,
         );
     }
   const countSheets = new Map<string, CountsIn[]>();
@@ -4812,7 +4834,7 @@ export async function bill(input: CommandInput): Promise<string> {
     countSheets.set(c.floor, [...(countSheets.get(c.floor) ?? []), c]);
   for (const c of counts) {
     if (text(c.doc.text_status))
-      gap(c.floor, c.file, w.gap.notRead, text(c.doc.text_status));
+      gap(c.floor, c.file, w.gap.notRead, prose(text(c.doc.text_status)));
     if (!c.summary && !c.ownLegend)
       gap(c.floor, c.file, w.gap.counts, w.countNoSummaryText);
   }
@@ -4830,7 +4852,7 @@ export async function bill(input: CommandInput): Promise<string> {
         !placedOn.has(c.key) || overlaps.some((o) => o.general.key === c.key),
     ).length;
     if (generals > 1) {
-      gap(floor, null, w.gap.counts, w.countApartText(here.length));
+      gap(floor, null, w.gap.counts, prose(w.countApartText(here.length)));
       countsApart.push(floor);
     }
   }
@@ -4851,7 +4873,7 @@ export async function bill(input: CommandInput): Promise<string> {
         !placedOn.has(c.key) || overlaps.some((o) => o.general.key === c.key),
     ).length;
     if (generals > 1) {
-      gap(floor, null, w.roomGap, w.roomApartText(naming.length));
+      gap(floor, null, w.roomGap, prose(w.roomApartText(naming.length)));
       roomsApart.push(floor);
     }
   }
@@ -4864,7 +4886,7 @@ export async function bill(input: CommandInput): Promise<string> {
           (countSheets.get(floor) ?? []).map((c) => c.file).join('; ') || null,
           w.gap.counts,
           w.countNoneText(l.text),
-          w.countNoneNext,
+          prose(w.countNoneNext),
         );
         countsNone.push(`${floor}: ${l.text}`);
       }
@@ -4961,13 +4983,14 @@ export async function bill(input: CommandInput): Promise<string> {
       ...(headsShown ? (['count', 'length'] as const) : []),
     ],
   });
+  const unassignedIndex = tables.length;
   if (unassigned.length || boxedUnassigned.length) {
     const rows = [...unassigned, ...boxedUnassigned];
     tables.push({
       name: w.unassigned,
       columns: [
         ...w.unassignedColumns,
-        ...(boxedUnassigned.length ? ['status'] : []),
+        ...(boxedUnassigned.length ? [word('status')] : []),
       ],
       rows,
       rtl,
@@ -5016,12 +5039,17 @@ export async function bill(input: CommandInput): Promise<string> {
       const asked = sheets.flatMap((s) =>
         rows(s.doc, 'systems')
           .filter((y) => text(y.asked) && text(y.system) === system)
-          .map((y) => ({ floor: s.floor, key: rowKey(y) })),
+          .map((y) => ({
+            floor: s.floor,
+            key: rowKey(y),
+            selector: text(y.selector),
+          })),
       );
       const on = new Set(asked.map((a) => a.floor));
       return {
         system,
         code: asked[0]?.key ?? system,
+        selectors: new Set(asked.map((a) => a.selector).filter(Boolean)),
         floors: floors
           .filter((floor) => on.has(floor))
           .map((floor): [string, number] => [
@@ -5033,6 +5061,7 @@ export async function bill(input: CommandInput): Promise<string> {
     ...[...heldTargets, ...refiled, ...lowered].map(({ key, system }) => ({
       system,
       code: hexOf(key) ?? key,
+      selectors: filedSelectors.get(key) ?? new Set([key]),
       floors: floors.map((floor): [string, number] => [
         floor,
         netOf(floor, (l) => l.filed === key),
@@ -5045,6 +5074,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const pricingM = storeys.size ? r1(buildingM) : setMetres;
   const answer = answerOf({
     lang,
+    owner,
     pricingM,
     pricingSheet: storeys.size ? w.summary : w.bill,
     totalDifferences: extraTotalDifferences(extraSheets, pricingM),
@@ -5149,6 +5179,30 @@ export async function bill(input: CommandInput): Promise<string> {
             ...extraSheets,
           ]
         : tables;
+    // Append the fields after unit conversion. A layer called "Level 3 m"
+    // keeps its name, and the length and SUMIF columns keep their places.
+    const sheet = shown[unassignedIndex];
+    const source = tables[unassignedIndex];
+    if (sheet && source && (unassigned.length || boxedUnassigned.length)) {
+      const keys = [
+        'layer',
+        'hex',
+        'colour_key',
+        ...(owner ? ['owner_label'] : []),
+      ];
+      const offset = sheet.columns.length;
+      sheet.columns.push(...keys.map(word));
+      sheet.kinds?.push(...keys.map(() => 'text' as const));
+      for (const [i, row] of sheet.rows.entries()) {
+        if (sheet.rowKinds?.[i] === 'total') continue;
+        const fields = selectorFields(text(source.rows[i]?.[2]), owner);
+        row[2] = fields.selector;
+        row[offset] = fields.layer;
+        row[offset + 1] = fields.hex;
+        row[offset + 2] = fields.colour_key;
+        if (owner) row[offset + 3] = fields.owner_label;
+      }
+    }
     writeFileSync(
       xlsxPath,
       stampedWorkbook(shown, 'bill', answer.json, otherBands),
@@ -5377,7 +5431,7 @@ export async function bill(input: CommandInput): Promise<string> {
             ...(storeys.size ? { outside_building_m: outsideBuilding } : {}),
           }
         : {}),
-      answer_note: `Give the owner each line of answer in your words: every total, and a question on each ask, naming its code. The workbook keeps it as its ${ANSWER} property, under its stamp.`,
+      answer_note: `Give every total and a question for each ask in the owner's words, using colour and layer purpose. Keep selectors in the stamped ${ANSWER} fields.`,
       ...(byLabels.length
         ? {
             assigned_by_labels: `${byLabels.join('; ')}: each colour's own run labels name that system. Give --assign '#rrggbb=<system>' to file one otherwise.`,
@@ -5481,20 +5535,33 @@ export async function bill(input: CommandInput): Promise<string> {
         rows: checks,
         columns: ['check', 'result', 'detail'],
       },
+      {
+        key: 'ask_selectors',
+        rows: answer.askSelectors,
+        columns: [
+          'code',
+          'selector',
+          'layer',
+          'hex',
+          'colour_key',
+          'owner_label',
+        ],
+      },
       { key: 'answer', rows: answer.rows, columns: ['kind', 'code', 'text'] },
     ],
-    uncut: ['legend_overrides', 'retitled', 'answer'],
+    uncut: ['legend_overrides', 'retitled', 'ask_selectors', 'answer'],
     help: help.slice(0, 3),
     full: input.values.full === true,
     narrower: 'fewer summaries',
   };
   if (units !== 'ft') return listOutput(view);
   const feet = feetDoc(view);
-  // Evidence quotes keep the wording on the drawing, even in a bill in feet.
-  const evidence = view.tables?.find((t) => t.key === 'legend_overrides');
-  if (evidence && feet.tables)
-    feet.tables = feet.tables.map((t) =>
-      t.key === evidence.key ? evidence : t,
+  // Evidence and selector names are identifiers, even in a bill in feet.
+  if (feet.tables)
+    feet.tables = feet.tables.map((t, i) =>
+      t.key === 'legend_overrides' || t.key === 'ask_selectors'
+        ? (view.tables?.[i] ?? t)
+        : t,
     );
   return listOutput(feet);
 }

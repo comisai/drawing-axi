@@ -44,6 +44,11 @@ import type { Row } from '../output/views.ts';
 import { NO_LAYER, round, str } from './common.ts';
 import type { NotesDiffer } from './notes.ts';
 import type { LegendOverride } from './outside.ts';
+import {
+  type AskSelector,
+  type OwnerLabels,
+  selectorFields,
+} from './owner-labels.ts';
 import { captionWords, placedZeroOf } from './placed-zero.ts';
 
 type Json = Record<string, unknown>;
@@ -332,6 +337,7 @@ export interface AnswerInput {
     metres: number;
   }>;
   lang: Lang;
+  owner?: OwnerLabels | undefined;
   /** Each floor in bill order: its bill metres per storey and its storeys. */
   floors: ReadonlyArray<{ floor: string; metres: number; times: number }>;
   /** Each summary with the floor bill put it on. */
@@ -466,6 +472,7 @@ export interface AnswerInput {
   confirmed?: ReadonlyArray<{
     system: string;
     code: string;
+    selectors: ReadonlySet<string>;
     floors: Array<[string, number]>;
   }>;
   /** The titles of the sheets --sheet added. */
@@ -493,6 +500,7 @@ export interface Answer {
   json: string;
   buildingM: number;
   mustAsk: string[];
+  askSelectors: AskSelector[];
 }
 
 /** bill's answer, from the figures it wrote and the summaries it read. */
@@ -505,6 +513,23 @@ export function answerOf(a: AnswerInput): Answer {
     t: string,
   ) => lines.push({ kind, code, text: t });
   const mustAsk: string[] = [];
+  // Several styles or layers may share one question. Keep every distinct
+  // selector, even when the answer groups them under a shorter code.
+  const askSelectors: AskSelector[] = [];
+  const describe = (
+    code: string,
+    selectors: ReadonlySet<string>,
+    ask: boolean,
+    fallback = code,
+  ) => {
+    const names = new Set<string>();
+    for (const selector of selectors) {
+      const fields = selectorFields(selector, a.owner);
+      if (ask) askSelectors.push({ code, ...fields });
+      if (fields.owner_label) names.add(fields.owner_label);
+    }
+    return names.size ? [...names].join(' / ') : fallback;
+  };
 
   // Totals.
   const metresOf = new Map(a.floors.map((f) => [f.floor, f.metres] as const));
@@ -556,28 +581,14 @@ export function answerOf(a: AnswerInput): Answer {
   const setM = r1(a.floors.reduce((t, f) => t + f.metres, 0));
 
   // Colours and layers in no system, per floor.
-  const byCode = new Map<
-    string,
-    {
-      floors: Map<string, number>;
-      labels: string[];
-      key: string;
-      leftOut: string[];
-    }
-  >();
-  const fresh = (
-    key: string,
-  ): {
-    floors: Map<string, number>;
-    labels: string[];
-    key: string;
-    leftOut: string[];
-  } => ({
-    floors: new Map(),
-    labels: [],
+  const fresh = (key: string) => ({
+    floors: new Map<string, number>(),
+    labels: [] as string[],
     key,
-    leftOut: [],
+    leftOut: [] as string[],
+    selectors: new Set<string>(),
   });
+  const byCode = new Map<string, ReturnType<typeof fresh>>();
   for (const s of a.sheets)
     for (const u of rows(s.doc, 'unassigned')) {
       const selector = text(u.selector);
@@ -590,6 +601,7 @@ export function answerOf(a: AnswerInput): Answer {
           : codeOf(selector);
       const e = byCode.get(code) ?? fresh(a.keyOf(u));
       byCode.set(code, e);
+      e.selectors.add(selector);
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
       // A legend row the summary's --legend box left out draws this line.
       for (const r of rows(s.doc, 'legend_left_out'))
@@ -615,6 +627,7 @@ export function answerOf(a: AnswerInput): Answer {
       total: [...e.floors.values()].reduce((t, m) => t + m, 0),
       question: questionOf.get(e.key) ?? null,
       leftOut: e.leftOut,
+      selectors: e.selectors,
     }))
     .filter((c) => c.floors.length)
     .sort((x, y) => y.total - x.total);
@@ -630,7 +643,11 @@ export function answerOf(a: AnswerInput): Answer {
     floors.map(([f, m]) => w.metres(f, r1(m))).join(', ');
   // A colour whose labels bill did not file it by: its labels from every
   // sheet, and why.
-  const evidence = (c: (typeof coloursAll)[number], ask: boolean) => {
+  const evidence = (
+    c: (typeof coloursAll)[number],
+    ask: boolean,
+    name: string,
+  ) => {
     const q = c.question as NonNullable<typeof c.question>;
     const more = q.labels.length - LABELS_EVIDENCE;
     const labels = `${q.labels.slice(0, LABELS_EVIDENCE).join(', ')}${more > 0 ? `, ${w.moreLabels(more)}` : ''}`;
@@ -640,15 +657,16 @@ export function answerOf(a: AnswerInput): Answer {
         : q.reason === 'run'
           ? w.why.run(q.rows, a.labelRuns ?? 2)
           : w.why[q.reason](q.rows);
-    return w.evidence(c.code, where(c.floors), labels, why, ask);
+    return w.evidence(name, where(c.floors), labels, why, ask);
   };
   for (const c of asked.slice(0, MAX_LINES)) {
+    const name = describe(c.code, c.selectors, true);
     line(
       'ask',
       c.code,
       c.question
-        ? evidence(c, true)
-        : w.colour(c.code, where(c.floors), c.labels),
+        ? evidence(c, true, name)
+        : w.colour(name, where(c.floors), c.labels),
     );
     mustAsk.push(c.code);
   }
@@ -658,7 +676,11 @@ export function answerOf(a: AnswerInput): Answer {
   // named, with its evidence: a note, not a question.
   const noted = rest.filter((c) => c.question);
   for (const c of noted.slice(0, MAX_LINES))
-    line('note', c.code, evidence(c, false));
+    line(
+      'note',
+      c.code,
+      evidence(c, false, describe(c.code, c.selectors, false)),
+    );
   if (noted.length > MAX_LINES)
     line('note', null, w.more(noted.length - MAX_LINES, w.colours));
   const summed = rest.filter((c) => !c.question);
@@ -849,7 +871,7 @@ export function answerOf(a: AnswerInput): Answer {
     );
   const boxedByColour = new Map<
     string,
-    { floors: Map<string, number>; labels: Set<string> }
+    { floors: Map<string, number>; labels: Set<string>; selectors: Set<string> }
   >();
   for (const s of a.sheets)
     for (const r of rows(s.doc, 'excluded_runs')) {
@@ -861,7 +883,9 @@ export function answerOf(a: AnswerInput): Answer {
       const entry = boxedByColour.get(code) ?? {
         floors: new Map<string, number>(),
         labels: new Set<string>(),
+        selectors: new Set<string>(),
       };
+      entry.selectors.add(selector);
       boxedByColour.set(code, entry);
       entry.floors.set(s.floor, (entry.floors.get(s.floor) ?? 0) + m);
       for (const label of text(r.labels).split('; '))
@@ -871,12 +895,18 @@ export function answerOf(a: AnswerInput): Answer {
     code,
     floors: [...entry.floors],
     labels: [...entry.labels].slice(0, LABELS_NAMED),
+    name: describe(code, entry.selectors, true),
   }));
+  const excluded = a.owner?.word('--exclude');
+  const excludedText =
+    excluded && excluded !== '--exclude'
+      ? excluded
+      : 'Boxed out with --exclude';
   for (const c of boxed.slice(0, MAX_LINES))
     line(
       'ask',
       c.code,
-      `Boxed out with --exclude. ${w.colour(c.code, where(c.floors), c.labels)}`,
+      `${excludedText}. ${w.colour(c.name, where(c.floors), c.labels)}`,
     );
   for (const c of boxed) if (!mustAsk.includes(c.code)) mustAsk.push(c.code);
   if (boxed.length > MAX_LINES)
@@ -923,7 +953,8 @@ export function answerOf(a: AnswerInput): Answer {
   // What --confirm took in: the answer says whose word it rests on.
   const confirmed = a.confirmed ?? [];
   for (const c of confirmed) {
-    line('ask', c.system, w.confirmed(c.system, c.code, where(c.floors)));
+    const name = describe(c.system, c.selectors, true, c.code);
+    line('ask', c.system, w.confirmed(c.system, name, where(c.floors)));
     if (!mustAsk.includes(c.system)) mustAsk.push(c.system);
   }
   const notQuantity = a.notQuantity ?? [];
@@ -1042,8 +1073,9 @@ export function answerOf(a: AnswerInput): Answer {
     ...(boxed.length
       ? {
           excluded_runs: boxed.map((c) => ({
-            ...c,
+            code: c.code,
             floors: floorsJson(c.floors),
+            labels: c.labels,
           })),
         }
       : {}),
@@ -1171,9 +1203,10 @@ export function answerOf(a: AnswerInput): Answer {
         }
       : {}),
     must_ask: mustAsk,
+    ...(askSelectors.length ? { ask_selectors: askSelectors } : {}),
     lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
   });
-  return { rows: lines, json, buildingM, mustAsk };
+  return { rows: lines, json, buildingM, mustAsk, askSelectors };
 }
 
 /**

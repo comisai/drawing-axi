@@ -416,13 +416,15 @@ export interface FilingRule {
 export function filingRules(
   got: { words: boolean; labelledShare: number; labelRuns: number },
   defaults: { words: boolean; labelledShare: number; labelRuns: number },
+  word: (key: string) => string = (key) => key,
 ): FilingRule[] {
+  const shown = (v: string) => (v === 'on' || v === 'off' ? word(v) : v);
   const rule = (name: string, value: string, d: string): FilingRule => ({
     rule: name,
     value,
     default: d,
     changed: value !== d,
-    text: `${name} ${value} (default ${d})`,
+    text: `${word(name)} ${shown(value)} (${word('default')} ${shown(d)})`,
   });
   return [
     rule(
@@ -440,5 +442,8 @@ export function filingRules(
 }
 
 /** The filing rules as one line: "filing: label words on (default on); ...". */
-export const filingText = (rules: readonly FilingRule[]): string =>
-  `filing: ${rules.map((r) => `${r.text}${r.changed ? ', changed' : ''}`).join('; ')}`;
+export const filingText = (
+  rules: readonly FilingRule[],
+  word: (key: string) => string = (key) => key,
+): string =>
+  `${word('filing')}: ${rules.map((r) => `${r.text}${r.changed ? `, ${word('changed')}` : ''}`).join('; ')}`;
