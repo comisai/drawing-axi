@@ -183,8 +183,9 @@ export function mainTurn(lines: readonly Line[]): number {
 
 /** Squares the given cells with a square of 2r + 1 cells: separable, by prefix sums. */
 function dilate(src: Uint8Array, w: number, h: number, r: number): Uint8Array {
+  const vertical = Math.min(r, h - 1);
   const rows = new Uint8Array(w * h);
-  const prefix = new Int32Array(Math.max(w, h) + 1);
+  const prefix = new Int32Array(w + 1);
   for (let j = 0; j < h; j++) {
     const base = j * w;
     for (let i = 0; i < w; i++)
@@ -195,15 +196,21 @@ function dilate(src: Uint8Array, w: number, h: number, r: number): Uint8Array {
       if ((prefix[b] as number) - (prefix[a] as number) > 0) rows[base + i] = 1;
     }
   }
+  // Slide a window of rows, maintaining a count per column. Each row
+  // enters and leaves once, both times in contiguous memory order.
   const out = new Uint8Array(w * h);
-  for (let i = 0; i < w; i++) {
-    for (let j = 0; j < h; j++)
-      prefix[j + 1] = (prefix[j] as number) + (rows[j * w + i] as number);
-    for (let j = 0; j < h; j++) {
-      const a = Math.max(0, j - r);
-      const b = Math.min(h, j + r + 1);
-      if ((prefix[b] as number) - (prefix[a] as number) > 0) out[j * w + i] = 1;
-    }
+  const counts = new Int32Array(w);
+  for (let j = -vertical; j < h; j++) {
+    const enter = (j + vertical) * w;
+    const leave = (j - vertical - 1) * w;
+    if (enter < rows.length)
+      for (let i = 0; i < w; i++)
+        counts[i] = (counts[i] as number) + (rows[enter + i] as number);
+    if (leave >= 0)
+      for (let i = 0; i < w; i++)
+        counts[i] = (counts[i] as number) - (rows[leave + i] as number);
+    if (j < 0) continue;
+    for (let i = 0; i < w; i++) if (counts[i]) out[j * w + i] = 1;
   }
   return out;
 }
@@ -218,58 +225,61 @@ function growLabels(
   h: number,
   r: number,
 ): Int32Array {
-  const pass = (
-    from: Int32Array,
-    to: Int32Array,
-    count: number,
-    length: number,
-    at: (line: number, k: number) => number,
-  ) => {
-    const lastLab = new Int32Array(length);
-    const lastDist = new Int32Array(length);
-    for (let line = 0; line < count; line++) {
-      let lab = 0;
-      let pos = -1e9;
-      for (let k = 0; k < length; k++) {
-        const v = from[at(line, k)] as number;
-        if (v) {
-          lab = v;
-          pos = k;
-        }
-        lastLab[k] = lab;
-        lastDist[k] = k - pos;
-      }
-      lab = 0;
-      pos = 1e9;
-      for (let k = length - 1; k >= 0; k--) {
-        const v = from[at(line, k)] as number;
-        if (v) {
-          lab = v;
-          pos = k;
-        }
-        const back = pos - k;
-        const fore = lastDist[k] as number;
-        const index = at(line, k);
-        if (fore <= back) to[index] = fore <= r ? (lastLab[k] as number) : 0;
-        else to[index] = back <= r ? lab : 0;
-      }
-    }
-  };
+  // Store the nearest position to the left, then resolve it against
+  // the nearest position to the right. The earlier cell wins a tie.
   const mid = new Int32Array(w * h);
-  pass(src, mid, h, w, (j, i) => j * w + i);
+  for (let j = 0; j < h; j++) {
+    const base = j * w;
+    let left = -r - 1;
+    for (let i = 0; i < w; i++) {
+      if (src[base + i]) left = i;
+      mid[base + i] = left;
+    }
+    let right = w + r;
+    for (let i = w - 1; i >= 0; i--) {
+      const at = base + i;
+      if (src[at]) right = i;
+      const before = mid[at] as number;
+      const nearest = i - before <= right - i ? before : right;
+      mid[at] =
+        Math.abs(i - nearest) <= r ? (src[base + nearest] as number) : 0;
+    }
+  }
+  // Keep one position per column so both vertical sweeps also visit
+  // entire rows at a time, without transposing either grid.
   const out = new Int32Array(w * h);
-  pass(mid, out, w, h, (i, j) => j * w + i);
+  const last = new Int32Array(w).fill(-r - 1);
+  for (let j = 0; j < h; j++) {
+    for (let i = 0; i < w; i++) {
+      const at = j * w + i;
+      if (mid[at]) last[i] = j;
+      out[at] = last[i] as number;
+    }
+  }
+  last.fill(h + r);
+  for (let j = h - 1; j >= 0; j--) {
+    for (let i = 0; i < w; i++) {
+      const at = j * w + i;
+      if (mid[at]) last[i] = j;
+      const above = out[at] as number;
+      const below = last[i] as number;
+      const nearest = j - above <= below - j ? above : below;
+      out[at] =
+        Math.abs(j - nearest) <= r ? (mid[nearest * w + i] as number) : 0;
+    }
+  }
   return out;
 }
 
 /**
- * Label the 4-connected components of the cells `take` accepts, in `into`
+ * Label the 4-connected components of the cells with the given mask value, in `into`
  * (0 where not taken), starting at `first`. Returns one past the last label.
  */
 function components(
   w: number,
   h: number,
-  take: (index: number) => boolean,
+  mask: Uint8Array,
+  value: 0 | 1,
   into: Int32Array,
   first: number,
   queue: Int32Array,
@@ -284,26 +294,31 @@ function components(
     while (head < tail) {
       const at = queue[head++] as number;
       const i = at % w;
-      const j = (at - i) / w;
-      const visit = (n: number) => {
-        if (!into[n] && take(n)) {
-          into[n] = label;
-          queue[tail++] = n;
-        }
-      };
-      if (i > 0) visit(at - 1);
-      if (i < w - 1) visit(at + 1);
-      if (j > 0) visit(at - w);
-      if (j < h - 1) visit(at + w);
+      if (i > 0 && !into[at - 1] && mask[at - 1] === value) {
+        into[at - 1] = label;
+        queue[tail++] = at - 1;
+      }
+      if (i < w - 1 && !into[at + 1] && mask[at + 1] === value) {
+        into[at + 1] = label;
+        queue[tail++] = at + 1;
+      }
+      if (at >= w && !into[at - w] && mask[at - w] === value) {
+        into[at - w] = label;
+        queue[tail++] = at - w;
+      }
+      if (at < mask.length - w && !into[at + w] && mask[at + w] === value) {
+        into[at + w] = label;
+        queue[tail++] = at + w;
+      }
     }
   };
   if (seeds) {
     // Every seed joins one component: the first label.
-    for (const s of seeds) if (!into[s] && take(s)) flood(s, first);
+    for (const s of seeds) if (!into[s] && mask[s] === value) flood(s, first);
     return first + 1;
   }
   for (let index = 0; index < w * h; index++)
-    if (!into[index] && take(index)) flood(index, next++);
+    if (!into[index] && mask[index] === value) flood(index, next++);
   return next;
 }
 
@@ -762,10 +777,9 @@ export function outlineOf(
   const border: number[] = [];
   for (let i = 0; i < w; i++) border.push(i, (h - 1) * w + i);
   for (let j = 0; j < h; j++) border.push(j * w, j * w + w - 1);
-  const free = (index: number) => !near[index];
   // Label 1 is the outside; rooms are 2 and up.
-  components(w, h, free, spaces, 1, queue, border);
-  const labels = components(w, h, free, spaces, 2, queue);
+  components(w, h, near, 0, spaces, 1, queue, border);
+  const labels = components(w, h, near, 0, spaces, 2, queue);
   // Grown back by the square: the outside reaches the outer lines, and each
   // room its own walls.
   const grown = growLabels(spaces, w, h, s);
@@ -781,7 +795,7 @@ export function outlineOf(
   // The floor: every cell the outside does not reach, in pieces.
   const pieces = spaces;
   pieces.fill(0);
-  const pieceCount = components(w, h, (x) => !isOutside(x), pieces, 1, queue);
+  const pieceCount = components(w, h, floor, 1, pieces, 1, queue);
   const sizes = new Float64Array(pieceCount);
   const edges = new Float64Array(pieceCount);
   const sumU = new Float64Array(pieceCount);
@@ -1045,14 +1059,9 @@ export function outlineOf(
     for (let index = 0; index < n; index++) core[index] = core[index] ? 0 : 1;
     const opened = dilate(core, w, h, k);
     const marks = new Int32Array(n);
-    const count = components(
-      w,
-      h,
-      (index) => inHull[index] === 1 && opened[index] === 1,
-      marks,
-      1,
-      queue,
-    );
+    for (let index = 0; index < n; index++)
+      if (!inHull[index]) opened[index] = 0;
+    const count = components(w, h, opened, 1, marks, 1, queue);
     const boxes = new CellBoxes(count);
     const cells = new Float64Array(count);
     const rims = new Float64Array(count);
@@ -1328,19 +1337,20 @@ function traceRing(
     inside: [],
   };
   let bestArea = 0;
-  const used = new Set<string>();
+  const used = new Set<number>();
   for (const [from, list] of next) {
     for (const firstTo of list) {
-      const key = `${from}>${firstTo}`;
+      const key = from * 4 + direction(from, firstTo, W);
       if (used.has(key)) continue;
       const corners: number[] = [];
       const cells: number[] = [];
       let a = from;
       let b = firstTo;
       for (let guard = 0; guard < 4 * w * h + 4; guard++) {
-        used.add(`${a}>${b}`);
+        const edge = a * 4 + direction(a, b, W);
+        used.add(edge);
         corners.push(a % W, Math.floor(a / W));
-        cells.push(cellOfEdge.get(a * 4 + direction(a, b, W)) as number);
+        cells.push(cellOfEdge.get(edge) as number);
         const outs = next.get(b);
         if (!outs?.length) break;
         let pick = outs[0] as number;
