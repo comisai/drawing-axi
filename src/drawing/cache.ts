@@ -202,7 +202,9 @@ export class SheetCache {
     } catch {
       return null;
     } finally {
-      closeSync(fd);
+      try {
+        closeSync(fd);
+      } catch {}
     }
     if (keyIn(data) !== key) return null;
     let result: T | null;

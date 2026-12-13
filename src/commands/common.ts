@@ -845,7 +845,10 @@ export function readJson(
   const path = resolvePath(input.io, file);
   let raw: string;
   try {
-    if (statSync(path).size > maxBytes)
+    const stat = statSync(path);
+    if (!stat.isFile())
+      throw new AxiError('unsupported', `${what} needs a regular file.`);
+    if (stat.size > maxBytes)
       throw new AxiError(
         'too_large',
         `${what} is larger than ${maxBytes / 1024 / 1024} MB.`,

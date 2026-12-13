@@ -1296,7 +1296,8 @@ export async function summary(input: CommandInput): Promise<string> {
     } catch (error) {
       legendFromError(error, legendFrom.file);
     }
-  const { sheet, name, sheetKey } = openSheet(input);
+  const sourcePage = openSheet(input);
+  const { sheet, name, sheetKey } = sourcePage;
   // Systems the caller names: by --system, and the rows of the legend on
   // another sheet that match a plan layer. A --system wins where both take
   // one line.
@@ -1360,12 +1361,16 @@ export async function summary(input: CommandInput): Promise<string> {
     const cached = step && inTime() ? step.get() : null;
     if (cached) return cached;
     try {
-      await command({
+      const nested = {
         values: { ...args, save: key },
         positionals: [file],
         tokens: [],
         io,
-      });
+      };
+      // Use the exact page whose bytes supplied the step key, even if
+      // another process replaces the PDF while this summary is running.
+      if (command === area && inTime()) area(nested, sourcePage);
+      else await command(nested);
     } catch (error) {
       if (!(error instanceof AxiError) || error.code === 'timed_out')
         throw error;

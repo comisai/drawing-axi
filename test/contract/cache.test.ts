@@ -192,10 +192,15 @@ it('reuses area and scale across systems, but remeasures changed geometry', asyn
   assert.deepEqual(await run(flags), await run(flags, 'off'));
   const initial = steps();
   assert.equal(initial.length, 2);
+  // Recomputing and atomically replacing the same keys would also leave
+  // the same file names behind.
+  const files = () => initial.map((n) => statSync(join(cache, n)).ino);
+  const entriesBefore = files();
   const changed = ['--system', 'Other=P-PIPE-1'];
   const cold = await run(changed, 'off');
   assert.deepEqual(await run(changed), cold);
   assert.deepEqual(steps(), initial);
+  assert.deepEqual(files(), entriesBefore);
   for (const n of initial) writeFileSync(join(cache, n), 'broken');
   assert.deepEqual(await run(changed), cold);
   for (const n of initial) assert.ok(statSync(join(cache, n)).size > 48);
