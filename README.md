@@ -286,7 +286,7 @@ The first sheet is the systems, or the rooms when the legend names none. Lengths
 
 #### A bill for a set of sheets
 
-`bill --save bill.json` keeps a sealed copy of the floor totals, checks, every unfiled label kind in `not_filed`, the workbook answer and reusable options. Use `bill F1=plan.json --again bill.json --xlsx revised.xlsx` to reuse those options. Repeat any file inputs such as `--counts`, `--labels`, `--rows` and `--overlap`. Replay checks the number of each file input to guard against losing rows. Reasons from a `--not-quantity-file` are saved as individual decisions.
+`bill --save bill.json` keeps a sealed copy of the floor totals, checks, every unfiled label kind in `not_filed`, the workbook answer and reusable options. Use `bill F1=plan.json --again bill.json --xlsx revised.xlsx` to reuse those options. Repeat any file inputs such as `--counts`, `--labels`, `--rows` and `--overlap`. Replay checks the number of each file input to guard against losing rows. Give owner approvals (`--confirm`, `--in-total`) and row exceptions (`--not-repeat`) explicitly each time. Reasons from a `--not-quantity-file` are saved as individual decisions. Submitting a revised file on replay updates those decisions by label.
 
 `--preflight` adds a failed check for named rooms omitted with `--no-rooms` and a check to review any floor where a legend symbol has zero placements. The latter uses the same caption and colour rules as the workbook answer. These checks leave quantities unchanged.
 

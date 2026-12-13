@@ -38,7 +38,6 @@ const allowed = {
     'outside',
     'bill-scope',
     'outside-legend',
-    'in-total',
     'storeys',
     'own-title',
     'rooms',
@@ -49,11 +48,9 @@ const allowed = {
     'labelled-share',
     'label-words',
     'min-label-runs',
-    'confirm',
     'not-quantity',
     'pipe-words',
     'not-relevant',
-    'not-repeat',
     'kind-labels',
     'heads',
     'head-range',
@@ -114,8 +111,31 @@ function summaryFlags(doc: Json): Values {
   if (typeof doc.legend_given === 'string') flags.legend = doc.legend_given;
   if (typeof doc.legend_style_m === 'number')
     flags['legend-style-m'] = String(doc.legend_style_m);
-  if (Array.isArray(doc.excluded))
-    flags.exclude = doc.excluded.filter(Array.isArray).map((b) => b.join(','));
+  // Older summaries append each open box to the ordinary exclusions.
+  // Leaving it in both lists would mask its own length on the next run.
+  const excluded = Array.isArray(doc.excluded)
+    ? doc.excluded.filter(Array.isArray).map((b) => b.join(','))
+    : [];
+  if (Array.isArray(doc.open)) {
+    const links: string[] = [];
+    for (const item of doc.open) {
+      if (
+        !object(item) ||
+        typeof item.name !== 'string' ||
+        !Array.isArray(item.box)
+      )
+        throw new AxiError(
+          'unsupported',
+          '--again needs a saved open name and box.',
+        );
+      const box = item.box.join(',');
+      links.push(`${item.name}=${box}`);
+      const index = excluded.lastIndexOf(box);
+      if (index >= 0) excluded.splice(index, 1);
+    }
+    if (links.length) flags.open = links;
+  }
+  if (excluded.length) flags.exclude = excluded;
   if (Array.isArray(doc.symbol_key)) {
     const given = doc.symbol_key.find((k) => object(k) && k.how === 'given');
     if (given && Array.isArray(given.box)) flags.key = given.box.join(',');
@@ -132,7 +152,6 @@ const named = new Set([
   'open',
   'empties',
   'assign',
-  'outside',
   'outside-legend',
   'own-title',
   'storeys',
@@ -140,7 +159,19 @@ const named = new Set([
   'not-relevant',
 ]);
 function merge(key: string, prior: string[], added: string[]): string[] {
-  const name = (s: string) => (named.has(key) ? s.split('=', 1)[0]?.trim() : s);
+  // --outside can have '=' on either side. Defer it until the group
+  // names are known, so the normal parser can find the right separator.
+  if (key === 'outside') return [...prior, ...added];
+  const name = (s: string) => {
+    if (!named.has(key)) return s;
+    const at =
+      key === 'open' || key === 'storeys'
+        ? s.lastIndexOf('=')
+        : key === 'outside-legend'
+          ? s.lastIndexOf('=', s.indexOf('|'))
+          : s.indexOf('=');
+    return at < 0 ? s : s.slice(0, at).trim();
+  };
   const keys = new Set(added.map(name));
   return [...prior.filter((s) => !keys.has(name(s))), ...added];
 }

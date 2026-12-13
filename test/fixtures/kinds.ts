@@ -117,3 +117,26 @@ export function kindsDrawing(): Buffer {
   c.end();
   return buildPdf([{ width: WIDTH, height: HEIGHT, content: c }]);
 }
+
+/** The key offers both plain parts as well as the combination. */
+export function compositeKinds(split = false): Buffer {
+  const c = new Content();
+  c.layer('MARKS');
+  c.pen(0x0000ff, 0.5);
+  circle(c, 60, 55, RING);
+  c.pen(0xff0000, 0.1);
+  disc(c, 60, 80, DISC);
+  ringed(c, 60, 105);
+  for (let i = 0; i < (split ? 4 : 3); i++) {
+    const x = 120 + 60 * i;
+    c.pen(0x0000ff, 0.5);
+    circle(c, x, 250, RING);
+    c.pen(0xff0000, 0.1);
+    disc(c, x, 250, split && i >= 2 ? 4 : DISC);
+  }
+  c.end();
+  ['Ring', 'Disc', 'Combined'].forEach((caption, i) => {
+    c.text(caption, 90, 58 + i * 25, 9);
+  });
+  return buildPdf([{ width: WIDTH, height: HEIGHT, content: c }]);
+}

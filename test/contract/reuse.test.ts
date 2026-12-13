@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { it } from 'node:test';
 import { seal } from '../../src/commands/common.ts';
 import { KEY, keySheet } from '../fixtures/key.ts';
-import { KINDS, kindsDrawing } from '../fixtures/kinds.ts';
+import { compositeKinds, KINDS, kindsDrawing } from '../fixtures/kinds.ts';
+import { wordedSheet } from '../fixtures/label-filing.ts';
+import { LINK_BOX, linkSheet } from '../fixtures/open-link.ts';
 import { HEAD_KEY, headKeySheet } from '../fixtures/placed-zero.ts';
 import { roomPlan } from '../fixtures/plan.ts';
 import { readWorkbook, records } from '../fixtures/xlsx.ts';
@@ -24,7 +26,7 @@ function setup() {
     assert.equal(result.stderr, '');
     return body(result.stdout);
   };
-  return { read, write, json, ok, run };
+  return { dir, read, write, json, ok, run };
 }
 
 it('reuses summary options, appends exclusions and systems and overrides scalars', async () => {
@@ -207,6 +209,26 @@ it('lists all kinds, batches misses, reads UTF-8 reasons and reuses a saved bill
     'some.json',
   );
   assert.equal(json('some.json').not_filed.length, kinds.length - 3);
+  write('kinds.txt', 'Fixture 1=updated');
+  await ok(
+    ...args,
+    '--again',
+    'some.json',
+    '--not-quantity-file',
+    'kinds.txt',
+    '--xlsx',
+    'updated.xlsx',
+    '--save',
+    'updated.json',
+  );
+  const decisions = json('updated.json');
+  assert.deepEqual(
+    decisions.replay.flags['not-quantity'].filter((v: string) =>
+      v.startsWith('Fixture 1='),
+    ),
+    ['Fixture 1=updated'],
+  );
+  assert.equal(decisions.answer.not_quantity.length, 3);
   await ok(
     ...args,
     '--again',
@@ -290,6 +312,28 @@ it('prices a sealed symbol count by key caption without counting samples or excl
   );
   const cut = records(readWorkbook(read('cut.xlsx')), 'Bill');
   assert.equal(cut.find((r) => r.description === KEY.captions[0])?.quantity, 4);
+  assert.doesNotMatch(
+    String(items.find((r) => r.description === KEY.captions[2])?.remarks),
+    /no label|Gaps/,
+  );
+  write(
+    'labels.json',
+    JSON.stringify({
+      file: 'p.pdf',
+      page: 1,
+      labels: [{ text: KEY.captions[1], count: 3, at: '100,100' }],
+    }),
+  );
+  await ok(
+    ...args,
+    '--labels',
+    'labels.json',
+    '--save',
+    'priced.json',
+    '--xlsx',
+    'priced.xlsx',
+  );
+  assert.deepEqual(json('priced.json').not_filed, []);
   const copy = json('symbols.json');
   copy.symbols = [];
   write('symbols.json', JSON.stringify(copy));
@@ -377,4 +421,162 @@ it('bills one combined mark once and distinguishes samples with a shared part', 
     ),
     [1],
   );
+});
+
+it('keeps open links separate from exclusions in ordinary summary saves', async () => {
+  const { ok, write, json } = setup();
+  write('p.pdf', linkSheet('a', 'code'));
+  const open = ['--open', `link=${LINK_BOX}`];
+  await ok('summary', 'p.pdf', ...open, '--save', 'first.json');
+  for (const extra of [[], open]) {
+    await ok(
+      'summary',
+      'p.pdf',
+      '--again',
+      'first.json',
+      ...extra,
+      '--save',
+      'next.json',
+    );
+    assert.deepEqual(json('next.json').open, json('first.json').open);
+    assert.equal(json('next.json').open[0].length_m, 7);
+    assert.deepEqual(json('next.json').excluded, json('first.json').excluded);
+  }
+});
+
+it('never transfers owner confirmation when an assignment changes', async () => {
+  const { ok, run, write, json } = setup();
+  write('p.pdf', wordedSheet('latin', { oneRun: true }));
+  await ok('summary', 'p.pdf', '--save', 's.json');
+  const args = ['bill', 'F=s.json'];
+  await ok(
+    ...args,
+    '--assign',
+    '#22aa22=Cold extension',
+    '--confirm',
+    'Cold extension',
+    '--save',
+    'b.json',
+    '--xlsx',
+    'b.xlsx',
+  );
+  assert.equal(json('b.json').replay.flags.confirm, undefined);
+  const change = ['--assign', '#22aa22=Fire line'];
+  const fresh = await run(...args, ...change, '--xlsx', 'new.xlsx');
+  const again = await run(
+    ...args,
+    ...change,
+    '--again',
+    'b.json',
+    '--xlsx',
+    'new.xlsx',
+    '--force',
+  );
+  assert.equal(again.code, fresh.code);
+  assert.equal(again.code, 2);
+  assert.match(String(body(again.stdout).message), /--confirm/);
+  assert.equal(body(again.stdout).message, body(fresh.stdout).message);
+});
+
+it('keeps groups containing equals signs distinct and rejects aliasing output paths', async () => {
+  const { dir, ok, run, write, json } = setup();
+  write(
+    's.json',
+    JSON.stringify(
+      seal({
+        file: 'p.pdf',
+        page: 1,
+        rooms: [],
+        checks: [],
+        systems: [],
+        unassigned: [],
+        legend: [],
+      }),
+    ),
+  );
+  write(
+    'r.csv',
+    'floor,description,unit,quantity,basis\nF,Link=A,m,5,vertical\nF,Link=B,m,3,vertical',
+  );
+  const args = ['bill', 'F=s.json', '--rows', 'r.csv'];
+  await ok(
+    ...args,
+    '--outside',
+    'Link=A=existing',
+    '--save',
+    'b.json',
+    '--xlsx',
+    'b.xlsx',
+  );
+  const doc = await ok(
+    ...args,
+    '--again',
+    'b.json',
+    '--outside',
+    'Link=B=existing',
+    '--xlsx',
+    'both.xlsx',
+    '--save',
+    'both.json',
+  );
+  assert.equal(doc.outside_total_m, 8);
+  assert.equal(json('both.json').floors[0].length_m, 0);
+  const bad = await run(
+    ...args,
+    '--xlsx',
+    'alias.xlsx',
+    '--save',
+    `${dir}/./alias.xlsx`,
+  );
+  assert.equal(bad.code, 2);
+});
+
+it('uses complete composite kinds for keyed and unkeyed pricing', async () => {
+  const { ok, write, read } = setup();
+  for (const split of [false, true]) {
+    write('p.pdf', compositeKinds(split));
+    await ok('summary', 'p.pdf', '--scale', '1:100', '--save', 's.json');
+    await ok(
+      'symbols',
+      'p.pdf',
+      '--by',
+      'style',
+      ...(split ? ['--exclude', KINDS.key] : ['--key', KINDS.key]),
+      '--for-bill',
+      '--save',
+      'm.json',
+    );
+    write('owner.json', JSON.stringify({ words: { symbols: 'measured' } }));
+    const doc = await ok(
+      'bill',
+      'F=s.json',
+      '--counts',
+      'F=m.json',
+      '--owner-labels',
+      'owner.json',
+      '--xlsx',
+      'b.xlsx',
+      '--force',
+      '--full',
+    );
+    const items = records(readWorkbook(read('b.xlsx')), 'Bill').filter(
+      (r) => r.basis === 'measured',
+    );
+    if (split)
+      assert.deepEqual(
+        items.map((r) => r.quantity),
+        [2, 2],
+      );
+    else
+      assert.deepEqual(
+        ['Ring', 'Disc', 'Combined'].map(
+          (t) => items.find((r) => r.description === t)?.quantity,
+        ),
+        [0, 0, 3],
+      );
+    assert.equal(
+      rowsOf(doc, 'checks').find((c) => c.check === 'bill total')?.result,
+      'pass',
+    );
+  }
 });

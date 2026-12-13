@@ -218,6 +218,11 @@ export function readNotQuantity(
       );
     out.push({ text: t, reason });
   }
+  if (input.values.again) {
+    // New file entries follow saved choices. Keep the current reason
+    // exactly once when the caller revises or resubmits the file.
+    return [...new Map(out.map((n) => [kindKey(n.text), n])).values()];
+  }
   return out;
 }
 

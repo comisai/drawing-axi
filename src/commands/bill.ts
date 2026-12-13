@@ -21,6 +21,7 @@
 // `bill --check <file.xlsx>` says whether a workbook still holds them.
 
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { CommandInput } from '../cli/table.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
@@ -3197,6 +3198,17 @@ function checkAssign(
   });
 }
 
+function sameFile(a: string, b: string): boolean {
+  if (resolve(a) === resolve(b)) return true;
+  try {
+    const left = statSync(a);
+    const right = statSync(b);
+    return left.dev === right.dev && left.ino === right.ino;
+  } catch {
+    return false;
+  }
+}
+
 export async function bill(input: CommandInput): Promise<string> {
   const ownerFile = str(input.values, 'owner-labels');
   const owner =
@@ -3221,7 +3233,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const units = unitsOf(input.values.units);
   const xlsxPath = resolvePath(input.io, xlsxFlag);
   const saveFlag = str(input.values, 'save');
-  if (saveFlag && resolvePath(input.io, saveFlag) === xlsxPath)
+  if (saveFlag && sameFile(resolvePath(input.io, saveFlag), xlsxPath))
     throw usage('--save and --xlsx need different files.');
   if (input.values.force !== true && existsSync(xlsxPath))
     throw new AxiError(
@@ -3761,6 +3773,9 @@ export async function bill(input: CommandInput): Promise<string> {
     WORDS.en.billColumns.map((c, i) => [c, i] as const),
   ) as Record<(typeof WORDS.en.billColumns)[number], number>;
   const billRows: Cell[][] = [];
+  // The owner may give counts and measurements the same wording.
+  const measuredRows = new Set<Cell[]>();
+  let pipeRows = 0;
   const fineUnits = new Set<string>();
   const billTable: Table = {
     name: w.bill,
@@ -3909,6 +3924,8 @@ export async function bill(input: CommandInput): Promise<string> {
       const reason = lineReasonOf(l);
       const override = overrideOf(l);
       if (override) overrideReasons.set(cells, override.reason);
+      measuredRows.add(cells);
+      if (l.size !== w.allSizes || l.filed) pipeRows++;
       put(cells, { name: l.system, code: l.filed }, reason);
       if (reason === null) {
         metres += quantity;
@@ -3940,7 +3957,11 @@ export async function bill(input: CommandInput): Promise<string> {
             : w.countedBasis;
       cells[C.remarks] =
         [
-          l.quantity === 0 && !l.leftOut && !l.once ? w.countNone : null,
+          l.quantity === 0 && !l.leftOut && !l.once
+            ? l.kind === 'symbols'
+              ? `${word('symbols')}: 0`
+              : w.countNone
+            : null,
           l.once ? w.countOnce(l.once) : null,
           l.leftOut ? w.countLeftOut(l.leftOut) : null,
         ]
@@ -4294,9 +4315,16 @@ export async function bill(input: CommandInput): Promise<string> {
     (Array.isArray(r.variants) ? r.variants : [r.text])
       .filter((v): v is string => typeof v === 'string')
       .map(kindKey);
+  const symbolKeys = (c: CountsIn) =>
+    c.rows.filter((r) => r.places.length).map((r) => kindKey(r.text));
   const countKeys = (c: CountsIn) =>
-    c.kind === 'counted' ? rows(c.doc, 'counts').flatMap(variants) : [];
+    c.kind === 'counted'
+      ? rows(c.doc, 'counts').flatMap(variants)
+      : c.kind === 'symbols'
+        ? symbolKeys(c)
+        : [];
   const actualCountKeys = (c: CountsIn) => {
+    if (c.kind === 'symbols') return symbolKeys(c);
     if (c.kind !== 'counted') return [];
     // readCounts keeps each named row in order and removes excluded places.
     return rows(c.doc, 'counts')
@@ -5299,22 +5327,8 @@ export async function bill(input: CommandInput): Promise<string> {
     .reduce((a, l) => a + onceOf(l, w.allSizes), 0);
   const billM = floorRows.reduce((a, r) => a + num(r.length_m), 0);
   const expected = assignedAll + filedAll - onceAll;
-  const pipeRows = billRows.filter(
-    (r) =>
-      r[C.basis] === w.measured ||
-      r[C.basis] === w.filed ||
-      r[C.basis] === w.legendBasis ||
-      r[C.basis] === w.resembledBasis,
-  ).length;
   const measuredBill = billRows
-    .filter(
-      (r) =>
-        r[C.basis] === w.measured ||
-        r[C.basis] === w.filed ||
-        r[C.basis] === w.legendBasis ||
-        r[C.basis] === w.resembledBasis ||
-        r[C.basis] === w.overlapBasis,
-    )
+    .filter((row) => measuredRows.has(row))
     .reduce((a, r) => a + num(r[C.quantity]), 0);
   const slack = 0.05 * (pipeRows + 1) + SUM_SLACK * sheets.length;
   const notMeasured = sheets.filter((s) => !s.measured);

@@ -1366,7 +1366,7 @@ export function symbols(input: CommandInput, keepParts = false): string {
       const members = combinedMembers.get(c) ?? [];
       billCounts.push({
         text: `${c.shape} (${c.layer})`,
-        size: c.size,
+        size: c.parts,
         places: members.map((indices) => {
           for (const i of indices) inCombined.add(i);
           const { x, y } = centreOf(indices[0] as number);
@@ -1474,36 +1474,59 @@ export function symbols(input: CommandInput, keepParts = false): string {
       if (m) matched.set(k, m);
     }
     const positions = new Map<string, number[][]>();
+    const grouped = new Map<KeySpot, number[][]>();
     if (forBill) {
-      // A disc shared by two different samples must not bill the first
-      // caption again inside the second mark. Prefer the sample matching
-      // most parts together, breaking ties by the outermost part.
-      for (const members of combinedMembers.values()) {
-        for (const indices of members) {
-          const placed = indices.flatMap((at) => {
-            const kind = kindsAt.get(at);
-            const sample = kind && matched.get(kind);
-            return sample ? [{ at, kind, sample }] : [];
-          });
-          const candidates = new Set(placed.map(({ sample }) => sample.spot));
-          if (candidates.size < 2) continue;
-          let best = 0;
-          let winner: KeySpot | undefined;
-          for (const spot of candidates) {
-            const score = placed.filter(({ kind }) => {
-              const item = outside.get(kind);
-              return item && sampleOf(item, spot.parts);
-            }).length;
-            if (score > best) {
-              best = score;
-              winner = spot;
-            }
+      // A key may show both parts individually as well as the combined
+      // mark. Match each whole kind once, taking each sample part at most
+      // once. Fall back to the outermost matched part for a partial key.
+      const matchGroup = (keys: string[]) => {
+        const first = keys.map((k) => matched.get(k)).find((p) => p);
+        if (!first) return null;
+        let winner = first.spot;
+        let best = 1;
+        let difference = Infinity;
+        for (const spot of spots) {
+          if (spot.parts.length < Math.max(2, best)) continue;
+          const available = [...spot.parts];
+          let delta = 0;
+          for (const k of keys) {
+            const item = outside.get(k);
+            if (!item) continue;
+            const part = sampleOf(item, available);
+            if (!part) continue;
+            available.splice(available.indexOf(part), 1);
+            delta += Math.abs(part.size - item.size);
           }
-          for (const { at, kind, sample } of placed) {
-            if (sample.spot === winner) continue;
-            kindsAt.delete(at);
-            const item = outside.get(kind);
+          const score = spot.parts.length - available.length;
+          if (
+            score > best ||
+            (score > 1 && score === best && delta < difference)
+          ) {
+            best = score;
+            difference = delta;
+            winner = spot;
+          }
+        }
+        return winner;
+      };
+      for (const members of combinedMembers.values()) {
+        const winners = new Map<string, KeySpot | null>();
+        for (const indices of members) {
+          const keys = indices.flatMap((i) => kindsAt.get(i) ?? []);
+          if (keys.length < 2) continue;
+          const key = JSON.stringify(keys);
+          if (!winners.has(key)) winners.set(key, matchGroup(keys));
+          const spot = winners.get(key);
+          if (!spot) continue;
+          const { x, y } = centreOf(indices[0] as number);
+          const points = grouped.get(spot) ?? [];
+          points.push([x, y]);
+          grouped.set(spot, points);
+          for (const at of indices) {
+            const kind = kindsAt.get(at);
+            const item = kind && outside.get(kind);
             if (item) item.count--;
+            kindsAt.delete(at);
           }
         }
       }
@@ -1524,9 +1547,10 @@ export function symbols(input: CommandInput, keepParts = false): string {
       }));
       const main = byPart.reduce((a, b) => (b.n > a.n ? b : a));
       if (forBill) {
-        const points = [...matched].flatMap(([k, p]) =>
-          p === main.p ? (positions.get(k) ?? []) : [],
-        );
+        const points = [...matched]
+          .flatMap(([k, p]) => (p === main.p ? (positions.get(k) ?? []) : []))
+          .concat(grouped.get(spot) ?? []);
+        main.n = points.length;
         billCounts.push({
           text: spot.label?.text.trim() || `${main.p.shape} (${main.p.style})`,
           size: main.p.sizeText,

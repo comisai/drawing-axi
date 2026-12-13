@@ -300,7 +300,18 @@ export function readOutside(input: CommandInput, groups: GroupNames): Outside {
   };
   const outside = new Map<string, string>();
   const named: string[] = [];
-  for (const value of list(input.values, 'outside')) {
+  let values = list(input.values, 'outside');
+  if (input.values.again && values.length) {
+    const added = input.tokens.filter(
+      (t) => t.kind === 'option' && t.name === 'outside',
+    ).length;
+    const split = values.length - added;
+    const key = (s: string) => outsideKey(outsideEntry(s, known).name);
+    const replaced = new Set(values.slice(split).map(key));
+    values = values.filter((s, i) => i >= split || !replaced.has(key(s)));
+    input.values.outside = values;
+  }
+  for (const value of values) {
     // A name may hold an equals sign: the longest one the bill has.
     const { name, reason } = outsideEntry(value, known);
     if (!name || !reason || reason.length > MAX_TEXT)
