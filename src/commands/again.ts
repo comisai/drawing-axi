@@ -18,6 +18,8 @@ const allowed = {
     'risers',
     'exclude',
     'main-view',
+    'keep-drawn-text',
+    'aside',
     'storey-box',
     'storey-word',
     'sheet-floors',

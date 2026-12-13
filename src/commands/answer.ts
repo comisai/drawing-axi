@@ -948,6 +948,24 @@ export function answerOf(a: AnswerInput): Answer {
   if (boxed.length > MAX_LINES)
     line('note', null, w.more(boxed.length - MAX_LINES, w.colours));
 
+  const aside = a.sheets.flatMap((s) =>
+    rows(s.doc, 'set_aside').map((r) => ({
+      floor: s.floor,
+      selector: text(r.selector),
+      kind: text(r.kind),
+      length_m: num(r.length_m),
+    })),
+  );
+  const asideM = round(
+    aside.reduce((sum, r) => sum + r.length_m, 0),
+    2,
+  );
+  if (aside.length)
+    line(
+      'note',
+      null,
+      `${asideM} m of annotation strokes set aside, outside all totals.`,
+    );
   // Systems a summary emptied with a reason (--empties '<system>=<reason>'):
   // runs the boxes left out that may be its pipe, asked with their metres.
   const emptiedBy = new Map<
@@ -1113,6 +1131,7 @@ export function answerOf(a: AnswerInput): Answer {
       ? { legend_overrides: a.legendOverrides }
       : {}),
     ...(a.legendStyles?.length ? { legend_style_m: a.legendStyles } : {}),
+    ...(aside.length ? { set_aside: { total_m: asideM, groups: aside } } : {}),
     ask_over_pct: a.askOver,
     ...(boxed.length
       ? {

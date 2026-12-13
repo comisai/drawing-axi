@@ -1,0 +1,256 @@
+// Record with the 6c34e50 reader: node scripts/identity-goldens.mjs --record
+// Use the CLI dispatcher in process to keep the full fixture matrix cheap.
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import {
+  captionSheet,
+  captions,
+  conventions,
+} from '../test/fixtures/accuracy.ts';
+import { BANDS, PLAN } from '../test/fixtures/sample.ts';
+import { fixtureFolder } from '../test/helpers.ts';
+
+const { main } = await import(
+  process.env.DRAWING_AXI_BIN === 'dist'
+    ? '../dist/cli/run.js'
+    : '../src/cli/run.ts'
+);
+const record = process.argv.includes('--record');
+const folder = new URL('../test/fixtures/identity/0.4.2/', import.meta.url);
+const file = new URL('outputs.json.gz', folder);
+const golden = record ? {} : JSON.parse(gunzipSync(readFileSync(file)));
+// The absolute save path counts towards the CLI's display limit before
+// it can be masked. Match the recorded folder length even under a long
+// CI runner TMPDIR. This script runs in its own process.
+if (process.platform !== 'win32') process.env.TMPDIR = '/tmp';
+const dir = fixtureFolder();
+const fixtures = new URL('../test/fixtures/', import.meta.url);
+// Each PDF factory, with its required arguments. The helper modules only
+// write PDF objects, reference geometry or workbook cells.
+const factories = {
+  area: 'areaPlan filledWallPlan colouredWallPlan',
+  'boxed-key': 'boxedKeySheet',
+  'count-variants': 'latinSheet hebrewSheet bareSheet',
+  'cut-key': 'cutKeySheet',
+  'doubtful-legend':
+    'tagsSheet furnitureSheet leftLegendSheet lineTagsSheet:metric lineTagsSheet:imperial',
+  edit: 'editDrawing',
+  forms: 'formDrawing:once formDrawing:pipe-twice',
+  hatch: 'hatchedSheet bundleSheet',
+  key: 'keySheet:right',
+  kinds: 'kindsDrawing compositeKinds shapedKinds',
+  knockout:
+    'knockoutSheet lShapedSheet ringSheet:even-odd ringSheet:non-zero pairSheet tintedSheet chamberSheet bandRoomSheet logoRingSheet blankSheet',
+  'label-counts': 'floorSheet detailSheet',
+  'label-filing': 'wordedSheet:latin wordedSheet:hebrew',
+  legend:
+    'flatSwatchLegend turnedSwatchLegend crowdedSwatchLegend repeatedCaptionLegend turnedPlanSheet outlinedBandLegend turnedWallKeySheet drawingOffPage',
+  'named-systems':
+    'layeredPlan layeredKey colourPlan colourKey keylessSheet lostLetterKey',
+  'near-labels': 'nearLabelsDrawing',
+  'open-link': 'linkSheet:a:code linkSheet:b:words',
+  overlap:
+    'generalPlan buildingSheet otherBuilding hallPlan enlargedBay oneLinePlan oneLineDetail',
+  'picture-legend': 'pictureLegendSheet taggedPlanSheet',
+  'placed-zero': 'headKeySheet',
+  plan: 'roomPlan:3:4',
+  resemblance: 'resemblanceSheet:code resemblanceSheet:words',
+  sample:
+    'greyDrawing bandDrawing bandLegend swatchDrawing layeredSwatchSheet legendLayerSheet stubDrawing unlistedDrawing namedDrawing bundleDrawing mainsDrawing',
+  scale:
+    'halfInchSheet templateBarSheet viewRatioSheet barOnlySheet detailViewSheet twoPlansSheet twoBandPlansSheet planAndSectionsSheet',
+  section:
+    'sectionSheet:en sectionSheet:he stripPlan:en stripPlan:he houseSection ringPlan wedgePlan',
+  spellings: 'spellingSheet',
+  summary:
+    'plumbingSheet flatSheet zonesSheet zonesDetailSheet crowdedSheet plantRoomSheet twoFloorsSheet captionsSheet manyColoursSheet crowdedPlansSheet oddCentimetresSheet layeredSheet styledLayerSheet',
+  'tag-frames': 'framesA framesB',
+};
+const data = (name, buf) => writeFileSync(join(dir, `${name}.pdf`), buf);
+for (const [mod, list] of Object.entries(factories)) {
+  const f = await import(new URL(`${mod}.ts`, fixtures));
+  for (const spec of list.split(' ')) {
+    const [name, ...args] = spec.split(':');
+    data(
+      spec.replaceAll(':', '-'),
+      f[name](...args.map((v) => (/^\d+$/.test(v) ? Number(v) : v))),
+    );
+  }
+}
+const font = await import('../test/fixtures/font-encoding.ts');
+data('compositeLegend', font.compositeLegend(font.HEBREW_SYSTEMS, {}));
+data(
+  'namedLegend',
+  font.namedLegend(
+    font.ENGLISH_SYSTEMS,
+    (ch) => `uni${ch.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  ),
+);
+const sample = captionSheet([...conventions()][0], captions);
+data('annotations', sample.pdf);
+writeFileSync(
+  join(dir, 'words.json'),
+  JSON.stringify({ colours: { blue: 'bleu', magenta: 'rose' } }),
+);
+const seen = new Set();
+function compare(key, value) {
+  seen.add(key);
+  if (record) {
+    golden[key] = value;
+    return;
+  }
+  if (golden[key] === value) return;
+  if (key.endsWith('.xlsx')) {
+    const a = Buffer.from(golden[key] ?? '', 'base64'),
+      b = Buffer.from(value, 'base64');
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    throw Error(`${key} differs at byte ${i}`);
+  }
+  const a = golden[key]?.split('\n') ?? [],
+    b = value.split('\n');
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  throw Error(`${key} line ${i + 1}\nexpected: ${a[i]}\nactual: ${b[i]}`);
+}
+async function check(pdf, args, outputs = [], variant = '') {
+  const key = `${pdf}/${args[0]}${variant}`;
+  for (const out of outputs) rmSync(join(dir, out), { force: true });
+  let stdout = '';
+  const code = await main(args, {
+    cwd: dir,
+    env: {},
+    now: () => new Date(0),
+    stdout: (s) => {
+      stdout += s;
+    },
+  });
+  compare(
+    key,
+    code +
+      '\n' +
+      stdout
+        .replaceAll(dir, '<folder>')
+        .replace(/^version: .*$/m, 'version: <version>'),
+  );
+  for (const out of outputs) {
+    const path = join(dir, out);
+    if (existsSync(path))
+      compare(
+        `${key}/${out}`,
+        readFileSync(path, out.endsWith('.xlsx') ? 'base64' : 'utf8'),
+      );
+    else if (golden[`${key}/${out}`] !== undefined)
+      throw Error(`Missing ${key}/${out}`);
+  }
+  return code;
+}
+try {
+  for (const pdf of readdirSync(dir)
+    .filter((p) => p.endsWith('.pdf'))
+    .sort()) {
+    const isSample = ['plan.pdf', 'plan-packed.pdf'].includes(pdf);
+    await check(pdf, ['info', pdf]);
+    const summary = ['summary', pdf];
+    if (pdf === 'annotations.pdf') summary.push('--legend', sample.legend);
+    // Some summaries seal the absolute workbook path. Keep the two outputs independent.
+    const keep = [...summary, '--keep-drawn-text'];
+    const options = !record && pdf === 'annotations.pdf' ? keep : summary;
+    const code = await check(
+      pdf,
+      [...options, '--save', 'plan.json'],
+      ['plan.json'],
+    );
+    await check(
+      pdf,
+      [...options, '--xlsx', 'summary.xlsx'],
+      ['summary.xlsx'],
+      '-xlsx',
+    );
+    if (!record && pdf !== 'annotations.pdf') {
+      await check(pdf, [...keep, '--save', 'plan.json'], ['plan.json']);
+      await check(
+        pdf,
+        [...keep, '--xlsx', 'summary.xlsx'],
+        ['summary.xlsx'],
+        '-xlsx',
+      );
+    }
+    const saved =
+      code === 0 ? JSON.parse(readFileSync(join(dir, 'plan.json'))) : {};
+    // Freeze the group list too, so later readers cannot change the inputs.
+    const groups = isSample
+      ? [
+          '--group',
+          'sewer=SEWER',
+          '--group',
+          'rain=RAIN',
+          '--group',
+          'fire=FIRE',
+          '--group',
+          'water=WATER@#0000ff',
+          '--region',
+          PLAN,
+        ]
+      : pdf === 'bandDrawing.pdf'
+        ? [
+            '--group',
+            `S=(no layer)@${BANDS.sewer.color}`,
+            '--group',
+            `W=${BANDS.water.style}`,
+          ]
+        : [...(saved.systems ?? []), ...(saved.unassigned ?? [])]
+            .slice(0, 12)
+            .flatMap(({ selector }, i) => ['--group', `g${i}=${selector}`]);
+    if (record)
+      golden[`${pdf}/groups`] = JSON.stringify(
+        groups.length ? groups : ['--bands'],
+      );
+    const flags = golden[`${pdf}/groups`];
+    seen.add(`${pdf}/groups`);
+    await check(
+      pdf,
+      ['measure', pdf, ...JSON.parse(flags), '--save', 'measure.json'],
+      ['measure.json'],
+    );
+    await check(pdf, ['tags', pdf, '--save', 'tags.json'], ['tags.json']);
+    await check(pdf, ['labels', pdf, '--sizes']);
+    await check(pdf, ['symbols', pdf, '--by', 'style']);
+    if (!code)
+      for (const he of [false, true])
+        for (const owner of [false, true]) {
+          await check(
+            pdf,
+            [
+              'bill',
+              '1=plan.json',
+              '--xlsx',
+              'bill.xlsx',
+              ...(he ? ['--lang', 'he'] : []),
+              ...(owner ? ['--owner-labels', 'words.json'] : []),
+            ],
+            ['bill.xlsx'],
+            (he ? '-he' : '') + (owner ? '-owner' : ''),
+          );
+        }
+  }
+  if (record) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(file, gzipSync(JSON.stringify(golden), { level: 9 }));
+  }
+  for (const key of Object.keys(golden))
+    if (!seen.has(key)) throw Error(`Missing ${key}`);
+  console.log(
+    `${seen.size} comparisons across ${Object.keys(golden).filter((k) => k.endsWith('/info')).length} fixture PDFs`,
+  );
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

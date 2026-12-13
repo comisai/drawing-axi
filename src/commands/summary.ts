@@ -6,6 +6,11 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
+import {
+  ASIDE_DEFAULTS,
+  type AsideRow,
+  annotations,
+} from '../drawing/annotations.ts';
 import { SheetCache } from '../drawing/cache.ts';
 import { isFill } from '../drawing/hatch.ts';
 import {
@@ -94,6 +99,7 @@ import {
   captionName,
   clipStrokes,
   deadlineOf,
+  inArea,
   inBox,
   knockoutRows,
   knockoutsOf,
@@ -1211,6 +1217,22 @@ export async function summary(input: CommandInput): Promise<string> {
   if (input.values.remember && !input.values.save)
     throw usage('--remember needs --save.');
   bands(input.values);
+  const asideOptions = { ...ASIDE_DEFAULTS };
+  for (const arg of list(input.values, 'aside')) {
+    const [key, value, ...rest] = arg.split('=');
+    const n = Number(value);
+    if (
+      !key ||
+      !Object.hasOwn(asideOptions, key) ||
+      rest.length ||
+      !(n > 0 && n <= 100) ||
+      ((key === 'arcs' || key === 'glyphs') && (!Number.isInteger(n) || n < 2))
+    )
+      throw usage(
+        '--aside takes pad, span, glyphs, viewport, arcs or share followed by = and a number above 0 up to 100. Counts must be whole numbers of at least 2.',
+      );
+    asideOptions[key as keyof typeof asideOptions] = n;
+  }
   const full = input.values.full === true;
   const outFlag = str(input.values, 'out');
   if (outFlag !== undefined && !/\.(png|svg)$/i.test(outFlag))
@@ -1297,6 +1319,7 @@ export async function summary(input: CommandInput): Promise<string> {
       legendFromError(error, legendFrom.file);
     }
   const sourcePage = openSheet(input);
+  let pipePage = sourcePage;
   const { sheet, name, sheetKey } = sourcePage;
   // Systems the caller names: by --system, and the rows of the legend on
   // another sheet that match a plan layer. A --system wins where both take
@@ -1370,6 +1393,8 @@ export async function summary(input: CommandInput): Promise<string> {
       // Use the exact page whose bytes supplied the step key, even if
       // another process replaces the PDF while this summary is running.
       if (command === area && inTime()) area(nested, sourcePage);
+      else if (command === measure) measure(nested, pipePage, sheet);
+      else if (command === layers) layers(nested, pipePage, sheet);
       else await command(nested);
     } catch (error) {
       if (!(error instanceof AxiError) || error.code === 'timed_out')
@@ -1552,6 +1577,61 @@ export async function summary(input: CommandInput): Promise<string> {
     ...(legendBox ? [legendBox.join(',')] : []),
     ...cutRowBoxes,
   ];
+  // Preserve the source page (and its cache) for scale, legend, tags,
+  // area and symbols. Every length pass reads the same filtered strokes.
+  const setAside: AsideRow[] = [];
+  if (scale && !input.values['keep-drawn-text']) {
+    const protectedSelectors = new Set([
+      ...legendRows.map((r) => `${text(r.layer)}@${text(r.color)}`),
+      ...cutRows.map(entrySelector),
+    ]);
+    const area = {
+      region: null,
+      exclude: [...excluded, ...legendBoxes.map((b) => parseBox(b, 'legend'))],
+    };
+    const key = (s: Stroke) =>
+      `${sheet.layers[s.layer]?.name ?? NO_LAYER}@${colorHex(s.color)}`;
+    const sourceScale = scale.ptPerM;
+    const result = annotations(
+      sheet,
+      asideOptions,
+      (x, y) => {
+        const view = apart.find((v) => inBox(v.box, x, y));
+        return view ? nominalPtPerM(view.ratio) : sourceScale;
+      },
+      (s) => {
+        if (sheet.layers[s.layer]?.name.includes('|')) return null;
+        const p = s.pts;
+        return inArea(
+          area,
+          ((p[0] as number) + (p[2] as number)) / 2,
+          ((p[1] as number) + (p[3] as number)) / 2,
+        )
+          ? key(s)
+          : null;
+      },
+      (s) =>
+        protectedSelectors.has(key(s)) ||
+        namedSystems.some((n) => n.picks.some((p) => takes(p, s))),
+    );
+    if (result.removed.size) {
+      pipePage = {
+        ...sourcePage,
+        sheet: {
+          ...sheet,
+          strokes: sheet.strokes.filter((s) => !result.removed.has(s)),
+        },
+      };
+      setAside.push(...result.apart);
+    }
+    for (const r of result.kept)
+      checks.push({
+        check: 'annotation in system',
+        result: 'look',
+        detail: `${r.selector} has ${r.length_m} m of ${r.kind} strokes. They stay in the system.`,
+      });
+  }
+  const annotationFields = setAside.length ? { set_aside: setAside } : {};
   // Layers of referenced files, whose names hold a bar, are the background
   // drawn by others: walls, furniture and their marks.
   const layerDoc = await run(
@@ -2548,14 +2628,23 @@ export async function summary(input: CommandInput): Promise<string> {
       : [];
   });
   // Each total is the sum of the rows listed under it, to the centimetre.
-  const totals = measureDoc
-    ? {
-        assigned: lengthOf(systems),
-        unassigned: lengthOf(unassigned),
-        unassigned_share_pct: shareOf(lengthOf(unassigned)),
-        ...warning,
-      }
-    : null;
+  const totals =
+    measureDoc || setAside.length
+      ? {
+          assigned: lengthOf(systems),
+          ...(setAside.length
+            ? {
+                set_aside: round(
+                  setAside.reduce((sum, r) => sum + r.length_m, 0),
+                  2,
+                ),
+              }
+            : {}),
+          unassigned: lengthOf(unassigned),
+          unassigned_share_pct: shareOf(lengthOf(unassigned)),
+          ...warning,
+        }
+      : null;
   const unassignedM = round(totals?.unassigned ?? 0, 1);
   const unassignedShare = `${totals?.unassigned_share_pct ?? 0}% of the measured length`;
   let unassignedNote: string | null = null;
@@ -4193,6 +4282,7 @@ export async function summary(input: CommandInput): Promise<string> {
             systems,
             sizes,
             unassigned,
+            setAside,
             excludedRuns,
             unassignedM,
             unassignedShare: totals?.unassigned_share_pct ?? 0,
@@ -4333,6 +4423,9 @@ export async function summary(input: CommandInput): Promise<string> {
       ? `${emptied.map((e) => `${e.system} ${e.length_m} m (${e.why})`).join('; ')}: the boxes leave out all of ${emptied.length === 1 ? 'it' : 'them'} on this sheet`
       : null,
     totals,
+    ...(setAside.length
+      ? { set_aside: full ? setAside : setAside.slice(0, UNASSIGNED_ROWS) }
+      : {}),
     systems: systems.length ? systems.slice(0, systemsShown) : null,
     systems_more:
       systems.length > systemsShown
@@ -4497,6 +4590,7 @@ export async function summary(input: CommandInput): Promise<string> {
           }
         : {}),
       totals,
+      ...annotationFields,
       systems: systems.map((row) => {
         const { asked, ...r } = row;
         return {
@@ -4727,6 +4821,7 @@ function workbookTables(t: {
   systems: Row[];
   sizes: Row[];
   unassigned: Row[];
+  setAside: AsideRow[];
   excludedRuns?: Row[];
   unassignedM: number;
   unassignedShare: number;
@@ -4824,7 +4919,7 @@ function workbookTables(t: {
         t.symbolRows,
       ),
     );
-  if (t.unassigned.length || t.excludedRuns?.length)
+  if (t.unassigned.length || t.excludedRuns?.length || t.setAside.length)
     tables.push(
       tableOf(
         'Unassigned',
@@ -4842,10 +4937,11 @@ function workbookTables(t: {
           ...('layer' in (t.unassigned[0] ?? {}) ? ['layer'] : []),
           'legend',
           ...warningColumn,
-          ...(t.excludedRuns?.length ? ['status'] : []),
+          ...(t.excludedRuns?.length || t.setAside.length ? ['status'] : []),
         ],
         [
           ...t.unassigned.map((u) => ({ ...u, legend: String(u.legend) })),
+          ...t.setAside.map((r) => ({ ...r, status: `set aside: ${r.kind}` })),
           ...(t.excludedRuns ?? []).map((u) => ({ ...u, status: '--exclude' })),
         ],
       ),

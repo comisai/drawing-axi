@@ -317,6 +317,8 @@ When handing in two workbooks for one takeoff, run `drawing-axi bill --check pub
 
 ## Ask about a colour
 
+Check `set_aside` in the saved summary first. The Unassigned sheet shows these annotation strokes below the total. A pipe crossing the lettering may still need a question. If the picture contradicts a classification, compare with `drawing-axi summary site.pdf --keep-drawn-text`. Use `--aside share=100` to keep every unmatched stroke.
+
 Save the [owner labels](../README.md#owner-labels) in `words.json` and use them when writing the bill.
 
 ```sh

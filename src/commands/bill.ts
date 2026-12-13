@@ -4734,6 +4734,21 @@ export async function bill(input: CommandInput): Promise<string> {
         null,
         word('--exclude'),
       ]);
+  for (const s of sheets)
+    for (const r of rows(s.doc, 'set_aside'))
+      boxedUnassigned.push([
+        s.floor,
+        s.file,
+        text(r.selector),
+        num(r.length_m),
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        `set aside: ${text(r.kind)}`,
+      ]);
   if (unassigned.length) {
     const L = col(3);
     const J = col(9);
@@ -5300,7 +5315,7 @@ export async function bill(input: CommandInput): Promise<string> {
         const fields = selectorList(selector, owner, systemRows.has(i));
         if (owner) {
           row[2] = selector;
-          if (i >= unassigned.length) row[10] = word('--exclude');
+          if (i >= unassigned.length) row[10] = source.rows[i]?.[10] ?? null;
         }
         for (const [j, key] of keys.entries()) {
           const values = fields.map((f) => f[key]).filter(Boolean);

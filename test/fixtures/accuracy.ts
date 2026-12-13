@@ -1,0 +1,187 @@
+// Entirely invented sheets. Expected lengths come from the geometry below.
+import { WORDED } from './label-filing.ts';
+import { buildPdf, type Comment, Content, turnPage } from './pdf.ts';
+
+export interface SheetOptions {
+  seed: number;
+  lang: 'en' | 'he';
+  units: 'metric' | 'inch';
+  rotate: 0 | 90 | 180 | 270;
+  scale: 50 | 100 | 200;
+  shift?: [number, number];
+}
+
+export function* conventions(): Generator<SheetOptions> {
+  for (const seed of [17, 513])
+    for (const lang of ['en', 'he'] as const)
+      for (const units of ['metric', 'inch'] as const)
+        for (const rotate of [0, 90, 270] as const)
+          yield { seed, lang, units, rotate, scale: 100 };
+}
+
+function mulberry32(seed: number) {
+  return () => {
+    seed += 0x6d2b79f5;
+    let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const width = 1200,
+  height = 820;
+function plan(o: SheetOptions) {
+  const m = ((72 / 25.4) * 1000) / o.scale;
+  const c = new Content();
+  const comments: Comment[] = [];
+  const random = mulberry32(o.seed);
+  const words = WORDED[o.lang === 'he' ? 'hebrew' : 'latin'];
+  const finish = () => {
+    c.grey(0).text(
+      o.units === 'metric'
+        ? `1:${o.scale}`
+        : `1" = ${Math.floor(o.scale / 12)}'-${o.scale % 12}"`,
+      950,
+      760,
+      8,
+    );
+    const pdf = buildPdf([{ width, height, content: c, comments }]);
+    return o.rotate ? turnPage(pdf, o.rotate) : pdf;
+  };
+  // Keep the sample and its caption upright when the page turns.
+  const angle = (o.rotate * Math.PI) / 180;
+  const a = Math.round(Math.cos(angle)),
+    b = Math.round(Math.sin(angle));
+  const legend = (colour: number, caption: string) => {
+    const [x, y] = [1000, 180];
+    const point = (u: number, v: number): [number, number] => [
+      x + a * u + b * v,
+      y - b * u + a * v,
+    ];
+    c.pen(colour, 1).line(...point(-70, 0), ...point(-20, 0));
+    const [tx, ty] = point(-12, 3);
+    {
+      const [rx, ry] = point(65, -5);
+      comments.push({
+        text: caption,
+        x0: Math.min(tx, rx),
+        y0: Math.min(ty, ry),
+        x1: Math.max(tx, rx),
+        y1: Math.max(ty, ry),
+      });
+    }
+    const [cx, cy] =
+      o.rotate === 90
+        ? [height - y, x]
+        : o.rotate === 270
+          ? [y, width - x]
+          : o.rotate === 180
+            ? [width - x, height - y]
+            : [x, y];
+    return [cx - 85, cy - 20, cx + 85, cy + 20].join(',');
+  };
+  return { m, c, comments, words, random, legend, finish };
+}
+
+export const captions = {
+  captions: 40,
+  strokesOnly: 20,
+  frame: true,
+  viewport: true,
+  cloud: true,
+  crossingPipeM: 12,
+  inSystemCaption: true,
+};
+export function captionSheet(o: SheetOptions, k: typeof captions) {
+  const { m, c, comments, words, random, legend, finish } = plan(o);
+  const orange = 0xff8000,
+    blue = 0x0040d9;
+  const box = legend(blue, words.legend[0]);
+  const y = 120 + Math.floor(random() * 10);
+  c.pen(blue).line(110, 560, 110 + 10 * m, 560);
+  if (k.inSystemCaption) {
+    comments.push({ text: words.cold, x0: 320, y0: 442, x1: 360, y1: 448 });
+    c.line(322, 446, 346, 446);
+  }
+  c.pen(orange, 0.4);
+  let ink = 0;
+  for (let i = 0; i < k.captions + k.strokesOnly; i++) {
+    const x = 140 + (i % 10) * 60 + Math.floor(random() * 6);
+    const top = y + Math.floor(i / 10) * 45;
+    if (i < k.captions)
+      comments.push({
+        text: words.hot,
+        x0: x,
+        y0: top,
+        x1: x + 20,
+        y1: top + 6,
+      });
+    for (let j = 0; j < 3; j++) {
+      const u = x + 7 * j;
+      c.line(u, top, u, top + 6).line(u, top + 6, u + 3, top + 6);
+      ink += 9;
+    }
+  }
+  if (k.crossingPipeM)
+    c.pen(orange).line(110, y + 3, 110 + m * k.crossingPipeM, y + 3);
+  c.layer('B').pen(orange, 0.5);
+  if (k.frame) {
+    c.polyline(
+      [
+        [20, 20],
+        [1180, 20],
+        [1180, 800],
+        [20, 800],
+      ],
+      's',
+    );
+    c.line(880, 20, 880, 800).line(880, 700, 1180, 700);
+    ink += 2 * (1160 + 780) + 780 + 300;
+  }
+  if (k.viewport) {
+    c.polyline(
+      [
+        [80, 80],
+        [830, 80],
+        [830, 640],
+        [80, 640],
+      ],
+      's',
+    );
+    ink += 2 * (750 + 560);
+  }
+  c.end();
+  if (k.cloud) {
+    c.pen(0x8000ff, 0.7);
+    // Twelve equal bulges. Keep their chords exact at the writer's precision.
+    const points: [number, number][] = [];
+    for (const [x, y, dx, dy] of [
+      [500, 380, 1, 0],
+      [560, 380, 0, 1],
+      [560, 440, -1, 0],
+      [500, 440, 0, -1],
+    ] as const)
+      for (let i = 0; i < 3; i++)
+        for (const [u, v] of [
+          [0, 0],
+          [4, 6],
+          [10, 8],
+          [16, 6],
+        ] as const)
+          points.push([
+            x + (20 * i + u) * dx + v * dy,
+            y + (20 * i + u) * dy - v * dx,
+          ]);
+    c.polyline(points, 's');
+    ink += 12 * 2 * (Math.hypot(4, 6) + Math.hypot(6, 2));
+  }
+  return {
+    pdf: finish(),
+    legend: box,
+    expect: {
+      setAsideM: ink / m,
+      unassignedM: k.crossingPipeM,
+      assignedM: 10 + (k.inSystemCaption ? 24 / m : 0),
+    },
+  };
+}

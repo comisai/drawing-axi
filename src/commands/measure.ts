@@ -62,6 +62,7 @@ import {
   NO_LAYER,
   NOT_IN_LEGEND,
   nearestSwatch,
+  type OpenedSheet,
   openSheet,
   PICTURE_NOTE,
   paperMm,
@@ -914,8 +915,12 @@ export function runs(input: CommandInput): string {
 /** A leader line from a size label to its pipe is at most this long on paper, in mm. */
 const LEADER_MM = 20;
 
-export function measure(input: CommandInput): string {
-  const { sheet, name } = openSheet(input);
+export function measure(
+  input: CommandInput,
+  page?: OpenedSheet,
+  scaleSheet?: OpenedSheet['sheet'],
+): string {
+  const { sheet, name } = page ?? openSheet(input);
   const groups = groupsOf(input, sheet);
   const settings = settingsOf(input);
   let names: Map<number, string> | null = null;
@@ -938,7 +943,7 @@ export function measure(input: CommandInput): string {
   // can be no other run's. Beside two runs or more it is left out.
   const plainOne = !plain && input.values['plain-one'] === true;
   const grammar = grammarOf(groups.map((g) => codeOf(g.name)));
-  const scale = scaleOf(input.values, sheet);
+  const scale = scaleOf(input.values, scaleSheet ?? sheet);
   const warning = lengthWarning(scale);
   const limit = positiveInt(input.values, 'limit', 40);
   const full = input.values.full === true;

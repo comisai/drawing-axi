@@ -196,6 +196,16 @@ export const COMMANDS: readonly CommandSpec[] = [
         ...AREA_FLAGS.exclude,
         summary: 'Leave a box out',
       },
+      'keep-drawn-text': {
+        type: 'boolean',
+        summary: 'Keep text, frames and clouds',
+      },
+      aside: {
+        type: 'string',
+        multiple: true,
+        value: '<key>=<n>',
+        summary: 'pad .5, span 1.5, glyphs 3, viewport 20%, arcs 6, share 90%',
+      },
       'main-view': {
         type: 'string',
         value: '<x0,y0,x1,y1>',
@@ -1079,7 +1089,14 @@ export async function main(argv: string[], io: Io): Promise<number> {
         ),
       };
     }
-    usageText = usageLine(spec);
+    // Reading errors, including a locked PDF, keep the same usage with
+    // the annotation filter on or off. Help always lists the full command.
+    const {
+      aside: _aside,
+      'keep-drawn-text': _keep,
+      ...diagnostic
+    } = spec.flags;
+    usageText = usageLine({ ...spec, flags: diagnostic });
     const parsed = parseCommand(spec, rest);
     if (spec.name === 'help') {
       const target = parsed.positionals[0];
