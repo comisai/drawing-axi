@@ -275,3 +275,17 @@ it('cannot rescue a size rejected by the system code', () => {
   });
   assert.equal(result[1]?.size, null);
 });
+it('accepts equivalent sizes at both ends of a run', () => {
+  for (const right of ['DN80', 'Ø90', 'Ø75']) {
+    const runs = [run(0, 0, 200, 0), run(200, 0, 400, 0), run(400, 0, 600, 0)];
+    const labels = sizeLabels([
+      label('3" 2%', 20, -10, 60, 0),
+      label(`${right} 2%`, 460, -10, 495, 0),
+    ]);
+    const result = sizeRuns(runs, labels, {
+      reach: 4,
+      guard: { extra: [], margin: 0.5, same: sameSize([['Ø75', '3"']]) },
+    });
+    assert.equal(result[1]?.basis, 'neighbour');
+  }
+});

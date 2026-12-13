@@ -401,3 +401,78 @@ export function conflictSheet(
     },
   };
 }
+
+export function carrySheet(
+  o: SheetOptions,
+  k: {
+    legsM: number[];
+    bendGapPt: number;
+    slopeForm: 'dash' | 'mirrored' | 'i=';
+    chamber: boolean;
+    branch: boolean;
+    codedBranch?: boolean;
+    pressure: boolean;
+  },
+) {
+  const { m, c, comments, words, random, legend, finish } = plan(o);
+  const region = legend(0x0040d9, words.legend[0]);
+  const main = o.units === 'metric' ? 'Ø200' : '6"';
+  const label =
+    k.slopeForm === 'i='
+      ? `${main} i=2%`
+      : o.units === 'inch'
+        ? '6" 2%'
+        : k.slopeForm === 'mirrored'
+          ? '%2-200Ø'
+          : 'Ø200-2%';
+  const start = 75 + Math.round(random() * 30);
+  function draw(pressure: boolean) {
+    let x = start,
+      y = pressure ? 455 : 105;
+    c.pen(pressure ? 0xce0033 : 0x0040d9, 1);
+    comments.push({
+      text: pressure ? 'W-3"' : label,
+      x0: x + 30,
+      x1: x + 84,
+      y0: y - 6,
+      y1: y,
+    });
+    for (const [i, length] of k.legsM.entries()) {
+      const dx = i % 2 ? 0 : 1,
+        dy = i % 2 ? 1 : 0;
+      const u = x + length * m * dx,
+        v = y + length * m * dy;
+      const n = Math.round((length * m + 5) / 17);
+      c.dashes(x, y, u, v, (length * m + 5) / n - 5, 5);
+      if (!pressure && k.branch && i === 2) {
+        const bx = (x + u) / 2;
+        c.line(bx, y, bx, y - 3 * m);
+        comments.push({
+          text: k.codedBranch ? 'B-Ø125' : 'Ø125-2%',
+          x0: bx,
+          x1: bx + 6,
+          y0: y - 65,
+          y1: y - 20,
+        });
+      }
+      x = u + dx * k.bendGapPt;
+      y = v + dy * k.bendGapPt;
+    }
+    if (!pressure && k.chamber) {
+      c.line(x, y, x, y + 3 * m);
+      circle(c.grey(0, 0.5), x - k.bendGapPt / 2, y, 9);
+    }
+  }
+  draw(false);
+  if (k.pressure) draw(true);
+  return {
+    pdf: finish(),
+    legend: region,
+    label,
+    expect: {
+      main: { size: main, m: k.legsM.reduce((s, n) => s + n, 0) },
+      branch: { size: 'Ø125', m: 3 },
+      after: { size: null, m: 3 },
+    },
+  };
+}

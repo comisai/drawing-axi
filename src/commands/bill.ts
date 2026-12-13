@@ -258,9 +258,10 @@ const WORDS = {
     yes: 'yes',
     no: 'no',
     pass: 'pass',
-    sizedBy: (l: number, w: number, c: number) =>
+    sizedBy: (l: number, w: number, c: number, a: number) =>
       [
         l ? `by label ${l} m` : '',
+        a ? `along the run ${a} m` : '',
         w ? `by band width ${w} m` : '',
         c ? `by connection ${c} m` : '',
       ]
@@ -493,9 +494,10 @@ const WORDS = {
     yes: 'כן',
     no: 'לא',
     pass: 'תקין',
-    sizedBy: (l: number, w: number, c: number) =>
+    sizedBy: (l: number, w: number, c: number, a: number) =>
       [
         l ? `לפי תווית ${l} מ'` : '',
+        a ? `along the run ${a} m` : '',
         w ? `לפי רוחב פס ${w} מ'` : '',
         c ? `לפי חיבור ${c} מ'` : '',
       ]
@@ -3062,6 +3064,7 @@ interface Line {
   labelled: number | null;
   byLabel: number;
   byWidth: number;
+  along: number;
   once: number;
   /** Each sheet's own length, in order. */
   sheets: Map<string, number>;
@@ -3508,6 +3511,7 @@ export async function bill(input: CommandInput): Promise<string> {
         labelled: null,
         byLabel: 0,
         byWidth: 0,
+        along: 0,
         once: 0,
         sheets: new Map(),
         filed,
@@ -3574,6 +3578,7 @@ export async function bill(input: CommandInput): Promise<string> {
         line.byLabel += z.labelled_m;
       }
       line.byWidth += num(z.width_m);
+      line.along += num(z.along_m);
     }
     if (Math.abs(sum - s.assigned) > SUM_SLACK)
       sumFails.push(`${nameOf(s)}: ${w.sumText(round(sum, 2), s.assigned)}`);
@@ -4010,7 +4015,8 @@ export async function bill(input: CommandInput): Promise<string> {
             : w.sizedBy(
                 r1(l.byLabel),
                 r1(l.byWidth),
-                r1(Math.max(0, l.length - l.byLabel - l.byWidth)),
+                r1(Math.max(0, l.length - l.byLabel - l.byWidth - l.along)),
+                r1(l.along),
               ) || null;
       const reason = lineReasonOf(l);
       const override = overrideOf(l);

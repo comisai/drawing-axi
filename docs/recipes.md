@@ -82,6 +82,7 @@ drawing-axi measure plan.pdf \
 - If `labels --sizes` shows many sizes with no code and no slope, and the sheet writes sizes beside its pipes, `--plain` uses those that no riser tag claims. Check `sized_by`. `summary` already uses such a size where it lies on exactly one run (basis `plain`).
 - The saved file lists every label that found no run (`unplaced`) with its place, and the layers of each group.
 - Run `drawing-axi help measure` for the saved JSON fields and types, or `drawing-axi help --all` for the full command reference.
+- Check `labels --sizes` for the written slope, including `i=2%`. On a broken bend compare `labelled_m` with `along_m`. The saved `along` runs carry the original label. Use `measure --why-unsized` to find where the carry stops. Check the indicated gap against the plot before changing `--group-gap`, `--bend-angle` (30 degrees) or `--chamber-width` (4 pipe widths).
 - Look up each `size_conflicts` place on the drawing. Compare `given` with `own` and the original `labels`. A size written alone needs a best score at most half the next score to override a connection (`--size-margin 0.5`). A conflicting plain label that fits no other run better leaves a directly labelled run open. Check the local nominal sizes before adding repeatable pairs such as `--size-same 'Ø125=DN125'`.
 - `unsized` rows have no settled size. Size them from riser tags or the legend, with the owner. Never guess.
 

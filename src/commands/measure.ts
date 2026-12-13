@@ -2,6 +2,7 @@
 // group and pipe size, the table a bill of quantities is built from.
 
 import type { CommandInput } from '../cli/table.ts';
+import { isDepthLabel } from '../drawing/levels.ts';
 import {
   BAND,
   colorHex,
@@ -9,6 +10,7 @@ import {
   type Sheet,
   type Stroke,
 } from '../drawing/model.ts';
+import { PointGrid } from '../drawing/overlays.ts';
 import {
   buildRuns,
   collapseEdgePairs,
@@ -40,7 +42,8 @@ import {
   sizeOf,
   sizeRuns,
 } from '../drawing/sizes.ts';
-import { findTags, tagFrames } from '../drawing/tags.ts';
+import { groupSymbols } from '../drawing/symbols.ts';
+import { type Frame, findTags, tagFrames } from '../drawing/tags.ts';
 import { usage } from '../errors.ts';
 import { bounded, render } from '../output/toon.ts';
 import {
@@ -83,6 +86,7 @@ import {
   wholeSheet,
 } from './common.ts';
 import { lengthWarning, scaleLine } from './info.ts';
+import { depthsOf } from './symbols.ts';
 
 /**
  * How measure reads its size labels: the status words that may come before
@@ -631,9 +635,14 @@ export function runsOf(
             y: (first.y0 + first.y1) / 2,
           });
         }
+        const dimensions = {
+          gap: paperMm(Math.min(gapMm, ownGapMm)),
+          pen: subset[0]?.width ?? 1,
+        };
         for (const { centre, ...run } of hatch.kept) {
           out.push({
             ...run,
+            ...dimensions,
             ...(centre ? { centre } : {}),
             group: index,
             layer: pick.name,
@@ -653,6 +662,7 @@ export function runsOf(
                 continue;
               out.push({
                 ...run,
+                ...dimensions,
                 group: index,
                 layer: pick.name,
                 edge: run.width / 2,
@@ -1019,10 +1029,88 @@ export function measure(
   });
   const boundCodes = codes.filter((c): c is string => c !== null);
   const placed = { count: 0, missed: [] as SizeLabel[] };
+  const why = input.values['why-unsized'] === true;
+  const factor = positiveNumber(input.values, 'chamber-width', 4, 100);
+  let frames:
+    | PointGrid<
+        Pick<Frame, 'x0' | 'x1' | 'y0' | 'y1' | 'shape'> & {
+          x: number;
+          y: number;
+          depth?: boolean;
+        }
+      >
+    | undefined;
+  const carry = {
+    why,
+    cos: Math.cos(
+      (positiveNumber(input.values, 'bend-angle', 30, 90) * Math.PI) / 180,
+    ),
+    stopped: (r: GroupedRun, x: number, y: number) => {
+      if (!frames) {
+        frames = new PointGrid();
+        const depth = inside.filter((l) => isDepthLabel(l.text));
+        if (depth.length) {
+          const groups = groupSymbols(sheet.strokes, sheet.fills, {
+            join: paperMm(1.5),
+            line: paperMm(3),
+            maxPiece: paperMm(30),
+            maxSymbol: paperMm(20),
+          });
+          const named = depthsOf(
+            groups.map((g) => ({ g })),
+            depth,
+            sheet.strokes,
+            paperMm(5),
+          );
+          const kind = (f: (typeof groups)[number]) =>
+            [f.shape, Math.round(f.x1 - f.x0), Math.round(f.y1 - f.y0)].join(
+              '|',
+            );
+          const kinds = new Set([...named.keys()].map(kind));
+          for (const f of groups)
+            if (!f.mask && kinds.has(kind(f)))
+              frames.add({
+                ...f,
+                x: (f.x0 + f.x1) / 2,
+                y: (f.y0 + f.y1) / 2,
+                depth: true,
+              });
+        }
+        for (const group of tagFrames(sheet, { xrefs: true }).values())
+          for (const f of group)
+            frames.add({ ...f, x: (f.x0 + f.x1) / 2, y: (f.y0 + f.y1) / 2 });
+      }
+      const radius = paperMm(15);
+      const min = (r.width || r.pen || 1) * factor;
+      for (const f of frames.inBox(
+        x - radius,
+        y - radius,
+        x + radius,
+        y + radius,
+      )) {
+        const w = f.x1 - f.x0,
+          h = f.y1 - f.y0;
+        if (
+          (!f.depth && (w < min || h < min)) ||
+          x < f.x0 ||
+          x > f.x1 ||
+          y < f.y0 ||
+          y > f.y1
+        )
+          continue;
+        if (
+          f.shape !== 'circle' ||
+          ((x - f.x) / w) ** 2 + ((y - f.y) / h) ** 2 <= 0.25
+        )
+          return true;
+      }
+      return false;
+    },
+  };
   let sized = sizeRuns(
     found,
     labels,
-    { reach: paperMm(reachMm), codes, bandSize, odMm, guard },
+    { reach: paperMm(reachMm), codes, bandSize, odMm, guard, carry },
     placed,
   );
   // A label written away from its pipe, with a leader line drawn to it,
@@ -1041,7 +1129,7 @@ export function measure(
     sized = sizeRuns(
       found,
       [...labels.filter((l) => !missed.has(l)), ...led],
-      { reach: paperMm(reachMm), codes, bandSize, odMm, guard },
+      { reach: paperMm(reachMm), codes, bandSize, odMm, guard, carry },
       again,
     );
     byLeader = again.count - placed.count;
@@ -1074,6 +1162,20 @@ export function measure(
     (pt) => pt / scale.ptPerM,
   );
   const m = (pt: number) => pt / scale.ptPerM;
+  const reasons = why
+    ? sized.flatMap((r) =>
+        !r.size
+          ? [
+              {
+                group: (groups[r.group] as Group).name,
+                at: { x: round(r.x0, 1), y: round(r.y0, 1) },
+                length_m: round(m(r.length), 3),
+                reason: r.why,
+              },
+            ]
+          : [],
+      )
+    : [];
   const conflicts = sized.flatMap((r) =>
     r.conflict
       ? [
@@ -1122,6 +1224,7 @@ export function measure(
       length: number;
       labelled: number;
       byWidth: number;
+      along: number;
       runs: number;
       /** Band length by outside diameter in mm. */
       ods: Map<number, number>;
@@ -1135,12 +1238,14 @@ export function measure(
       length: 0,
       labelled: 0,
       byWidth: 0,
+      along: 0,
       runs: 0,
       ods: new Map<number, number>(),
     };
     e.length += run.length;
     if (run.basis === 'label' || run.basis === 'plain')
       e.labelled += run.length;
+    if (run.basis === 'along') e.along += run.length;
     if (run.basis === 'width') e.byWidth += run.length;
     if (run.width) {
       const od = Math.round(odMm(run.width));
@@ -1163,6 +1268,7 @@ export function measure(
       group: (groups[e.group] as Group).name,
       size: e.size ?? 'unsized',
       length_m: round(m(e.length), 3),
+      ...(e.along ? { along_m: round(m(e.along), 3) } : {}),
       labelled_m: e.size === null ? null : round(m(e.labelled), 3),
       ...(anyBand
         ? {
@@ -1392,6 +1498,7 @@ export function measure(
       y: Math.round((l.y0 + l.y1) / 2),
     })),
     ...(conflicts.length ? { size_conflicts: conflicts } : {}),
+    ...(reasons.length ? { unsized_why: reasons } : {}),
     sizes: sizeRows,
     labels: labelRows,
     labels_apart: apartRows,
@@ -1435,6 +1542,7 @@ export function measure(
   const columns = anyBand
     ? ['group', 'size', 'length_m', 'labelled_m', 'width_m', 'od_mm', 'runs']
     : ['group', 'size', 'length_m', 'labelled_m', 'runs'];
+  if (sizeRows.some((r) => r.along_m)) columns.splice(4, 0, 'along_m');
   columns.push(...Object.keys(warning));
   return bounded(
     {
@@ -1474,6 +1582,9 @@ export function measure(
           ),
           ...(conflicts.length
             ? { size_conflicts: full ? conflicts : conflicts.slice(0, 12) }
+            : {}),
+          ...(reasons.length
+            ? { unsized_why: full ? reasons : reasons.slice(0, 12) }
             : {}),
           sizes: screen(sizeRows)
             .slice(0, Math.min(shown, cap))

@@ -20,7 +20,7 @@ import {
   sequence,
   type PointTag as Tag,
 } from '../drawing/numbered.ts';
-import { sizeLabels } from '../drawing/sizes.ts';
+import { sizeLabels, slopeOf } from '../drawing/sizes.ts';
 import {
   findRisers,
   findTags,
@@ -325,9 +325,7 @@ export function labels(input: CommandInput): string {
       { code: string; size: string; slope: string; labels: number }
     >();
     for (const s of sizeLabels(picked)) {
-      const slope =
-        /-\s*(\d+(?:\.\d+)?)\s*%/.exec(s.text)?.[1] ??
-        /%\s*(\d+(?:\.\d+)?)\s*-/.exec(s.text)?.[1];
+      const slope = slopeOf(s.text);
       const key = `${s.code ?? ''}|${s.size}|${slope ?? ''}`;
       const e = kinds.get(key) ?? {
         code: s.code ?? '-',

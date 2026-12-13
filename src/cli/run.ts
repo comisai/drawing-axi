@@ -108,6 +108,16 @@ const GAP: FlagSpec = {
   summary: 'Join pieces this far apart on paper, default 8',
 };
 const SIZE_FLAGS = {
+  'bend-angle': {
+    type: 'string',
+    value: '<deg>',
+    summary: 'Slope turns, default 30',
+  },
+  'chamber-width': {
+    type: 'string',
+    value: '<n>',
+    summary: 'Stop at n widths, default 4',
+  },
   'size-same': {
     type: 'string',
     multiple: true,
@@ -487,6 +497,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary: 'Gap from size label to run, default 1.5',
       },
       ...SIZE_FLAGS,
+      'why-unsized': { type: 'boolean', summary: 'Explain each unsized run' },
       plain: {
         type: 'boolean',
         summary: 'Include standalone sizes unclaimed by riser tags',
@@ -502,7 +513,8 @@ export const COMMANDS: readonly CommandSpec[] = [
       full: FULL_FLAG,
       save: SAVE_FLAG,
     },
-    summary: 'Run length by group and pipe size. Read size_conflicts with sized_by',
+    summary:
+      'Run length by group and pipe size. Read size_conflicts with sized_by',
     run: measure,
   },
   {
@@ -1129,6 +1141,9 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const {
       'size-same': _same,
       'size-margin': _margin,
+      'why-unsized': _why,
+      'chamber-width': _chamber,
+      'bend-angle': _bend,
       aside: _aside,
       'keep-drawn-text': _keep,
       ...diagnostic

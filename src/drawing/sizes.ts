@@ -7,8 +7,8 @@
 // Pipes of different systems run side by side and cross. A line that passes
 // straight through a label's text is not that label's pipe, so it is refused.
 
-import { BAND, type Label, type Stroke } from './model.ts';
-import { drawnWithin, type Run, runsTouch } from './runs.ts';
+import { BAND, type Label, MM_PER_PT, type Stroke } from './model.ts';
+import { distanceToRun, drawnWithin, type Run, runsTouch } from './runs.ts';
 
 export interface SizeLabel {
   /** Normalised: Ø110, 3", DN100. */
@@ -62,7 +62,11 @@ const METRIC_MIRRORED = /(?<![\d.])(\d{2,4})\s*(?:mm\s*)?Ø/i;
  */
 const MILLIMETRES =
   /^(\s*(?:[A-Z][A-Za-z0-9.]{0,5}\s*-\s*|[A-Z]{1,6}\s+)?)(\d{2,3})\s*mm\b/;
-export const SLOPE = /\d\s*-\s*\d+(?:\.\d+)?\s*%|\d\s*%|%\s*\d+(?:\.\d+)?\s*-/;
+export const SLOPE = /(\d+(?:\.\d+)?)\s*%|%\s*(\d+(?:\.\d+)?)\s*-/;
+export function slopeOf(text: string) {
+  const m = SLOPE.exec(sizeText(text));
+  return m?.[1] ?? m?.[2];
+}
 const PREFIX = /^[A-Za-z][A-Za-z0-9.]{0,5}\s*-/;
 /**
  * A size and nothing else: Ø63, 4", Ø2", 3/4", Ø1 1/2", Ø1.5", DN100,
@@ -269,6 +273,8 @@ export function sizeLabels(
 export interface GroupedRun extends Run {
   /** Runs share sizes only within one group. */
   group: number;
+  gap?: number;
+  pen?: number;
   /**
    * How far the pipe's edge is from the run's line, in points: half its
    * width for a pipe drawn as a filled band, none for a line.
@@ -285,7 +291,8 @@ export interface SizedRun extends GroupedRun {
    * it and on no other run; width: a band pipe's own width; neighbour: taken
    * from touching runs.
    */
-  basis: 'label' | 'plain' | 'width' | 'neighbour' | 'none';
+  basis: 'label' | 'plain' | 'width' | 'neighbour' | 'along' | 'none';
+  why?: string;
   /** The label that sized it, as written. Null unless the basis is a label. */
   label: string | null;
   /**
@@ -308,6 +315,11 @@ interface Evidence {
 }
 
 export interface SizeOptions {
+  carry?: {
+    cos: number;
+    stopped: (run: GroupedRun, x: number, y: number) => boolean;
+    why: boolean;
+  };
   // A label may be inadmissible as a vote yet contradict a proposed size.
   guard?: {
     extra: SizeLabel[];
@@ -588,66 +600,185 @@ export function sizeRuns(
       }
     }
 
-  // Unsized runs take the size of the sized runs they touch, when those agree.
   const touch = options.touch ?? 3;
-  interface Boxed {
+  const source = new Map<SizedRun, string>();
+  if (options.carry)
+    for (const run of out)
+      if (run.size && run.basis === 'label' && run.label && slopeOf(run.label))
+        source.set(run, run.label);
+  const carry = source.size ? options.carry : undefined;
+  interface Link {
     run: SizedRun;
-    x0: number;
-    y0: number;
-    x1: number;
-    y1: number;
-    near: Boxed[];
+    gap: boolean;
+    tee: boolean;
+    stop: boolean;
   }
-  const boxed: Boxed[] = out
-    .map((run) => ({
-      run,
-      x0: Math.min(run.x0, run.x1) - touch,
-      y0: Math.min(run.y0, run.y1) - touch,
-      x1: Math.max(run.x0, run.x1) + touch,
-      y1: Math.max(run.y0, run.y1) + touch,
-      near: [] as Boxed[],
-    }))
+  const graph = new Map<SizedRun, Link[]>();
+  // Keep the short connection graph intact. Only slope labels can
+  // traverse a longer gap, and only along an extension of a leg.
+  const boxed = out
+    .map((run) => {
+      const pad = carry ? Math.max(touch, run.gap ?? 0) : touch;
+      graph.set(run, []);
+      return {
+        run,
+        x0: Math.min(run.x0, run.x1) - pad,
+        y0: Math.min(run.y0, run.y1) - pad,
+        x1: Math.max(run.x0, run.x1) + pad,
+        y1: Math.max(run.y0, run.y1) + pad,
+      };
+    })
     .sort((a, b) => a.x0 - b.x0);
+  const ends = (a: SizedRun) =>
+    [
+      [a.x0, a.y0],
+      [a.x1, a.y1],
+    ] as const;
+  function joins(a: SizedRun, b: SizedRun, limit: number, cos: number) {
+    for (const [x, y] of ends(a)) {
+      const t = Math.min(
+        1,
+        Math.max(
+          0,
+          ((x - b.x0) * (b.x1 - b.x0) + (y - b.y0) * (b.y1 - b.y0)) /
+            b.length ** 2,
+        ),
+      );
+      const dx = b.x0 + t * (b.x1 - b.x0) - x,
+        dy = b.y0 + t * (b.y1 - b.y0) - y;
+      const d = Math.hypot(dx, dy);
+      if (d > limit) continue;
+      const side = x === a.x0 && y === a.y0 ? -1 : 1;
+      if (
+        side * ((a.x1 - a.x0) * dx + (a.y1 - a.y0) * dy) >=
+        cos * a.length * d
+      )
+        return true;
+    }
+    return false;
+  }
+  const inside = (a: SizedRun, b: SizedRun, d: number) =>
+    carry &&
+    ends(a).some(
+      ([x, y]) => distanceToRun(x, y, b) <= d && carry.stopped(a, x, y),
+    );
   boxed.forEach((a, at) => {
     for (let k = at + 1; k < boxed.length; k++) {
-      const b = boxed[k] as Boxed;
+      const b = boxed[k] as typeof a;
       if (b.x0 > a.x1) break;
-      if (b.run.group !== a.run.group) continue;
-      if (b.y0 > a.y1 || b.y1 < a.y0) continue;
-      if (runsTouch(a.run, b.run, touch)) {
-        a.near.push(b);
-        b.near.push(a);
-      }
+      const l = a.run,
+        r = b.run;
+      if (l.group !== r.group || b.y0 > a.y1 || b.y1 < a.y0) continue;
+      const gap = !runsTouch(l, r, touch);
+      const d = gap ? Math.min(l.gap ?? 0, r.gap ?? 0) : touch;
+      if (
+        gap &&
+        (!carry ||
+          !d ||
+          (!joins(l, r, d, carry.cos) && !joins(r, l, d, carry.cos)))
+      )
+        continue;
+      const stop = !!(inside(l, r, d) || inside(r, l, d));
+      const tee =
+        !!carry &&
+        !ends(l).some(([x, y]) =>
+          ends(r).some(([u, v]) => Math.hypot(x - u, y - v) <= d),
+        );
+      graph.get(l)?.push({ run: r, gap, tee, stop });
+      graph.get(r)?.push({ run: l, gap, tee, stop });
     }
   });
+  // Resolve a through run's end connections before falling back to a
+  // branch ending on its middle. A tee cannot relabel a continuous main.
+  let defer = !!carry;
   for (let round = 0; round < 40; round++) {
-    const taken: Array<[SizedRun, string]> = [];
-    for (const item of boxed) {
-      if (item.run.size || item.run.conflict) continue;
+    const taken: Array<() => void> = [];
+    for (const [run, links] of graph) {
+      if (run.size || run.conflict) continue;
       const sizes = new Set<string>();
-      // A size written alone sizes the run it lies on and no further: it is
-      // weaker than a run label, and one stray size would otherwise spread
-      // along every pipe that touches it.
-      for (const other of item.near)
-        if (other.run.size && other.run.basis !== 'plain')
-          sizes.add(other.run.size);
+      let slope: string | undefined;
+      let direct = false;
+      const through = !!carry && links.some((e) => !e.tee);
+      for (const edge of links) {
+        const other = edge.run;
+        if (!other.size || other.basis === 'plain') continue;
+        const origin = source.get(other);
+        if (edge.gap && !origin) continue;
+        if (origin && edge.stop) {
+          run.why = 'stopped at a chamber';
+          continue;
+        }
+        if (
+          edge.tee &&
+          through &&
+          (defer || links.some((e) => !e.tee && source.has(e.run)))
+        )
+          continue;
+        const size = other.size;
+        if (
+          !guard ||
+          ![...sizes].every((s) => guard.same(s, size)) ||
+          !sizes.size
+        )
+          sizes.add(size);
+        if (!edge.gap && other.basis !== 'along') direct = true;
+        slope ??= origin;
+      }
       const [size] = sizes;
-      // A band whose width rules the size out keeps none: a main the
-      // branches tee into is not their size.
-      if (
-        sizes.size === 1 &&
-        size !== undefined &&
-        fitsBand(size, item.run.width, options.odMm)
-      )
-        taken.push([item.run, size]);
+      if (sizes.size > 1) run.why = 'neighbours disagree';
+      if (sizes.size !== 1 || !size || !fitsBand(size, run.width, options.odMm))
+        continue;
+      taken.push(() => {
+        if (blocked(run, size)) return;
+        run.size = size;
+        run.basis = direct ? 'neighbour' : 'along';
+        if (slope) {
+          source.set(run, slope);
+          if (!direct) run.label = slope;
+        }
+      });
     }
-    if (!taken.length) break;
-    for (const [run, size] of taken) {
-      if (blocked(run, size)) continue;
-      run.size = size;
-      run.basis = 'neighbour';
+    if (!taken.length) {
+      if (!defer) break;
+      defer = false;
     }
+    for (const take of taken) take();
   }
+  if (options.carry?.why)
+    for (const [run, links] of graph) {
+      if (run.size || run.why) continue;
+      const own = evidence.get(run);
+      if (
+        own?.some(
+          (e) =>
+            e.label.code &&
+            bound.has(e.label.code) &&
+            e.label.code !== codes[run.group],
+        )
+      )
+        run.why = 'label of another group';
+      else if (own?.some((e) => Number.isFinite(e.rank.next)))
+        run.why = 'label dropped: two runs in reach';
+      else if (
+        run.conflict ||
+        links.some((e) => e.run.size && e.run.basis === 'plain')
+      )
+        run.why = 'neighbours disagree';
+      else {
+        let gap = Infinity;
+        for (const b of out)
+          if (b.group === run.group && b.size)
+            gap = Math.min(
+              gap,
+              ...ends(run).map(([x, y]) => distanceToRun(x, y, b)),
+              ...ends(b).map(([x, y]) => distanceToRun(x, y, run)),
+            );
+        run.why =
+          Number.isFinite(gap) && gap >= touch
+            ? `gap to a sized run: ${Math.round(gap * MM_PER_PT * 10) / 10} mm`
+            : 'no label in reach';
+      }
+    }
   return out;
 }
 

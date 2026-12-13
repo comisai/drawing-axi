@@ -1359,7 +1359,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // A size written alone sizes a run when it lies on that run and on no
   // other (basis plain). measure leaves it out unless --plain is given.
   const sizing: Values = { 'plain-one': true };
-  for (const key of ['size-same', 'size-margin'])
+  for (const key of ['size-same', 'size-margin', 'bend-angle', 'chamber-width'])
     if (input.values[key] !== undefined) sizing[key] = input.values[key];
   const cache = SheetCache.open(io.env);
   const deadline = deadlineOf(io);
@@ -2388,7 +2388,7 @@ export async function summary(input: CommandInput): Promise<string> {
       if (!had) out.set(key(r), { ...r });
       else {
         had.runs = num(had.runs) + num(r.runs);
-        for (const k of ['length_m', 'labelled_m', 'width_m'])
+        for (const k of ['length_m', 'labelled_m', 'width_m', 'along_m'])
           if (typeof r[k] === 'number') had[k] = round(num(had[k]) + r[k], 3);
         if (typeof r.od_mm === 'number') had.od_mm ??= r.od_mm;
       }
@@ -2706,6 +2706,7 @@ export async function summary(input: CommandInput): Promise<string> {
         size: text(s.size) || 'unsized',
         length_m: num(s.length_m),
         labelled_m: s.labelled_m ?? null,
+        ...(s.along_m ? { along_m: s.along_m } : {}),
         ...warning,
       }))
     : [];

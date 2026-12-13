@@ -20,6 +20,8 @@ const allowed = {
     'main-view',
     'keep-drawn-text',
     'aside',
+    'bend-angle',
+    'chamber-width',
     'size-same',
     'size-margin',
     'id-series-min',

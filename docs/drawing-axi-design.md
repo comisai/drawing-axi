@@ -232,6 +232,8 @@ A run takes the size most of its labels state. A run with none takes the size of
 
 Measure every system in one command. Labels then go to the right system's run and not to a neighbour's. `measure` prints how many size labels found a run.
 
+**F12 and slope labels.** Pressure labels retain the 3 pt connection limit. A written slope also follows a bend whose break continues a leg within 30 degrees, bounded by the group's dash and joining gap. Resolve end connections before a branch at the middle of a run. Stop at a chamber, an incompatible band or conflicting evidence. Preserve the slope label with basis `along` beyond a break and total these metres separately.
+
 **Own size evidence.** Compare all finite fits before filtering votes, excluding sizes claimed by tags. If every fit contradicts a connection, accept a single clearly better written size for this run alone or leave it open. A plain size contradicting a run label must fit another run better for the run label to stand. Report other best-fit disagreements without moving labels.
 
 For comparisons across families, inch rows use the existing steel DN series. The default outside diameters 16, 20, 25, 32, 40, 50, 63, 75, 90, 110, 125, 160, 200, 250, 315 and 400 mm correspond to DN 10, 15, 20, 25, 32, 40, 50, 65, 80, 100, 100, 150, 200, 250, 300 and 400. See the [technical manual](https://studylib.net/doc/18559545/-pdf---4-5-mb-) and [joint tables, pages 70 and 75](https://www.gfps.com/content/dam/gfps/de/brochures-and-flyers/gfps-de-brochure-mechanical-jointing-de.pdf#page=70). These are mating conventions. Two different outside diameters remain distinct. Some schedules use DN125 for Ø125. Add such pairs with `--size-same`.
