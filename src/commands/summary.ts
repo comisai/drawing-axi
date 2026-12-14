@@ -1589,7 +1589,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // area and symbols. Every length pass reads the same filtered strokes.
   const itemFields: Json = {};
   const listed = framesListed(input.values);
-  const skipped: ReturnType<typeof readItems>['skipped'] = [];
+  let skipped: ReturnType<typeof readItems>['skipped'] = [];
   if (scale && !input.values['no-items']) {
     const result = readItems(
       input,
@@ -1600,12 +1600,13 @@ export async function summary(input: CommandInput): Promise<string> {
       legendBoxes.map((box) => parseBox(box, 'legend')),
     );
     const { items, unnamed, pipes, nested } = result;
-    for (const kind of result.skipped) skipped.push(kind);
+    skipped = result.skipped;
     if (items.length) itemFields.items = items;
     if (unnamed.length) itemFields.framed_unnamed = unnamed;
     if (
       items.some((r) => r.inner_length_m !== undefined) ||
       unnamed.some((r) => r.inner_length_m !== undefined) ||
+      skipped.some((k) => 'inner_length_m' in k.row) ||
       input.values['item-nested']
     )
       itemFields.item_nested = nested;
@@ -3860,11 +3861,17 @@ export async function summary(input: CommandInput): Promise<string> {
         Number(priority.has(b.layer)) - Number(priority.has(a.layer)) ||
         b.longest - a.longest,
     );
-    itemFields.frames_listed = listed;
-    itemFields.framed_skipped = skipped.slice(0, listed).map((k) => k.row);
-    if (skipped.length > listed)
-      itemFields.framed_skipped_more = skipped.length - listed;
   }
+  const skippedRows = (n: number) =>
+    skipped.length
+      ? {
+          frames_listed: listed,
+          framed_skipped: skipped.slice(0, n).map((k) => k.row),
+          ...(skipped.length > n
+            ? { framed_skipped_more: skipped.length - n }
+            : {}),
+        }
+      : {};
 
   // Where this summary reads the plan: inside the main view, and in no
   // legend or symbol key.
@@ -4509,6 +4516,11 @@ export async function summary(input: CommandInput): Promise<string> {
   const notRead = [...gaps, ...unreadText(sheet)];
   // The rows shown, fewest symbol kinds and systems first given up, so no
   // field is cut; --save and --full hold every row.
+  // Even the shortest inspection row uses more than 80 characters. Avoid
+  // rendering a whole large save while fitting the short answer.
+  let framesShown = full
+    ? listed
+    : Math.min(skipped.length, listed, Math.ceil(OUTPUT_LIMIT / 80));
   const recordOf = (
     symbolsShown: number,
     systemsShown: number,
@@ -4582,7 +4594,7 @@ export async function summary(input: CommandInput): Promise<string> {
       : Object.fromEntries(
           Object.entries(itemFields).map(([key, value]) => [
             key,
-            Array.isArray(value) && key !== 'framed_skipped'
+            Array.isArray(value)
               ? value
                   .slice(0, bare ? 1 : 4)
                   .map((r) =>
@@ -4591,6 +4603,7 @@ export async function summary(input: CommandInput): Promise<string> {
               : value,
           ]),
         )),
+    ...skippedRows(framesShown),
     ...(setAside.length
       ? { set_aside: full ? setAside : setAside.slice(0, UNASSIGNED_ROWS) }
       : {}),
@@ -4759,6 +4772,7 @@ export async function summary(input: CommandInput): Promise<string> {
         : {}),
       totals,
       ...itemFields,
+      ...skippedRows(listed),
       ...annotationFields,
       ...(conflicts.length ? { size_conflicts: conflicts } : {}),
       systems: systems.map((row) => {
@@ -4950,11 +4964,13 @@ export async function summary(input: CommandInput): Promise<string> {
       .length <=
     OUTPUT_LIMIT + over;
   while (!fits()) {
-    if (symbolsShown > 0 && symbolsShown >= roomsShown) symbolsShown--;
+    if (framesShown > 5) framesShown--;
+    else if (symbolsShown > 0 && symbolsShown >= roomsShown) symbolsShown--;
     else if (roomsShown > 0) roomsShown--;
     else if (sizesShown > 3) sizesShown--;
     else if (systemsShown > 3) systemsShown--;
     else if (sizesShown > 0) sizesShown = 0;
+    else if (framesShown > 0) framesShown--;
     else break;
   }
   const extra =

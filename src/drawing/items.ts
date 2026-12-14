@@ -79,10 +79,16 @@ function* frames(
   }
   function* near(p: Point) {
     const d = s.gap + 0.01;
+    // The other outline can be closer than the allowed corner gap. Walk
+    // exact joins first, regardless of which outline the PDF painted first.
+    const loose = [];
     for (const e of ends.inBox(p.x - d, p.y - d, p.x + d, p.y + d)) {
       charge(1);
-      if (distance(p, e) <= d) yield e;
+      const off = distance(p, e);
+      if (off <= 0.01) yield e;
+      else if (off <= d) loose.push({ e, off });
     }
+    for (const { e } of loose.sort((a, b) => a.off - b.off)) yield e;
   }
   const used = new Set<Edge>();
   for (const side of edges.sort((a, b) => b.length - a.length)) {

@@ -401,3 +401,106 @@ it('nets coded double outlines once and leaves uncoded black strokes in both len
   );
   assert.equal(read('claimed.json').details[0].shared_m, 0);
 });
+
+it('prefers actual corner joins when the two outlines fit within the allowed corner gap', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content().layer('PARTS').grey(0, 0.6);
+  const length = 5,
+    width = 0.2,
+    d = 0.01;
+  for (const [i, order] of [
+    [d, 0],
+    [0, d],
+  ].entries()) {
+    const x = 180,
+      y = 160 + i * 100;
+    for (const inset of order) {
+      const a = x + inset * m,
+        b = x + (length - inset) * m,
+        u = y + inset * m,
+        v = y + (width - inset) * m;
+      c.line(a, u, b, u).line(a, v, b, v).line(a, u, a, v).line(b, u, b, v);
+    }
+  }
+  c.end();
+  writeFileSync(join(dir, 's.pdf'), sheet(c));
+  await run(
+    'summary',
+    's.pdf',
+    '--item',
+    'PARTS@#000000=Given',
+    '--save',
+    's.json',
+  );
+  const items = read('s.json').items;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].count, 2);
+  assert.equal(items[0].length_m, 2 * length);
+  assert.equal(items[0].inner_length_m, 2 * (length - 2 * d));
+  assert.equal(items[0].inner_width_m, Number((width - 2 * d).toFixed(3)));
+});
+
+it('bills adjacent double outlines with different inner widths on one sheet', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content().layer('PARTS').grey(0, 0.6);
+  const length = 5,
+    width = 0.2,
+    insets = [0.03, 0.04];
+  for (const [i, d] of insets.entries()) {
+    const y = 100 + 8 * i;
+    frame(c, 100, y, length, width);
+    frame(c, 100 + d * m, y + d * m, length - 2 * d, width - 2 * d);
+  }
+  c.end();
+  writeFileSync(join(dir, 's.pdf'), sheet(c));
+  await run(
+    'summary',
+    's.pdf',
+    '--item',
+    'PARTS@#000000=Given',
+    '--item-nested',
+    'inner',
+    '--save',
+    's.json',
+  );
+  assert.equal(read('s.json').items.length, 2);
+  await run('bill', '1=s.json', '--xlsx', 'b.xlsx');
+  const rows = records(readWorkbook(readFileSync(join(dir, 'b.xlsx'))), 'Bill');
+  assert.equal(
+    rows.find((r) => r.basis === 'counted items')?.quantity,
+    insets.length,
+  );
+  assert.equal(
+    rows.find((r) => r.basis === 'measured items')?.quantity,
+    Number(insets.reduce((sum, d) => sum + length - 2 * d, 0).toFixed(3)),
+  );
+});
+
+it('bounds the printed list and retains the requested number in a save', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content().grey(0, 0.6);
+  const count = 55;
+  for (let i = 0; i < count; i++)
+    frame(c, 100, 80 + 12 * i, 4, 0.06 + i * 0.005);
+  writeFileSync(join(dir, 's.pdf'), sheet(c));
+  const doc = await run(
+    'summary',
+    's.pdf',
+    '--frames-listed',
+    String(count),
+    '--save',
+    's.json',
+  );
+  const n = (doc.framed_skipped as unknown[]).length;
+  assert.ok(n > 0 && n < count);
+  assert.equal(doc.framed_skipped_more, count - n);
+  assert.equal(read('s.json').framed_skipped.length, count);
+  await assert.rejects(
+    run('summary', 's.pdf', '--frames-listed', '1.2'),
+    /--frames-listed takes/,
+  );
+  await assert.rejects(
+    run('summary', 's.pdf', '--item-nested', 'both'),
+    /--item-nested takes/,
+  );
+});

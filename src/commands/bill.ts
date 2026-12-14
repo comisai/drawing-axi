@@ -789,7 +789,10 @@ function frameLines(
   const ordered = sheets
     .filter((s) => !fits.has(s.key))
     .concat(sheets.filter((s) => fits.has(s.key)));
-  for (const s of ordered)
+  for (const s of ordered) {
+    // Kinds with the same outer dimensions can span several rows (for
+    // example, two different inset widths). Only earlier sheets can match.
+    const remaining = new Map<string, Set<Piece>>();
     for (const r of rows(s.doc, 'items')) {
       const length =
         s.doc.item_nested === 'inner' && typeof r.inner_length_m === 'number'
@@ -815,7 +818,8 @@ function frameLines(
         at ? apply(at.t, num(p.x), num(p.y)) : [num(p.x), num(p.y)];
       const placeKey = JSON.stringify([at?.general ?? s.key, key]);
       const earlier = seen.get(placeKey) ?? [];
-      const available = new Set(earlier);
+      const available = remaining.get(placeKey) ?? new Set(earlier);
+      remaining.set(placeKey, available);
       const added: Piece[] = [];
       let shared = 0,
         duplicates = 0;
@@ -844,6 +848,7 @@ function frameLines(
       item.sheets.add(nameOf(s));
       framed.set(key, item);
     }
+  }
 
   return framed;
 }
