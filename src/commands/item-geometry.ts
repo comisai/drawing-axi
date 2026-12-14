@@ -1,6 +1,7 @@
 import type { CommandInput, Values } from '../cli/table.ts';
 import { ASIDE_DEFAULTS } from '../drawing/annotations.ts';
 import { framedItems } from '../drawing/items.ts';
+import { FRAME_SPAN, mainView } from '../drawing/mainview.ts';
 import {
   colorHex,
   isGrey,
@@ -144,7 +145,16 @@ export function readNoteFrames(
   // drawn in a measured width. Leave other background ink to framed items.
   const listed = new Set(list(input.values, 'list-layer'));
   const widths = new Set(sheet.strokes.filter(system).map((s) => s.width));
+  let view: ReturnType<typeof mainView> | undefined;
   const notes = noteFrames(sheet, {
+    spansView: (b) => {
+      if (view === undefined) view = mainView(sheet);
+      const width = view ? view.box.x1 - view.box.x0 : sheet.width;
+      const height = view ? view.box.y1 - view.box.y0 : sheet.height;
+      return (
+        b.x1 - b.x0 >= FRAME_SPAN * width || b.y1 - b.y0 >= FRAME_SPAN * height
+      );
+    },
     lines,
     enabled: !input.values['keep-drawn-text'],
     reach: paperMm(

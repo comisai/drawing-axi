@@ -206,6 +206,10 @@ it('leaves a proved outline unassigned and replaces its question with a note and
     );
     assert.ok(row && String(row.status).includes(reason), JSON.stringify(row));
     assert.equal(row.filed_under, null);
+    assert.doesNotMatch(
+      JSON.stringify(records(readWorkbook(file), 'Gaps')),
+      /ask the owner once/,
+    );
     await run('bill', '--check', 'b.xlsx');
   }
 });

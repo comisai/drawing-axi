@@ -2394,6 +2394,8 @@ function notPipeOf(
       ].filter((u) => colourOf(text(u.selector)) === colour);
       if (!same.length) continue;
       const proof = rows(doc, 'outline_proof').find((r) => r.colour === colour);
+      if (proof?.system === true)
+        refuse('the legend or a measured system uses this colour');
       if (
         !proof ||
         num(proof.drawn_m) <= 0 ||
@@ -4159,12 +4161,14 @@ export async function bill(input: CommandInput): Promise<string> {
   const floorRows: Row[] = [];
   const unsizedGaps: Array<{ floor: string; text: string }> = [];
   const r1 = (n: number) => round(n, 1);
-  const unassignedOf = (floor: string) =>
+  const unassignedOf = (floor: string, pendingOnly = false) =>
     sheetsOf(floor).reduce(
       (t, s) =>
         t +
         rows(s.doc, 'unassigned')
-          .filter((u) => !filedRow(assign, u))
+          .filter(
+            (u) => !filedRow(assign, u) && (!pendingOnly || !notPipe.has(u)),
+          )
           .reduce((a, u) => a + num(u.length_m), 0),
       0,
     );
@@ -5229,11 +5233,11 @@ export async function bill(input: CommandInput): Promise<string> {
     );
   for (const floor of floors) {
     const here = sheetsOf(floor);
-    const m = unassignedOf(floor);
+    const m = unassignedOf(floor, true);
     const n = new Set(
       here.flatMap((s) =>
         rows(s.doc, 'unassigned')
-          .filter((u) => !filedRow(assign, u))
+          .filter((u) => !filedRow(assign, u) && !notPipe.has(u))
           .map(rowKey),
       ),
     ).size;

@@ -164,6 +164,7 @@ export function noteFrames(
     system: (s: Stroke) => boolean;
     pipeText: (l: Label) => boolean;
     given: (s: Stroke) => boolean;
+    spansView?: (box: Box) => boolean;
   },
 ) {
   const charge = frameBudget(
@@ -283,10 +284,14 @@ export function noteFrames(
       }
       if (!text.length) continue;
       const note = isNote(text, box, options.lines);
-      if (
-        group.some((p) => p.labelled || options.system(p.stroke)) ||
-        (note && touches(box, path))
-      ) {
+      const protectedSide = group.some(
+        (p) => p.labelled || options.system(p.stroke),
+      );
+      const connected = note && touches(box, path);
+      // Leave large plan borders enclosing systems to the existing viewport
+      // check. A small note box that happens to hold a run is not a viewport.
+      if (!protectedSide && connected && options.spansView?.(box)) continue;
+      if (protectedSide || connected) {
         for (const p of group) keep.add(p.stroke);
         continue;
       }
@@ -333,7 +338,11 @@ export function noteFrames(
         if (p.closed) row.closed_m += p.length / p.scale;
         byColour.set(colour, row);
       }
-    return [...byColour.values()];
+    // A system colour can never qualify. Do not present the length of
+    // its other layers (including scale bars) as evidence to the contrary.
+    return [...byColour.values()].map((row) =>
+      row.system ? { colour: row.colour, system: true } : row,
+    );
   }
   return { keep, removed, apart, proof };
 }
