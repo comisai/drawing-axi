@@ -49,7 +49,9 @@ import type { NotesDiffer } from './notes.ts';
 import type { LegendOverride } from './outside.ts';
 import {
   type AskSelector,
-  type OwnerLabels,
+  COLOUR_WITHIN,
+  type ColourDisplay,
+  colourNames,
   selectorList,
 } from './owner-labels.ts';
 import { captionWords, placedZeroOf } from './placed-zero.ts';
@@ -331,7 +333,7 @@ const WORDS = {
   },
 } as const;
 
-export interface AnswerInput {
+export interface AnswerInput extends ColourDisplay {
   pointCounts?: ReadonlyMap<string, number>;
   sharedIds?: import('./tag-identity.ts').TagIdentity['shared'];
   pricingM: number;
@@ -342,7 +344,6 @@ export interface AnswerInput {
     metres: number;
   }>;
   lang: Lang;
-  owner?: OwnerLabels | undefined;
   /** Each floor in bill order: its bill metres per storey and its storeys. */
   floors: ReadonlyArray<{ floor: string; metres: number; times: number }>;
   /** Each summary with the floor bill put it on. */
@@ -527,15 +528,23 @@ export function answerOf(a: AnswerInput): Answer {
   const describe = (
     code: string,
     selectors: ReadonlySet<string>,
-    answerRow: number | null | undefined,
+    from: AskSelector['from'],
+    answerRow: number | null = lines.length + 1,
     fallback = code,
     system = false,
   ) => {
     const names = new Set<string>();
+    const seen = new Set<string>();
     for (const selector of selectors) {
-      for (const fields of selectorList(selector, a.owner, system)) {
-        if (answerRow !== undefined)
-          askSelectors.push({ code, answer_row: answerRow, ...fields });
+      for (const fields of selectorList(selector, a, system)) {
+        if (seen.has(fields.selector)) continue;
+        seen.add(fields.selector);
+        askSelectors.push({
+          code,
+          ...(from ? { from } : {}),
+          answer_row: answerRow,
+          ...fields,
+        });
         if (fields.owner_label) names.add(fields.owner_label);
       }
     }
@@ -690,14 +699,16 @@ export function answerOf(a: AnswerInput): Answer {
           : w.why[q.reason](q.rows);
     return w.evidence(name, amounts, labels, why, ask);
   };
-  for (const c of asked.slice(0, MAX_LINES)) {
+  for (const [index, c] of asked.entries()) {
     const name = describe(
       c.code,
       c.selectors,
-      lines.length + 1,
+      { table: 'unassigned', index },
+      index < MAX_LINES ? lines.length + 1 : null,
       c.code,
       c.system,
     );
+    if (index >= MAX_LINES) continue;
     colourLine('ask', c.code, c.floors, (amounts) =>
       c.question
         ? evidence(c, true, name, amounts)
@@ -705,21 +716,21 @@ export function answerOf(a: AnswerInput): Answer {
     );
     mustAsk.push(c.code);
   }
-  for (const c of asked.slice(MAX_LINES))
-    describe(c.code, c.selectors, null, c.code, c.system);
   if (asked.length > MAX_LINES)
     line('note', null, w.more(asked.length - MAX_LINES, w.colours));
   // Under the share asked about, a colour with labels along it is still
   // named, with its evidence: a note, not a question.
   const noted = rest.filter((c) => c.question);
-  for (const c of noted.slice(0, MAX_LINES)) {
+  for (const [index, c] of noted.entries()) {
     const name = describe(
       c.code,
       c.selectors,
-      a.owner ? lines.length + 1 : undefined,
+      { table: 'unassigned_labelled', index },
+      index < MAX_LINES ? lines.length + 1 : null,
       c.code,
       c.system,
     );
+    if (index >= MAX_LINES) continue;
     colourLine('note', c.code, c.floors, (amounts) =>
       evidence(c, false, name, amounts),
     );
@@ -923,12 +934,11 @@ export function answerOf(a: AnswerInput): Answer {
     line('note', null, w.more(notesDiffer.length - MAX_LINES, w.notesWord));
   // Colours filed by the legend's colour: always named, any length.
   const legendFiled = a.legendFiled ?? [];
-  for (const f of legendFiled) {
-    const name = describe(
-      f.code,
-      f.selectors,
-      a.owner ? lines.length + 1 : undefined,
-    );
+  for (const [index, f] of legendFiled.entries()) {
+    const name = describe(f.code, f.selectors, {
+      table: 'legend_filed',
+      index,
+    });
     colourLine('note', f.code, f.floors, (amounts) =>
       w.legendFiled(name, f.row, amounts),
     );
@@ -955,12 +965,8 @@ export function answerOf(a: AnswerInput): Answer {
   }
   // Colours filed by resemblance: always named, any length.
   const resembled = a.resembled ?? [];
-  for (const f of resembled) {
-    const name = describe(
-      f.code,
-      f.selectors,
-      a.owner ? lines.length + 1 : undefined,
-    );
+  for (const [index, f] of resembled.entries()) {
+    const name = describe(f.code, f.selectors, { table: 'resembled', index });
     colourLine('note', f.code, f.floors, (amounts) =>
       w.resembled(name, f.system, f.distance, f.within, amounts),
     );
@@ -994,6 +1000,7 @@ export function answerOf(a: AnswerInput): Answer {
     name: describe(
       code,
       entry.selectors,
+      { table: 'excluded_runs', index: i },
       i < MAX_LINES ? lines.length + i + 1 : null,
     ),
   }));
@@ -1043,12 +1050,10 @@ export function answerOf(a: AnswerInput): Answer {
     const name = describe(
       code,
       new Set([selector]),
+      undefined,
       lines.length + 1,
       selector,
     );
-    const ask = askSelectors.at(-1);
-    if (ask && !ask.owner_label)
-      ask.owner_label = ask.colour_key ?? ask.layer ?? selector;
     line(
       'ask',
       code,
@@ -1114,10 +1119,11 @@ export function answerOf(a: AnswerInput): Answer {
     line('note', null, w.more(emptied.length - MAX_LINES, w.systemsWord));
   // What --confirm took in: the answer says whose word it rests on.
   const confirmed = a.confirmed ?? [];
-  for (const c of confirmed) {
+  for (const [index, c] of confirmed.entries()) {
     const name = describe(
       c.system,
       c.selectors,
+      { table: 'confirmed', index },
       lines.length + 1,
       c.code,
       true,
@@ -1241,6 +1247,10 @@ export function answerOf(a: AnswerInput): Answer {
     ...(a.legendStyles?.length ? { legend_style_m: a.legendStyles } : {}),
     ...(aside.length ? { set_aside: { total_m: asideM, groups: aside } } : {}),
     ask_over_pct: a.askOver,
+    colour_names: colourNames(a.owner),
+    ...(a.colourWithin !== COLOUR_WITHIN
+      ? { colour_within: a.colourWithin }
+      : {}),
     ...(boxed.length
       ? {
           excluded_runs: boxed.map((c) => ({

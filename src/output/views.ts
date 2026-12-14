@@ -26,14 +26,14 @@ const isEmpty = (v: unknown) =>
   v === '' ||
   (Array.isArray(v) && v.length === 0);
 
-/** A table row: exactly `columns`, empty values as null, so TOON keeps the tabular form. */
+/** With null columns, preserve each row's own fields, including optional ones. */
 export function tableRow(
   row: Row,
-  columns: readonly string[],
+  columns: readonly string[] | null,
   fieldLimit: number,
 ): Row {
   const out: Row = {};
-  for (const name of columns) {
+  for (const name of columns ?? Object.keys(row)) {
     const v = row[name];
     out[name] = isEmpty(v)
       ? null
@@ -82,7 +82,7 @@ export interface ListView {
   tables?: ReadonlyArray<{
     key: string;
     rows: Row[];
-    columns: readonly string[];
+    columns: readonly string[] | null;
   }>;
   /**
    * Content printed only where there is room to spare, as choices, the most

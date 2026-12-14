@@ -48,7 +48,7 @@ const BILL_OPTIONS = {
   save: { type: 'string', value: '<json>', summary: 'Save checks and options' },
   preflight: {
     type: 'boolean',
-    summary: 'Check omitted rooms and zero placements',
+    summary: 'Check rooms and placements',
   },
   'not-quantity-file': {
     type: 'string',
@@ -71,7 +71,7 @@ const BILL_SCOPE_FLAGS = {
     type: 'string',
     multiple: true,
     value: "'<system>=<other scope>|<evidence>'",
-    summary: 'Quote other-scope evidence from a legend row or note.',
+    summary: 'Quote a legend row or note',
   },
 } as const satisfies Record<string, FlagSpec>;
 
@@ -79,7 +79,7 @@ const BILL_PAIR_FLAGS = {
   against: {
     type: 'string',
     value: '<other.xlsx>',
-    summary: 'With --check, refuse repeated approved metres',
+    summary: 'Check for repeated approved metres',
   },
 } as const satisfies Record<string, FlagSpec>;
 
@@ -697,12 +697,17 @@ export const COMMANDS: readonly CommandSpec[] = [
       'owner-labels': {
         type: 'string',
         value: '<json>',
-        summary: 'Label colour questions and filing notes',
+        summary: 'Palette and display words',
+      },
+      'colour-within': {
+        type: 'string',
+        value: '<d>',
+        summary: 'RGB naming distance, default 128',
       },
       'ask-over': {
         type: 'string',
         value: '<pct>',
-        summary: 'Ask above % of floor metres, default 5',
+        summary: 'Ask over floor %, default 5',
       },
       'labelled-share': {
         type: 'string',
@@ -729,7 +734,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'[<floor>=]<labels.json>'",
-        summary: 'Saved labels for unfiled kinds',
+        summary: 'Find unfiled kinds',
       },
       'not-quantity': {
         type: 'string',
@@ -1130,7 +1135,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       spec = { ...spec, flags };
     }
     if (spec.name === 'bill') {
-      for (const flag of ['against', 'owner-labels']) {
+      for (const flag of ['against', 'owner-labels', 'colour-within']) {
         if (
           beforeTerminator.some(
             (arg) => arg === `--${flag}` || arg.startsWith(`--${flag}=`),

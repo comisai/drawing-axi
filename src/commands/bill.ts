@@ -101,7 +101,12 @@ import {
   rowOutside,
   saysOutside,
 } from './outside.ts';
-import { ownerLabels, selectorList } from './owner-labels.ts';
+import {
+  COLOUR_WITHIN,
+  colourWithinOf,
+  ownerLabels,
+  selectorList,
+} from './owner-labels.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 import { bands } from './workbook-bands.ts';
 
@@ -3391,6 +3396,8 @@ export async function bill(input: CommandInput): Promise<string> {
       ? undefined
       : ownerLabels(readJson(input, ownerFile, '--owner-labels', 1024 * 1024));
   if (input.values.check !== undefined) return billCheck(input, owner);
+  const colourWithin = colourWithinOf(str(input.values, 'colour-within'));
+  const display = { owner, colourWithin };
   const word = owner?.word ?? ((key: string) => key);
   const prose = owner?.prose ?? ((text: string) => text);
   if (input.values.against !== undefined)
@@ -5073,6 +5080,11 @@ export async function bill(input: CommandInput): Promise<string> {
   );
   filingRow[11] = [
     filingText(rulesUsed, word),
+    ...(colourWithin !== COLOUR_WITHIN
+      ? [
+          `${word('--colour-within')} ${colourWithin} (${word('default')} ${COLOUR_WITHIN})`,
+        ]
+      : []),
     ...legendStyles.map(
       (s) => `${word('--legend-style-m')} ${s.metres} (${s.sheet}, ${s.floor})`,
     ),
@@ -5427,7 +5439,7 @@ export async function bill(input: CommandInput): Promise<string> {
     sharedIds: identity.shared,
     pointCounts: identity.points,
     lang,
-    owner,
+    ...display,
     pricingM,
     pricingSheet: storeys.size ? w.summary : w.bill,
     totalDifferences: extraTotalDifferences(extraSheets, pricingM),
@@ -5551,7 +5563,7 @@ export async function bill(input: CommandInput): Promise<string> {
       for (const [i, row] of sheet.rows.entries()) {
         if (sheet.rowKinds?.[i] === 'total') continue;
         const selector = text(source.rows[i]?.[2]);
-        const fields = selectorList(selector, owner, systemRows.has(i));
+        const fields = selectorList(selector, display, systemRows.has(i));
         if (owner) {
           row[2] = selector;
           if (i >= unassigned.length) row[10] = source.rows[i]?.[10] ?? null;
@@ -5827,6 +5839,9 @@ export async function bill(input: CommandInput): Promise<string> {
       workbook: xlsxPath,
       ...(saved ? { saved } : {}),
       workbook_sheets: workbookSheets,
+      ...(colourWithin !== COLOUR_WITHIN
+        ? { colour_within: colourWithin }
+        : {}),
       set_total_m: setMetres,
       ...(storeys.size ? { building_total_m: round(buildingM, 1) } : {}),
       ...(anyOutside
@@ -5942,15 +5957,7 @@ export async function bill(input: CommandInput): Promise<string> {
       {
         key: 'ask_selectors',
         rows: answer.askSelectors,
-        columns: [
-          'code',
-          'answer_row',
-          'selector',
-          'layer',
-          'hex',
-          'colour_key',
-          'owner_label',
-        ],
+        columns: null,
       },
       { key: 'answer', rows: answer.rows, columns: ['kind', 'code', 'text'] },
     ],

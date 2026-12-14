@@ -86,38 +86,50 @@ it('keeps the codes and old text, with selector fields for colour asks only', as
   assert.deepEqual(fields, [
     {
       code: 'A @ B@#FF00FE',
+      from: { table: 'unassigned', index: 0 },
       answer_row: 3,
       selector: pink,
       layer: 'A @ B',
       hex: '#ff00fe',
       colour_key: 'magenta',
+      colour_name: null,
+      purpose: null,
       owner_label: null,
     },
     {
       code: 'Z',
+      from: { table: 'unassigned', index: 1 },
       answer_row: 4,
       selector: black,
       layer: 'Z',
       hex: '#000000',
       colour_key: 'black',
+      colour_name: null,
+      purpose: null,
       owner_label: null,
     },
     {
       code: '#ff0000',
+      from: { table: 'unassigned', index: 2 },
       answer_row: 5,
       selector: red,
       layer: null,
       hex: '#ff0000',
       colour_key: 'red',
+      colour_name: null,
+      purpose: null,
       owner_label: null,
     },
     {
       code: '#00ffff',
+      from: { table: 'excluded_runs', index: 0 },
       answer_row: 8,
       selector: boxed,
       layer: 'Q',
       hex: '#00ffff',
       colour_key: 'cyan',
+      colour_name: null,
+      purpose: null,
       owner_label: null,
     },
   ]);
@@ -235,6 +247,17 @@ it('can label an existing bill at check time without writing it', async () => {
 it('rejects malformed owner dictionaries before writing the workbook', async () => {
   for (const data of [
     { colours: { red: 2 } },
+    { colours: { missing: 'unknown' } },
+    { palette: [] },
+    { palette: { grey: [] } },
+    { palette: { red: ['#ff0000', '#fff'] } },
+    { palette: { blue: 5 } },
+    { palette: { green: Array(65).fill('#102030') } },
+    {
+      palette: Object.fromEntries(
+        Array.from({ length: 51 }, (_, i) => [`added${i}`, '#123456']),
+      ),
+    },
     { words: [] },
     { layers: { Z: 'a'.repeat(501) } },
     { labels: [] },
@@ -250,9 +273,70 @@ it('rejects malformed owner dictionaries before writing the workbook', async () 
     assert.equal(r.code, 2, r.stdout);
     assert.match(
       String(body(r.stdout).message),
-      /^--owner-labels.*(words|colours|layers)/,
+      /^--owner-labels.*(words|colours|layers|palette)/,
     );
     assert.ok(!existsSync(join(dir, 'bad.xlsx')));
+  }
+});
+
+it('uses an inclusive RGB distance and records the choice for replay', async () => {
+  save(
+    'distance.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      excluded_runs: [],
+      unassigned: [
+        { selector: '#030400', length_m: 6 },
+        { selector: '#030401', length_m: 6 },
+      ],
+    }),
+  );
+  const doc = await ok(
+    '1=distance.json',
+    '--colour-within',
+    '5',
+    '--xlsx',
+    'distance.xlsx',
+    '--save',
+    'settings.json',
+  );
+  assert.deepEqual(
+    rowsOf(doc, 'ask_selectors').map((r) => r.colour_key),
+    ['black', null],
+  );
+  const cells = book('distance.xlsx').sheets.flatMap((s) => s.cells);
+  assert.ok(
+    cells.some((c) => c.value.includes('--colour-within 5 (default 128)')),
+  );
+  const replay = await ok(
+    '1=distance.json',
+    '--again',
+    'settings.json',
+    '--xlsx',
+    'replay.xlsx',
+  );
+  assert.deepEqual(replay.ask_selectors, doc.ask_selectors);
+  const relabelled = await ok(
+    '--check',
+    'distance.xlsx',
+    '--owner-labels',
+    'words.json',
+  );
+  assert.deepEqual(
+    rowsOf(relabelled, 'ask_selectors').map((r) => r.owner_label),
+    ['noir', '#030401'],
+  );
+  for (const bad of ['-1', '443', 'NaN', '0x20']) {
+    const r = await run(
+      '1=sample.json',
+      `--colour-within=${bad}`,
+      '--xlsx',
+      'bad-distance.xlsx',
+    );
+    assert.equal(r.code, 2, r.stdout);
+    assert.match(String(body(r.stdout).message), /--colour-within/);
+    assert.ok(!existsSync(join(dir, 'bad-distance.xlsx')));
   }
 });
 
@@ -388,6 +472,10 @@ it('keeps the original selector for an owner-confirmed ask', async () => {
   assert.match(String(ask?.text), /rose \(contour\)/);
   const checked = await ok('--check', 'confirm.xlsx');
   assert.equal(checked.must_ask, 'A');
+  assert.deepEqual(rowsOf(checked, 'ask_selectors')[0]?.from, {
+    table: 'confirmed',
+    index: 0,
+  });
   assert.deepEqual(
     rowsOf(checked, 'ask_selectors').map((r) => [r.code, r.selector]),
     [['A', pink]],
@@ -689,6 +777,10 @@ it('retains selector metadata for colour questions beyond the display limit', as
   assert.deepEqual(doc.ask_selectors, check.ask_selectors);
   assert.equal(rowsOf(doc, 'ask_selectors').length, 21);
   assert.equal(rowsOf(doc, 'ask_selectors')[20]?.answer_row, null);
+  assert.deepEqual(rowsOf(doc, 'ask_selectors')[20]?.from, {
+    table: 'unassigned',
+    index: 20,
+  });
 });
 
 it('preserves literal layer names, quoted systems and status text in a feet workbook', async () => {

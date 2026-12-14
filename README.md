@@ -428,18 +428,23 @@ drawing-axi bill --check public.xlsx --against flats.xlsx
 
 Give the owner every total and one question per `ask`.
 For a colour, describe the line by its colour and ask what the layer represents.
-Use `answer_row` in `ask_selectors` from `bill` or `bill --check` to find the question in the answer table, counting from 1.
-Two questions may share a code, for example when some lines of the same colour are inside an excluded box.
+Both `bill` and `bill --check` list selectors for questions and colour notes, even without a labels file.
+Follow `answer_row` from 1 in the answer table and read the line’s `kind` to distinguish an `ask` from a `note`.
+Beyond the displayed lines, `answer_row` is null. Keep the questions listed in `must_ask`.
+Use `from.table` and the zero-based `from.index` in the stamped JSON to find the metres.
+For example, the same code and length can appear in both `unassigned` and `excluded_runs`.
+Several selectors can point to the same row. Count that length once.
 If the selector table would push `bill --full` over the output limit, `ask_selectors_in_workbook` gives its row count. Read the table with `bill --check` without `--full`.
 A code can cover several selectors, for example two line styles on one layer.
 The stamp covers the selectors and the answer.
 
 `--owner-labels <json>` supplies display words. The separate `--labels` flag still reads saved drawing labels.
-All three maps are optional. Use at least one.
+Supply one or more of these maps.
 
 ```json
 {
-  "colours": { "magenta": "pink", "cyan": "light blue" },
+  "palette": { "teal": ["#007ca5", "#00a57c"] },
+  "colours": { "magenta": "rose", "cyan": "light blue", "teal": "sea green" },
   "layers": { "A": "outline" },
   "words": {
     "layer": "Layer", "hex": "RGB", "colour_key": "Colour key",
@@ -452,14 +457,17 @@ All three maps are optional. Use at least one.
 }
 ```
 
-- `colours` maps palette keys to names. The nearest swatch by RGB distance wins, with ties going to the first in this list. The swatches are `black` (#000000), `red` (#ff0000), `dark-red` (#8b0000), `magenta` (#ff00ff), `cyan` (#00ffff), `blue` (#0000ff), `green` (#008000 and #00ff00), `yellow` (#ffff00), `white` (#ffffff) and `grey` (#808080). This choice affects display only.
-- `layers` maps exact layer names to their purpose. For `A@#ff00fe w0.72 solid` the example gives `pink (outline)`. On no layer, the name is simply `pink`. Missing names fall back to the colour key and the drawing's layer name.
+- `palette` adds a key or replaces all swatches for an existing key. Give one `#rrggbb` string or an array of up to 64 swatches. The palette can have up to 64 keys including defaults.
+- `colours` maps palette keys to names. The nearest swatch wins, with ties going to the first key in palette order. The defaults are `black` (#000000), `red` (#ff0000), `dark-red` (#8b0000), `magenta` (#ff00ff), `cyan` (#00ffff), `blue` (#0000ff), `green` (#008000 and #00ff00), `yellow` (#ffff00), `white` (#ffffff), `grey` (#808080, #404040 and #c0c0c0), `orange` (#ff8000), `brown` (#8b4513), `purple` (#800080) and `pink` (#ffc0cb). Added keys follow these.
+- `layers` maps exact layer names to their purpose. For `A@#ff00fe w0.72 solid` the example gives `rose (outline)`. On no layer, the name is simply `rose`. Missing names fall back to the colour key and the drawing's layer name.
 - `words` supplies the new column headings, status and filing words, and literal phrases in saved checks, settings and instructions. Include the dashes in flag names such as `--overlap` or `--counts`. Matching is case sensitive and uses the longest phrase first. Omitted words keep the existing text for `--lang`.
 
-The file can be up to 1 MB, with at most 1,000 layers and 128 words. Keys and values are non-empty strings up to 160 UTF-16 units each.
-With a file, colour notes for legend filings, resemblance filings and labelled colours under the question threshold also use owner wording. Their `ask_selectors` rows retain the codes from the stamped answer. Follow the one-based `answer_row` to distinguish a note from a question. These notes leave `must_ask` unchanged.
+The file can be up to 1 MB, with at most 1,000 layers and 128 words. Keys and display words are non-empty strings up to 160 UTF-16 units each.
+Set `--colour-within <distance>` to limit the straight-line distance in 8-bit RGB. The default is 128. Use 0 for exact swatches only or 442 to always take the nearest.
+Past the limit, `colour_key` and `colour_name` are null. With a file, `owner_label` then falls back to the purpose, then the hex code.
+Names affect display only. Measurements, filing and questions stay the same.
 
-Without a file the answer keeps its existing text and `owner_label` is null.
+Without a file the answer keeps its existing text and `colour_name`, `purpose` and `owner_label` are null.
 Pass a file to `bill --check` to supply new display names for that check alone. Older workbooks can only report the layer and colour their saved codes identify.
 
 #### The answer
@@ -511,7 +519,9 @@ At most 20 asks of one kind are listed, then a `note` with how many more. The wo
 | `risers_uncounted` | `{floor, labels}`: riser labels and tags no `--counts` save counts |
 | `near_uncounted` | `{floor, text, near, labels}`: near spellings not counted |
 | `per_head` | `{range_m, floors: {floor, heads, m, m_per_head, in_range}[]}` on floors with heads and pipe |
-| `ask_selectors` | One row per selector behind a colour or layer question or a labelled colour note, with `code`, `answer_row` (null for older bills or a question beyond the displayed limit), `selector` (including any style), `layer` (null for no layer), `hex`, `colour_key` and `owner_label`. Omitted when there are none. |
+| `colour_names` | Every palette key and its display name, including colours absent from the drawing. A key with no translation names itself. |
+| `colour_within` | The RGB naming distance when it differs from 128. Also printed in Coverage, `bill` and `bill --check`. |
+| `ask_selectors` | One row per selector with `code`, `from`, `answer_row`, `selector` (including any style), `layer`, `hex`, `colour_key`, `colour_name`, `purpose` and `owner_label`. The source is a row of `unassigned`, `unassigned_labelled`, `legend_filed`, `resembled`, `excluded_runs` or `confirmed` (code is the system). Unnamed framed kinds have no `from`. Colours summed in `unassigned_rest` have no selector rows. |
 | `must_ask` | every code an `ask` row names: colours and layers, tag series, systems emptied with a reason, systems `--confirm` named, and each storey range |
 | `lines` | the rows, `{kind, code, text}` |
 

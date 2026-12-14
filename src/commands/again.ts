@@ -60,6 +60,7 @@ const allowed = {
     'no-rooms',
     'room-names',
     'lang',
+    'colour-within',
     'ask-over',
     'labelled-share',
     'label-words',

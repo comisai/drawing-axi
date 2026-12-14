@@ -239,6 +239,38 @@ export function filedColoursSheet(o: SheetOptions, k: typeof filedColours) {
   };
 }
 
+/** Six 18 m reference lines and up to 28 distinct two-metre samples. */
+export function colourSamples(
+  o: SheetOptions,
+  colours: readonly (number | [number, string])[],
+  labelled = 0,
+) {
+  const { m, c, comments, words, random, legend, finish } = plan(o);
+  const box = legend(0x0040d9, words.legend[0]);
+  const left = 80 + Math.round(random() * 10);
+  for (let i = 0; i < 6; i++) {
+    const y = 50 + i * 35;
+    c.pen(0x0040d9, 1).line(left, y, left + 18 * m, y);
+  }
+  for (const [i, sample] of colours.entries()) {
+    const x = left + (i % 2) * 380;
+    const y = 275 + Math.floor(i / 2) * 36;
+    const [colour, layer] = typeof sample === 'number' ? [sample] : sample;
+    if (layer) c.layer(layer);
+    c.pen(colour, 1).line(x, y, x + 2 * m, y);
+    if (layer) c.end();
+    if (i < labelled)
+      comments.push({
+        x0: x + 3,
+        x1: x + 42,
+        y0: y - 8,
+        y1: y - 1,
+        text: `${words.cold} ${o.units === 'inch' ? '3"' : 'Ø90'}`,
+      });
+  }
+  return { pdf: finish(), legend: box };
+}
+
 interface TagInput {
   series: string;
   numbers: number[];

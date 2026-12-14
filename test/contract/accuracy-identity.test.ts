@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-it('preserves 0.4.2 stdout, saves and XLSX bytes outside the accuracy cases', () => {
+it('matches the frozen outputs on 0.4.2 inputs, including current bill workbooks', () => {
   execFileSync(
     process.execPath,
     [

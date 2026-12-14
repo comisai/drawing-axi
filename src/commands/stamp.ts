@@ -29,7 +29,11 @@ import {
   type WorkbookValues,
 } from '../output/xlsx-read.ts';
 import { MAX_FILE_BYTES, resolvePath, str } from './common.ts';
-import { type OwnerLabels, selectorList } from './owner-labels.ts';
+import {
+  COLOUR_WITHIN,
+  type OwnerLabels,
+  selectorList,
+} from './owner-labels.ts';
 
 export const STAMP = 'drawing-axi-bill';
 export const ANSWER = 'drawing-axi-answer';
@@ -489,6 +493,8 @@ function answerFields(
     // Older answers kept only the code. Use the colour lists, never
     // split must_ask on punctuation or treat tag series as layers.
     const asked = new Set(ask);
+    const colourWithin =
+      typeof doc.colour_within === 'number' ? doc.colour_within : COLOUR_WITHIN;
     const fields = Array.isArray(doc.ask_selectors)
       ? doc.ask_selectors
       : [
@@ -506,16 +512,35 @@ function answerFields(
     const selectors = fields.flatMap((r) => {
       if (typeof r?.code !== 'string') return [];
       const selector = typeof r.selector === 'string' ? r.selector : r.code;
+      const { table, index } = r.from ?? {};
+      const source = typeof table === 'string' ? doc[table] : undefined;
+      const linked =
+        Array.isArray(source) &&
+        Number.isSafeInteger(index) &&
+        source[index]?.[table === 'confirmed' ? 'system' : 'code'] === r.code;
       return selectorList(
         selector,
-        owner,
+        { owner, colourWithin },
         !Array.isArray(doc.ask_selectors),
       ).map((fields) => ({
         code: r.code,
+        ...(linked ? { from: { table, index } } : {}),
         answer_row: Number.isSafeInteger(r.answer_row) ? r.answer_row : null,
         ...fields,
-        ...(!owner && typeof r.owner_label === 'string'
-          ? { owner_label: r.owner_label }
+        // Only a new dictionary can replace a stamped name or a deliberate
+        // lack of one. The original palette may differ from today's.
+        ...(!owner && Array.isArray(doc.ask_selectors)
+          ? {
+              colour_key:
+                typeof r.colour_key === 'string' || r.colour_key === null
+                  ? r.colour_key
+                  : fields.colour_key,
+              colour_name:
+                typeof r.colour_name === 'string' ? r.colour_name : null,
+              purpose: typeof r.purpose === 'string' ? r.purpose : null,
+              owner_label:
+                typeof r.owner_label === 'string' ? r.owner_label : null,
+            }
           : {}),
       }));
     });
@@ -544,6 +569,9 @@ function answerFields(
         ? { legend_style_m: doc.legend_style_m }
         : {}),
       must_ask: ask.length ? ask.join('; ') : 'none',
+      ...(colourWithin !== COLOUR_WITHIN
+        ? { colour_within: colourWithin }
+        : {}),
       ...(selectors.length ? { ask_selectors: selectors } : {}),
       ...(retitled.length ? { retitled: retitled.join('; ') } : {}),
     };
