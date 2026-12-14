@@ -583,9 +583,12 @@ export function sizeRuns(
         groupCode === label.code
       );
     };
-    for (const index of nearby(cx, cy, reach + half)) {
+    // Any sentence inside the learned distance can contradict a vote.
+    // Only the agreeing labels can cast one beyond the ordinary reach.
+    const inspect = guard && !label.onRun ? options.reach : reach;
+    for (const index of nearby(cx, cy, inspect + half)) {
       const candidate = out[index] as SizedRun;
-      const score = fit(label, cx, cy, candidate, { reach: reach + EPS });
+      const score = fit(label, cx, cy, candidate, { reach: inspect + EPS });
       if (!Number.isFinite(score)) continue;
       if (guard) {
         if (score < rank.best) {
@@ -599,6 +602,7 @@ export function sizeRuns(
       if (
         at < labels.length &&
         score < bestScore &&
+        (inspect === reach || labelGap(label, candidate) <= reach + EPS) &&
         eligible(candidate, score)
       ) {
         best = index;
@@ -754,6 +758,7 @@ export function sizeRuns(
     const clear = own.find(
       (e) =>
         e.label.alone &&
+        (!options.learned || labelGap(e.label, run) <= DEFAULT_REACH + EPS) &&
         e.score === e.rank.best &&
         e.score < e.rank.next &&
         e.score <= e.rank.next * guard.margin,

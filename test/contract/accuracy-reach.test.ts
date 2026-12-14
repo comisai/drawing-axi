@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { it } from 'node:test';
 import { accuracyCli } from '../accuracy-cli.ts';
 import { chamberLegs, conventions, reachSheet } from '../fixtures/accuracy.ts';
-import { buildPdf, type Comment, Content } from '../fixtures/pdf.ts';
+import { buildPdf, type Comment, Content, turnPage } from '../fixtures/pdf.ts';
 import { readWorkbook, records } from '../fixtures/xlsx.ts';
 
 const args = ['measure', 'p.pdf', '--group', 'G=ROUTE', '--save', 'm.json'];
@@ -37,6 +37,39 @@ for (const c of conventions())
           assert.equal(read('m.json').groups[0].sized_m, s.length);
         }
       }
+    });
+    it(`keeps both competing runs visible ${JSON.stringify(o)}`, async () => {
+      const { dir, run, read } = accuracyCli();
+      const text =
+        o.units === 'inch' ? '5" 2%' : o.lang === 'he' ? '%2-125Ø' : 'Ø125-2%';
+      const note = o.units === 'inch' ? 'line Ø80 to rack' : 'line 2" to rack';
+      const pair = competing(126, note, text, o.units === 'inch');
+      writeFileSync(
+        join(dir, 'p.pdf'),
+        o.rotate ? turnPage(pair, o.rotate) : pair,
+      );
+      await run(
+        'measure',
+        'p.pdf',
+        '--group',
+        'A=ONE',
+        '--group',
+        'B=TWO',
+        '--reach',
+        '6',
+        '--save',
+        'm.json',
+      );
+      const m = read('m.json');
+      assert.deepEqual(
+        m.groups.map((r: { sized_m: number }) => r.sized_m),
+        [0, 0],
+      );
+      assert.deepEqual(
+        m.unplaced[0].runs.map((r: { group: string }) => r.group),
+        ['B', 'A'],
+      );
+      assert.equal(m.size_conflicts[0].outcome, 'unsized');
     });
     it(`offers a leg only between agreeing chambers ${JSON.stringify(o)}`, async () => {
       const { dir, run, read } = accuracyCli();
@@ -98,7 +131,12 @@ it('does not learn from isolated, scattered, distant or standalone sizes', async
   }
 });
 
-function competing(second: number, note?: string) {
+function competing(
+  second: number,
+  note?: string,
+  text = 'Ø125-2%',
+  inch = false,
+) {
   const c = new Content();
   const m = 720 / 25.4;
   c.layer('ONE')
@@ -109,10 +147,8 @@ function competing(second: number, note?: string) {
     .pen(0xce0033, 1)
     .line(100, second, 100 + 10 * m, second)
     .end();
-  c.grey(0).text('1:100', 450, 200, 8);
-  const comments: Comment[] = [
-    { text: 'Ø125-2%', x0: 150, x1: 195, y0: 111, y1: 118 },
-  ];
+  c.grey(0).text(inch ? '1" = 8\'-4"' : '1:100', 450, 200, 8);
+  const comments: Comment[] = [{ text, x0: 150, x1: 195, y0: 111, y1: 118 }];
   if (note)
     comments.push({
       text: note,
@@ -181,7 +217,9 @@ it('uses the selected reach and chamber policy in summary and bill', async () =>
   const { dir, run, read } = accuracyCli();
   const s = reachSheet(first, [1, 5, 5, 5, 5, 5]);
   writeFileSync(join(dir, 'p.pdf'), s.pdf);
-  await run(...summary);
+  const learned = await run(...summary);
+  assert.deepEqual(learned.settings, { reach_mm: 5, reach_labels: 5 });
+  assert.equal(read('s.json').settings.reach_labels, 5);
   assert.equal(
     read('s.json').sizes.find((r: { size: string }) => r.size === s.size)
       .length_m,
@@ -286,8 +324,8 @@ it('leaves a proposed size open when only a sentence disagrees, including on a l
       text: 'service line 2" to rack',
       x0: 220,
       x1: 310,
-      y0: 101,
-      y1: 107,
+      y0: n === 1 ? 101 : 108,
+      y1: n === 1 ? 107 : 114,
     });
     writeFileSync(
       join(dir, 'p.pdf'),

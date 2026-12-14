@@ -4619,11 +4619,23 @@ export async function summary(input: CommandInput): Promise<string> {
     ...(conflicts.length
       ? { size_conflicts: full ? conflicts : conflicts.slice(0, 8) }
       : {}),
+    ...(sizingSettings?.reach_labels
+      ? {
+          settings: {
+            reach_mm: sizingSettings.reach_mm,
+            reach_labels: sizingSettings.reach_labels,
+          },
+        }
+      : {}),
     ...(proposals.length
-      ? { size_proposals: full ? proposals : proposals.slice(0, 4) }
+      ? { size_proposals: full ? proposals : proposals.slice(0, bare ? 1 : 4) }
       : {}),
     ...(missedSizes.some((l) => l.runs)
-      ? { unplaced: missedSizes.filter((l) => l.runs).slice(0, 4) }
+      ? {
+          unplaced: missedSizes
+            .filter((l) => l.runs)
+            .slice(0, full ? undefined : bare ? 1 : 4),
+        }
       : {}),
     ...(full
       ? itemFields
