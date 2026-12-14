@@ -1375,9 +1375,13 @@ function outlineMatches(doc: Json, general: SheetIn) {
   };
   const affected = new Set(notes.map((r) => text(r.system)));
   const original = rows(doc, 'runs');
-  const choose = (sheet: SheetIn, filtered: Json[]) => {
+  const choose = (sheet: SheetIn, filtered: Json[]): Json[] => {
     const raw = notes.filter((n) => n.sheet === sheet.file && !n.filtered);
     const restore = new Set<string>();
+    const mixed = rows(sheet.doc, 'outline_runs').filter((r) =>
+      affected.has(text(r.selector)),
+    );
+    const mixedKeys = new Set(mixed.map((r) => text(r.selector)));
     for (const selector of new Set(raw.map((n) => text(n.system)))) {
       if (
         rows(sheet.doc, 'set_aside').some(
@@ -1392,13 +1396,16 @@ function outlineMatches(doc: Json, general: SheetIn) {
         (r) =>
           r.selector === selector ||
           r.selector === layerOf(selector) ||
-          text(r.selector).startsWith(selector + ' '),
+          text(r.selector).startsWith(`${selector} `),
       );
       if (listed || named) restore.add(selector);
     }
     return [
-      ...filtered.filter((r) => !restore.has(text(r.system))),
+      ...filtered.filter(
+        (r) => !mixedKeys.has(text(r.system)) && !restore.has(text(r.system)),
+      ),
       ...raw.filter((r) => restore.has(text(r.system))),
+      ...mixed.map((r) => ({ ...r, system: r.selector, sheet: sheet.file })),
     ];
   };
   function remember(runs: Json[], transform?: Transform) {

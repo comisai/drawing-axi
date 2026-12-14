@@ -888,12 +888,14 @@ for (const mode of [
   'named',
   'grey',
   'touched grey',
+  'mixed grey',
   'general only',
   'detail only',
   'extension',
 ])
   it(`nets registered sheets with a text box, ${mode}`, async () => {
     const named = !mode.includes('grey');
+    const touched = mode === 'touched grey' || mode === 'mixed grey';
     const extra = mode === 'extension' ? 0.6 : 0;
     const { dir, run, read } = accuracyCli();
     const c = registrationGrid()
@@ -901,17 +903,22 @@ for (const mode of [
       .pen(named ? 0x0040d9 : 0x777777, 0.75);
     c.line(150, 200, 150 + 6 * m, 200);
     frame(c, 180, 340, 6, 4);
+    if (mode === 'mixed grey') frame(c, 480, 340, 6, 4);
     if (extra) c.line(180 + 6.1 * m, 340, 180 + 6.6 * m, 340);
     c.end()
       .layer('ROUTE')
       .pen(0xc50022, 1)
       .line(370, 290, 370 + 10 * m, 290);
-    if (mode === 'touched grey') c.line(210, 340 - 2 * m, 210, 340);
+    if (touched) c.line(210, 340 - 2 * m, 210, 340);
     c.end();
     const notes = [
       { text: 'First', x0: 210, x1: 254, y0: 370, y1: 378 },
       { text: 'Second', x0: 210, x1: 254, y0: 395, y1: 403 },
     ];
+    if (mode === 'mixed grey')
+      notes.push(
+        ...notes.map((n) => ({ ...n, x0: n.x0 + 300, x1: n.x1 + 300 })),
+      );
     for (const file of ['a', 'b']) {
       const data = sheet(
         c,
@@ -928,14 +935,8 @@ for (const mode of [
         `${file}.json`,
       );
       const s = read(`${file}.json`);
-      assert.equal(
-        s.totals.assigned,
-        named ? 36 + extra : mode === 'touched grey' ? 12 : 10,
-      );
-      assert.equal(
-        s.totals.unassigned,
-        named ? 0 : mode === 'touched grey' ? 26 : 6,
-      );
+      assert.equal(s.totals.assigned, named ? 36 + extra : touched ? 12 : 10);
+      assert.equal(s.totals.unassigned, named ? 0 : touched ? 26 : 6);
     }
     await run('overlap', 'a.pdf', 'b.pdf', '--save', 'o.json');
     const o = read('o.json');
@@ -956,8 +957,5 @@ for (const mode of [
         readWorkbookValues(readFileSync(join(dir, 'b.xlsx'))).properties,
       ) ?? '',
     );
-    assert.equal(
-      doc.set_total_m,
-      named ? 36 + extra : mode === 'touched grey' ? 38 : 16,
-    );
+    assert.equal(doc.set_total_m, named ? 36 + extra : touched ? 38 : 16);
   });

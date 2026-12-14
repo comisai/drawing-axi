@@ -2714,6 +2714,26 @@ export async function summary(input: CommandInput): Promise<string> {
   const outlineProof =
     noteFrames?.proof(new Set([...pipePage.sheet.strokes, ...unnamedInk])) ??
     [];
+  // If one selector has both a note and a protected loop, neither the
+  // raw nor the fully filtered overlap geometry describes it. Preserve
+  // its actual joined runs, including an unassigned layer filed later.
+  const protectedInk = new Set<string>();
+  if (noteFrames?.apart.length)
+    for (const stroke of noteFrames.keep)
+      protectedInk.add(
+        `${sheet.layers[stroke.layer]?.name ?? NO_LAYER}@${colorHex(stroke.color)}`,
+      );
+  const mixed = new Set(
+    noteFrames?.apart.map((r) => r.selector).filter((s) => protectedInk.has(s)),
+  );
+  const outlineRuns = mixed.size
+    ? [...rows(measureDoc, 'runs'), ...planRuns].flatMap((r) => {
+        const selector = selectorOf(text(r.group));
+        return mixed.has(selector)
+          ? [{ selector, from: r.from, to: r.to, length_m: r.length_m }]
+          : [];
+      })
+    : [];
   // Saved apart from the rows, at the end of the file, and only for the rows
   // a swatch lies within the distance of, so that the rows read as they did.
   const savedResembles = unassigned.flatMap((u) => {
@@ -4861,6 +4881,7 @@ export async function summary(input: CommandInput): Promise<string> {
       ...(unassignedNote ? { unassigned_note: unassignedNote } : {}),
       unassigned: savedUnassigned,
       ...(noteFrames ? { outline_proof: outlineProof } : {}),
+      ...(outlineRuns.length ? { outline_runs: outlineRuns } : {}),
       views: viewRows,
       runs: assigned([...rows(measureDoc, 'runs'), ...planRuns]).map(qualified),
       symbols: kindList.map((k) => {
