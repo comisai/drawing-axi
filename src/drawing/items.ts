@@ -174,7 +174,6 @@ function* frames(
               inner.add(e);
           }
           const bars = [...inner].sort((e, f) => along(e.a) - along(f.a));
-          for (const bar of bars) ink.add(bar.stroke);
           used.add(side);
           used.add(far.edge);
           const start = mid(cap, cap.other),
@@ -184,7 +183,7 @@ function* frames(
             side: side.stroke,
             style: styleText(side.stroke),
             bars,
-            inner: pattern(bars),
+            inner: 'none',
             length: distance(start, end),
             scale,
             width,
@@ -220,7 +219,26 @@ function nested(outer: Frame, inner: Frame): boolean {
   ].every((gap) => gap >= -0.01 && gap <= outer.width / 2 + 0.01);
 }
 
-function combineFrames(found: Frame[], charge: (n: number) => void) {
+const backgroundInk = (f: Frame) =>
+  isGrey(f.side.color) || isPale(f.side.color);
+const supplied = (f: Frame, s: Settings) =>
+  s.given.get(f.selector) ?? s.given.get(`${f.selector} ${f.style}`);
+
+function combineFrames(
+  found: Frame[],
+  s: Settings,
+  charge: (n: number) => void,
+) {
+  // A cap drawn as its own stroke can look like a bar in another outline.
+  // Assign it to that outline alone, including in separate mode.
+  const outlines = new Set<Stroke>();
+  for (const f of found) for (const stroke of f.ink) outlines.add(stroke);
+  for (const f of found) {
+    f.bars = f.bars.filter((e) => !outlines.has(e.stroke));
+    for (const bar of f.bars) f.ink.add(bar.stroke);
+    f.inner = pattern(f.bars);
+  }
+  if (s.nested === 'separate') return found;
   // An inset's centre must lie within one outer width of the centre.
   const grid = new PointGrid<Point & { frame: Frame }>();
   for (const frame of found) grid.add({ ...mid(frame.a, frame.b), frame });
@@ -229,21 +247,27 @@ function combineFrames(found: Frame[], charge: (n: number) => void) {
     if (taken.has(f)) continue;
     const { x, y } = mid(f.a, f.b),
       d = f.width + 0.02;
-    const caps = new Set<Stroke>();
+    const bars = new Set(f.bars);
     for (const { frame: g } of grid.inBox(x - d, y - d, x + d, y + d)) {
       charge(1);
       if (taken.has(g) || !nested(f, g)) continue;
       taken.add(g);
       if (!f.inset || g.width < f.inset.width) f.inset = g;
       charge(g.ink.size);
-      for (const stroke of g.ink) {
-        f.ink.add(stroke);
-        caps.add(stroke);
+      for (const stroke of g.ink) f.ink.add(stroke);
+      for (const bar of g.bars) bars.add(bar);
+      // The outer dimensions belong to the assembly even when the
+      // identified outline is the inner one on another layer.
+      if (
+        !supplied(f, s) &&
+        (supplied(g, s) || (backgroundInk(f) && !backgroundInk(g)))
+      ) {
+        f.side = g.side;
+        f.selector = g.selector;
+        f.style = g.style;
       }
-      for (const bar of g.bars) caps.delete(bar.stroke);
     }
-    // The two inner caps can look like bars across the outer outline.
-    if (f.inset) f.inner = pattern(f.bars.filter((e) => !caps.has(e.stroke)));
+    if (f.inset) f.inner = pattern([...bars]);
   }
   return found.filter((f) => !taken.has(f));
 }
@@ -395,7 +419,7 @@ export function framedItems(
   const skipped: Skipped[] = [];
   const result = { items, unnamed, skipped, removed };
   if (!found.length) return result;
-  const pieces = s.nested === 'separate' ? found : combineFrames(found, charge);
+  const pieces = combineFrames(found, s, charge);
   const text = labels.filter((l) => !l.unreliable && l.text.trim());
   const candidates = text
     .map((l) => ({ l, row: nameOf(l.text.trim()) }))
@@ -459,7 +483,10 @@ export function framedItems(
     Math.abs(g.width / g.scale - f.width / f.scale) <=
       (s.tolerance * f.width + 0.01) / f.scale;
   for (const f of pieces) {
-    if (s.bar && barCell(f, s.bar)) continue;
+    if (s.bar && barCell(f, s.bar)) {
+      for (const stroke of f.ink) removed.add(stroke);
+      continue;
+    }
     const middle = mid(f.a, f.b);
     const sample = s.sample(middle);
     charge(sample ? text.length : catalogue.length);
@@ -495,7 +522,7 @@ export function framedItems(
   const points = codes.reduce((n, c) => n + c.points.length, 0);
   for (const group of kinds.values()) {
     const f = group[0] as Frame;
-    const background = isGrey(f.side.color) || isPale(f.side.color);
+    const background = backgroundInk(f);
     // Without a layer, a general background style can cover the whole
     // building. Only a piece beside the code or its leader has a name.
     const local = background && f.side.layer < 0;
@@ -513,14 +540,19 @@ export function framedItems(
         if (!local) break;
       }
     }
-    const given =
-      s.given.get(f.selector) ?? s.given.get(`${f.selector} ${f.style}`);
+    const given = supplied(f, s);
     const ambiguous = (names: Name[]) =>
-      names.some((n) => JSON.stringify(n) !== JSON.stringify(names[0]));
+      (['code', 'caption', 'section'] as const).some(
+        (key) => new Set(names.map((n) => n[key]).filter(Boolean)).size > 1,
+      );
+    const sample = matches.find((n) => n.section) ?? matches[0];
+    const catalogueName = near.find((n) => n.section) ?? near[0];
     const conflict =
       ambiguous(matches) ||
       ambiguous(near) ||
-      (matches[0]?.code && near[0]?.code && matches[0].code !== near[0].code);
+      (sample?.code &&
+        catalogueName?.code &&
+        sample.code !== catalogueName.code);
     // Keep the dimensions of single and double outlines distinct, but
     // settle any conflicting evidence across the entire kind first.
     const batches = new Map<string, Frame[]>();
@@ -535,12 +567,23 @@ export function framedItems(
     }
     for (const batch of batches.values()) {
       const first = batch[0] as Frame;
-      const code = !local || touched.has(first) ? near[0] : undefined;
+      const code = !local || touched.has(first) ? catalogueName : undefined;
       const name =
-        matches[0] ?? code ?? (given ? { caption: given } : undefined);
+        sample &&
+        !sample.section &&
+        sample.caption === code?.caption &&
+        sample.code === code.code
+          ? code
+          : (sample ?? code ?? (given ? { caption: given } : undefined));
       const row = dimensions(batch);
       const first_at = pt(mid(first.a, first.b));
       if (conflict || (!name && background)) {
+        // Conflicting captions establish that these are pieces, even
+        // though they cannot name them. Do not turn them into pipe or
+        // an unassigned-colour question. Unmarked background ink stays.
+        if (conflict)
+          for (const g of batch)
+            for (const stroke of g.ink) removed.add(stroke);
         skipped.push({
           layer: f.side.layer,
           longest: batch.reduce((n, g) => Math.max(n, g.length / g.scale), 0),

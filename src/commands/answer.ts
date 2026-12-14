@@ -1020,18 +1020,27 @@ export function answerOf(a: AnswerInput): Answer {
       line('note', null, `${s.floor} ${s.file} ${phrase(conflictText(r))}`);
   const frames = new Map<
     string,
-    { selector: string; inner: string; width: number; count: number; m: number }
+    {
+      selector: string;
+      inner: string;
+      width: number;
+      inset: number;
+      count: number;
+      m: number;
+    }
   >();
   for (const sheet of a.sheets)
     for (const r of rows(sheet.doc, 'framed_unnamed')) {
       const selector = text(r.selector),
         inner = text(r.inner),
         width = num(r.width_m),
-        key = JSON.stringify([selector, inner, width]);
+        inset = num(r.inner_width_m),
+        key = JSON.stringify([selector, inner, width, inset]);
       const frame = frames.get(key) ?? {
         selector,
         inner,
         width,
+        inset,
         count: 0,
         m: 0,
       };
@@ -1039,8 +1048,9 @@ export function answerOf(a: AnswerInput): Answer {
       frame.m += num(r.length_m);
       frames.set(key, frame);
     }
-  for (const { selector, inner, width, count, m } of frames.values()) {
-    const code = `${selector} (${inner}, ${width} m)`;
+  for (const { selector, inner, width, inset, count, m } of frames.values()) {
+    const widths = inset ? `${width} m / ${inset}` : String(width);
+    const code = `${selector} (${inner}, ${widths} m)`;
     const name = describe(
       code,
       [{ selector }],
@@ -1049,7 +1059,7 @@ export function answerOf(a: AnswerInput): Answer {
       selector,
     );
     const start = `${phrase('What are the')} ${count} ${phrase('framed pieces in')} ${name} (${phrase(inner)}, `;
-    const dimensions = `${width} ${phrase('m wide')}, ${round(m, 3)} m)?`;
+    const dimensions = `${widths} ${phrase('m wide')}, ${round(m, 3)} m)?`;
     lines.push({
       kind: 'ask',
       code,

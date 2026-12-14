@@ -3848,8 +3848,11 @@ export async function summary(input: CommandInput): Promise<string> {
       spaces.map((s) => countText(text(s.room))).filter(Boolean),
     );
     for (const l of labels) {
+      const x = (l.x0 + l.x1) / 2,
+        y = (l.y0 + l.y1) / 2;
+      if (inLegend(l, 0) || excluded.some((b) => inBox(b, x, y))) continue;
       if (
-        tagged.has(`${(l.x0 + l.x1) / 2},${(l.y0 + l.y1) / 2}`) ||
+        tagged.has(`${x},${y}`) ||
         counted.has(l.text.trim()) ||
         rooms.has(countText(l.text))
       )
@@ -3871,7 +3874,9 @@ export async function summary(input: CommandInput): Promise<string> {
             ? { framed_skipped_more: skipped.length - n }
             : {}),
         }
-      : {};
+      : input.values['frames-listed']
+        ? { frames_listed: listed }
+        : {};
 
   // Where this summary reads the plan: inside the main view, and in no
   // legend or symbol key.

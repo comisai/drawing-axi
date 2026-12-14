@@ -298,8 +298,7 @@ it('keeps outer dimensions in summary and bills the chosen outline', async () =>
   }
 });
 
-it('nets coded double outlines once and leaves uncoded black strokes in both length passes', async () => {
-  const { dir, run, read } = accuracyCli();
+function registrationGrid() {
   const c = new Content().grey(0.5, 0.4);
   for (let i = 0; i < 24; i++) {
     const x = 80 + 29 * i,
@@ -311,6 +310,11 @@ it('nets coded double outlines once and leaves uncoded black strokes in both len
       y,
     );
   }
+  return c;
+}
+it('nets coded double outlines once and leaves uncoded black strokes in both length passes', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = registrationGrid();
   c.layer('PARTS').grey(0, 0.6);
   const inset = 0.04,
     length = 5,
@@ -503,4 +507,225 @@ it('bounds the printed list and retains the requested number in a save', async (
     run('summary', 's.pdf', '--item-nested', 'both'),
     /--item-nested takes/,
   );
+});
+
+it('keeps a named inner selector and recognises bars that only span a narrow inset', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content();
+  const width = 0.4,
+    inner = 0.16,
+    end = 0.04,
+    length = 5;
+  for (const y of [180, 270, 360]) {
+    c.layer('EDGES').grey(0, 0.6);
+    frame(c, 150, y, length, width);
+    if (y === 360) c.end().layer('PARTS').pen(0x0040d9, 0.6);
+    const top = y + (m * (width - inner)) / 2;
+    frame(c, 150 + m * end, top, length - 2 * end, inner);
+    if (y === 180)
+      for (const x of [170, 190, 210]) c.line(x, top, x, top + m * inner);
+    c.end();
+  }
+  writeFileSync(
+    join(dir, 's.pdf'),
+    sheet(c, [
+      { text: 'X1', x0: 190, x1: 200, y0: 170, y1: 176 },
+      { text: 'X1 Narrow assembly 200', x0: 640, x1: 760, y0: 70, y1: 76 },
+    ]),
+  );
+  await run(
+    'summary',
+    's.pdf',
+    '--item',
+    'PARTS@#0040d9=Named',
+    '--save',
+    's.json',
+  );
+  const doc = read('s.json');
+  const [code, given] = ['code', 'given'].map((basis) =>
+    doc.items.find((r: { basis: string }) => r.basis === basis),
+  );
+  assert.equal(code.count, 1);
+  assert.equal(code.inner, 'bars');
+  assert.equal(given.count, 1);
+  assert.equal(given.selector, 'PARTS@#0040d9');
+  assert.equal(given.inner_length_m, length - 2 * end);
+  assert.equal(doc.framed_skipped[0].inner, 'none');
+  assert.equal(doc.framed_skipped[0].count, 1);
+  await run(
+    'summary',
+    's.pdf',
+    '--item-nested',
+    'inner',
+    '--frames-listed',
+    '0',
+    '--save',
+    'plain.json',
+  );
+  await run(
+    'summary',
+    's.pdf',
+    '--again',
+    'plain.json',
+    '--save',
+    'replayed.json',
+  );
+  const replay = read('replayed.json');
+  assert.equal(replay.item_nested, 'inner');
+  assert.equal(replay.frames_listed, 0);
+  assert.equal(replay.framed_skipped_more, 1);
+});
+
+it('keeps compatible key and catalogue captions and ignores inner caps as bars in separate mode', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content().layer('PARTS').grey(0, 0.6);
+  for (const d of [0, 0.04]) {
+    frame(c, 750 + d * m, 100 + d * m, 2 - d * 2, 0.2 - d * 2);
+    const x = 150 + d * m,
+      y = 220 + d * m,
+      r = 150 + (5 - d) * m,
+      b = 220 + (0.2 - d) * m;
+    c.line(x, y, r, y).line(r, b, x, b).line(x, y, x, b).line(r, b, r, y);
+  }
+  c.end();
+  writeFileSync(
+    join(dir, 's.pdf'),
+    sheet(c, [
+      { text: 'X1', x0: 170, x1: 180, y0: 210, y1: 216 },
+      { text: 'X1 Assembly', x0: 814, x1: 864, y0: 99, y1: 107 },
+      { text: 'X1 Assembly 200', x0: 810, x1: 910, y0: 490, y1: 498 },
+    ]),
+  );
+  await run(
+    'summary',
+    's.pdf',
+    '--key',
+    '730,90,880,130',
+    '--item-nested',
+    'separate',
+    '--save',
+    's.json',
+  );
+  const doc = read('s.json');
+  assert.equal(doc.items?.length, 2);
+  for (const item of doc.items) {
+    assert.equal(item.basis, 'sample');
+    assert.equal(item.section, '200');
+    assert.equal(item.inner, 'none');
+  }
+});
+
+it('keeps enlarged detail frames out of shared pipe and matches a double outline before its neighbour', async () => {
+  const { dir, run, read } = accuracyCli();
+  const length = 5,
+    inset = 0.04,
+    runM = 10;
+  const options = ['--item-nested', 'inner', '--item', 'PARTS@#0040d9=Named'];
+  for (const file of ['a', 'b']) {
+    const c = registrationGrid();
+    c.layer('PARTS').pen(0x0040d9, 0.6);
+    c.line(180, 255, 180 + runM * m, 255);
+    if (file === 'b') frame(c, 170, 354, length, 0.2);
+    frame(c, 170, 360, length, 0.2);
+    frame(
+      c,
+      170 + inset * m,
+      360 + inset * m,
+      length - 2 * inset,
+      0.2 - 2 * inset,
+    );
+    frame(c, 170, 740, 2 * 2, 0.2 * 2);
+    c.end()
+      .grey(0)
+      .text('MAIN PLAN SCALE 1:100', 120, 170)
+      .text('DETAIL SCALE 1:50', 170, 770);
+    writeFileSync(join(dir, `${file}.pdf`), sheet(c));
+    await run(
+      'summary',
+      `${file}.pdf`,
+      ...options,
+      '--system',
+      'R=PARTS',
+      '--save',
+      `${file}.json`,
+    );
+    const s = read(`${file}.json`);
+    assert.equal(s.totals.assigned, runM);
+    assert.equal(s.views.length, 1);
+    assert.equal(s.items.length, file === 'b' ? 2 : 1);
+  }
+  await run(
+    'overlap',
+    'a.pdf',
+    'b.pdf',
+    ...options,
+    '--group',
+    'R=PARTS',
+    '--save',
+    'o.json',
+  );
+  const o = read('o.json');
+  assert.equal(o.details[0].shared_m, runM);
+  await run(
+    'bill',
+    '1=a.json',
+    '1=b.json',
+    '--overlap',
+    'o.json',
+    '--xlsx',
+    'b.xlsx',
+  );
+  const rows = records(readWorkbook(readFileSync(join(dir, 'b.xlsx'))), 'Bill');
+  assert.equal(rows.find((r) => r.basis === 'counted items')?.quantity, 2);
+  assert.equal(
+    rows.find((r) => r.basis === 'measured items')?.quantity,
+    2 * length - 2 * inset,
+  );
+  assert.equal(rows.at(-1)?.quantity, runM);
+});
+
+it('keeps conflicting named pieces out of measured pipe and colour questions', async () => {
+  const { dir, run, read } = accuracyCli();
+  for (const colour of [0, 0x0040d9]) {
+    const plan = channelSheet(first, {
+      ...base,
+      colour,
+      singleRow: false,
+      conflict: true,
+      contrast: true,
+    });
+    writeFileSync(join(dir, 's.pdf'), plan.pdf);
+    await run('summary', 's.pdf', '--system', 'R=PARTS', '--save', 's.json');
+    const doc = read('s.json');
+    assert.equal(doc.framed_skipped[0].count, plan.expect.count);
+    assert.equal(doc.totals.assigned, 0);
+    assert.ok(
+      !doc.unassigned.some(
+        (r: { selector: string }) =>
+          r.selector === doc.framed_skipped[0].selector,
+      ),
+    );
+  }
+});
+
+it('distinguishes unnamed inset widths in the owner questions', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content().layer('PARTS').pen(0x0040d9, 0.6);
+  for (const [i, d] of [0.03, 0.04].entries()) {
+    const y = 180 + i * 60;
+    frame(c, 150, y, 5, 0.2);
+    frame(c, 150 + d * m, y + d * m, 5 - 2 * d, 0.2 - 2 * d);
+  }
+  c.end();
+  writeFileSync(join(dir, 's.pdf'), sheet(c));
+  await run('summary', 's.pdf', '--save', 's.json');
+  const doc = read('s.json');
+  assert.equal(doc.framed_unnamed.length, 2);
+  await run('bill', '1=s.json', '--xlsx', 'b.xlsx');
+  const answer = JSON.parse(
+    readAnswer(
+      readWorkbookValues(readFileSync(join(dir, 'b.xlsx'))).properties,
+    ) ?? '',
+  );
+  assert.equal(new Set(answer.must_ask).size, doc.framed_unnamed.length);
 });

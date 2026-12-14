@@ -416,7 +416,19 @@ export function overlap(input: CommandInput): string {
           inBox(b, (v.box.x0 + v.box.x1) / 2, (v.box.y0 + v.box.y1) / 2),
         ),
     );
-    return readItems(input, sheet, scale, excluded, apart).pipes;
+    const { pipes } = readItems(input, sheet, scale, excluded, apart);
+    // A detail repeats its plan. Its frames have no plan scale and its
+    // strokes must not become shared pipe at the main ratio.
+    const detail = apart.filter((v) => v.detail).map((v) => v.box);
+    return detail.length
+      ? {
+          ...pipes,
+          strokes: clipStrokes(pipes.strokes, {
+            region: null,
+            exclude: detail,
+          }),
+        }
+      : pipes;
   }
   const generalPipes = pipes(general.sheet, gScale);
   // The general sheet's own systems, for its length and for pipe of another system.

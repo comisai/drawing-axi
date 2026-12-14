@@ -141,6 +141,10 @@ function summaryFlags(doc: Json): Values {
   )
     flags['sheet-floors'] = doc.sheet_floors.text;
   if (typeof doc.legend_given === 'string') flags.legend = doc.legend_given;
+  if (typeof doc.item_nested === 'string')
+    flags['item-nested'] = doc.item_nested;
+  if (typeof doc.frames_listed === 'number')
+    flags['frames-listed'] = String(doc.frames_listed);
   if (typeof doc.legend_style_m === 'number')
     flags['legend-style-m'] = String(doc.legend_style_m);
   // Older summaries append each open box to the ordinary exclusions.
