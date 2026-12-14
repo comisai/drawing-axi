@@ -13,7 +13,6 @@ import {
 } from '../drawing/annotations.ts';
 import { SheetCache } from '../drawing/cache.ts';
 import { isFill } from '../drawing/hatch.ts';
-import { framedItems } from '../drawing/items.ts';
 import {
   captionBeside,
   cutBoxes,
@@ -137,7 +136,7 @@ import {
   styleWords,
 } from './empties.ts';
 import { lengthWarning, scaleLine } from './info.ts';
-import { itemGeometry } from './item-geometry.ts';
+import { framesListed, readItems } from './item-geometry.ts';
 import {
   countText,
   legend,
@@ -1589,71 +1588,45 @@ export async function summary(input: CommandInput): Promise<string> {
   // Preserve the source page (and its cache) for scale, legend, tags,
   // area and symbols. Every length pass reads the same filtered strokes.
   const itemFields: Json = {};
+  const listed = framesListed(input.values);
+  const skipped: ReturnType<typeof readItems>['skipped'] = [];
   if (scale && !input.values['no-items']) {
-    const given = new Map<string, string>();
-    for (const row of list(input.values, 'item')) {
-      const i = row.indexOf('=');
-      if (i <= 0 || !row.slice(i + 1).trim())
-        throw usage('--item takes <selector>=<caption>.');
-      given.set(row.slice(0, i).trim(), row.slice(i + 1).trim());
-    }
-    const samples = [
-      ...(legendGiven ? [parseBox(legendGiven, 'legend')] : []),
-      ...legendBoxes.map((b) => parseBox(b, 'legend')),
-      ...(keyGiven ? [keyGiven] : []),
-    ];
-    const mainScale = scale.ptPerM;
-    const { items, unnamed, removed } = framedItems(
-      sheet.strokes,
-      sheet.labels,
-      {
-        scale: ({ x, y }) => {
-          const own = apart.find((v) => inBox(v.box, x, y));
-          return own
-            ? own.detail
-              ? null
-              : nominalPtPerM(own.ratio)
-            : mainScale;
-        },
-        ...itemGeometry(input.values),
-        bar: scale.bar,
-        reach: paperMm(positiveNumber(input.values, 'reach', 5, 100)),
-        given,
-        selector: (stroke) => {
-          const layer = sheet.layers[stroke.layer]?.name ?? NO_LAYER;
-          if (layer.includes('|')) return null;
-          const key = `${layer}@${colorHex(stroke.color)}`;
-          if (
-            (isGrey(stroke.color) || isPale(stroke.color)) &&
-            !given.has(key) &&
-            !legendRows.some(
-              (r) => key === `${text(r.layer)}@${text(r.color)}`,
-            ) &&
-            !namedSystems.some((n) => n.picks.some((p) => takes(p, stroke)))
-          )
-            return null;
-          return key;
-        },
-        sample: ({ x, y }) => samples.some((b) => inBox(b, x, y)),
-        exclude: ({ x, y }) => excluded.some((b) => inBox(b, x, y)),
-      },
+    const result = readItems(
+      input,
+      sheet,
+      scale,
+      excluded,
+      apart,
+      legendBoxes.map((box) => parseBox(box, 'legend')),
     );
+    const { items, unnamed, pipes, nested } = result;
+    for (const kind of result.skipped) skipped.push(kind);
     if (items.length) itemFields.items = items;
     if (unnamed.length) itemFields.framed_unnamed = unnamed;
-    if (items.length || unnamed.length)
+    if (
+      items.some((r) => r.inner_length_m !== undefined) ||
+      unnamed.some((r) => r.inner_length_m !== undefined) ||
+      input.values['item-nested']
+    )
+      itemFields.item_nested = nested;
+    if (items.length || unnamed.length || skipped.length) {
+      const pieces = skipped.reduce((n, k) => n + k.row.count, 0);
       checks.push({
         check: 'framed items',
-        result: unnamed.length ? 'look' : 'pass',
-        detail: `${items.length} named kinds, ${unnamed.length} unnamed. Counted apart from pipe lengths.`,
+        result: unnamed.length || skipped.length ? 'look' : 'pass',
+        detail:
+          `${items.length} named kinds, ${unnamed.length} unnamed. Counted apart from pipe lengths.` +
+          (skipped.length
+            ? ` Skipped ${plural(skipped.length, 'kind')} (${plural(pieces, 'piece')}).`
+            : ''),
+        ...(skipped.length
+          ? {
+              next: "Run `drawing-axi render <file.pdf> --region <box round first_at> --out frame.png` for each framed_skipped kind, then rerun `drawing-axi summary <file.pdf> --item '<selector>=<caption>'` for confirmed pieces",
+            }
+          : {}),
       });
-    if (removed.size)
-      pipePage = {
-        ...sourcePage,
-        sheet: {
-          ...sheet,
-          strokes: sheet.strokes.filter((s) => !removed.has(s)),
-        },
-      };
+    }
+    if (pipes !== sheet) pipePage = { ...sourcePage, sheet: pipes };
   }
   const setAside: AsideRow[] = [];
   if (scale && !input.values['keep-drawn-text']) {
@@ -2707,7 +2680,10 @@ export async function summary(input: CommandInput): Promise<string> {
   });
   // Each total is the sum of the rows listed under it, to the centimetre.
   const totals =
-    measureDoc || setAside.length || Object.keys(itemFields).length
+    measureDoc ||
+    setAside.length ||
+    itemFields.items ||
+    itemFields.framed_unnamed
       ? {
           assigned: lengthOf(systems),
           ...(setAside.length
@@ -3850,6 +3826,46 @@ export async function summary(input: CommandInput): Promise<string> {
     riserWords(input),
   );
 
+  // Rank after counting labels, tags and legend marks. A skipped outline
+  // alone must never create a measured total or a question in the bill.
+  if (skipped.length) {
+    const priority = new Set(
+      samplesForOverlay.filter((s) => s.shape !== 'line').map((s) => s.layer),
+    );
+    const tagged = new Set(
+      [...points.tags, ...risers].map((t) => `${t.x},${t.y}`),
+    );
+    const frames = new Set(points.tags.map((t) => t.frame?.layer));
+    for (const [i, layer] of sheet.layers.entries())
+      if (frames.has(layer.name)) priority.add(i);
+    const counted = new Set(
+      [...rows(measureDoc, 'run_labels'), ...planLabels].map((r) =>
+        text(r.label),
+      ),
+    );
+    const rooms = new Set(
+      spaces.map((s) => countText(text(s.room))).filter(Boolean),
+    );
+    for (const l of labels) {
+      if (
+        tagged.has(`${(l.x0 + l.x1) / 2},${(l.y0 + l.y1) / 2}`) ||
+        counted.has(l.text.trim()) ||
+        rooms.has(countText(l.text))
+      )
+        priority.add(l.layer);
+    }
+    priority.delete(-1);
+    skipped.sort(
+      (a, b) =>
+        Number(priority.has(b.layer)) - Number(priority.has(a.layer)) ||
+        b.longest - a.longest,
+    );
+    itemFields.frames_listed = listed;
+    itemFields.framed_skipped = skipped.slice(0, listed).map((k) => k.row);
+    if (skipped.length > listed)
+      itemFields.framed_skipped_more = skipped.length - listed;
+  }
+
   // Where this summary reads the plan: inside the main view, and in no
   // legend or symbol key.
   const notPlan: Box[] = [
@@ -4566,7 +4582,7 @@ export async function summary(input: CommandInput): Promise<string> {
       : Object.fromEntries(
           Object.entries(itemFields).map(([key, value]) => [
             key,
-            Array.isArray(value)
+            Array.isArray(value) && key !== 'framed_skipped'
               ? value
                   .slice(0, bare ? 1 : 4)
                   .map((r) =>

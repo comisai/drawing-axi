@@ -469,7 +469,7 @@ const CAPTION_NEAR = 3;
  * sheet has no legend lines, or a legend its score does not confirm, which
  * `summary` leaves no box out for either.
  */
-function sheetLegend(sheet: Sheet): {
+export function sheetLegend(sheet: Sheet): {
   box: [number, number, number, number];
   captions: Array<{ text: string; x: number; y: number }>;
 } | null {

@@ -5,14 +5,7 @@
 // sheet only the pipe that no sheet before it draws.
 
 import type { CommandInput } from '../cli/table.ts';
-import { findFrames } from '../drawing/items.ts';
-import {
-  colorHex,
-  isGrey,
-  isPale,
-  type Sheet,
-  type Stroke,
-} from '../drawing/model.ts';
+import { colorHex, type Sheet, type Stroke } from '../drawing/model.ts';
 import {
   apply,
   generalLines,
@@ -22,16 +15,18 @@ import {
   turnOf,
 } from '../drawing/register.ts';
 import { segmentsOf } from '../drawing/runs.ts';
-import { type Scale, sheetScale } from '../drawing/scale.ts';
+import { type Scale, sheetScale, viewsApart } from '../drawing/scale.ts';
 import type { GroupedRun } from '../drawing/sizes.ts';
 import { AxiError } from '../errors.ts';
 import { bounded, render } from '../output/toon.ts';
 import { compact, plural, type Row, tableRow } from '../output/views.ts';
 import {
   alongsideShare,
+  type Box,
   bandsOf,
   clipStrokes,
   deadlineOf,
+  inBox,
   type LayerPick,
   list,
   NO_LAYER,
@@ -49,7 +44,7 @@ import {
   wholeSheet,
 } from './common.ts';
 import { scaleLine } from './info.ts';
-import { itemGeometry } from './item-geometry.ts';
+import { readItems } from './item-geometry.ts';
 import {
   bandGroups,
   type Group,
@@ -413,25 +408,15 @@ export function overlap(input: CommandInput): string {
 
   // Keep all linework for registration. The length passes on both sides
   // must omit capped pieces just as summary does, before joining runs.
-  function pipes(sheet: Sheet, scale: Scale): Sheet {
+  function pipes(sheet: Sheet, scale: Scale, excluded: Box[] = []): Sheet {
     if (input.values['no-items']) return sheet;
-    const { found } = findFrames(sheet.strokes, {
-      ...itemGeometry(input.values),
-      scale: () => scale.ptPerM,
-      selector: (stroke) => {
-        const layer = sheet.layers[stroke.layer]?.name ?? NO_LAYER;
-        if (
-          layer.includes('|') ||
-          (which !== 'groups' && (isGrey(stroke.color) || isPale(stroke.color)))
-        )
-          return null;
-        return `${layer}@${colorHex(stroke.color)}`;
-      },
-    });
-    if (!found.length) return sheet;
-    const removed = new Set<Stroke>();
-    for (const f of found) for (const stroke of f.ink) removed.add(stroke);
-    return { ...sheet, strokes: sheet.strokes.filter((s) => !removed.has(s)) };
+    const apart = viewsApart(sheet, scale.ratio).filter(
+      (v) =>
+        !excluded.some((b) =>
+          inBox(b, (v.box.x0 + v.box.x1) / 2, (v.box.y0 + v.box.y1) / 2),
+        ),
+    );
+    return readItems(input, sheet, scale, excluded, apart).pipes;
   }
   const generalPipes = pipes(general.sheet, gScale);
   // The general sheet's own systems, for its length and for pipe of another system.
@@ -490,7 +475,11 @@ export function overlap(input: CommandInput): string {
     const fitted = reg !== null && reg.closeShare >= PLACED;
     const fell = fitted && collapsed(reg, prior, sheet);
     const placed = fitted && !fell;
-    const dRuns = runsOf(pipes(sheet, d.scale), groups, settings);
+    const dRuns = runsOf(
+      pipes(sheet, d.scale, settings.area.exclude),
+      groups,
+      settings,
+    );
     const dm = (pt: number) => pt / d.scale.ptPerM;
     let sheetDetail = 0;
     let sheetShared = 0;

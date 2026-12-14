@@ -1,0 +1,403 @@
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { it } from 'node:test';
+import { readAnswer } from '../../src/commands/stamp.ts';
+import { readWorkbookValues } from '../../src/output/xlsx-read.ts';
+import { accuracyCli } from '../accuracy-cli.ts';
+import {
+  channelSheet,
+  channels,
+  conventions,
+  type SheetOptions,
+} from '../fixtures/accuracy.ts';
+import { buildPdf, type Comment, Content, turnPage } from '../fixtures/pdf.ts';
+import { readWorkbook, records } from '../fixtures/xlsx.ts';
+
+const base = {
+  ...channels,
+  layer: 'PARTS',
+  widthM: 0.2,
+  sample: false,
+  contrast: false,
+  inner: 'none' as const,
+  singleRow: true,
+};
+const first = [...conventions()][0] as SheetOptions;
+
+function* rotations() {
+  for (const o of conventions()) {
+    yield o;
+    if (!o.rotate) yield { ...o, rotate: 180 as const };
+  }
+}
+
+for (const o of rotations())
+  it(`uses written evidence for background frames ${JSON.stringify(o)}`, async () => {
+    const { dir, run, read } = accuracyCli();
+    const pieces =
+      o.seed === 513
+        ? base.pieces.map((p) => ({ ...p, angle: 30 }))
+        : base.pieces;
+    for (const colour of [0, 0x777777, 0xddeeff, 0x0040d9]) {
+      const data = { ...base, pieces, colour, leader: o.seed === 513 };
+      const nested = colour === 0 || colour === 0x0040d9;
+      const s = channelSheet(o, {
+        ...data,
+        ...(nested ? { insetM: 0.04 } : {}),
+      });
+      writeFileSync(join(dir, 'plan.pdf'), s.pdf);
+      await run('summary', 'plan.pdf', '--save', 's.json');
+      const doc = read('s.json');
+      assert.equal(
+        doc.items?.length,
+        1,
+        JSON.stringify([doc.items, doc.framed_skipped]),
+      );
+      const item = doc.items[0];
+      assert.equal(item.basis, 'code');
+      assert.equal(item.caption, s.caption);
+      assert.equal(item.count, s.expect.count);
+      assert.equal(item.inner, 'none');
+      assert.equal(item.length_m, s.expect.lengthM);
+      assert.equal(item.width_m, base.widthM);
+      assert.equal(doc.framed_skipped, undefined);
+      if (nested) {
+        assert.equal(doc.item_nested, 'outer');
+        assert.equal(
+          item.inner_length_m,
+          Number(s.expect.innerLengthM?.toFixed(3)),
+        );
+        assert.equal(
+          item.inner_width_m,
+          Number(s.expect.innerWidthM?.toFixed(3)),
+        );
+      }
+    }
+    for (const mode of ['sample', 'none', 'conflict']) {
+      const s = channelSheet(o, {
+        ...base,
+        pieces,
+        colour: 0,
+        code: mode === 'conflict',
+        sample: mode === 'sample',
+        catalogue: mode === 'conflict',
+        conflict: mode === 'conflict',
+        singleRow: false,
+        inner: 'bars',
+      });
+      writeFileSync(join(dir, 'plan.pdf'), s.pdf);
+      await run(
+        'summary',
+        'plan.pdf',
+        ...(mode === 'sample' ? ['--key', s.key] : []),
+        '--save',
+        's.json',
+      );
+      const doc = read('s.json');
+      const sample = mode === 'sample';
+      const row = sample ? doc.items?.[0] : doc.framed_skipped?.[0];
+      assert.equal(
+        row?.count,
+        s.expect.count,
+        JSON.stringify([mode, doc.items, doc.framed_skipped]),
+      );
+      assert.equal(row.length_m, s.expect.lengthM);
+      assert.equal(row.inner, 'bars');
+      assert.equal(row.selector, 'PARTS@#000000');
+      if (sample) {
+        assert.equal(row.basis, 'sample');
+        assert.equal(row.caption, s.caption);
+      } else {
+        assert.equal(doc.items, undefined);
+        assert.equal(doc.framed_unnamed, undefined);
+        assert.ok(row.first_at);
+        assert.match(
+          row.reason,
+          mode === 'conflict' ? /conflicting/ : /no matching/,
+        );
+        const check = doc.checks.find(
+          (r: { check: string }) => r.check === 'framed items',
+        );
+        assert.equal(check.result, 'look');
+        assert.match(check.detail, /1 kind \(3 pieces\)/);
+        assert.match(check.next, /render .*first_at.*--item/);
+        await run('summary', 'plan.pdf', '--no-items', '--save', 'old.json');
+        const old = read('old.json');
+        assert.deepEqual(doc.totals, old.totals);
+        assert.deepEqual(doc.runs, old.runs);
+        assert.equal(old.framed_skipped, undefined);
+      }
+    }
+  });
+
+const m = 720 / 25.4;
+function frame(c: Content, x: number, y: number, l: number, w: number) {
+  c.polyline(
+    [
+      [x, y],
+      [x + l * m, y],
+      [x + l * m, y + w * m],
+      [x, y + w * m],
+    ],
+    's',
+  );
+}
+function sheet(c: Content, comments: Comment[] = [], o = first) {
+  c.grey(0).text(o.units === 'metric' ? '1:100' : '1" = 8\'-4"', 950, 760, 8);
+  const data = buildPdf([{ width: 1200, height: 820, content: c, comments }]);
+  return o.rotate ? turnPage(data, o.rotate) : data;
+}
+it('lists windows without asking and limits a layerless code to its own piece', async () => {
+  const { dir, run, read } = accuracyCli();
+  const count = 12;
+  for (const named of [false, true]) {
+    const c = new Content();
+    if (!named) c.layer('EDGES');
+    c.grey(0, 0.6);
+    for (let i = 0; i < count; i++) frame(c, 120, 180 + i * 40, 1.2, 0.2);
+    if (!named) c.end();
+    const comments = named
+      ? [
+          { text: 'X1', x0: 130, x1: 142, y0: 168, y1: 174 },
+          { text: 'X1 Narrow assembly 200', x0: 640, x1: 760, y0: 70, y1: 76 },
+        ]
+      : [];
+    c.layer('LINES')
+      .pen(0x0040d9)
+      .line(160, 80, 160 + 9 * m, 80)
+      .end();
+    writeFileSync(join(dir, 'w.pdf'), sheet(c, comments));
+    await run('summary', 'w.pdf', '--system', 'R=LINES', '--save', 'w.json');
+    const doc = read('w.json');
+    assert.equal(doc.framed_skipped?.length, 1);
+    assert.equal(doc.framed_skipped[0].count, count - Number(named));
+    assert.equal(doc.totals.assigned, 9);
+    assert.equal(doc.totals.unassigned, 0);
+    if (named) {
+      assert.equal(doc.items[0].count, 1);
+      assert.equal(doc.items[0].length_m, 1.2);
+    } else {
+      assert.equal(doc.items, undefined);
+      await run('bill', '1=w.json', '--xlsx', 'b.xlsx');
+      const answer = JSON.parse(
+        readAnswer(
+          readWorkbookValues(readFileSync(join(dir, 'b.xlsx'))).properties,
+        ) ?? '',
+      );
+      assert.deepEqual(answer.must_ask, []);
+      await run(
+        'summary',
+        'w.pdf',
+        '--item',
+        'EDGES@#000000=Given',
+        '--save',
+        'given.json',
+      );
+      assert.equal(read('given.json').items[0].count, count);
+    }
+  }
+});
+
+it('shows the selected number of kinds, with a counted layer ahead of longer pieces', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content();
+  for (let i = 1; i <= 7; i++) {
+    c.layer(`L${i}`).grey(0, 0.6);
+    frame(c, 100, 100 + 60 * i, i, 0.2);
+    if (i === 1) c.text('A Ø125 UP', 650, 600);
+    c.end();
+  }
+  c.layer('REF|OTHER').grey(0, 0.6);
+  frame(c, 100, 610, 10, 0.2);
+  c.end();
+  writeFileSync(join(dir, 's.pdf'), sheet(c));
+  for (const n of [5, 0, 7]) {
+    const out = await run(
+      'summary',
+      's.pdf',
+      ...(n === 5 ? [] : ['--frames-listed', String(n)]),
+      '--save',
+      's.json',
+    );
+    const doc = read('s.json');
+    assert.equal(doc.framed_skipped.length, n);
+    assert.equal(doc.framed_skipped_more ?? 0, 7 - n);
+    assert.equal(doc.frames_listed, n);
+    assert.deepEqual(
+      doc.framed_skipped.map((r: { length_m: number }) => r.length_m),
+      [1, 7, 6, 5, 4, 3, 2].slice(0, n),
+    );
+    if (n === 5) assert.deepEqual(out.framed_skipped, doc.framed_skipped);
+  }
+});
+
+it('keeps neighbours and a much shorter enclosed piece distinct', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content().layer('PARTS').grey(0, 0.6);
+  frame(c, 100, 100, 5, 0.2);
+  frame(c, 100, 108, 5, 0.2);
+  frame(c, 100, 300, 10, 1);
+  frame(c, 180, 300 + 0.4 * m, 2, 0.2);
+  c.end();
+  writeFileSync(join(dir, 's.pdf'), sheet(c));
+  await run(
+    'summary',
+    's.pdf',
+    '--item',
+    'PARTS@#000000=Given',
+    '--save',
+    's.json',
+  );
+  const items = read('s.json').items;
+  assert.deepEqual(
+    items
+      .map((r: { count: number; length_m: number }) => [r.count, r.length_m])
+      .sort(),
+    [
+      [1, 10],
+      [3, 12],
+    ],
+  );
+});
+
+it('keeps outer dimensions in summary and bills the chosen outline', async () => {
+  const { dir, run, read } = accuracyCli();
+  const s = channelSheet(first, { ...base, colour: 0, insetM: 0.04 });
+  writeFileSync(join(dir, 's.pdf'), s.pdf);
+  for (const mode of ['outer', 'inner', 'separate']) {
+    await run(
+      'summary',
+      's.pdf',
+      '--item-nested',
+      mode,
+      '--remember',
+      '--save',
+      's.json',
+    );
+    const doc = read('s.json');
+    assert.equal(doc.items.length, mode === 'separate' ? 2 : 1);
+    assert.equal(doc.items[0].length_m, s.expect.lengthM);
+    assert.equal(doc.replay.flags['item-nested'], mode);
+    await run('bill', '1=s.json', '--xlsx', 'b.xlsx', '--force');
+    const rows = records(
+      readWorkbook(readFileSync(join(dir, 'b.xlsx'))),
+      'Bill',
+    );
+    const lengths = rows
+      .filter((r) => r.basis === 'measured items')
+      .map((r) => r.quantity)
+      .sort();
+    const inside = Number(s.expect.innerLengthM?.toFixed(3));
+    assert.deepEqual(
+      lengths,
+      mode === 'separate'
+        ? [inside, s.expect.lengthM]
+        : [mode === 'inner' ? inside : s.expect.lengthM],
+    );
+  }
+});
+
+it('nets coded double outlines once and leaves uncoded black strokes in both length passes', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content().grey(0.5, 0.4);
+  for (let i = 0; i < 24; i++) {
+    const x = 80 + 29 * i,
+      y = 87 + 23 * i;
+    c.line(x, 180 + (i % 3) * 10, x, 430 - i * 3).line(
+      110 + 2 * i,
+      y,
+      740 - i * 4,
+      y,
+    );
+  }
+  c.layer('PARTS').grey(0, 0.6);
+  const inset = 0.04,
+    length = 5,
+    runM = 10;
+  c.line(180, 255, 180 + runM * m, 255);
+  frame(c, 170, 360, length, 0.2);
+  frame(
+    c,
+    170 + inset * m,
+    360 + inset * m,
+    length - 2 * inset,
+    0.2 - 2 * inset,
+  );
+  c.end().layer('OTHER').grey(0, 0.6);
+  frame(c, 170, 465, length, 0.2);
+  c.end();
+  const data = sheet(c, [
+    { text: 'X1', x0: 194, x1: 204, y0: 350, y1: 356 },
+    { text: 'X1 Narrow assembly 200', x0: 640, x1: 760, y0: 70, y1: 76 },
+  ]);
+  const selector = 'PARTS@#000000';
+  for (const file of ['a', 'b']) {
+    writeFileSync(join(dir, `${file}.pdf`), data);
+    await run(
+      'summary',
+      `${file}.pdf`,
+      '--item-nested',
+      'inner',
+      '--system',
+      `R=${selector}`,
+      '--save',
+      `${file}.json`,
+    );
+    const doc = read(`${file}.json`);
+    assert.equal(doc.totals.assigned, runM);
+    assert.equal(doc.items[0].count, 1);
+    assert.equal(doc.framed_skipped[0].selector, 'OTHER@#000000');
+  }
+  await run(
+    'overlap',
+    'a.pdf',
+    'b.pdf',
+    '--item-nested',
+    'inner',
+    '--group',
+    `R=${selector}`,
+    '--save',
+    'o.json',
+  );
+  const o = read('o.json');
+  assert.equal(o.details[0].placed, true);
+  assert.equal(o.details[0].shared_m, runM);
+  await run(
+    'bill',
+    '1=a.json',
+    '1=b.json',
+    '--overlap',
+    'o.json',
+    '--xlsx',
+    'b.xlsx',
+  );
+  const rows = records(readWorkbook(readFileSync(join(dir, 'b.xlsx'))), 'Bill');
+  assert.equal(
+    rows.find((r) => r.basis === 'measured items')?.quantity,
+    length - 2 * inset,
+  );
+  assert.equal(rows.find((r) => r.basis === 'counted items')?.quantity, 1);
+  await run(
+    'overlap',
+    'a.pdf',
+    'b.pdf',
+    '--group',
+    'B=OTHER',
+    '--save',
+    'unclaimed.json',
+  );
+  assert.equal(read('unclaimed.json').details[0].shared_m, length);
+  await run(
+    'overlap',
+    'a.pdf',
+    'b.pdf',
+    '--group',
+    'B=OTHER',
+    '--item',
+    'OTHER@#000000=Given',
+    '--save',
+    'claimed.json',
+  );
+  assert.equal(read('claimed.json').details[0].shared_m, 0);
+});

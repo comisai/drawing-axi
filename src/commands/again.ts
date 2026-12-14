@@ -20,6 +20,8 @@ const allowed = {
     'main-view',
     'no-items',
     'item',
+    'item-nested',
+    'frames-listed',
     'item-width',
     'item-gap',
     'item-aspect',

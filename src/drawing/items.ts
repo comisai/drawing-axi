@@ -3,13 +3,14 @@
 // parallel runs never establishes an item.
 import { AxiError } from '../errors.ts';
 import { isFill } from './hatch.ts';
-import { type Label, type Stroke, styleText } from './model.ts';
+import { isGrey, isPale, type Label, type Stroke, styleText } from './model.ts';
 import { PointGrid } from './overlays.ts';
 
 type Point = { x: number; y: number };
 type Edge = { a: Point; b: Point; stroke: Stroke; length: number };
 type Frame = {
   selector: string;
+  side: Stroke;
   style: string;
   inner: 'bars' | 'hatch' | 'none';
   length: number;
@@ -18,9 +19,11 @@ type Frame = {
   a: Point;
   b: Point;
   ink: Set<Stroke>;
+  bars: Edge[];
+  inset?: Frame;
 };
 type Geometry = {
-  bar?: (Point & { lengthPt: number }) | undefined;
+  bar?: (Point & { lengthPt: number; cells: number }) | undefined;
   scale: (p: Point) => number | null;
   min: number;
   max: number;
@@ -30,6 +33,7 @@ type Geometry = {
   selector: (s: Stroke) => string | null;
 };
 type Settings = Geometry & {
+  nested: 'outer' | 'inner' | 'separate';
   reach: number;
   sample: (p: Point) => boolean;
   exclude: (p: Point) => boolean;
@@ -43,6 +47,13 @@ const mid = (a: Point, b: Point) => ({
 const at = (l: Label) => ({ x: (l.x0 + l.x1) / 2, y: (l.y0 + l.y1) / 2 });
 const round = (v: number) => Math.round(v * 1000) / 1000;
 const pt = (p: Point) => ({ x: Math.round(p.x), y: Math.round(p.y) });
+function pattern(bars: Edge[]): Frame['inner'] {
+  const hatch = bars.slice(0, 16).map((e) => ({
+    from: [e.a.x, e.a.y],
+    to: [e.b.x, e.b.y],
+  }));
+  return isFill(hatch) ? 'hatch' : bars.length ? 'bars' : 'none';
+}
 function* frames(
   selector: string,
   strokes: Stroke[],
@@ -157,9 +168,6 @@ function* frames(
               inner.add(e);
           }
           const bars = [...inner].sort((e, f) => along(e.a) - along(f.a));
-          const hatch = bars
-            .slice(0, 16)
-            .map((e) => ({ from: [e.a.x, e.a.y], to: [e.b.x, e.b.y] }));
           for (const bar of bars) ink.add(bar.stroke);
           used.add(side);
           used.add(far.edge);
@@ -167,8 +175,10 @@ function* frames(
             end = mid(last, last.other);
           yield {
             selector,
+            side: side.stroke,
             style: styleText(side.stroke),
-            inner: isFill(hatch) ? 'hatch' : bars.length ? 'bars' : 'none',
+            bars,
+            inner: pattern(bars),
             length: distance(start, end),
             scale,
             width,
@@ -181,6 +191,55 @@ function* frames(
       }
     }
   }
+}
+
+// Project both caps onto the outer frame. This also works for a reversed
+// path or a diagonal piece. Allow the same point rounding as the corner walk.
+function nested(outer: Frame, inner: Frame): boolean {
+  if (outer.scale !== inner.scale || inner.width >= outer.width) return false;
+  const ux = (outer.b.x - outer.a.x) / outer.length,
+    uy = (outer.b.y - outer.a.y) / outer.length;
+  const along = (p: Point) => (p.x - outer.a.x) * ux + (p.y - outer.a.y) * uy;
+  const across = (p: Point) => (p.y - outer.a.y) * ux - (p.x - outer.a.x) * uy;
+  const offset = across(inner.a);
+  if (Math.abs(offset - across(inner.b)) > 0.02) return false;
+  const a = along(inner.a),
+    b = along(inner.b);
+  const side = (outer.width - inner.width) / 2;
+  return [
+    Math.min(a, b),
+    outer.length - Math.max(a, b),
+    side - offset,
+    side + offset,
+  ].every((gap) => gap >= -0.01 && gap <= outer.width / 2 + 0.01);
+}
+
+function combineFrames(found: Frame[], charge: (n: number) => void) {
+  // An inset's centre must lie within one outer width of the centre.
+  const grid = new PointGrid<Point & { frame: Frame }>();
+  for (const frame of found) grid.add({ ...mid(frame.a, frame.b), frame });
+  const taken = new Set<Frame>();
+  for (const f of [...found].sort((a, b) => b.width - a.width)) {
+    if (taken.has(f)) continue;
+    const { x, y } = mid(f.a, f.b),
+      d = f.width + 0.02;
+    const caps = new Set<Stroke>();
+    for (const { frame: g } of grid.inBox(x - d, y - d, x + d, y + d)) {
+      charge(1);
+      if (taken.has(g) || !nested(f, g)) continue;
+      taken.add(g);
+      if (!f.inset || g.width < f.inset.width) f.inset = g;
+      charge(g.ink.size);
+      for (const stroke of g.ink) {
+        f.ink.add(stroke);
+        caps.add(stroke);
+      }
+      for (const bar of g.bars) caps.delete(bar.stroke);
+    }
+    // The two inner caps can look like bars across the outer outline.
+    if (f.inset) f.inner = pattern(f.bars.filter((e) => !caps.has(e.stroke)));
+  }
+  return found.filter((f) => !taken.has(f));
 }
 
 type Name = { caption: string; code?: string; section?: string };
@@ -238,7 +297,29 @@ function captionNear(l: Label, f: Frame, reach: number) {
     gap(p, f) <= reach + Math.max(l.x1 - l.x0, l.y1 - l.y0) / 2
   );
 }
-export function findFrames(strokes: Stroke[], s: Geometry) {
+
+// A calibrated bar may consist of individual closed cells. Require an
+// exact cell length and alignment with the bar's corner and divisions.
+function barCell(f: Frame, bar: NonNullable<Geometry['bar']>) {
+  const step = bar.lengthPt / bar.cells;
+  if (Math.abs(f.length - step) > 0.1) return false;
+  for (const axis of ['x', 'y'] as const) {
+    const cross = axis === 'x' ? 'y' : 'x';
+    const start = Math.min(f.a[axis], f.b[axis]) - bar[axis];
+    const i = Math.round(start / step);
+    if (
+      i >= 0 &&
+      i < bar.cells &&
+      Math.abs(start - i * step) < 0.1 &&
+      [f.a, f.b].every(
+        (p) => Math.abs(p[cross] - bar[cross] - f.width / 2) < 0.1,
+      )
+    )
+      return true;
+  }
+  return false;
+}
+function findFrames(strokes: Stroke[], s: Geometry) {
   // Bound dense plots, including thousands of coincident endpoints.
   let budget = 25_000_000;
   const charge = (n: number) => {
@@ -263,6 +344,39 @@ export function findFrames(strokes: Stroke[], s: Geometry) {
   return { found, charge };
 }
 
+type Skipped = {
+  layer: number;
+  longest: number;
+  row: {
+    selector: string;
+    inner: Frame['inner'];
+    count: number;
+    length_m: number;
+    width_m: number;
+    first_at: Point;
+    reason: string;
+  };
+};
+
+function dimensions(group: Frame[]) {
+  const f = group[0] as Frame;
+  const length = (frames: Frame[]) =>
+    round(frames.reduce((n, g) => n + g.length / g.scale, 0));
+  const width = (frames: Frame[]) =>
+    round(frames.reduce((n, g) => n + g.width / g.scale, 0) / frames.length);
+  const insets = group.flatMap((g) => (g.inset ? [g.inset] : []));
+  return {
+    selector: f.selector,
+    inner: f.inner,
+    count: group.length,
+    length_m: length(group),
+    width_m: width(group),
+    ...(insets.length
+      ? { inner_length_m: length(insets), inner_width_m: width(insets) }
+      : {}),
+  };
+}
+
 export function framedItems(
   strokes: Stroke[],
   labels: readonly Label[],
@@ -272,7 +386,10 @@ export function framedItems(
   const removed = new Set<Stroke>();
   const items: Record<string, unknown>[] = [],
     unnamed: Record<string, unknown>[] = [];
-  if (!found.length) return { items, unnamed, removed };
+  const skipped: Skipped[] = [];
+  const result = { items, unnamed, skipped, removed };
+  if (!found.length) return result;
+  const pieces = s.nested === 'separate' ? found : combineFrames(found, charge);
   const text = labels.filter((l) => !l.unreliable && l.text.trim());
   const candidates = text
     .map((l) => ({ l, row: nameOf(l.text.trim()) }))
@@ -291,7 +408,9 @@ export function framedItems(
     list.push(at(l));
     byCode.set(code, list);
   }
-  for (const { row } of catalogue) {
+  // A single catalogue row suffices when its code is repeated separately.
+  // Only stacked rows can turn an adjacent frame into a sample on their own.
+  for (const { row } of candidates) {
     const points = byCode.get(row.code as string);
     if (!points) continue;
     charge(points.length);
@@ -300,8 +419,11 @@ export function framedItems(
   }
   // Only a leader starting beside the original text can carry its code.
   // Never follow a chain of nearby strokes through the entire network.
-  if (codes.length)
+  if (codes.length) {
+    const outlines = new Set<Stroke>();
+    for (const f of pieces) for (const stroke of f.ink) outlines.add(stroke);
     for (const stroke of strokes) {
+      if (outlines.has(stroke)) continue;
       const p = stroke.pts;
       const a = { x: p[0] as number, y: p[1] as number },
         b = { x: p.at(-2) as number, y: p.at(-1) as number };
@@ -321,85 +443,128 @@ export function framedItems(
           if (distance(mark, start) <= d) mark.points.push(end);
         }
     }
+  }
   const samples: Array<{ frame: Frame; name: Name }> = [];
-  const kinds: Frame[][] = [];
+  const kinds = new Map<string, Frame[]>();
   const same = (f: Frame, g: Frame) =>
     f.selector === g.selector &&
     f.style === g.style &&
     f.inner === g.inner &&
     Math.abs(g.width / g.scale - f.width / f.scale) <=
       (s.tolerance * f.width + 0.01) / f.scale;
-  for (const f of found) {
+  for (const f of pieces) {
+    if (s.bar && barCell(f, s.bar)) continue;
     const middle = mid(f.a, f.b);
     const sample = s.sample(middle);
-    charge((sample ? text.length : candidates.length) + kinds.length);
+    charge(sample ? text.length : catalogue.length);
     const captions = (sample ? text : catalogue.map((t) => t.l)).filter((l) =>
       captionNear(l, f, s.reach),
     );
     if (!sample && !captions.length && s.exclude(middle)) continue;
-    for (const stroke of f.ink) removed.add(stroke);
     // The paired edges used to calibrate the page can have caps too.
     if (
       s.bar &&
       Math.abs(f.length - s.bar.lengthPt) < 0.1 &&
       Math.min(distance(f.a, s.bar), distance(f.b, s.bar)) <= f.width / 2 + 0.1
-    )
+    ) {
+      for (const stroke of f.ink) removed.add(stroke);
       continue;
+    }
     if (sample || captions.length) {
+      for (const stroke of f.ink) removed.add(stroke);
       for (const l of captions)
         samples.push({ frame: f, name: nameOf(l.text.trim()) });
       continue;
     }
-    const group = kinds.find(
-      (g) =>
-        g[0] &&
-        same(f, g[0]) &&
-        round(f.width / f.scale) === round(g[0].width / g[0].scale),
-    );
-    if (group) group.push(f);
-    else kinds.push([f]);
+    const key = JSON.stringify([
+      f.selector,
+      f.style,
+      f.inner,
+      round(f.width / f.scale),
+    ]);
+    const group = kinds.get(key) ?? [];
+    group.push(f);
+    kinds.set(key, group);
   }
-  for (const group of kinds) {
+  const points = codes.reduce((n, c) => n + c.points.length, 0);
+  for (const group of kinds.values()) {
     const f = group[0] as Frame;
-    charge(
-      samples.length +
-        group.length * codes.reduce((n, c) => n + c.points.length, 0),
-    );
-    const matches = samples.filter((r) => same(f, r.frame)).map((r) => r.name);
-    const near = codes
-      .filter((c) =>
-        group.some((g) => c.points.some((p) => gap(p, g) <= s.reach)),
-      )
-      .map((c) => c.row);
+    const background = isGrey(f.side.color) || isPale(f.side.color);
+    // Without a layer, a general background style can cover the whole
+    // building. Only a piece beside the code or its leader has a name.
+    const local = background && f.side.layer < 0;
+    charge(samples.length + group.length * points);
+    const matches = local
+      ? []
+      : samples.filter((r) => same(f, r.frame)).map((r) => r.name);
+    const touched = new Set<Frame>();
+    const near: Name[] = [];
+    for (const c of codes) {
+      for (const g of group) {
+        if (!c.points.some((p) => gap(p, g) <= s.reach)) continue;
+        touched.add(g);
+        near.push(c.row);
+        if (!local) break;
+      }
+    }
     const given =
       s.given.get(f.selector) ?? s.given.get(`${f.selector} ${f.style}`);
-    const basis = matches.length ? 'sample' : near.length ? 'code' : 'given';
-    const names = matches.length
-      ? matches
-      : near.length
-        ? near
-        : given
-          ? [{ caption: given }]
-          : [];
-    const name = names[0];
-    const places = group.map((g) => ({
-      ...pt(mid(g.a, g.b)),
-      start: pt(g.a),
-      end: pt(g.b),
-      length_m: round(g.length / g.scale),
-    }));
-    const row = {
-      selector: f.selector,
-      inner: f.inner,
-      count: group.length,
-      length_m: round(group.reduce((n, g) => n + g.length / g.scale, 0)),
-      width_m: round(
-        group.reduce((n, g) => n + g.width / g.scale, 0) / group.length,
-      ),
-    };
-    if (name && names.every((n) => JSON.stringify(n) === JSON.stringify(name)))
+    const ambiguous = (names: Name[]) =>
+      names.some((n) => JSON.stringify(n) !== JSON.stringify(names[0]));
+    const conflict =
+      ambiguous(matches) ||
+      ambiguous(near) ||
+      (matches[0]?.code && near[0]?.code && matches[0].code !== near[0].code);
+    // Keep the dimensions of single and double outlines distinct, but
+    // settle any conflicting evidence across the entire kind first.
+    const batches = new Map<string, Frame[]>();
+    for (const g of group) {
+      const key = JSON.stringify([
+        g.inset ? round(g.inset.width / g.scale) : null,
+        local && !conflict && touched.has(g),
+      ]);
+      const batch = batches.get(key) ?? [];
+      batch.push(g);
+      batches.set(key, batch);
+    }
+    for (const batch of batches.values()) {
+      const first = batch[0] as Frame;
+      const code = !local || touched.has(first) ? near[0] : undefined;
+      const name =
+        matches[0] ?? code ?? (given ? { caption: given } : undefined);
+      const row = dimensions(batch);
+      const first_at = pt(mid(first.a, first.b));
+      if (conflict || (!name && background)) {
+        skipped.push({
+          layer: f.side.layer,
+          longest: batch.reduce((n, g) => Math.max(n, g.length / g.scale), 0),
+          row: {
+            ...row,
+            first_at,
+            reason: conflict
+              ? 'conflicting names'
+              : 'no matching sample or code',
+          },
+        });
+        continue;
+      }
+      for (const g of batch) for (const stroke of g.ink) removed.add(stroke);
+      if (!name) {
+        unnamed.push({ ...row, first_at });
+        continue;
+      }
+      const basis = matches.length ? 'sample' : code ? 'code' : 'given';
+      const places = batch.map((g) => ({
+        ...pt(mid(g.a, g.b)),
+        start: pt(g.a),
+        end: pt(g.b),
+        length_m: round(g.length / g.scale),
+        ...(g.inset
+          ? { inner_length_m: round(g.inset.length / g.inset.scale) }
+          : {}),
+      }));
       items.push({ ...name, ...row, basis, places });
-    else unnamed.push({ ...row, first_at: pt(mid(f.a, f.b)) });
+    }
   }
-  return { items, unnamed, removed };
+  return result;
 }

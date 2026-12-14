@@ -1,6 +1,7 @@
 // Record the original inputs with the 6c34e50 reader and --record.
 // Use --refresh-bills to regenerate only bill on those same inputs.
 // Use the CLI dispatcher in process to keep the full fixture matrix cheap.
+import assert from 'node:assert/strict';
 import {
   existsSync,
   mkdirSync,
@@ -159,6 +160,49 @@ async function check(pdf, args, outputs = [], variant = '') {
   }
   return code;
 }
+// These pages have uncoded grey outlines. Check the new rows against their
+// geometry and every other saved field against the original. With --no-items
+// even the check count, seal, stdout and workbook bytes must match.
+const skippedFrames = {
+  'areaPlan.pdf': [
+    [14, 106.6],
+    [8, 37.6],
+  ],
+  'swatchDrawing.pdf': [
+    [2, 40],
+    [1, 15],
+  ],
+  'templateBarSheet.pdf': [[5, 10]],
+};
+async function checkFrames(pdf, summary) {
+  const input = [...summary, '--save', 'frames.json'];
+  assert.equal(
+    await main(input, {
+      cwd: dir,
+      env: {},
+      now: () => new Date(0),
+      stdout: () => {},
+    }),
+    0,
+  );
+  const current = JSON.parse(readFileSync(join(dir, 'frames.json'), 'utf8'));
+  const original = JSON.parse(golden[`${pdf}/summary/plan.json`]);
+  assert.deepEqual(
+    current.framed_skipped.map((r) => [r.count, r.length_m]),
+    skippedFrames[pdf],
+  );
+  assert.equal(current.frames_listed, 5);
+  assert.equal(
+    current.checks.find((c) => c.check === 'framed items')?.result,
+    'look',
+  );
+  current.checks = current.checks.filter((c) => c.check !== 'framed items');
+  delete current.framed_skipped;
+  delete current.frames_listed;
+  delete current.sealed;
+  delete original.sealed;
+  assert.deepEqual(current, original, pdf);
+}
 try {
   for (const pdf of readdirSync(dir)
     .filter((p) => p.endsWith('.pdf'))
@@ -178,7 +222,13 @@ try {
     if (pdf === 'annotations.pdf') summary.push('--legend', sample.legend);
     // Some summaries seal the absolute workbook path. Keep the two outputs independent.
     const keep = [...summary, '--keep-drawn-text', '--no-items'];
-    const options = !record && pdf === 'annotations.pdf' ? keep : summary;
+    if (!record && skippedFrames[pdf]) await checkFrames(pdf, summary);
+    const options =
+      !record && pdf === 'annotations.pdf'
+        ? keep
+        : !record && skippedFrames[pdf]
+          ? [...summary, '--no-items']
+          : summary;
     const code = await check(
       pdf,
       [...options, '--save', 'plan.json'],

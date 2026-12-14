@@ -791,6 +791,10 @@ function frameLines(
     .concat(sheets.filter((s) => fits.has(s.key)));
   for (const s of ordered)
     for (const r of rows(s.doc, 'items')) {
+      const length =
+        s.doc.item_nested === 'inner' && typeof r.inner_length_m === 'number'
+          ? 'inner_length_m'
+          : 'length_m';
       const key = JSON.stringify([
         r.caption,
         r.code,
@@ -829,14 +833,14 @@ function frameLines(
           );
         if (same) {
           available.delete(same);
-          shared += num(p.length_m);
+          shared += num(p[length]);
           duplicates++;
         } else added.push({ start, end });
       }
       seen.set(placeKey, earlier.concat(added));
       const fresh = num(r.count) - duplicates;
       item.count += fresh;
-      if (fresh) item.length += num(r.length_m) - shared;
+      if (fresh) item.length += num(r[length]) - shared;
       item.sheets.add(nameOf(s));
       framed.set(key, item);
     }
