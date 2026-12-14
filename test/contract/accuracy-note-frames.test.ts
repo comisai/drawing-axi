@@ -337,3 +337,34 @@ it('weighs the full colour across layers and sheets before accepting one selecto
     /less than 90%.*floor 2/,
   );
 });
+
+it('rechecks a saved reason against the current geometry, including floor changes', async () => {
+  const { dir, run } = accuracyCli();
+  writeFileSync(join(dir, 'p.pdf'), sample());
+  await run(...summary);
+  await run(
+    'bill',
+    '1=s.json',
+    '--not-pipe',
+    `${hex}=${reason}`,
+    '--save',
+    'decision.json',
+    '--xlsx',
+    'first.xlsx',
+  );
+  const replay = [
+    'bill',
+    '2=s.json',
+    '--again',
+    'decision.json',
+    '--xlsx',
+    'second.xlsx',
+    '--force',
+  ];
+  await run(...replay);
+  const doc = answer(readFileSync(join(dir, 'second.xlsx')));
+  assert.equal(doc.not_pipe[0].reason, reason);
+  writeFileSync(join(dir, 'p.pdf'), sample({ open: true }));
+  await run(...summary);
+  await assert.rejects(run(...replay), /leave .*unassigned.*ask/i);
+});
