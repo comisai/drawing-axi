@@ -1,4 +1,5 @@
-// Record with the 6c34e50 reader: node scripts/identity-goldens.mjs --record
+// Record the original inputs with the 6c34e50 reader and --record.
+// Use --refresh-bills to regenerate only bill on those same inputs.
 // Use the CLI dispatcher in process to keep the full fixture matrix cheap.
 import {
   existsSync,
@@ -27,7 +28,8 @@ const { main } = await import(
     : '../src/cli/run.ts'
 );
 const record = process.argv.includes('--record');
-const folder = new URL('../test/fixtures/identity/0.4.2/', import.meta.url);
+const refreshBills = process.argv.includes('--refresh-bills');
+const folder = new URL('../test/fixtures/identity/', import.meta.url);
 const file = new URL('outputs.json.gz', folder);
 const golden = record ? {} : JSON.parse(gunzipSync(readFileSync(file)));
 // The absolute save path counts towards the CLI's display limit before
@@ -105,8 +107,9 @@ writeFileSync(
 );
 const seen = new Set();
 function compare(key, value) {
+  const refresh = refreshBills && key.includes('/bill') && !seen.has(key);
   seen.add(key);
-  if (record) {
+  if (record || refresh) {
     golden[key] = value;
     return;
   }
@@ -297,12 +300,12 @@ try {
     ],
     ['old.json'],
   );
-  if (record) {
+  for (const key of Object.keys(golden))
+    if (!seen.has(key)) throw Error(`Missing ${key}`);
+  if (record || refreshBills) {
     mkdirSync(folder, { recursive: true });
     writeFileSync(file, gzipSync(JSON.stringify(golden), { level: 9 }));
   }
-  for (const key of Object.keys(golden))
-    if (!seen.has(key)) throw Error(`Missing ${key}`);
   console.log(
     `${seen.size} comparisons across ${Object.keys(golden).filter((k) => k.endsWith('/info')).length} fixture PDFs`,
   );

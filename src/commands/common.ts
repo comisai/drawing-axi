@@ -627,7 +627,11 @@ export function pickLayer(sheet: Sheet, spec: string): LayerPick {
  * `LAYER+LAYER`: layers joined by `+`. A layer's own name may hold a `+`, so
  * the longest run of parts that names a layer is taken first.
  */
-export function pickLayers(sheet: Sheet, spec: string): LayerPick[] {
+export function pickLayers(
+  sheet: Sheet,
+  spec: string,
+  selectors?: string[],
+): LayerPick[] {
   const parts = spec.split('+');
   const picks: LayerPick[] = [];
   for (let at = 0; at < parts.length; ) {
@@ -639,11 +643,13 @@ export function pickLayers(sheet: Sheet, spec: string): LayerPick[] {
         sheet.layers.some((l) => l.name === name || l.name === joined.trim())
       ) {
         picks.push(pickLayer(sheet, joined));
+        selectors?.push(joined);
         taken = end - at;
       }
     }
     if (!taken) {
       picks.push(pickLayer(sheet, parts[at] as string));
+      selectors?.push(parts[at] as string);
       taken = 1;
     }
     at += taken;

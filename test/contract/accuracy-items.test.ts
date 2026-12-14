@@ -14,6 +14,7 @@ import {
   registeredItems,
 } from '../fixtures/accuracy.ts';
 import { readWorkbook, records } from '../fixtures/xlsx.ts';
+import { rowsOf } from '../helpers.ts';
 
 const selector = '(no layer)@#0040d9';
 for (const o of conventions())
@@ -115,6 +116,7 @@ for (const o of conventions())
         } else {
           assert.equal(answer.ask_selectors.length, 1);
           const ask = answer.ask_selectors[0];
+          assert.ok(!('from' in ask));
           assert.match(ask.owner_label, /ocean/);
           assert.equal(answer.lines[ask.answer_row - 1].kind, 'ask');
         }
@@ -300,16 +302,25 @@ it('keeps single plan callouts and asks separately about distinct widths', async
     ) ?? '',
   );
   assert.equal(answer.ask_selectors.length, 2);
+  for (const row of rowsOf(answer, 'ask_selectors')) {
+    assert.ok(!('from' in row));
+    assert.equal(row.owner_label, null);
+  }
   assert.equal(new Set(answer.must_ask).size, 2);
   writeFileSync(
     join(dir, 'words.json'),
-    JSON.stringify({ words: { 'framed pieces': 'capped lengths' } }),
+    JSON.stringify({
+      colours: { blue: 'Level 3 m' },
+      words: { 'framed pieces': 'capped lengths' },
+    }),
   );
-  await run(
+  const local = await run(
     'bill',
     '1=s.json',
     '--xlsx',
     'local.xlsx',
+    '--units',
+    'ft',
     '--owner-labels',
     'words.json',
     '--lang',
@@ -319,4 +330,7 @@ it('keeps single plan callouts and asks separately about distinct widths', async
     readWorkbookValues(readFileSync(join(dir, 'local.xlsx'))).properties,
   );
   assert.ok(stamp?.includes('capped lengths'));
+  assert.ok(
+    rowsOf(local, 'answer').some((r) => /Level 3 m.*ft/.test(String(r.text))),
+  );
 });

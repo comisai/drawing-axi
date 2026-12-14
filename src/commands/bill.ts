@@ -101,7 +101,15 @@ import {
   rowOutside,
   saysOutside,
 } from './outside.ts';
-import { ownerLabels, selectorList } from './owner-labels.ts';
+import {
+  COLOUR_WITHIN,
+  colourWithinOf,
+  ownerLabels,
+  rowSelectors,
+  type SelectorRef,
+  selectorFields,
+  selectorRefs,
+} from './owner-labels.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 import { bands } from './workbook-bands.ts';
 
@@ -1109,6 +1117,7 @@ function askedApart(
         ...rows(s.doc, 'unassigned'),
         ...asked.map((y) => ({
           selector: text(y.selector),
+          selector_parts: y.selector_parts,
           length_m: num(y.length_m),
           runs: num(y.runs),
           share_pct: Math.round((num(y.length_m) / measured) * 100),
@@ -3391,6 +3400,8 @@ export async function bill(input: CommandInput): Promise<string> {
       ? undefined
       : ownerLabels(readJson(input, ownerFile, '--owner-labels', 1024 * 1024));
   if (input.values.check !== undefined) return billCheck(input, owner);
+  const colourWithin = colourWithinOf(str(input.values, 'colour-within'));
+  const display = { owner, colourWithin };
   const word = owner?.word ?? ((key: string) => key);
   const prose = owner?.prose ?? ((text: string) => text);
   if (input.values.against !== undefined)
@@ -3649,7 +3660,7 @@ export async function bill(input: CommandInput): Promise<string> {
         : null;
     if (!resembledKeys.has(filed.key) || !by) resembledKeys.set(filed.key, by);
   };
-  const filedSelectors = new Map<string, Set<string>>();
+  const filedSelectors = new Map<string, SelectorRef[]>();
   const sumFails: string[] = [];
   for (const s of sheets) {
     if (!s.measured) continue;
@@ -3681,8 +3692,8 @@ export async function bill(input: CommandInput): Promise<string> {
       const filed = filedRow(assign, u);
       if (!filed) continue;
       noteResembled(filed, u, s.doc);
-      const selectors = filedSelectors.get(filed.key) ?? new Set<string>();
-      selectors.add(text(u.selector));
+      const selectors = filedSelectors.get(filed.key) ?? [];
+      for (const part of rowSelectors(u)) selectors.push(part);
       filedSelectors.set(filed.key, selectors);
       const line = lineOf(s.floor, filed.system, w.unsized, filed.key);
       line.length += num(u.length_m);
@@ -4915,7 +4926,7 @@ export async function bill(input: CommandInput): Promise<string> {
   // Unassigned colours: each sheet's, in no total.
   const unassigned: Cell[][] = [];
   const boxedUnassigned: Cell[][] = [];
-  const systemRows = new Set<number>();
+  const selectorSources = new Map<number, SelectorRef[]>();
   let unassignedAll = 0;
   let unassignedStyles = false;
   const colours = new Set<string>();
@@ -4928,7 +4939,8 @@ export async function bill(input: CommandInput): Promise<string> {
         colours.add(rowKey(u));
         unassignedStyles ||= u.style_remainder === true;
       }
-      if (text(u.asked_as)) systemRows.add(unassigned.length);
+      if (text(u.asked_as) || u.layer === u.selector)
+        selectorSources.set(unassigned.length, rowSelectors(u));
       unassigned.push([
         s.floor,
         s.file,
@@ -5073,6 +5085,11 @@ export async function bill(input: CommandInput): Promise<string> {
   );
   filingRow[11] = [
     filingText(rulesUsed, word),
+    ...(colourWithin !== COLOUR_WITHIN
+      ? [
+          `${word('--colour-within')} ${colourWithin} (${word('default')} ${COLOUR_WITHIN})`,
+        ]
+      : []),
     ...legendStyles.map(
       (s) => `${word('--legend-style-m')} ${s.metres} (${s.sheet}, ${s.floor})`,
     ),
@@ -5393,14 +5410,17 @@ export async function bill(input: CommandInput): Promise<string> {
           .map((y) => ({
             floor: s.floor,
             key: rowKey(y),
-            selector: text(y.selector),
+            selectors: selectorRefs(text(y.selector), {
+              system: true,
+              parts: y.selector_parts,
+            }),
           })),
       );
       const on = new Set(asked.map((a) => a.floor));
       return {
         system,
         code: asked[0]?.key ?? system,
-        selectors: new Set(asked.map((a) => a.selector).filter(Boolean)),
+        selectors: asked.flatMap((a) => a.selectors).filter((r) => r.selector),
         floors: floors
           .filter((floor) => on.has(floor))
           .map((floor): [string, number] => [
@@ -5412,7 +5432,7 @@ export async function bill(input: CommandInput): Promise<string> {
     ...[...heldTargets, ...refiled, ...lowered].map(({ key, system }) => ({
       system,
       code: hexOf(key) ?? key,
-      selectors: filedSelectors.get(key) ?? new Set([key]),
+      selectors: filedSelectors.get(key) ?? [{ selector: key }],
       floors: floors.map((floor): [string, number] => [
         floor,
         netOf(floor, (l) => l.filed === key),
@@ -5427,7 +5447,7 @@ export async function bill(input: CommandInput): Promise<string> {
     sharedIds: identity.shared,
     pointCounts: identity.points,
     lang,
-    owner,
+    ...display,
     pricingM,
     pricingSheet: storeys.size ? w.summary : w.bill,
     totalDifferences: extraTotalDifferences(extraSheets, pricingM),
@@ -5482,7 +5502,7 @@ export async function bill(input: CommandInput): Promise<string> {
         ? [
             {
               code: key,
-              selectors: filedSelectors.get(key) ?? new Set([key]),
+              selectors: filedSelectors.get(key) ?? [{ selector: key }],
               system: r.system,
               distance: r.distance,
               within: r.within,
@@ -5500,7 +5520,7 @@ export async function bill(input: CommandInput): Promise<string> {
     ),
     legendFiled: [...legendFiled].map(([key, f]) => ({
       code: f.code,
-      selectors: filedSelectors.get(key) ?? new Set([key]),
+      selectors: filedSelectors.get(key) ?? [{ selector: key }],
       row: f.row,
       floors: floors
         .map((floor): [string, number] => [
@@ -5551,14 +5571,18 @@ export async function bill(input: CommandInput): Promise<string> {
       for (const [i, row] of sheet.rows.entries()) {
         if (sheet.rowKinds?.[i] === 'total') continue;
         const selector = text(source.rows[i]?.[2]);
-        const fields = selectorList(selector, owner, systemRows.has(i));
+        const fields = (selectorSources.get(i) ?? [{ selector }]).map((ref) =>
+          selectorFields(ref, display),
+        );
         if (owner) {
           row[2] = selector;
           if (i >= unassigned.length) row[10] = source.rows[i]?.[10] ?? null;
         }
         for (const [j, key] of keys.entries()) {
-          const values = fields.map((f) => f[key]).filter(Boolean);
-          row[offset + j] = values.join(' / ') || null;
+          const values = fields.map((f) => f[key]);
+          row[offset + j] = values.some(Boolean)
+            ? values.map((v) => v ?? '-').join(' / ')
+            : null;
         }
       }
     }
@@ -5827,6 +5851,9 @@ export async function bill(input: CommandInput): Promise<string> {
       workbook: xlsxPath,
       ...(saved ? { saved } : {}),
       workbook_sheets: workbookSheets,
+      ...(colourWithin !== COLOUR_WITHIN
+        ? { colour_within: colourWithin }
+        : {}),
       set_total_m: setMetres,
       ...(storeys.size ? { building_total_m: round(buildingM, 1) } : {}),
       ...(anyOutside
@@ -5942,15 +5969,7 @@ export async function bill(input: CommandInput): Promise<string> {
       {
         key: 'ask_selectors',
         rows: answer.askSelectors,
-        columns: [
-          'code',
-          'answer_row',
-          'selector',
-          'layer',
-          'hex',
-          'colour_key',
-          'owner_label',
-        ],
+        columns: null,
       },
       { key: 'answer', rows: answer.rows, columns: ['kind', 'code', 'text'] },
     ],
@@ -5988,11 +6007,11 @@ export async function bill(input: CommandInput): Promise<string> {
     feet.tables = feet.tables.map((t, i) => {
       if (t.key === 'legend_overrides' || t.key === 'ask_selectors')
         return view.tables?.[i] ?? t;
-      if (t.key !== 'answer' || !owner) return t;
+      if (t.key !== 'answer') return t;
       const rows = t.rows.map((row, index) => {
         const original = answer.rows[index];
-        return original?.feet
-          ? { ...row, code: original.code, text: original.feet }
+        return original
+          ? { ...row, code: original.code, text: original.feet ?? row.text }
           : row;
       });
       return { ...t, rows };

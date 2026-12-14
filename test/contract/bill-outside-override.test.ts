@@ -156,7 +156,7 @@ before(async () => {
   );
 });
 
-it('keeps the 0.4.1 bill output, cells and stamp without an override', async () => {
+it('matches the bill output, cells and stamp without an override', async () => {
   const r = await bill(
     'F1=code.json',
     'F2=he.json',
@@ -177,8 +177,8 @@ it('keeps the 0.4.1 bill output, cells and stamp without an override', async () 
       sha(JSON.stringify([sheets, [...properties]])),
     ],
     [
-      '3ac95f4b6d388cbe4022c153ee6d14ce12bda1500441d967d93bf3cae4a470e8',
-      '0e5c092505ace5b356ff2e55c3f057f31a51071cac71bf760f047b5771bb5d2a',
+      'f90a61d324a87839061ee65b669cd7c14f89dd093494122d4c4409ceabe0b375',
+      '5c645268f9afc70cda4e7c3429314f040c8d9d2cb18cf02c0375f138feb7929c',
     ],
   );
 });

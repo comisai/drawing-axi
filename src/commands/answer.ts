@@ -49,8 +49,12 @@ import type { NotesDiffer } from './notes.ts';
 import type { LegendOverride } from './outside.ts';
 import {
   type AskSelector,
-  type OwnerLabels,
-  selectorList,
+  COLOUR_WITHIN,
+  type ColourDisplay,
+  colourNames,
+  rowSelectors,
+  type SelectorRef,
+  selectorFields,
 } from './owner-labels.ts';
 import { captionWords, placedZeroOf } from './placed-zero.ts';
 
@@ -331,7 +335,7 @@ const WORDS = {
   },
 } as const;
 
-export interface AnswerInput {
+export interface AnswerInput extends ColourDisplay {
   pointCounts?: ReadonlyMap<string, number>;
   sharedIds?: import('./tag-identity.ts').TagIdentity['shared'];
   pricingM: number;
@@ -342,7 +346,6 @@ export interface AnswerInput {
     metres: number;
   }>;
   lang: Lang;
-  owner?: OwnerLabels | undefined;
   /** Each floor in bill order: its bill metres per storey and its storeys. */
   floors: ReadonlyArray<{ floor: string; metres: number; times: number }>;
   /** Each summary with the floor bill put it on. */
@@ -444,7 +447,7 @@ export interface AnswerInput {
    * row's text and their metres per floor.
    */
   legendFiled?: ReadonlyArray<{
-    selectors: ReadonlySet<string>;
+    selectors: readonly SelectorRef[];
     code: string;
     row: string;
     floors: Array<[string, number]>;
@@ -465,7 +468,7 @@ export interface AnswerInput {
    * with its distance and the setting, and their metres per floor.
    */
   resembled?: ReadonlyArray<{
-    selectors: ReadonlySet<string>;
+    selectors: readonly SelectorRef[];
     code: string;
     system: string;
     distance: number;
@@ -479,7 +482,7 @@ export interface AnswerInput {
   confirmed?: ReadonlyArray<{
     system: string;
     code: string;
-    selectors: ReadonlySet<string>;
+    selectors: readonly SelectorRef[];
     floors: Array<[string, number]>;
   }>;
   /** The titles of the sheets --sheet added. */
@@ -526,18 +529,24 @@ export function answerOf(a: AnswerInput): Answer {
   const askSelectors: AskSelector[] = [];
   const describe = (
     code: string,
-    selectors: ReadonlySet<string>,
-    answerRow: number | null | undefined,
+    selectors: readonly SelectorRef[],
+    from: AskSelector['from'],
+    answerRow: number | null = lines.length + 1,
     fallback = code,
-    system = false,
   ) => {
     const names = new Set<string>();
-    for (const selector of selectors) {
-      for (const fields of selectorList(selector, a.owner, system)) {
-        if (answerRow !== undefined)
-          askSelectors.push({ code, answer_row: answerRow, ...fields });
-        if (fields.owner_label) names.add(fields.owner_label);
-      }
+    const seen = new Set<string>();
+    for (const ref of selectors) {
+      if (seen.has(ref.selector)) continue;
+      seen.add(ref.selector);
+      const fields = selectorFields(ref, a);
+      askSelectors.push({
+        code,
+        ...(from ? { from } : {}),
+        answer_row: answerRow,
+        ...fields,
+      });
+      if (fields.owner_label) names.add(fields.owner_label);
     }
     return names.size ? [...names].join(' / ') : fallback;
   };
@@ -597,8 +606,7 @@ export function answerOf(a: AnswerInput): Answer {
     labels: [] as string[],
     key,
     leftOut: [] as string[],
-    selectors: new Set<string>(),
-    system: false,
+    selectors: [] as SelectorRef[],
   });
   const byCode = new Map<string, ReturnType<typeof fresh>>();
   for (const s of a.sheets)
@@ -613,8 +621,7 @@ export function answerOf(a: AnswerInput): Answer {
           : codeOf(selector);
       const e = byCode.get(code) ?? fresh(a.keyOf(u));
       byCode.set(code, e);
-      e.selectors.add(selector);
-      e.system ||= !!text(u.asked_as);
+      for (const part of rowSelectors(u)) e.selectors.push(part);
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
       // A legend row the summary's --legend box left out draws this line.
       for (const r of rows(s.doc, 'legend_left_out'))
@@ -641,7 +648,6 @@ export function answerOf(a: AnswerInput): Answer {
       question: questionOf.get(e.key) ?? null,
       leftOut: e.leftOut,
       selectors: e.selectors,
-      system: e.system,
     }))
     .filter((c) => c.floors.length)
     .sort((x, y) => y.total - x.total);
@@ -690,14 +696,14 @@ export function answerOf(a: AnswerInput): Answer {
           : w.why[q.reason](q.rows);
     return w.evidence(name, amounts, labels, why, ask);
   };
-  for (const c of asked.slice(0, MAX_LINES)) {
+  for (const [index, c] of asked.entries()) {
     const name = describe(
       c.code,
       c.selectors,
-      lines.length + 1,
-      c.code,
-      c.system,
+      { table: 'unassigned', index },
+      index < MAX_LINES ? lines.length + 1 : null,
     );
+    if (index >= MAX_LINES) continue;
     colourLine('ask', c.code, c.floors, (amounts) =>
       c.question
         ? evidence(c, true, name, amounts)
@@ -705,21 +711,19 @@ export function answerOf(a: AnswerInput): Answer {
     );
     mustAsk.push(c.code);
   }
-  for (const c of asked.slice(MAX_LINES))
-    describe(c.code, c.selectors, null, c.code, c.system);
   if (asked.length > MAX_LINES)
     line('note', null, w.more(asked.length - MAX_LINES, w.colours));
   // Under the share asked about, a colour with labels along it is still
   // named, with its evidence: a note, not a question.
   const noted = rest.filter((c) => c.question);
-  for (const c of noted.slice(0, MAX_LINES)) {
+  for (const [index, c] of noted.entries()) {
     const name = describe(
       c.code,
       c.selectors,
-      a.owner ? lines.length + 1 : undefined,
-      c.code,
-      c.system,
+      { table: 'unassigned_labelled', index },
+      index < MAX_LINES ? lines.length + 1 : null,
     );
+    if (index >= MAX_LINES) continue;
     colourLine('note', c.code, c.floors, (amounts) =>
       evidence(c, false, name, amounts),
     );
@@ -923,12 +927,11 @@ export function answerOf(a: AnswerInput): Answer {
     line('note', null, w.more(notesDiffer.length - MAX_LINES, w.notesWord));
   // Colours filed by the legend's colour: always named, any length.
   const legendFiled = a.legendFiled ?? [];
-  for (const f of legendFiled) {
-    const name = describe(
-      f.code,
-      f.selectors,
-      a.owner ? lines.length + 1 : undefined,
-    );
+  for (const [index, f] of legendFiled.entries()) {
+    const name = describe(f.code, f.selectors, {
+      table: 'legend_filed',
+      index,
+    });
     colourLine('note', f.code, f.floors, (amounts) =>
       w.legendFiled(name, f.row, amounts),
     );
@@ -955,12 +958,8 @@ export function answerOf(a: AnswerInput): Answer {
   }
   // Colours filed by resemblance: always named, any length.
   const resembled = a.resembled ?? [];
-  for (const f of resembled) {
-    const name = describe(
-      f.code,
-      f.selectors,
-      a.owner ? lines.length + 1 : undefined,
-    );
+  for (const [index, f] of resembled.entries()) {
+    const name = describe(f.code, f.selectors, { table: 'resembled', index });
     colourLine('note', f.code, f.floors, (amounts) =>
       w.resembled(name, f.system, f.distance, f.within, amounts),
     );
@@ -993,7 +992,8 @@ export function answerOf(a: AnswerInput): Answer {
     labels: [...entry.labels].slice(0, LABELS_NAMED),
     name: describe(
       code,
-      entry.selectors,
+      [...entry.selectors].map((selector) => ({ selector })),
+      { table: 'excluded_runs', index: i },
       i < MAX_LINES ? lines.length + i + 1 : null,
     ),
   }));
@@ -1042,18 +1042,19 @@ export function answerOf(a: AnswerInput): Answer {
     const code = `${selector} (${inner}, ${width} m)`;
     const name = describe(
       code,
-      new Set([selector]),
+      [{ selector }],
+      undefined,
       lines.length + 1,
       selector,
     );
-    const ask = askSelectors.at(-1);
-    if (ask && !ask.owner_label)
-      ask.owner_label = ask.colour_key ?? ask.layer ?? selector;
-    line(
-      'ask',
+    const start = `${phrase('What are the')} ${count} ${phrase('framed pieces in')} ${name} (${phrase(inner)}, `;
+    const dimensions = `${width} ${phrase('m wide')}, ${round(m, 3)} m)?`;
+    lines.push({
+      kind: 'ask',
       code,
-      `${phrase('What are the')} ${count} ${phrase('framed pieces in')} ${name} (${phrase(inner)}, ${width} ${phrase('m wide')}, ${round(m, 3)} m)?`,
-    );
+      text: start + dimensions,
+      ...(a.owner ? { feet: start + feetText(dimensions) } : {}),
+    });
     mustAsk.push(code);
   }
   const aside = a.sheets.flatMap((s) =>
@@ -1114,13 +1115,13 @@ export function answerOf(a: AnswerInput): Answer {
     line('note', null, w.more(emptied.length - MAX_LINES, w.systemsWord));
   // What --confirm took in: the answer says whose word it rests on.
   const confirmed = a.confirmed ?? [];
-  for (const c of confirmed) {
+  for (const [index, c] of confirmed.entries()) {
     const name = describe(
       c.system,
       c.selectors,
+      { table: 'confirmed', index },
       lines.length + 1,
       c.code,
-      true,
     );
     colourLine('ask', c.system, c.floors, (amounts) =>
       w.confirmed(c.system, name, amounts),
@@ -1241,6 +1242,10 @@ export function answerOf(a: AnswerInput): Answer {
     ...(a.legendStyles?.length ? { legend_style_m: a.legendStyles } : {}),
     ...(aside.length ? { set_aside: { total_m: asideM, groups: aside } } : {}),
     ask_over_pct: a.askOver,
+    colour_names: colourNames(a.owner),
+    ...(a.colourWithin !== COLOUR_WITHIN
+      ? { colour_within: a.colourWithin }
+      : {}),
     ...(boxed.length
       ? {
           excluded_runs: boxed.map((c) => ({
@@ -1395,7 +1400,19 @@ export function answerOf(a: AnswerInput): Answer {
     ...(askSelectors.length ? { ask_selectors: askSelectors } : {}),
     lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
   });
-  return { rows: lines, json, buildingM, mustAsk, askSelectors, placedZero };
+  // Preserve the exact selector in JSON while keeping the XML property valid.
+  const xmlSafe = json.replace(
+    /[\ufffe\uffff]/g,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16)}`,
+  );
+  return {
+    rows: lines,
+    json: xmlSafe,
+    buildingM,
+    mustAsk,
+    askSelectors,
+    placedZero,
+  };
 }
 
 /**

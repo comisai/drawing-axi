@@ -336,8 +336,11 @@ drawing-axi bill G=site.json --owner-labels words.json --xlsx priced.xlsx
 drawing-axi bill --check priced.xlsx
 ```
 
-Match each colour question to the `ask_selectors` rows with its `answer_row`, counting the answer table from 1.
+Even without a file, match each colour to its `ask_selectors` rows. Follow `answer_row`, counting the answer table from 1. A null means the line was left out or the older workbook has no link.
 Read the linked line’s `kind`. A `note` names a colour filed by the legend, filed by resemblance or labelled below the threshold. Ask only about `ask` lines and the remaining codes in `must_ask`.
+Read the length once from the stamped answer at `answer[row.from.table][row.from.index].floors`, even when several selectors share it. Unnamed framed kinds have no table link.
+Use `colour_name` for the colour and `purpose` for the layer. A purpose may itself contain parentheses. The answer’s `colour_names` includes names with no measured row.
+To use exact colours, add swatches such as `"palette": {"teal": ["#007ca5", "#00a57c"]}` to the file and give `bill --colour-within 0`. Otherwise the default naming distance is 128 in 8-bit RGB.
 Keep the selector for filing. Give the owner the label and the measured length, then ask what the layer represents.
 For example, “The pink outline measures 8 m on the ground floor. What does it mark, and should we include it?”
 If the workbook already exists, `drawing-axi bill --check priced.xlsx --owner-labels words.json` gives the labels without changing the file.
