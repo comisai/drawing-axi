@@ -557,6 +557,7 @@ export function sizeRuns(
   for (const [at, label] of candidates.entries()) {
     const rank = { best: Infinity, next: Infinity };
     const voting = at < labels.length;
+    let mismatch: { run: SizedRun; score: number } | undefined;
     const cx = (label.x0 + label.x1) / 2;
     const cy = (label.y0 + label.y1) / 2;
     const reach =
@@ -592,14 +593,18 @@ export function sizeRuns(
       const candidate = out[index] as SizedRun;
       const score = fit(label, cx, cy, candidate, { reach: inspect + EPS });
       if (!Number.isFinite(score)) continue;
-      // A bound system code can neither vote for nor veto another group.
+      // A bound code belongs with its own group if it has a fit there.
+      // Otherwise it still warns against carrying a different size.
       if (
         label.code &&
         bound.has(label.code) &&
         score >= 1 &&
         codes[candidate.group] !== label.code
-      )
+      ) {
+        if (guard && (!mismatch || score < mismatch.score))
+          mismatch = { run: candidate, score };
         continue;
+      }
       if (guard) {
         if (score < rank.best) {
           rank.next = rank.best;
@@ -670,6 +675,12 @@ export function sizeRuns(
     }
     if (!voting) continue;
     if (best < 0) {
+      if (mismatch && !refused.has(label)) {
+        const { run, score } = mismatch;
+        const list = evidence.get(run) ?? [];
+        list.push({ label, score, rank: { best: score, next: Infinity } });
+        evidence.set(run, list);
+      }
       placed?.missed?.push(label);
       continue;
     }
