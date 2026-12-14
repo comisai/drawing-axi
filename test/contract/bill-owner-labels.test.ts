@@ -248,6 +248,8 @@ it('rejects malformed owner dictionaries before writing the workbook', async () 
   for (const data of [
     { colours: { red: 2 } },
     { colours: { missing: 'unknown' } },
+    { colours: { cyan: 'unused\uffff' } },
+    { palette: { 'unused\ufffe': '#000000' } },
     { palette: [] },
     { palette: { grey: [] } },
     { palette: { red: ['#ff0000', '#fff'] } },
@@ -513,6 +515,18 @@ it('keeps layer names and display labels literal when converting measured length
   assert.equal(cells?.find((c) => c.ref === 'D2')?.value, '39.37');
   assert.equal(cells?.find((c) => c.ref === 'K2')?.value, 'Level 3 m');
   assert.equal(cells?.find((c) => c.ref === 'N2')?.value, 'rouge (Level 3 m)');
+  const plain = await ok(
+    '1=level.json',
+    '--units',
+    'ft',
+    '--xlsx',
+    'plain-level.xlsx',
+  );
+  const [ask] = rowsOf(plain, 'ask_selectors');
+  assert.equal(
+    rowsOf(plain, 'answer')[Number(ask?.answer_row) - 1]?.code,
+    selector,
+  );
 });
 
 it('keeps individual colours in a joined system and preserves plus signs in layer names', async () => {
@@ -571,6 +585,36 @@ it('keeps individual colours in a joined system and preserves plus signs in laye
       ['Q', '#00ffff', 'turquoise (limite)'],
     ],
   );
+});
+
+it('keeps a gap for a joined selector outside the palette', async () => {
+  const selector = 'A@#007ca5+B@#ff0000';
+  save(
+    'gap.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      excluded_runs: [],
+      unassigned: [],
+      totals: { assigned: 20, unassigned: 0 },
+      systems: [{ ...sheet.systems[0], selector, asked: 'one label' }],
+    }),
+  );
+  const doc = await ok(
+    '1=gap.json',
+    '--colour-within',
+    '0',
+    '--xlsx',
+    'gap.xlsx',
+  );
+  assert.deepEqual(
+    rowsOf(doc, 'ask_selectors').map((s) => s.colour_key),
+    [null, 'red'],
+  );
+  const cells = book('gap.xlsx').sheets.find(
+    (s) => s.name === 'Unassigned',
+  )?.cells;
+  assert.ok(cells?.some((c) => c.value === '- / red'));
 });
 
 it('links each question to its own selectors when codes coincide', async () => {

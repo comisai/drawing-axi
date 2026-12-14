@@ -242,12 +242,13 @@ for (const o of conventions()) {
       0x007ca5,
       [0x00a57c, 'C'],
       0x123456,
-      [0x808080, 'D'],
+      [0x808080, 'Top Solid'],
     ]);
     // Older summaries may name a layer alone.
-    doc.unassigned.find((r: { layer: string }) => r.layer === 'D').selector =
-      'D';
-    const layers = { C: 'edge', D: 'outline (upper)' };
+    doc.unassigned.find(
+      (r: { layer: string }) => r.layer === 'Top Solid',
+    ).selector = 'Top Solid';
+    const layers = { C: 'edge', Top: 'other', 'Top Solid': 'outline (upper)' };
     const a = await bill({ layers }, '--ask-over', '0');
     const fields = (answer: Record<string, unknown>) =>
       Object.fromEntries(
@@ -266,7 +267,7 @@ for (const o of conventions()) {
       '#007ca5': [null, null, null, '#007ca5'],
       '#00a57c': [null, null, 'edge', 'edge'],
       '#123456': ['grey', 'grey', null, 'grey'],
-      D: [null, null, 'outline (upper)', 'outline (upper)'],
+      'Top Solid': [null, null, 'outline (upper)', 'outline (upper)'],
     });
     const exact = await bill(
       {

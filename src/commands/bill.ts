@@ -4922,7 +4922,7 @@ export async function bill(input: CommandInput): Promise<string> {
   // Unassigned colours: each sheet's, in no total.
   const unassigned: Cell[][] = [];
   const boxedUnassigned: Cell[][] = [];
-  const systemRows = new Set<number>();
+  const selectorSources = new Map<number, { system: boolean; layer: string }>();
   let unassignedAll = 0;
   let unassignedStyles = false;
   const colours = new Set<string>();
@@ -4935,7 +4935,11 @@ export async function bill(input: CommandInput): Promise<string> {
         colours.add(rowKey(u));
         unassignedStyles ||= u.style_remainder === true;
       }
-      if (text(u.asked_as)) systemRows.add(unassigned.length);
+      if (text(u.asked_as) || u.layer === u.selector)
+        selectorSources.set(unassigned.length, {
+          system: !!text(u.asked_as),
+          layer: text(u.layer),
+        });
       unassigned.push([
         s.floor,
         s.file,
@@ -5563,14 +5567,16 @@ export async function bill(input: CommandInput): Promise<string> {
       for (const [i, row] of sheet.rows.entries()) {
         if (sheet.rowKinds?.[i] === 'total') continue;
         const selector = text(source.rows[i]?.[2]);
-        const fields = selectorList(selector, display, systemRows.has(i));
+        const fields = selectorList(selector, display, selectorSources.get(i));
         if (owner) {
           row[2] = selector;
           if (i >= unassigned.length) row[10] = source.rows[i]?.[10] ?? null;
         }
         for (const [j, key] of keys.entries()) {
-          const values = fields.map((f) => f[key]).filter(Boolean);
-          row[offset + j] = values.join(' / ') || null;
+          const values = fields.map((f) => f[key]);
+          row[offset + j] = values.some(Boolean)
+            ? values.map((v) => v ?? '-').join(' / ')
+            : null;
         }
       }
     }
@@ -5995,11 +6001,11 @@ export async function bill(input: CommandInput): Promise<string> {
     feet.tables = feet.tables.map((t, i) => {
       if (t.key === 'legend_overrides' || t.key === 'ask_selectors')
         return view.tables?.[i] ?? t;
-      if (t.key !== 'answer' || !owner) return t;
+      if (t.key !== 'answer') return t;
       const rows = t.rows.map((row, index) => {
         const original = answer.rows[index];
-        return original?.feet
-          ? { ...row, code: original.code, text: original.feet }
+        return original
+          ? { ...row, code: original.code, text: original.feet ?? row.text }
           : row;
       });
       return { ...t, rows };

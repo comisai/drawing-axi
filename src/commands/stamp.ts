@@ -521,7 +521,7 @@ function answerFields(
       return selectorList(
         selector,
         { owner, colourWithin },
-        !Array.isArray(doc.ask_selectors),
+        { system: !Array.isArray(doc.ask_selectors), layer: r.layer },
       ).map((fields) => ({
         code: r.code,
         ...(linked ? { from: { table, index } } : {}),

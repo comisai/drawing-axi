@@ -531,12 +531,12 @@ export function answerOf(a: AnswerInput): Answer {
     from: AskSelector['from'],
     answerRow: number | null = lines.length + 1,
     fallback = code,
-    system = false,
+    source: { system?: boolean; layer?: string } = {},
   ) => {
     const names = new Set<string>();
     const seen = new Set<string>();
     for (const selector of selectors) {
-      for (const fields of selectorList(selector, a, system)) {
+      for (const fields of selectorList(selector, a, source)) {
         if (seen.has(fields.selector)) continue;
         seen.add(fields.selector);
         askSelectors.push({
@@ -608,6 +608,7 @@ export function answerOf(a: AnswerInput): Answer {
     leftOut: [] as string[],
     selectors: new Set<string>(),
     system: false,
+    layer: '',
   });
   const byCode = new Map<string, ReturnType<typeof fresh>>();
   for (const s of a.sheets)
@@ -624,6 +625,7 @@ export function answerOf(a: AnswerInput): Answer {
       byCode.set(code, e);
       e.selectors.add(selector);
       e.system ||= !!text(u.asked_as);
+      if (layer === selector) e.layer = layer;
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
       // A legend row the summary's --legend box left out draws this line.
       for (const r of rows(s.doc, 'legend_left_out'))
@@ -651,6 +653,7 @@ export function answerOf(a: AnswerInput): Answer {
       leftOut: e.leftOut,
       selectors: e.selectors,
       system: e.system,
+      layer: e.layer,
     }))
     .filter((c) => c.floors.length)
     .sort((x, y) => y.total - x.total);
@@ -706,7 +709,7 @@ export function answerOf(a: AnswerInput): Answer {
       { table: 'unassigned', index },
       index < MAX_LINES ? lines.length + 1 : null,
       c.code,
-      c.system,
+      c,
     );
     if (index >= MAX_LINES) continue;
     colourLine('ask', c.code, c.floors, (amounts) =>
@@ -728,7 +731,7 @@ export function answerOf(a: AnswerInput): Answer {
       { table: 'unassigned_labelled', index },
       index < MAX_LINES ? lines.length + 1 : null,
       c.code,
-      c.system,
+      c,
     );
     if (index >= MAX_LINES) continue;
     colourLine('note', c.code, c.floors, (amounts) =>
@@ -1126,7 +1129,7 @@ export function answerOf(a: AnswerInput): Answer {
       { table: 'confirmed', index },
       lines.length + 1,
       c.code,
-      true,
+      { system: true },
     );
     colourLine('ask', c.system, c.floors, (amounts) =>
       w.confirmed(c.system, name, amounts),

@@ -8,6 +8,8 @@ import { NO_LAYER, selectorParts } from './common.ts';
 export const COLOUR_WITHIN = 128;
 const MAX_KEYS = 64;
 const MAX_SWATCHES = 64;
+// XML 1.0 excludes these code points even in escaped element text.
+const INVALID_XML = /[\ufffe\uffff]/u;
 type Palette = ReadonlyMap<string, readonly number[]>;
 const PALETTE: Palette = new Map([
   ['black', [0x000000]],
@@ -97,8 +99,10 @@ export function ownerLabels(doc: Record<string, unknown>): OwnerLabels {
       if (
         !k.trim() ||
         k.length > 160 ||
+        INVALID_XML.test(k) ||
         typeof v !== 'string' ||
         !v.trim() ||
+        INVALID_XML.test(v) ||
         v.length > 160
       )
         throw invalid();
@@ -117,6 +121,7 @@ export function ownerLabels(doc: Record<string, unknown>): OwnerLabels {
       !key ||
       key !== key.trim() ||
       key.length > 160 ||
+      INVALID_XML.test(key) ||
       visibleString(key) !== key ||
       !swatches.length ||
       swatches.length > MAX_SWATCHES
@@ -169,9 +174,14 @@ export interface ColourDisplay {
 function selectorFields(
   selector: string,
   { owner, colourWithin }: ColourDisplay,
+  layerOnly = false,
 ) {
-  const parts = selectorParts(selector);
-  const bare = parts.layer.startsWith('#') ? parseColor(parts.layer) : null;
+  // A saved layer name may itself end in a style word such as "solid".
+  const parts = layerOnly
+    ? { layer: selector, color: null }
+    : selectorParts(selector);
+  const bare =
+    !layerOnly && parts.layer.startsWith('#') ? parseColor(parts.layer) : null;
   const colour = parts.color ?? bare;
   const hex = colour === null ? null : colorHex(colour);
   const layer =
@@ -208,8 +218,9 @@ function selectorFields(
 export function selectorList(
   selector: string,
   display: ColourDisplay,
-  system = false,
+  { system, layer }: { system?: boolean; layer?: string } = {},
 ) {
+  if (selector === layer) return [selectorFields(selector, display, true)];
   if (!system || !selector.includes('+'))
     return [selectorFields(selector, display)];
   const parts = selector.split('+');
