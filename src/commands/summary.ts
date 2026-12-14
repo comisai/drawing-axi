@@ -1369,10 +1369,12 @@ export async function summary(input: CommandInput): Promise<string> {
   // Each reading command runs on the page already read, and its --save
   // record is kept in memory. A command that cannot answer leaves a gap.
   const gaps: string[] = [];
+  const countedLayers = new Set<number>();
   const run = async (
     command: (i: CommandInput) => string | Promise<string>,
     values: Values,
     key: string,
+    countLayers = false,
   ): Promise<Json | null> => {
     const args = { ...shared, ...values };
     // Area saves include the file name. Only the nested command's inputs
@@ -1395,7 +1397,13 @@ export async function summary(input: CommandInput): Promise<string> {
       // Use the exact page whose bytes supplied the step key, even if
       // another process replaces the PDF while this summary is running.
       if (command === area && inTime()) area(nested, sourcePage);
-      else if (command === measure) measure(nested, pipePage, sheet);
+      else if (command === measure)
+        measure(
+          nested,
+          pipePage,
+          sheet,
+          countLayers && skipped.length ? countedLayers : undefined,
+        );
       else if (command === layers) layers(nested, pipePage, sheet);
       else await command(nested);
     } catch (error) {
@@ -2070,6 +2078,7 @@ export async function summary(input: CommandInput): Promise<string> {
             ...sizing,
           },
           'measure',
+          true,
         )
       : null;
   // What the boxes left out: the same groups measured without them, saved
@@ -2368,6 +2377,7 @@ export async function summary(input: CommandInput): Promise<string> {
         measure,
         { group: groups, bands: hasBands, ...own, exclude, ...sizing },
         `view ${i + 1}`,
+        !view.detail,
       );
       const symbolsDoc = await run(
         symbolParts,
@@ -3839,11 +3849,7 @@ export async function summary(input: CommandInput): Promise<string> {
     const frames = new Set(points.tags.map((t) => t.frame?.layer));
     for (const [i, layer] of sheet.layers.entries())
       if (frames.has(layer.name)) priority.add(i);
-    const counted = new Set(
-      [...rows(measureDoc, 'run_labels'), ...planLabels].map((r) =>
-        text(r.label),
-      ),
-    );
+    for (const layer of countedLayers) priority.add(layer);
     const rooms = new Set(
       spaces.map((s) => countText(text(s.room))).filter(Boolean),
     );
@@ -3851,11 +3857,7 @@ export async function summary(input: CommandInput): Promise<string> {
       const x = (l.x0 + l.x1) / 2,
         y = (l.y0 + l.y1) / 2;
       if (inLegend(l, 0) || excluded.some((b) => inBox(b, x, y))) continue;
-      if (
-        tagged.has(`${x},${y}`) ||
-        counted.has(l.text.trim()) ||
-        rooms.has(countText(l.text))
-      )
+      if (tagged.has(`${x},${y}`) || rooms.has(countText(l.text)))
         priority.add(l.layer);
     }
     priority.delete(-1);

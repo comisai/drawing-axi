@@ -15,7 +15,12 @@ import {
   turnOf,
 } from '../drawing/register.ts';
 import { segmentsOf } from '../drawing/runs.ts';
-import { type Scale, sheetScale, viewsApart } from '../drawing/scale.ts';
+import {
+  nominalPtPerM,
+  type Scale,
+  sheetScale,
+  viewsApart,
+} from '../drawing/scale.ts';
 import type { GroupedRun } from '../drawing/sizes.ts';
 import { AxiError } from '../errors.ts';
 import { bounded, render } from '../output/toon.ts';
@@ -408,8 +413,14 @@ export function overlap(input: CommandInput): string {
 
   // Keep all linework for registration. The length passes on both sides
   // must omit capped pieces just as summary does, before joining runs.
-  function pipes(sheet: Sheet, scale: Scale, excluded: Box[] = []): Sheet {
-    if (input.values['no-items']) return sheet;
+  function plan(sheet: Sheet, scale: Scale, excluded: Box[] = []) {
+    const original = {
+      sheet,
+      metres: (run: GroupedRun) => run.length / scale.ptPerM,
+      total: (runs: GroupedRun[]) =>
+        runs.reduce((sum, r) => sum + r.length, 0) / scale.ptPerM,
+    };
+    if (input.values['no-items']) return original;
     const apart = viewsApart(sheet, scale.ratio).filter(
       (v) =>
         !excluded.some((b) =>
@@ -417,10 +428,17 @@ export function overlap(input: CommandInput): string {
         ),
     );
     const { pipes } = readItems(input, sheet, scale, excluded, apart);
+    if (!apart.length) return { ...original, sheet: pipes };
+    const metres = (run: GroupedRun) => {
+      const view = apart.find((v) =>
+        inBox(v.box, (run.x0 + run.x1) / 2, (run.y0 + run.y1) / 2),
+      );
+      return run.length / (view ? nominalPtPerM(view.ratio) : scale.ptPerM);
+    };
     // A detail repeats its plan. Its frames have no plan scale and its
     // strokes must not become shared pipe at the main ratio.
     const detail = apart.filter((v) => v.detail).map((v) => v.box);
-    return detail.length
+    const filtered = detail.length
       ? {
           ...pipes,
           strokes: clipStrokes(pipes.strokes, {
@@ -429,14 +447,20 @@ export function overlap(input: CommandInput): string {
           }),
         }
       : pipes;
+    return {
+      sheet: filtered,
+      metres,
+      total: (runs: GroupedRun[]) =>
+        runs.reduce((sum, r) => sum + metres(r), 0),
+    };
   }
-  const generalPipes = pipes(general.sheet, gScale);
+  const generalPlan = plan(general.sheet, gScale);
   // The general sheet's own systems, for its length and for pipe of another system.
   const gSystems =
     which === 'groups'
       ? []
       : systemsOf(which, input, general.sheet, general.sheet.strokes, whole);
-  const gAll = centred(runsOf(generalPipes, gSystems, whole));
+  const gAll = centred(runsOf(generalPlan.sheet, gSystems, whole));
   const gByName = byName(gAll, gSystems);
 
   const tallies = new Map<string, Tally>();
@@ -449,8 +473,7 @@ export function overlap(input: CommandInput): string {
     return t;
   };
   for (const [name, runs] of gByName)
-    tallyOf(name).general =
-      runs.reduce((s, r) => s + r.length, 0) / gScale.ptPerM;
+    tallyOf(name).general = generalPlan.total(runs);
 
   /** Runs of the details placed so far, laid on the general sheet, by system. */
   const before = new Map<string, GroupedRun[]>();
@@ -469,7 +492,7 @@ export function overlap(input: CommandInput): string {
         .filter((p): p is LayerPick => p !== null),
     }));
     // In groups mode, the general sheet's systems are the first detail's, mapped.
-    const sameRuns = centred(runsOf(generalPipes, mapped, whole));
+    const sameRuns = centred(runsOf(generalPlan.sheet, mapped, whole));
     const sameByGroup = new Map<number, GroupedRun[]>();
     for (const r of sameRuns) {
       const l = sameByGroup.get(r.group);
@@ -480,25 +503,21 @@ export function overlap(input: CommandInput): string {
       generalNamed = true;
       for (const [index, runs] of sameByGroup)
         tallyOf((mapped[index] as Group).name).general =
-          runs.reduce((s, r) => s + r.length, 0) / gScale.ptPerM;
+          generalPlan.total(runs);
     }
     const prior = gScale.ptPerM / d.scale.ptPerM;
     const reg = placeOn(details.indexOf(d), prior);
     const fitted = reg !== null && reg.closeShare >= PLACED;
     const fell = fitted && collapsed(reg, prior, sheet);
     const placed = fitted && !fell;
-    const dRuns = runsOf(
-      pipes(sheet, d.scale, settings.area.exclude),
-      groups,
-      settings,
-    );
-    const dm = (pt: number) => pt / d.scale.ptPerM;
+    const detailPlan = plan(sheet, d.scale, settings.area.exclude);
+    const dRuns = runsOf(detailPlan.sheet, groups, settings);
     let sheetDetail = 0;
     let sheetShared = 0;
     const laidHere: Array<[string, GroupedRun]> = [];
     for (const run of dRuns) {
       const name = (groups[run.group] as Group).name;
-      const metres = dm(run.length);
+      const metres = detailPlan.metres(run);
       sheetDetail += metres;
       let same = 0;
       let at: GroupedRun | null = null;

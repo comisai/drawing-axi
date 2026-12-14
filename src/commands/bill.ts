@@ -794,10 +794,25 @@ function frameLines(
     .filter((s) => !fits.has(s.key))
     .concat(sheets.filter((s) => fits.has(s.key)));
   for (const s of ordered) {
-    // Kinds with the same outer dimensions can span several rows (for
-    // example, two different inset widths). Only earlier sheets can match.
-    const remaining = new Map<string, Set<Piece>>();
+    // Match all pens of one kind together so an exact repeat in a later
+    // row takes precedence over a nearby piece in an earlier row.
+    const matching = new Map<string, Json[]>();
     for (const r of rows(s.doc, 'items')) {
+      const group = JSON.stringify([
+        r.caption,
+        r.code,
+        r.section,
+        r.selector,
+        r.inner,
+        r.width_m,
+        r.inner_width_m,
+      ]);
+      const batch = matching.get(group) ?? [];
+      batch.push(r);
+      matching.set(group, batch);
+    }
+    for (const batch of matching.values()) {
+      const r = batch[0] as Json;
       const length =
         s.doc.item_nested === 'inner' && typeof r.inner_length_m === 'number'
           ? 'inner_length_m'
@@ -826,8 +841,7 @@ function frameLines(
         r.inner_width_m,
       ]);
       const earlier = seen.get(placeKey) ?? [];
-      const available = remaining.get(placeKey) ?? new Set(earlier);
-      remaining.set(placeKey, available);
+      const available = new Set(earlier);
       const added: Piece[] = [];
       let shared = 0,
         duplicates = 0;
@@ -845,14 +859,16 @@ function frameLines(
       };
       // Give an exact repeat priority over a nearby parallel neighbour,
       // regardless of PDF order. A used match cannot absorb a second copy.
-      const places = rows(r, 'places').flatMap((p) => {
-        if (!p.start || !p.end) return [];
-        const piece = {
-          start: register(p.start as Json),
-          end: register(p.end as Json),
-        };
-        return [{ piece, length: num(p[length]), ...closest(piece) }];
-      });
+      const places = batch
+        .flatMap((row) => rows(row, 'places'))
+        .flatMap((p) => {
+          if (!p.start || !p.end) return [];
+          const piece = {
+            start: register(p.start as Json),
+            end: register(p.end as Json),
+          };
+          return [{ piece, length: num(p[length]), ...closest(piece) }];
+        });
       for (const place of places.sort((a, b) => a.distance - b.distance)) {
         const same =
           place.match && available.has(place.match)
@@ -865,9 +881,12 @@ function frameLines(
         } else added.push(place.piece);
       }
       seen.set(placeKey, earlier.concat(added));
-      const fresh = num(r.count) - duplicates;
+      const fresh =
+        batch.reduce((n, row) => n + num(row.count), 0) - duplicates;
       item.count += fresh;
-      if (fresh) item.length += num(r[length]) - shared;
+      if (fresh)
+        item.length +=
+          batch.reduce((n, row) => n + num(row[length]), 0) - shared;
       item.sheets.add(nameOf(s));
       framed.set(key, item);
     }

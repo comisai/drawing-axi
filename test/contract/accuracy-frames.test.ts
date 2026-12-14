@@ -618,6 +618,7 @@ it('keeps compatible key and catalogue captions and ignores inner caps as bars i
 it('keeps enlarged detail frames out of shared pipe and matches a double outline before its neighbour', async () => {
   const { dir, run, read } = accuracyCli();
   const length = 5,
+    neighbour = length + 0.1,
     inset = 0.04,
     runM = 10;
   const options = ['--item-nested', 'inner', '--item', 'PARTS@#0040d9=Named'];
@@ -625,15 +626,13 @@ it('keeps enlarged detail frames out of shared pipe and matches a double outline
     const c = registrationGrid();
     c.layer('PARTS').pen(0x0040d9, 0.6);
     c.line(180, 255, 180 + runM * m, 255);
-    if (file === 'b') frame(c, 170, 354, length, 0.2);
-    frame(c, 170, 360, length, 0.2);
-    frame(
-      c,
-      170 + inset * m,
-      360 + inset * m,
-      length - 2 * inset,
-      0.2 - 2 * inset,
-    );
+    function double(y: number, l: number, pen: number) {
+      c.pen(0x0040d9, pen);
+      frame(c, 170, y, l, 0.2);
+      frame(c, 170 + inset * m, y + inset * m, l - 2 * inset, 0.2 - 2 * inset);
+    }
+    if (file === 'b') double(354, neighbour, 0.35);
+    double(360, length, 0.6);
     frame(c, 170, 740, 2 * 2, 0.2 * 2);
     c.end()
       .grey(0)
@@ -679,7 +678,7 @@ it('keeps enlarged detail frames out of shared pipe and matches a double outline
   assert.equal(rows.find((r) => r.basis === 'counted items')?.quantity, 2);
   assert.equal(
     rows.find((r) => r.basis === 'measured items')?.quantity,
-    2 * length - 2 * inset,
+    length + neighbour - 4 * inset,
   );
   assert.equal(rows.at(-1)?.quantity, runM);
 });
@@ -708,10 +707,11 @@ it('keeps conflicting named pieces out of measured pipe and colour questions', a
   }
 });
 
-it('distinguishes unnamed inset widths in the owner questions', async () => {
+it('distinguishes unnamed inset widths and pens in the owner questions', async () => {
   const { dir, run, read } = accuracyCli();
   const c = new Content().layer('PARTS').pen(0x0040d9, 0.6);
-  for (const [i, d] of [0.03, 0.04].entries()) {
+  for (const [i, d] of [0.03, 0.04, 0.04].entries()) {
+    if (i === 2) c.pen(0x0040d9, 0.35);
     const y = 180 + i * 60;
     frame(c, 150, y, 5, 0.2);
     frame(c, 150 + d * m, y + d * m, 5 - 2 * d, 0.2 - 2 * d);
@@ -720,7 +720,7 @@ it('distinguishes unnamed inset widths in the owner questions', async () => {
   writeFileSync(join(dir, 's.pdf'), sheet(c));
   await run('summary', 's.pdf', '--save', 's.json');
   const doc = read('s.json');
-  assert.equal(doc.framed_unnamed.length, 2);
+  assert.equal(doc.framed_unnamed.length, 3);
   await run('bill', '1=s.json', '--xlsx', 'b.xlsx');
   const answer = JSON.parse(
     readAnswer(
@@ -728,4 +728,158 @@ it('distinguishes unnamed inset widths in the owner questions', async () => {
     ) ?? '',
   );
   assert.equal(new Set(answer.must_ask).size, doc.framed_unnamed.length);
+});
+
+it('reads an outer sample before an inner override and refuses any two written codes', async () => {
+  const { dir, run, read } = accuracyCli();
+  for (const conflict of [false, true]) {
+    const c = new Content().layer('OUTER').grey(0, 0.6);
+    frame(c, 150, 220, 5, 0.2);
+    frame(c, 750, 100, 2, 0.2);
+    const comments = [
+      { text: 'X1 Assembly', x0: 814, x1: 864, y0: 99, y1: 107 },
+    ];
+    if (conflict) {
+      frame(c, 750, 160, 2, 0.2);
+      comments.push(
+        { text: 'Assembly 200', x0: 814, x1: 872, y0: 159, y1: 167 },
+        { text: 'Y1', x0: 180, x1: 192, y0: 211, y1: 217 },
+        { text: 'Y1 Assembly 200', x0: 810, x1: 910, y0: 490, y1: 498 },
+      );
+    }
+    c.end().layer('INSET').grey(0, 0.6);
+    frame(c, 150 + 0.04 * m, 220 + 0.04 * m, 4.92, 0.12);
+    c.end();
+    writeFileSync(join(dir, 's.pdf'), sheet(c, comments));
+    await run(
+      'summary',
+      's.pdf',
+      '--key',
+      '730,90,880,180',
+      '--item',
+      'INSET@#000000=Other',
+      '--save',
+      's.json',
+    );
+    const doc = read('s.json');
+    if (conflict) {
+      assert.equal(doc.items, undefined);
+      assert.equal(doc.framed_skipped[0].reason, 'conflicting names');
+    } else {
+      assert.equal(doc.items[0].caption, 'Assembly');
+      assert.equal(doc.items[0].basis, 'sample');
+      assert.equal(doc.items[0].selector, 'OUTER@#000000');
+    }
+  }
+});
+
+it('measures only untouched layerless strokes when a nearby piece has conflicting codes', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = registrationGrid().grey(0, 0.6);
+  const length = 5;
+  frame(c, 170, 360, length, 0.2);
+  frame(c, 170, 470, length, 0.2);
+  const data = sheet(c, [
+    { text: 'X1', x0: 190, x1: 200, y0: 350, y1: 356 },
+    { text: 'Y1', x0: 220, x1: 230, y0: 350, y1: 356 },
+    { text: 'X1 Assembly 200', x0: 810, x1: 910, y0: 490, y1: 498 },
+    { text: 'Y1 Assembly 200', x0: 810, x1: 910, y0: 510, y1: 518 },
+  ]);
+  const group = 'R=(no layer)@#000000';
+  for (const f of ['a', 'b']) writeFileSync(join(dir, `${f}.pdf`), data);
+  await run('summary', 'a.pdf', '--system', group, '--save', 's.json');
+  const doc = read('s.json');
+  assert.equal(doc.totals.assigned, length);
+  assert.equal(
+    doc.framed_skipped.find(
+      (r: { reason: string }) => r.reason === 'conflicting names',
+    ).count,
+    1,
+  );
+  await run('overlap', 'a.pdf', 'b.pdf', '--group', group, '--save', 'o.json');
+  assert.equal(read('o.json').details[0].shared_m, length);
+});
+
+it('uses the scale of a second plan for retained outlines in both passes', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = registrationGrid().layer('OTHER').grey(0, 0.6);
+  const length = 5;
+  frame(c, 170, 740, length * 2, 0.2 * 2);
+  c.end()
+    .grey(0)
+    .text('MAIN PLAN SCALE 1:100', 120, 170)
+    .text('ROOF PLAN SCALE 1:50', 170, 770);
+  const data = sheet(c);
+  for (const f of ['a', 'b']) {
+    writeFileSync(join(dir, `${f}.pdf`), data);
+    await run(
+      'summary',
+      `${f}.pdf`,
+      '--system',
+      'R=OTHER',
+      '--save',
+      `${f}.json`,
+    );
+    const doc = read(`${f}.json`);
+    assert.equal(doc.views.length, 1);
+    assert.equal(doc.totals.assigned, length);
+  }
+  await run(
+    'overlap',
+    'a.pdf',
+    'b.pdf',
+    '--group',
+    'R=OTHER',
+    '--save',
+    'o.json',
+  );
+  const o = read('o.json');
+  assert.equal(o.details[0].shared_m, length);
+  assert.equal(o.totals.general_m, length);
+  // Disabling the reader keeps the previous single-scale overlap pass.
+  await run(
+    'overlap',
+    'a.pdf',
+    'b.pdf',
+    '--group',
+    'R=OTHER',
+    '--no-items',
+    '--save',
+    'original.json',
+  );
+  assert.equal(read('original.json').details[0].shared_m, 2 * length);
+  await run(
+    'bill',
+    '1=a.json',
+    '1=b.json',
+    '--overlap',
+    'o.json',
+    '--xlsx',
+    'b.xlsx',
+  );
+  const rows = records(readWorkbook(readFileSync(join(dir, 'b.xlsx'))), 'Bill');
+  assert.equal(rows.at(-1)?.quantity, length);
+});
+
+it('ranks a counted label above an isolated copy with the same spelling', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content();
+  for (const [i, layer] of ['A', 'B'].entries()) {
+    c.layer(layer).grey(0, 0.6);
+    frame(c, 120, 300 + 60 * i, 2 + i, 0.2);
+    c.text('DN50', 175, 180 + 110 * i, 5).end();
+  }
+  c.layer('LINES').pen(0x0040d9).line(150, 180, 450, 180).end();
+  writeFileSync(join(dir, 's.pdf'), sheet(c));
+  await run(
+    'summary',
+    's.pdf',
+    '--system',
+    'R=LINES',
+    '--frames-listed',
+    '1',
+    '--save',
+    's.json',
+  );
+  assert.equal(read('s.json').framed_skipped[0].selector, 'A@#000000');
 });

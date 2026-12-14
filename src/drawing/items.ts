@@ -256,16 +256,6 @@ function combineFrames(
       charge(g.ink.size);
       for (const stroke of g.ink) f.ink.add(stroke);
       for (const bar of g.bars) bars.add(bar);
-      // The outer dimensions belong to the assembly even when the
-      // identified outline is the inner one on another layer.
-      if (
-        !supplied(f, s) &&
-        (supplied(g, s) || (backgroundInk(f) && !backgroundInk(g)))
-      ) {
-        f.side = g.side;
-        f.selector = g.selector;
-        f.style = g.style;
-      }
     }
     if (f.inset) f.inner = pattern([...bars]);
   }
@@ -514,6 +504,9 @@ export function framedItems(
       f.style,
       f.inner,
       round(f.width / f.scale),
+      f.inset && f.inset.selector !== f.selector
+        ? [f.inset.selector, f.inset.style]
+        : null,
     ]);
     const group = kinds.get(key) ?? [];
     group.push(f);
@@ -540,6 +533,8 @@ export function framedItems(
         if (!local) break;
       }
     }
+    // Keep the outer selector through sample and code matching. The
+    // inner selector can supply a fallback, never override written evidence.
     const given = supplied(f, s);
     const ambiguous = (names: Name[]) =>
       (['code', 'caption', 'section'] as const).some(
@@ -550,16 +545,15 @@ export function framedItems(
     const conflict =
       ambiguous(matches) ||
       ambiguous(near) ||
-      (sample?.code &&
-        catalogueName?.code &&
-        sample.code !== catalogueName.code);
+      new Set([...matches, ...near].map((n) => n.code).filter(Boolean)).size >
+        1;
     // Keep the dimensions of single and double outlines distinct, but
     // settle any conflicting evidence across the entire kind first.
     const batches = new Map<string, Frame[]>();
     for (const g of group) {
       const key = JSON.stringify([
         g.inset ? round(g.inset.width / g.scale) : null,
-        local && !conflict && touched.has(g),
+        local && touched.has(g),
       ]);
       const batch = batches.get(key) ?? [];
       batch.push(g);
@@ -568,29 +562,44 @@ export function framedItems(
     for (const batch of batches.values()) {
       const first = batch[0] as Frame;
       const code = !local || touched.has(first) ? catalogueName : undefined;
+      const inset = first.inset;
+      const innerGiven = inset && supplied(inset, s);
+      const useInset =
+        inset &&
+        !sample &&
+        !code &&
+        !given &&
+        (innerGiven || (background && !backgroundInk(inset)));
+      const source = useInset ? inset : first;
+      const fallback = given ?? innerGiven;
+      const disputed = conflict && (!local || touched.has(first));
       const name =
         sample &&
         !sample.section &&
         sample.caption === code?.caption &&
         sample.code === code.code
           ? code
-          : (sample ?? code ?? (given ? { caption: given } : undefined));
-      const row = dimensions(batch);
+          : (sample ?? code ?? (fallback ? { caption: fallback } : undefined));
+      const row = {
+        ...dimensions(batch),
+        selector: source.selector,
+        style: source.style,
+      };
       const first_at = pt(mid(first.a, first.b));
-      if (conflict || (!name && background)) {
+      if (disputed || (!name && backgroundInk(source))) {
         // Conflicting captions establish that these are pieces, even
         // though they cannot name them. Do not turn them into pipe or
         // an unassigned-colour question. Unmarked background ink stays.
-        if (conflict)
+        if (disputed)
           for (const g of batch)
             for (const stroke of g.ink) removed.add(stroke);
         skipped.push({
-          layer: f.side.layer,
+          layer: source.side.layer,
           longest: batch.reduce((n, g) => Math.max(n, g.length / g.scale), 0),
           row: {
             ...row,
             first_at,
-            reason: conflict
+            reason: disputed
               ? 'conflicting names'
               : 'no matching sample or code',
           },
@@ -609,7 +618,11 @@ export function framedItems(
         end: pt(g.b),
         length_m: round(g.length / g.scale),
         ...(g.inset
-          ? { inner_length_m: round(g.inset.length / g.inset.scale) }
+          ? {
+              inner_length_m: Number(
+                (g.inset.length / g.inset.scale).toFixed(6),
+              ),
+            }
           : {}),
       }));
       items.push({ ...name, ...row, basis, places });
