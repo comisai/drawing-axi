@@ -30,15 +30,28 @@ export interface WorkbookValues {
   sheets: SheetValues[];
   /** Custom document properties by name, as text. */
   properties: Map<string, string>;
+  /** Uncompressed bytes of the custom properties part, as stored. */
+  propertiesBytes: number;
 }
 
 /** Why a file cannot be read as a workbook. */
 export class NotWorkbook extends Error {}
 
+/** The ZIP directory can give both sizes without reading the properties. */
+export class PropertiesTooLarge extends NotWorkbook {
+  readonly size: number;
+  readonly packed: number;
+  constructor(entry: Entry) {
+    super('its custom properties exceed the reading limit');
+    this.size = entry.size;
+    this.packed = entry.packed;
+  }
+}
+
 /** At most this many parts in the zip. */
 const MAX_PARTS = 10_000;
 /** A part holds at most this many bytes once inflated. */
-const MAX_PART_BYTES = 256 * 1024 * 1024;
+export const MAX_PART_BYTES = 256 * 1024 * 1024;
 
 interface Entry {
   method: number;
@@ -77,7 +90,18 @@ function entries(buf: Buffer): Map<string, Entry> {
   return out;
 }
 
-function partText(buf: Buffer, name: string, e: Entry): string {
+function partText(
+  buf: Buffer,
+  name: string,
+  e: Entry,
+  propertiesLimit?: number,
+): string {
+  const limit = propertiesLimit ?? MAX_PART_BYTES;
+  if (
+    propertiesLimit !== undefined &&
+    (e.size > limit || (e.method === 0 && e.packed > limit))
+  )
+    throw new PropertiesTooLarge(e);
   if (e.local + 30 > buf.length || buf.readUInt32LE(e.local) !== 0x04034b50)
     throw new NotWorkbook(`its part ${name} is damaged`);
   if (e.size > MAX_PART_BYTES)
@@ -92,10 +116,15 @@ function partText(buf: Buffer, name: string, e: Entry): string {
   try {
     if (e.method === 0) data = Buffer.from(raw);
     else if (e.method === 8)
-      data = inflateRawSync(raw, { maxOutputLength: MAX_PART_BYTES });
+      data = inflateRawSync(raw, { maxOutputLength: limit });
     else throw new NotWorkbook(`its part ${name} is packed in an unknown way`);
   } catch (error) {
     if (error instanceof NotWorkbook) throw error;
+    if (
+      propertiesLimit !== undefined &&
+      (error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE'
+    )
+      throw new PropertiesTooLarge(e);
     throw new NotWorkbook(`its part ${name} is damaged`);
   }
   if (data.length !== e.size || crc32(data) >>> 0 !== e.crc)
@@ -271,13 +300,29 @@ const OFFICE_DOC = /\/officeDocument$/;
 const CUSTOM_PROPS = /\/custom-properties$/;
 
 /** The cell values of every sheet of an .xlsx, and its custom properties. */
-export function readWorkbookValues(buf: Buffer): WorkbookValues {
+export function readWorkbookValues(
+  buf: Buffer,
+  maxPropertiesBytes = MAX_PART_BYTES,
+): WorkbookValues {
   const index = entries(buf);
   const text = (name: string): string | undefined => {
     const e = index.get(name);
     return e ? partText(buf, name, e) : undefined;
   };
   const root = relations(text('_rels/.rels'));
+  const customRel = root.find((r) => CUSTOM_PROPS.test(r.type));
+  const customName = customRel
+    ? resolveTarget('', customRel.target)
+    : 'docProps/custom.xml';
+  const entry = index.get(customName);
+  const custom = entry
+    ? partText(
+        buf,
+        customName,
+        entry,
+        Math.min(MAX_PART_BYTES, maxPropertiesBytes),
+      )
+    : undefined;
   const bookName = resolveTarget(
     '',
     root.find((r) => OFFICE_DOC.test(r.type))?.target ?? 'xl/workbook.xml',
@@ -313,10 +358,6 @@ export function readWorkbookValues(buf: Buffer): WorkbookValues {
     });
   }
   const properties = new Map<string, string>();
-  const customRel = root.find((r) => CUSTOM_PROPS.test(r.type));
-  const custom = text(
-    customRel ? resolveTarget('', customRel.target) : 'docProps/custom.xml',
-  );
   for (const p of custom ? elements(custom, 'property') : []) {
     const name = attr(p.attrs, 'name');
     const value = /<(?:[\w.-]+:)?(\w+)(?=[\s>])[^>]*>([\s\S]*?)<\//.exec(
@@ -325,5 +366,5 @@ export function readWorkbookValues(buf: Buffer): WorkbookValues {
     if (name !== undefined && value)
       properties.set(name, unescapeXml(value[2] ?? ''));
   }
-  return { sheets, properties };
+  return { sheets, properties, propertiesBytes: entry?.size ?? 0 };
 }

@@ -6,6 +6,7 @@ import {
   bodyStyle,
   type ColumnKind,
   escapeXml,
+  escapeXmlText,
   type Level,
   type Palette,
   type RowKind,
@@ -410,17 +411,18 @@ function coreXml(title?: string) {
 /** The fmtid every custom document property carries. */
 const CUSTOM_FMTID = '{D5CDD505-2E9C-101B-9397-08002B2CF9AE}';
 
-function customXml(properties: Array<[string, string]>): string {
-  return (
-    `${XML}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">` +
-    properties
-      .map(
-        ([name, value], i) =>
-          `<property fmtid="${CUSTOM_FMTID}" pid="${i + 2}" name="${escapeXml(name)}"><vt:lpwstr>${escapeXml(value)}</vt:lpwstr></property>`,
-      )
-      .join('') +
-    '</Properties>'
-  );
+function* customXml(properties: Array<[string, string]>) {
+  yield `${XML}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">`;
+  for (const [i, [name, value]] of properties.entries())
+    yield `<property fmtid="${CUSTOM_FMTID}" pid="${i + 2}" name="${escapeXml(name)}"><vt:lpwstr>${escapeXmlText(value)}</vt:lpwstr></property>`;
+  yield '</Properties>';
+}
+
+/** Count exactly what the reader inflates, without joining oversized XML. */
+export function propertiesBytes(properties: Array<[string, string]>): number {
+  let bytes = 0;
+  for (const piece of customXml(properties)) bytes += Buffer.byteLength(piece);
+  return bytes;
 }
 
 function parts(
@@ -499,7 +501,12 @@ function parts(
         [`xl/worksheets/sheet${i + 1}.xml`, xml] as [string, string],
     ),
     ...(custom
-      ? [['docProps/custom.xml', customXml(properties)] as [string, string]]
+      ? [
+          ['docProps/custom.xml', [...customXml(properties)].join('')] as [
+            string,
+            string,
+          ],
+        ]
       : []),
   ];
 }

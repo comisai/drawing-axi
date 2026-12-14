@@ -509,6 +509,7 @@ export interface Answer {
   rows: Row[];
   /** The property's value. */
   json: string;
+  largestTables: string;
   buildingM: number;
   mustAsk: string[];
   askSelectors: AskSelector[];
@@ -1207,7 +1208,7 @@ export function answerOf(a: AnswerInput): Answer {
           )}${cut.length > MAX_LINES ? `, +${cut.length - MAX_LINES}` : ''}`,
       ),
     );
-  const json = JSON.stringify({
+  const doc = {
     schema: ANSWER_SCHEMA,
     lang: a.lang,
     floors: a.floors.map((f) => ({
@@ -1399,15 +1400,26 @@ export function answerOf(a: AnswerInput): Answer {
     must_ask: mustAsk,
     ...(askSelectors.length ? { ask_selectors: askSelectors } : {}),
     lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
-  });
+  };
+  const largestTables = Object.entries(doc)
+    .flatMap(([name, value]) =>
+      Array.isArray(value) && value.length && name !== 'must_ask'
+        ? [{ name, rows: value.length }]
+        : [],
+    )
+    .sort((a, b) => b.rows - a.rows)
+    .slice(0, 3)
+    .map(({ name, rows }) => `${name} ${rows}`)
+    .join(', ');
   // Preserve the exact selector in JSON while keeping the XML property valid.
-  const xmlSafe = json.replace(
+  const xmlSafe = JSON.stringify(doc).replace(
     /[\ufffe\uffff]/g,
     (ch) => `\\u${ch.charCodeAt(0).toString(16)}`,
   );
   return {
     rows: lines,
     json: xmlSafe,
+    largestTables,
     buildingM,
     mustAsk,
     askSelectors,

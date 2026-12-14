@@ -55,12 +55,11 @@ const formats = {
 export const numeric = (kind: ColumnKind) =>
   kind === 'quantity' || Object.hasOwn(formats, kind);
 
+export const escapeXmlText = (s: string): string =>
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 export const escapeXml = (s: string): string =>
-  s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+  escapeXmlText(s).replace(/"/g, '&quot;');
 
 type Colour = Exclude<keyof Palette, 'tabs'>;
 interface Style {

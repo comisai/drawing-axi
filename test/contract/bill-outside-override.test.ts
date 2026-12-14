@@ -177,7 +177,7 @@ it('matches the bill output, cells and stamp without an override', async () => {
       sha(JSON.stringify([sheets, [...properties]])),
     ],
     [
-      'f90a61d324a87839061ee65b669cd7c14f89dd093494122d4c4409ceabe0b375',
+      'b07df0e4be8b0f12aec53109104b48ecac669266b2b6af9eb9f803561328dbdf',
       '5c645268f9afc70cda4e7c3429314f040c8d9d2cb18cf02c0375f138feb7929c',
     ],
   );

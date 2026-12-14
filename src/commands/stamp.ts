@@ -20,14 +20,22 @@ import { storeysOfKey } from '../drawing/storeys.ts';
 import { AxiError, usage } from '../errors.ts';
 import { FEET_PER_M, LINEAR_FOOT } from '../output/units.ts';
 import { recordOutput } from '../output/views.ts';
-import { type Table, type WorkbookOptions, workbook } from '../output/xlsx.ts';
+import {
+  propertiesBytes,
+  type Table,
+  type WorkbookOptions,
+  workbook,
+} from '../output/xlsx.ts';
 import {
   type CellValue,
+  MAX_PART_BYTES,
   NotWorkbook,
+  PropertiesTooLarge,
   readWorkbookValues,
   type SheetValues,
   type WorkbookValues,
 } from '../output/xlsx-read.ts';
+import type { Answer } from './answer.ts';
 import { MAX_FILE_BYTES, resolvePath, str } from './common.ts';
 import {
   COLOUR_WITHIN,
@@ -40,20 +48,36 @@ export const STAMP = 'drawing-axi-bill';
 export const ANSWER = 'drawing-axi-answer';
 /** Excel keeps at most this many characters of a property's value. */
 const PROPERTY_MOST = 255;
+const MIB = 1024 * 1024;
+export const ANSWER_LIMIT = 16;
+
+export function answerLimitOf(raw: string | undefined): number {
+  if (raw === undefined) return ANSWER_LIMIT;
+  const limit = Number(raw);
+  if (
+    !/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw.trim()) ||
+    !(limit > 0 && limit <= MAX_PART_BYTES / MIB)
+  )
+    throw usage(
+      `--answer-limit takes a positive number of MiB up to ${MAX_PART_BYTES / MIB}, default ${ANSWER_LIMIT}.`,
+    );
+  return limit;
+}
 
 /** A value as properties of at most PROPERTY_MOST code units each. */
 function answerProperties(answer: string): Array<[string, string]> {
   if (answer.length <= PROPERTY_MOST) return [[ANSWER, answer]];
-  const parts: string[] = [''];
-  for (const ch of answer) {
-    if ((parts[parts.length - 1] as string).length + ch.length > PROPERTY_MOST)
-      parts.push('');
-    parts[parts.length - 1] += ch;
+  const parts: Array<[string, string]> = [[ANSWER, '']];
+  for (let start = 0; start < answer.length; ) {
+    let end = start + PROPERTY_MOST;
+    // Never split a surrogate pair across XML elements.
+    const last = answer.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff && end < answer.length) end--;
+    parts.push([`${ANSWER}-${parts.length}`, answer.slice(start, end)]);
+    start = end;
   }
-  return [
-    [ANSWER, `parts ${parts.length}`],
-    ...parts.map((p, i) => [`${ANSWER}-${i + 1}`, p] as [string, string]),
-  ];
+  parts[0] = [ANSWER, `parts ${parts.length - 1}`];
+  return parts;
 }
 
 /**
@@ -111,29 +135,59 @@ const sheetStampOf = (s: SheetValues): string =>
  * taken from the cells as the workbook itself holds them, read back, so a
  * check reads them the same way.
  */
+function stampProperties(
+  tables: Table[],
+  by: Writer,
+  answer: string | undefined,
+  options: WorkbookOptions,
+): Array<[string, string]> {
+  const { sheets } = readWorkbookValues(workbook(tables, [], options));
+  return [
+    [STAMP, stampOf(sheets, answer)],
+    ...sheets.map(
+      (s, i) =>
+        [`${SHEET_STAMP}${i + 1}`, `${sheetStampOf(s)} ${s.name}`] as [
+          string,
+          string,
+        ],
+    ),
+    [BY, by],
+    ...(answer === undefined ? [] : answerProperties(answer)),
+  ];
+}
+
 export function stampedWorkbook(
   tables: Table[],
   by: Writer,
   answer?: string,
   options: WorkbookOptions = {},
 ): Buffer {
-  const { sheets } = readWorkbookValues(workbook(tables, [], options));
   return workbook(
     tables,
-    [
-      [STAMP, stampOf(sheets, answer)],
-      ...sheets.map(
-        (s, i) =>
-          [`${SHEET_STAMP}${i + 1}`, `${sheetStampOf(s)} ${s.name}`] as [
-            string,
-            string,
-          ],
-      ),
-      [BY, by],
-      ...(answer === undefined ? [] : answerProperties(answer)),
-    ],
+    stampProperties(tables, by, answer, options),
     options,
   );
+}
+
+/** Check the entire properties part before opening the workbook path. */
+export function billWorkbook(
+  tables: Table[],
+  answer: Answer,
+  options: WorkbookOptions,
+  limit: number,
+) {
+  const properties = stampProperties(tables, 'bill', answer.json, options);
+  const sizes = {
+    answer_bytes: Buffer.byteLength(answer.json),
+    properties_bytes: propertiesBytes(properties),
+  };
+  if (sizes.properties_bytes > limit * MIB)
+    throw new AxiError(
+      'too_large',
+      `The answer properties would take ${sizes.properties_bytes} bytes, over the ${limit} MiB limit. Largest tables by row count: ${answer.largestTables}. File colours with --assign, omit a legend, key or title area with --exclude in summary, raise --ask-over, or bill buildings or floors apart and compare with --check --against. Raise --answer-limit only if the reader accepts more.`,
+      { ...sizes, limit_mib: limit },
+    );
+  return { data: workbook(tables, properties, options), sizes };
 }
 
 /** How to change what each writer's workbook holds. */
@@ -149,7 +203,11 @@ const names = (list: string[]): string => list.join(', ');
 const sheetsWord = (list: string[]): string =>
   `${list.length === 1 ? 'sheet' : 'sheets'} ${names(list)}`;
 
-function readBook(input: CommandInput, flag: string) {
+function readBook(
+  input: CommandInput,
+  flag: string,
+  maxPropertiesBytes: number,
+) {
   const path = resolvePath(input.io, flag);
   let buf: Buffer;
   try {
@@ -167,8 +225,17 @@ function readBook(input: CommandInput, flag: string) {
     );
   }
   try {
-    return { path, book: readWorkbookValues(buf) };
+    return { path, book: readWorkbookValues(buf, maxPropertiesBytes) };
   } catch (error) {
+    if (error instanceof PropertiesTooLarge)
+      throw new AxiError(
+        'too_large',
+        `The workbook properties exceed the ${maxPropertiesBytes} byte reading limit. Their ZIP directory sizes are given. The workbook could not be checked.`,
+        {
+          properties_bytes: error.size,
+          properties_compressed_bytes: error.packed,
+        },
+      );
     if (error instanceof NotWorkbook)
       throw new AxiError(
         'unsupported',
@@ -182,7 +249,11 @@ function readBook(input: CommandInput, flag: string) {
  * `bill --check <file.xlsx>`: pass, naming the command that wrote it, or
  * which sheets differ from what it wrote.
  */
-export function billCheck(input: CommandInput, owner?: OwnerLabels): string {
+export function billCheck(
+  input: CommandInput,
+  owner?: OwnerLabels,
+  maxPropertiesBytes = MAX_PART_BYTES,
+): string {
   const flag = str(input.values, 'check') as string;
   const others = Object.keys(input.values).filter(
     (k) =>
@@ -207,10 +278,11 @@ export function billCheck(input: CommandInput, owner?: OwnerLabels): string {
         ? '--check takes one workbook and optionally --full and --owner-labels.'
         : '--check takes one workbook and no other argument or flag but --full: drawing-axi bill --check <file.xlsx>.',
     );
-  const { path, book } = readBook(input, flag);
+  const { path, book } = readBook(input, flag, maxPropertiesBytes);
   const checked = verifiedBook(book);
   const against = str(input.values, 'against');
-  const peer = against === undefined ? null : readBook(input, against);
+  const peer =
+    against === undefined ? null : readBook(input, against, maxPropertiesBytes);
   if (peer) {
     const other = verifiedBook(peer.book);
     if (checked.by !== 'bill' || other.by !== 'bill')
@@ -224,6 +296,11 @@ export function billCheck(input: CommandInput, owner?: OwnerLabels): string {
       check: 'pass',
       written_by: writer,
       workbook: path,
+      answer_bytes: answer === undefined ? 0 : Buffer.byteLength(answer),
+      properties_bytes: book.propertiesBytes,
+      ...(book.propertiesBytes > ANSWER_LIMIT * MIB
+        ? { answer_over_limit: true }
+        : {}),
       sheets: names(sheets.map((s) => s.name)),
       detail: `every cell of its ${sheets.length === 1 ? 'sheet' : `${sheets.length} sheets`}${answer === undefined ? '' : ` and its ${ANSWER} property`} hold${answer === undefined ? 's' : ''} what \`${writer}\` wrote; formatting is not checked`,
       ...answerFields(answer, owner),

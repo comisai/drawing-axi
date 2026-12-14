@@ -325,6 +325,17 @@ To repeat the building length on a `--sheet`, use a `building_total_m` column or
 
 When handing in two workbooks for one takeoff, run `drawing-axi bill --check public.xlsx --against flats.xlsx`. Both stamps must pass. The check refuses repeated approved measured rows from the same drawing page. Keep shared rows in the other workbook's outside subtotal if the owner needs to see them.
 
+## Fit a bill to the reader
+
+Compare `properties_bytes` with the number of uncompressed bytes the reader accepts. The JSON alone is smaller. For a reader that accepts 32 MiB, run
+
+```sh
+drawing-axi bill G=site.json --answer-limit 32 --xlsx site.xlsx
+drawing-axi bill --check site.xlsx
+```
+
+The default is 16 MiB. A larger workbook can pass the check with `answer_over_limit: true`. If `bill` reports `too_large`, review the three largest tables. File identified colours with `--assign`, leave a legend or title area out with `summary --exclude`, or adjust `--ask-over` if the owner agrees. You can also bill floors separately and compare the workbooks with `--check --against`.
+
 ## Ask about a colour
 
 Check `set_aside` in the saved summary first. The Unassigned sheet shows these annotation strokes below the total. A pipe crossing the lettering may still need a question. If the picture contradicts a classification, compare with `drawing-axi summary site.pdf --keep-drawn-text`. Use `--aside share=100` to keep every unmatched stroke.
