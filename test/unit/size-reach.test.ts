@@ -346,3 +346,39 @@ it('keeps agreeing written inlets when an extra width also agrees', () => {
     );
   }
 });
+
+it('keeps a caption beside a line from naming a distant band', () => {
+  const caption: SizeLabel = {
+    ...tag,
+    y0: 1,
+    y1: 7,
+    bandOnly: true,
+    onRun: false,
+    code: null,
+    text: 'Route Ø125',
+  };
+  const band = { ...segment(0, 45, 100, 45, 1), width: 4, edge: 2 };
+  for (const runs of [
+    [leg, band],
+    [band, leg],
+  ]) {
+    for (const reach of [4, 60]) {
+      const placed: Placements = { count: 0, missed: [], far: new Map() };
+      const sized = sizeRuns(runs, [caption], { ...policy, reach }, placed);
+      assert.equal(placed.far?.size, 0);
+      assert.deepEqual(placed.missed, [caption]);
+      assert.deepEqual(
+        sized.map((r) => r.size),
+        [null, null],
+      );
+    }
+  }
+  // With no line beside the text, the band remains a possible match.
+  const alone: Placements = { count: 0, far: new Map() };
+  sizeRuns([band], [caption], policy, alone);
+  assert.equal(alone.far?.get(caption)?.best.off, 36);
+  assert.equal(
+    sizeRuns([band], [caption], { ...policy, reach: 60 })[0]?.size,
+    caption.size,
+  );
+});

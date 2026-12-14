@@ -636,17 +636,28 @@ export function sizeRuns(
       const limit = best < 0 ? MAX_REACH : off;
       type Match = Choice & { index: number; score: number };
       let nearest: Match | undefined, next: Match | undefined;
+      let besideLine = false;
       for (const index of nearby(cx, cy, limit / margin + half)) {
         const run = out[index] as SizedRun;
         const score = fit(label, cx, cy, run, { reach: Infinity });
-        if (!Number.isFinite(score) || !eligible(run, score)) continue;
+        if (!Number.isFinite(score)) continue;
+        if (label.bandOnly && !label.leader && !run.width) {
+          if (labelGap(label, run) <= DEFAULT_REACH + EPS) besideLine = true;
+          continue;
+        }
+        if (!eligible(run, score)) continue;
         const choice = { run, index, score, off: labelGap(label, run) };
         if (!nearest || choice.off < nearest.off) {
           next = nearest;
           nearest = choice;
         } else if (!next || choice.off < next.off) next = choice;
       }
-      if (nearest && nearest.off <= limit + EPS) {
+      // A caption along an ordinary line can describe that line even
+      // when it cannot size it. Do not offer or apply a wider reach to
+      // a different pipe just because that pipe is drawn as a band.
+      if (besideLine && nearest && nearest.off > DEFAULT_REACH + EPS) {
+        best = -1;
+      } else if (nearest && nearest.off <= limit + EPS) {
         const rival =
           next &&
           (nearest.off + EPS >= next.off ||
