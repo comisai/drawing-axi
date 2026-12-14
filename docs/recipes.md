@@ -355,6 +355,18 @@ The default is 16 MiB. A larger workbook can pass the check with `answer_over_li
 
 Check `set_aside` in the saved summary first. The Unassigned sheet shows these annotation strokes below the total. A pipe crossing the lettering may still need a question. If the picture contradicts a classification, compare with `drawing-axi summary site.pdf --keep-drawn-text`. Use `--aside share=100` to keep every unmatched stroke.
 
+For note boxes, inspect the `note frame` rows in `set_aside`. Two lines of page text or comments suffice, as does one line covering half the outline. A measured run inside or touching the outline, a labelled side or a legend colour protects it. Try `--aside notelines=3` on both `summary` and `overlap` to raise the multiline threshold. Compare with `--keep-drawn-text` to see what was removed.
+
+When a picture confirms the remaining outline is a border, record why.
+
+```sh
+drawing-axi summary site.pdf --save site.json
+drawing-axi bill G=site.json --not-pipe 'BOX@#0040d9=Border around instructions' --xlsx site.xlsx
+drawing-axi bill --check site.xlsx
+```
+
+Read `outline_proof` in each saved summary. The closed metres must cover at least 90% of the drawn length of this colour on every floor, across all layers. A size, system label or legend match rules it out. On refusal, leave the row unassigned and ask. On acceptance, check the reason on Unassigned and the `not_pipe` note in the answer. The bill totals stay the same.
+
 Save the [owner labels](../README.md#owner-labels) in `words.json` and use them when writing the bill.
 
 ```sh

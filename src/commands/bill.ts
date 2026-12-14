@@ -23,6 +23,7 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { CommandInput } from '../cli/table.ts';
+import { ASIDE_DEFAULTS } from '../drawing/annotations.ts';
 import { apply, type Transform } from '../drawing/register.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
@@ -2349,6 +2350,93 @@ const filedRow = (assign: ReadonlyMap<string, string>, u: Json) => {
     : filedFor(assign, text(u.selector));
 };
 
+// A selector chooses which question to settle. The evidence must cover
+// its whole colour, across layers and sheets, separately on every floor.
+function notPipeOf(
+  args: string[],
+  sheets: SheetIn[],
+  assign: ReadonlyMap<string, string>,
+) {
+  const accepted = new Map<Json, string>();
+  const colourOf = (s: string) =>
+    /^#[0-9a-f]{6}(?= |$)/i
+      .exec(s.slice(s.lastIndexOf('@') + 1))?.[0]
+      .toLowerCase();
+  for (const arg of args) {
+    const at = arg.indexOf('=');
+    const key = arg.slice(0, at).trim(),
+      reason = arg.slice(at + 1).trim();
+    const colour = colourOf(key);
+    const refuse = (why: string): never => {
+      throw usage(
+        `--not-pipe ${key}: ${why}. Leave it unassigned and ask the owner.`,
+      );
+    };
+    if (at <= 0 || !reason || !colour)
+      throw usage(
+        '--not-pipe takes <selector>=<reason>. Leave a colour without proof unassigned and ask the owner.',
+      );
+    const floors = new Map<string, { closed: number; drawn: number }>();
+    let matched = false;
+    for (const { floor, doc } of sheets) {
+      if (
+        rows(doc, 'legend').some(
+          (r) => text(r.color).toLowerCase() === colour,
+        ) ||
+        [...rows(doc, 'legend_left_out'), ...rows(doc, 'systems')].some(
+          (r) => colourOf(text(r.selector)) === colour,
+        )
+      )
+        refuse('the legend or a measured system uses this colour');
+      const same = [
+        ...rows(doc, 'unassigned'),
+        ...rows(doc, 'framed_unnamed'),
+      ].filter((u) => colourOf(text(u.selector)) === colour);
+      if (!same.length) continue;
+      const proof = rows(doc, 'outline_proof').find((r) => r.colour === colour);
+      if (
+        !proof ||
+        num(proof.drawn_m) <= 0 ||
+        num(proof.closed_m) < 0 ||
+        num(proof.closed_m) > num(proof.drawn_m)
+      )
+        return refuse(
+          `no closed-outline evidence on floor ${floor}, run summary again`,
+        );
+      if (proof.labelled !== false || proof.system !== false)
+        refuse(
+          'the colour belongs to a system or carries a size or system label',
+        );
+      const m = floors.get(floor) ?? { closed: 0, drawn: 0 };
+      m.closed += num(proof.closed_m);
+      m.drawn += num(proof.drawn_m);
+      floors.set(floor, m);
+      for (const u of same) {
+        if (
+          filedRow(assign, u) ||
+          num(u.labelled_m) > 0 ||
+          rows(u, 'run_labels').length ||
+          [u.labels, u.labels_name, u.legend_colour_of].some(
+            (v) => text(v) && v !== '-',
+          )
+        )
+          refuse('the colour is filed, labelled or named by the legend');
+        if (key.toLowerCase() !== colour && key !== u.selector) continue;
+        if (accepted.has(u)) refuse('give one reason per selector');
+        matched = true;
+        accepted.set(u, reason);
+      }
+    }
+    if (!matched) refuse('no matching unassigned selector');
+    for (const [floor, m] of floors)
+      if (m.closed * 100 + 1e-7 < ASIDE_DEFAULTS.share * m.drawn)
+        refuse(
+          `less than ${ASIDE_DEFAULTS.share}% of this colour is closed outlines on floor ${floor}`,
+        );
+  }
+  return accepted;
+}
+
 /**
  * A pipe label: a system code, then a size, such as W1-Ø40, CW-P2 ⌀32 or
  * CW-DN 50.
@@ -3627,6 +3715,7 @@ export async function bill(input: CommandInput): Promise<string> {
       });
     }
   const byLabels = labelled.lines;
+  const notPipe = notPipeOf(list(input.values, 'not-pipe'), sheets, assign);
 
   const floors: string[] = [];
   for (const s of sheets) if (!floors.includes(s.floor)) floors.push(s.floor);
@@ -5012,8 +5101,28 @@ export async function bill(input: CommandInput): Promise<string> {
         text(u.legend_colour_of) || null,
         once ? round(once, 1) : null,
         filed,
+        ...(notPipe.size ? [notPipe.get(u) ?? null] : []),
       ]);
     }
+  if (notPipe.size)
+    for (const s of sheets)
+      for (const r of rows(s.doc, 'framed_unnamed')) {
+        const reason = notPipe.get(r);
+        if (reason)
+          boxedUnassigned.push([
+            s.floor,
+            s.file,
+            text(r.selector),
+            num(r.length_m),
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            reason,
+          ]);
+      }
   for (const s of sheets)
     for (const r of rows(s.doc, 'excluded_runs'))
       boxedUnassigned.push([
@@ -5416,7 +5525,7 @@ export async function bill(input: CommandInput): Promise<string> {
       name: w.unassigned,
       columns: [
         ...w.unassignedColumns,
-        ...(boxedUnassigned.length ? [word('status')] : []),
+        ...(boxedUnassigned.length || notPipe.size ? [word('status')] : []),
       ],
       rows,
       rtl,
@@ -5431,7 +5540,7 @@ export async function bill(input: CommandInput): Promise<string> {
         'text',
         'length',
         'text',
-        ...(boxedUnassigned.length ? (['text'] as const) : []),
+        ...(boxedUnassigned.length || notPipe.size ? (['text'] as const) : []),
       ],
       rowKinds: rows.map((_, i) =>
         i === unassigned.length - 1 ? 'total' : 'body',
@@ -5515,6 +5624,7 @@ export async function bill(input: CommandInput): Promise<string> {
       times: timesOf(floor),
     })),
     sheets: sheets.map((s) => ({ floor: s.floor, file: s.file, doc: s.doc })),
+    notPipe,
     filed: (u) => filedRow(assign, u) !== null,
     keyOf: rowKey,
     askOver,
@@ -5635,7 +5745,8 @@ export async function bill(input: CommandInput): Promise<string> {
         );
         if (owner) {
           row[2] = selector;
-          if (i >= unassigned.length) row[10] = source.rows[i]?.[10] ?? null;
+          if (i >= unassigned.length || notPipe.size)
+            row[10] = source.rows[i]?.[10] ?? null;
         }
         for (const [j, key] of keys.entries()) {
           const values = fields.map((f) => f[key]);
@@ -5802,7 +5913,7 @@ export async function bill(input: CommandInput): Promise<string> {
     checks.push({
       check: 'unassigned',
       result: 'look',
-      detail: `${round(unassignedAll, 1)} m in ${unassignedStyles ? plural(colours.size, 'unassigned selector') : `${plural(colours.size, 'colour')} the legends do not name`}, on the ${seen.unassigned} sheet and in no total: ask the owner once, or file a colour its labels name with --assign`,
+      detail: `${round(unassignedAll, 1)} m in ${unassignedStyles ? plural(colours.size, 'unassigned selector') : `${plural(colours.size, 'colour')} the legends do not name`}, on the ${seen.unassigned} sheet and in no total: ${notPipe.size ? 'keep the reasons for --not-pipe and ask only about remaining colours' : 'ask the owner once, or file a colour its labels name with --assign'}`,
     });
   if (notMeasured.length)
     checks.push({
@@ -5864,7 +5975,7 @@ export async function bill(input: CommandInput): Promise<string> {
     help.push(
       'Run `drawing-axi overlap <general.pdf> <detail.pdf> --save overlap.json` with every sheet of the floor, then this command again with --overlap overlap.json',
     );
-  if (unassignedAll > 0)
+  if (unassignedAll > 0 && !notPipe.size)
     help.push(
       "Run `drawing-axi layers <file.pdf> --by fill --save fill.json` to name a colour from its labels, then file it with --assign '#rrggbb=<system>'",
     );

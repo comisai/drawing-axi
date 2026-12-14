@@ -6,11 +6,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
-import {
-  ASIDE_DEFAULTS,
-  type AsideRow,
-  annotations,
-} from '../drawing/annotations.ts';
+import { type AsideRow, annotations } from '../drawing/annotations.ts';
 import { SheetCache } from '../drawing/cache.ts';
 import { isFill } from '../drawing/hatch.ts';
 import {
@@ -136,7 +132,12 @@ import {
   styleWords,
 } from './empties.ts';
 import { lengthWarning, scaleLine } from './info.ts';
-import { framesListed, readItems } from './item-geometry.ts';
+import {
+  asideSettings,
+  framesListed,
+  readItems,
+  readNoteFrames,
+} from './item-geometry.ts';
 import {
   countText,
   legend,
@@ -1217,22 +1218,7 @@ export async function summary(input: CommandInput): Promise<string> {
   if (input.values.remember && !input.values.save)
     throw usage('--remember needs --save.');
   bands(input.values);
-  const asideOptions = { ...ASIDE_DEFAULTS };
-  for (const arg of list(input.values, 'aside')) {
-    const [key, value, ...rest] = arg.split('=');
-    const n = Number(value);
-    if (
-      !key ||
-      !Object.hasOwn(asideOptions, key) ||
-      rest.length ||
-      !(n > 0 && n <= 100) ||
-      ((key === 'arcs' || key === 'glyphs') && (!Number.isInteger(n) || n < 2))
-    )
-      throw usage(
-        '--aside takes pad, span, glyphs, viewport, arcs or share followed by = and a number above 0 up to 100. Counts must be whole numbers of at least 2.',
-      );
-    asideOptions[key as keyof typeof asideOptions] = n;
-  }
+  const asideOptions = asideSettings(input.values);
   const full = input.values.full === true;
   const outFlag = str(input.values, 'out');
   if (outFlag !== undefined && !/\.(png|svg)$/i.test(outFlag))
@@ -1602,20 +1588,44 @@ export async function summary(input: CommandInput): Promise<string> {
   ];
   // Preserve the source page (and its cache) for scale, legend, tags,
   // area and symbols. Every length pass reads the same filtered strokes.
+  const legendAreas = legendBoxes.map((box) => parseBox(box, 'legend'));
+  const noteFrames = scale
+    ? readNoteFrames(
+        input,
+        sheet,
+        scale,
+        apart,
+        [...excluded, ...legendAreas],
+        asideOptions.notelines,
+        namedSystems,
+        [
+          ...legendRows.map((r) => ({
+            color: text(r.color),
+            text: text(r.text),
+          })),
+          ...cutRows.map((r) => ({ color: colorHex(r.color), text: r.text })),
+        ],
+      )
+    : null;
+  if (noteFrames?.removed.size)
+    pipePage = { ...sourcePage, sheet: noteFrames.pipes };
   const itemFields: Json = {};
+  let unnamedInk = new Set<Stroke>();
   const listed = framesListed(input.values);
   let skipped: ReturnType<typeof readItems>['skipped'] = [];
   if (scale && !input.values['no-items']) {
     const result = readItems(
       input,
-      sheet,
+      pipePage.sheet,
       scale,
       excluded,
       apart,
-      legendBoxes.map((box) => parseBox(box, 'legend')),
+      legendAreas,
+      noteFrames?.keep,
     );
     const { items, unnamed, pipes, nested } = result;
     skipped = result.skipped;
+    unnamedInk = result.unnamedInk;
     if (items.length) itemFields.items = items;
     if (unnamed.length) itemFields.framed_unnamed = unnamed;
     if (
@@ -1644,7 +1654,7 @@ export async function summary(input: CommandInput): Promise<string> {
     }
     if (pipes !== sheet) pipePage = { ...sourcePage, sheet: pipes };
   }
-  const setAside: AsideRow[] = [];
+  const setAside: AsideRow[] = [...(noteFrames?.apart ?? [])];
   if (scale && !input.values['keep-drawn-text']) {
     const protectedSelectors = new Set([
       ...legendRows.map((r) => `${text(r.layer)}@${text(r.color)}`),
@@ -1665,7 +1675,11 @@ export async function summary(input: CommandInput): Promise<string> {
         return view ? nominalPtPerM(view.ratio) : sourceScale;
       },
       (s) => {
-        if (sheet.layers[s.layer]?.name.includes('|')) return null;
+        if (
+          noteFrames?.keep.has(s) ||
+          sheet.layers[s.layer]?.name.includes('|')
+        )
+          return null;
         const p = s.pts;
         return inArea(
           area,
@@ -2699,6 +2713,18 @@ export async function summary(input: CommandInput): Promise<string> {
     ...u,
     ...evidence.get(unassigned[i] as Row),
   }));
+  const outlineColours = new Set(
+    [...unassigned, ...rows(itemFields, 'framed_unnamed')].map((r) =>
+      colourOf(text(r.selector)),
+    ),
+  );
+  const outlineProof =
+    noteFrames && outlineColours.size
+      ? noteFrames.proof(
+          new Set([...pipePage.sheet.strokes, ...unnamedInk]),
+          outlineColours,
+        )
+      : [];
   // Saved apart from the rows, at the end of the file, and only for the rows
   // a swatch lies within the distance of, so that the rows read as they did.
   const savedResembles = unassigned.flatMap((u) => {
@@ -4845,6 +4871,7 @@ export async function summary(input: CommandInput): Promise<string> {
       sizes: sizeRows,
       ...(unassignedNote ? { unassigned_note: unassignedNote } : {}),
       unassigned: savedUnassigned,
+      ...(outlineProof.length ? { outline_proof: outlineProof } : {}),
       views: viewRows,
       runs: assigned([...rows(measureDoc, 'runs'), ...planRuns]).map(qualified),
       symbols: kindList.map((k) => {

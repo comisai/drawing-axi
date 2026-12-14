@@ -108,6 +108,17 @@ const GAP: FlagSpec = {
   summary: 'Join pieces this far apart on paper, default 8',
 };
 const FRAME_FLAGS = {
+  'keep-drawn-text': {
+    type: 'boolean',
+    summary: 'Keep text, frames and clouds',
+  },
+  aside: {
+    type: 'string',
+    multiple: true,
+    value: '<key>=<n>',
+    summary:
+      'pad .5, span 1.5, glyphs 3, viewport 20%, arcs 6, share 90%, notelines 2',
+  },
   'no-items': { type: 'boolean', summary: 'Keep frames as runs' },
   item: {
     type: 'string',
@@ -289,16 +300,6 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary: 'Fix size reach (default 1.5), tag and frame reach (5)',
       },
       ...SIZE_FLAGS,
-      'keep-drawn-text': {
-        type: 'boolean',
-        summary: 'Keep text, frames and clouds',
-      },
-      aside: {
-        type: 'string',
-        multiple: true,
-        value: '<key>=<n>',
-        summary: 'pad .5, span 1.5, glyphs 3, viewport 20%, arcs 6, share 90%',
-      },
       'main-view': {
         type: 'string',
         value: '<x0,y0,x1,y1>',
@@ -655,12 +656,12 @@ export const COMMANDS: readonly CommandSpec[] = [
       'tag-identity': {
         type: 'string',
         value: '<number|place>',
-        summary: 'Across sheets, default number',
+        summary: 'Default number',
       },
       'count-ids': {
         type: 'string',
         value: '<points|numbers>',
-        summary: 'Joined tags, default points',
+        summary: 'Default points',
       },
       ...BAND_FLAGS,
       xlsx: {
@@ -684,13 +685,19 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<floor>=<counts.json>'",
-        summary: 'Label, tag or symbol counts',
+        summary: 'Labels, tags or symbols',
       },
       assign: {
         type: 'string',
         multiple: true,
         value: "'<#rrggbb|selector>=<system>'",
         summary: 'File by system',
+      },
+      'not-pipe': {
+        type: 'string',
+        multiple: true,
+        value: "'<selector>=<reason>'",
+        summary: 'Note unlabelled outlines ≥90% per floor',
       },
       outside: {
         type: 'string',
@@ -703,25 +710,25 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: '<group>',
-        summary: 'Include this group',
+        summary: 'Include group',
       },
       storeys: {
         type: 'string',
         multiple: true,
         value: "'<floor>=<n>'",
-        summary: 'Count a floor n times',
+        summary: 'Repeat floor',
       },
       sheet: {
         type: 'string',
         multiple: true,
         value: "'<title>=<sheet.csv>'",
-        summary: 'Add a CSV sheet',
+        summary: 'Add sheet',
       },
       'own-title': {
         type: 'string',
         multiple: true,
         value: "'<own>=<new>'",
-        summary: 'Rename a sheet',
+        summary: 'Rename sheet',
       },
       rooms: {
         type: 'boolean',
@@ -740,27 +747,27 @@ export const COMMANDS: readonly CommandSpec[] = [
       lang: {
         type: 'string',
         value: '<en|he>',
-        summary: 'Language, default en',
+        summary: 'Default en',
       },
       'owner-labels': {
         type: 'string',
         value: '<json>',
-        summary: 'Palette and display words',
+        summary: 'Palette and words',
       },
       'colour-within': {
         type: 'string',
         value: '<d>',
-        summary: 'RGB naming distance, default 128',
+        summary: 'RGB distance, default 128',
       },
       'answer-limit': {
         type: 'string',
         value: '<MiB>',
-        summary: 'Properties limit, default 16, max 256',
+        summary: 'Properties, default 16, max 256',
       },
       'ask-over': {
         type: 'string',
         value: '<pct>',
-        summary: 'Ask over floor %, default 5',
+        summary: 'Floor %, default 5',
       },
       'labelled-share': {
         type: 'string',
@@ -770,7 +777,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'label-words': {
         type: 'string',
         value: '<on|off>',
-        summary: 'Use legend words, default on',
+        summary: 'Legend words, default on',
       },
       'min-label-runs': {
         type: 'string',
@@ -793,7 +800,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<text>=<reason>'",
-        summary: 'Uncounted kind and reason',
+        summary: 'Uncounted kind',
       },
       'pipe-words': {
         type: 'string',
@@ -825,17 +832,17 @@ export const COMMANDS: readonly CommandSpec[] = [
       'head-range': {
         type: 'string',
         value: '<min>-<max>',
-        summary: 'Metres per head, default 2-5',
+        summary: 'm per head, default 2-5',
       },
       'not-symbol': {
         type: 'string',
         multiple: true,
         value: "'<title|view>=<word>'",
-        summary: 'Ignore title or view word',
+        summary: 'Ignore word',
       },
       units: {
         ...UNITS_FLAG,
-        summary: 'Feet or metres, default m',
+        summary: 'Default m',
       },
       force: {
         type: 'boolean',
@@ -1194,6 +1201,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     if (spec.name === 'bill') {
       for (const flag of [
         'against',
+        'not-pipe',
         'owner-labels',
         'colour-within',
         'answer-limit',

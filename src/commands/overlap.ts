@@ -49,7 +49,12 @@ import {
   wholeSheet,
 } from './common.ts';
 import { scaleLine } from './info.ts';
-import { readItems } from './item-geometry.ts';
+import {
+  asideSettings,
+  frameLegend,
+  readItems,
+  readNoteFrames,
+} from './item-geometry.ts';
 import {
   bandGroups,
   type Group,
@@ -413,21 +418,46 @@ export function overlap(input: CommandInput): string {
 
   // Keep all linework for registration. The length passes on both sides
   // must omit capped pieces just as summary does, before joining runs.
-  function plan(sheet: Sheet, scale: Scale, excluded: Box[] = []) {
+  const { notelines } = asideSettings(input.values);
+  function plan(
+    sheet: Sheet,
+    scale: Scale,
+    systems: Group[],
+    excluded: Box[] = [],
+  ) {
     const original = {
       sheet,
       metres: (run: GroupedRun) => run.length / scale.ptPerM,
       total: (runs: GroupedRun[]) =>
         runs.reduce((sum, r) => sum + r.length, 0) / scale.ptPerM,
     };
-    if (input.values['no-items']) return original;
     const apart = viewsApart(sheet, scale.ratio).filter(
       (v) =>
         !excluded.some((b) =>
           inBox(b, (v.box.x0 + v.box.x1) / 2, (v.box.y0 + v.box.y1) / 2),
         ),
     );
-    const { pipes } = readItems(input, sheet, scale, excluded, apart);
+    const legend = frameLegend(input, sheet, excluded);
+    const notes = readNoteFrames(
+      input,
+      sheet,
+      scale,
+      apart,
+      [...excluded, ...legend.boxes],
+      notelines,
+      which === 'layers' ? [] : systems,
+      legend.rows,
+    );
+    if (input.values['no-items']) return { ...original, sheet: notes.pipes };
+    const { pipes } = readItems(
+      input,
+      notes.pipes,
+      scale,
+      excluded,
+      apart,
+      legend.boxes,
+      notes.keep,
+    );
     if (!apart.length) return { ...original, sheet: pipes };
     const metres = (run: GroupedRun) => {
       const view = apart.find((v) =>
@@ -454,12 +484,26 @@ export function overlap(input: CommandInput): string {
         runs.reduce((sum, r) => sum + metres(r), 0),
     };
   }
-  const generalPlan = plan(general.sheet, gScale);
+  const selected = details.map((d) => {
+    const groups = systemsOf(which, input, d.opened.sheet, d.strokes, settings);
+    const mapped: Group[] = groups.map((g) => ({
+      name: g.name,
+      picks: g.picks
+        .map((p) => counterpart(general.sheet, p))
+        .filter((p): p is LayerPick => p !== null),
+    }));
+    return { d, groups, mapped };
+  });
   // The general sheet's own systems, for its length and for pipe of another system.
   const gSystems =
     which === 'groups'
       ? []
       : systemsOf(which, input, general.sheet, general.sheet.strokes, whole);
+  const generalPlan = plan(
+    general.sheet,
+    gScale,
+    which === 'groups' ? selected.flatMap((s) => s.mapped) : gSystems,
+  );
   const gAll = centred(runsOf(generalPlan.sheet, gSystems, whole));
   const gByName = byName(gAll, gSystems);
 
@@ -482,15 +526,8 @@ export function overlap(input: CommandInput): string {
   const runRows: Row[] = [];
   const savedSheets: Row[] = [];
   let generalNamed = which !== 'groups';
-  for (const d of details) {
+  for (const { d, groups, mapped } of selected) {
     const sheet = d.opened.sheet;
-    const groups = systemsOf(which, input, sheet, d.strokes, settings);
-    const mapped: Group[] = groups.map((g) => ({
-      name: g.name,
-      picks: g.picks
-        .map((p) => counterpart(general.sheet, p))
-        .filter((p): p is LayerPick => p !== null),
-    }));
     // In groups mode, the general sheet's systems are the first detail's, mapped.
     const sameRuns = centred(runsOf(generalPlan.sheet, mapped, whole));
     const sameByGroup = new Map<number, GroupedRun[]>();
@@ -510,7 +547,7 @@ export function overlap(input: CommandInput): string {
     const fitted = reg !== null && reg.closeShare >= PLACED;
     const fell = fitted && collapsed(reg, prior, sheet);
     const placed = fitted && !fell;
-    const detailPlan = plan(sheet, d.scale, settings.area.exclude);
+    const detailPlan = plan(sheet, d.scale, groups, settings.area.exclude);
     const dRuns = runsOf(detailPlan.sheet, groups, settings);
     let sheetDetail = 0;
     let sheetShared = 0;

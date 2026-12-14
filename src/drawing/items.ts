@@ -339,17 +339,19 @@ function barCell(f: Frame, bar: NonNullable<Geometry['bar']>) {
   }
   return false;
 }
-function findFrames(strokes: Stroke[], s: Geometry) {
+export function frameBudget(
+  message = 'Too many possible framed items. Use --no-items to keep the original linework.',
+) {
   // Bound dense plots, including thousands of coincident endpoints.
   let budget = 25_000_000;
-  const charge = (n: number) => {
+  return (n: number) => {
     budget -= n;
-    if (budget < 0)
-      throw new AxiError(
-        'too_large',
-        'Too many possible framed items. Use --no-items to keep the original linework.',
-      );
+    if (budget < 0) throw new AxiError('too_large', message);
   };
+}
+
+function findFrames(strokes: Stroke[], s: Geometry) {
+  const charge = frameBudget();
   const by = new Map<string, Stroke[]>();
   for (const stroke of strokes) {
     const key = s.selector(stroke);
@@ -407,7 +409,8 @@ export function framedItems(
   const items: Record<string, unknown>[] = [],
     unnamed: Record<string, unknown>[] = [];
   const skipped: Skipped[] = [];
-  const result = { items, unnamed, skipped, removed };
+  const unnamedInk = new Set<Stroke>();
+  const result = { items, unnamed, skipped, removed, unnamedInk };
   if (!found.length) return result;
   const pieces = combineFrames(found, s, charge);
   const text = labels.filter((l) => !l.unreliable && l.text.trim());
@@ -608,6 +611,8 @@ export function framedItems(
       }
       for (const g of batch) for (const stroke of g.ink) removed.add(stroke);
       if (!name) {
+        for (const g of batch)
+          for (const stroke of g.ink) unnamedInk.add(stroke);
         unnamed.push({ ...row, first_at });
         continue;
       }
