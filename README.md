@@ -478,6 +478,7 @@ Pass a file to `bill --check` to supply new display names for that check alone. 
 `bill` writes the whole answer up to and including 16 MiB of properties by default. Set `--answer-limit <MiB>` to the reader's capacity. Positive fractions are allowed, up to 256 MiB. If the properties would exceed the limit, `bill` exits 1 with `too_large`, both byte counts, `limit_mib` and the largest tables by row count. It leaves the destination untouched, even with `--force`.
 
 `bill --check` verifies existing workbooks up to 256 MiB of properties. The rest of the workbook has a separate 256 MiB file limit. A passing check above 16 MiB of properties includes `answer_over_limit: true`. Beyond the properties reading limit, the check exits 1 with `too_large` and gives the ZIP directory's `properties_bytes` and `properties_compressed_bytes`. The JSON size is unknown until the properties are read.
+If the second workbook in a comparison exceeds 16 MiB of properties, the check reports `against_answer_over_limit: true` and `against_properties_bytes` for that workbook.
 
 `bill` ends its output with an `answer` table, in the `--lang` language, that the worker gives the owner in its own words. It is never cut, and is printed on top of the output's 4,000-character bound, so the lines before it are cut and left out as they would be without it. The workbook keeps the same answer under its stamp, so a hand-in can check the answer given against it. Each row has a `kind`, `total`, `ask` or `note`, a `code` and its `text`:
 

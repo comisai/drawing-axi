@@ -1407,6 +1407,7 @@ export function answerOf(a: AnswerInput): Answer {
     'set_aside.groups': doc.set_aside?.groups,
     'per_head.floors': doc.per_head?.floors,
     'storeys.sheets': doc.storeys?.sheets,
+    'filing_rules.rules': doc.filing_rules?.rules,
   })
     .flatMap(([name, value]) =>
       Array.isArray(value) &&

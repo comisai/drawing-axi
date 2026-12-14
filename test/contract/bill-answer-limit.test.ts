@@ -278,6 +278,19 @@ it('counts the sheets behind a shared storey list', async () => {
   assert.match(String(body(result.stdout).message), /storeys\.sheets 20/);
 });
 
+it('includes the three filing rules in the counts on a small bill', async () => {
+  const summary = read('col.json');
+  summary.unassigned = [];
+  summary.totals.unassigned = 0;
+  writeFileSync(path('small.json'), JSON.stringify(seal(summary)));
+  const result = await runBinary(
+    ['bill', '1=small.json', '--xlsx', 'small.xlsx', '--answer-limit', '0.001'],
+    dir,
+  );
+  assert.equal(result.code, 1, result.stdout);
+  assert.match(String(body(result.stdout).message), /filing_rules\.rules 3/);
+});
+
 it('refuses invalid answer limits as usage errors', async () => {
   for (const raw of ['0', '-1', '256.01', 'Infinity', '1MB', '0x10']) {
     const result = await runBinary(
@@ -362,6 +375,9 @@ it('counts DEFLATE framing with the packed properties, never with the sheets', (
   assert.ok(packed > size);
   const book = readWorkbookValues(zip, size, zip.length - packed);
   assert.equal(readAnswer(book.properties), answerOf(file));
+  const damaged = Buffer.from(zip);
+  damaged.writeUInt32LE(packed + 1, zip.lastIndexOf(custom) - 46 + 20);
+  assert.throws(() => readWorkbookValues(damaged), /damaged/);
 });
 
 it('checks an intact workbook whose resaved XML grew past the default', async () => {
@@ -375,6 +391,26 @@ it('checks an intact workbook whose resaved XML grew past the default', async ()
   assert.equal(check.answer_over_limit, true);
   assert.equal(check.answer_bytes, created.answer_bytes);
   assert.equal(check.properties_bytes, inflated);
+  await run('bill', '2=col.json', '--xlsx', 'other.xlsx');
+  const peer = await run(
+    'bill',
+    '--check',
+    'other.xlsx',
+    '--against',
+    'padded.xlsx',
+  );
+  assert.equal(peer.against_answer_over_limit, true);
+  assert.equal(peer.against_properties_bytes, inflated);
+  assert.equal(peer.answer_over_limit, undefined);
+  const primary = await run(
+    'bill',
+    '--check',
+    'padded.xlsx',
+    '--against',
+    'other.xlsx',
+  );
+  assert.equal(primary.answer_over_limit, true);
+  assert.equal(primary.against_answer_over_limit, undefined);
 });
 
 it('accepts the previous quote spelling and stamp used by 0.5.0', async () => {

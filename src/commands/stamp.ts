@@ -396,6 +396,12 @@ export function billCheck(
       detail: `every cell of its ${sheets.length === 1 ? 'sheet' : `${sheets.length} sheets`}${answer === undefined ? '' : ` and its ${ANSWER} property`} hold${answer === undefined ? 's' : ''} what \`${writer}\` wrote; formatting is not checked`,
       ...answerFields(answer, owner),
       ...(peer ? { against: peer.path } : {}),
+      ...(peer && peer.book.propertiesBytes > ANSWER_LIMIT * MIB
+        ? {
+            against_answer_over_limit: true,
+            against_properties_bytes: peer.book.propertiesBytes,
+          }
+        : {}),
     },
     input.values.full === true,
     'drawing-axi bill --check',

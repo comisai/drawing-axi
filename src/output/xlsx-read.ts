@@ -8,7 +8,7 @@
 // - Strings are read whether inline or shared, rich text joined.
 // - Custom document properties are read as text, by name.
 
-import { crc32, inflateRawSync } from 'node:zlib';
+import { crc32, type InflateRaw, inflateRawSync } from 'node:zlib';
 
 /** One cell: its reference (B3), its kind and its value as text. */
 export interface CellValue {
@@ -115,13 +115,25 @@ function partText(
     throw new NotWorkbook(`its part ${name} is too large`);
   const start =
     e.local + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
+  if (start + e.packed > buf.length)
+    throw new NotWorkbook(`its part ${name} is damaged`);
   const raw = buf.subarray(start, start + e.packed);
   let data: Buffer;
   try {
     if (e.method === 0) data = raw;
-    else if (e.method === 8)
-      data = inflateRawSync(raw, { maxOutputLength: limit });
-    else throw new NotWorkbook(`its part ${name} is packed in an unknown way`);
+    else if (e.method === 8) {
+      // The directory's packed size counts toward the properties allowance.
+      // Check the bytes actually consumed, including after another tool saves.
+      // Node's types omit the return shape for info: true.
+      const result = inflateRawSync(raw, {
+        maxOutputLength: limit,
+        info: true,
+      }) as unknown as { buffer: Buffer; engine: InflateRaw };
+      if (result.engine.bytesWritten !== e.packed)
+        throw new NotWorkbook(`its part ${name} is damaged`);
+      data = result.buffer;
+    } else
+      throw new NotWorkbook(`its part ${name} is packed in an unknown way`);
   } catch (error) {
     if (error instanceof NotWorkbook) throw error;
     if (
