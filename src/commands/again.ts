@@ -61,6 +61,7 @@ const allowed = {
     'room-names',
     'lang',
     'colour-within',
+    'answer-limit',
     'ask-over',
     'labelled-share',
     'label-words',

@@ -507,8 +507,9 @@ export interface AnswerInput extends ColourDisplay {
 export interface Answer {
   placedZero: ReturnType<typeof placedZeroOf>;
   rows: Row[];
-  /** The property's value. */
-  json: string;
+  /** The answer before encoding it into workbook properties. */
+  doc: Json;
+  largestTables: string;
   buildingM: number;
   mustAsk: string[];
   askSelectors: AskSelector[];
@@ -1207,7 +1208,7 @@ export function answerOf(a: AnswerInput): Answer {
           )}${cut.length > MAX_LINES ? `, +${cut.length - MAX_LINES}` : ''}`,
       ),
     );
-  const json = JSON.stringify({
+  const doc = {
     schema: ANSWER_SCHEMA,
     lang: a.lang,
     floors: a.floors.map((f) => ({
@@ -1399,15 +1400,30 @@ export function answerOf(a: AnswerInput): Answer {
     must_ask: mustAsk,
     ...(askSelectors.length ? { ask_selectors: askSelectors } : {}),
     lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
-  });
-  // Preserve the exact selector in JSON while keeping the XML property valid.
-  const xmlSafe = json.replace(
-    /[\ufffe\uffff]/g,
-    (ch) => `\\u${ch.charCodeAt(0).toString(16)}`,
-  );
+  };
+  const largestTables = Object.entries({
+    ...doc,
+    'outside.groups': doc.outside?.groups,
+    'set_aside.groups': doc.set_aside?.groups,
+    'per_head.floors': doc.per_head?.floors,
+    'storeys.sheets': doc.storeys?.sheets,
+    'filing_rules.rules': doc.filing_rules?.rules,
+  })
+    .flatMap(([name, value]) =>
+      Array.isArray(value) &&
+      value.length &&
+      (typeof value[0] === 'object' || name === 'storeys.sheets')
+        ? [{ name, rows: value.length }]
+        : [],
+    )
+    .sort((a, b) => b.rows - a.rows)
+    .slice(0, 3)
+    .map(({ name, rows }) => `${name} ${rows}`)
+    .join(', ');
   return {
     rows: lines,
-    json: xmlSafe,
+    doc,
+    largestTables,
     buildingM,
     mustAsk,
     askSelectors,

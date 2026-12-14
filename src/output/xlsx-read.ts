@@ -8,7 +8,7 @@
 // - Strings are read whether inline or shared, rich text joined.
 // - Custom document properties are read as text, by name.
 
-import { crc32, inflateRawSync } from 'node:zlib';
+import { crc32, type InflateRaw, inflateRawSync } from 'node:zlib';
 
 /** One cell: its reference (B3), its kind and its value as text. */
 export interface CellValue {
@@ -30,15 +30,30 @@ export interface WorkbookValues {
   sheets: SheetValues[];
   /** Custom document properties by name, as text. */
   properties: Map<string, string>;
+  /** Uncompressed bytes of the custom properties part, as stored. */
+  propertiesBytes: number;
 }
 
 /** Why a file cannot be read as a workbook. */
 export class NotWorkbook extends Error {}
 
+export class WorkbookTooLarge extends NotWorkbook {}
+
+/** The ZIP directory can give both sizes without reading the properties. */
+export class PropertiesTooLarge extends NotWorkbook {
+  readonly size: number;
+  readonly packed: number;
+  constructor(entry: Entry) {
+    super('its custom properties exceed the reading limit');
+    this.size = entry.size;
+    this.packed = entry.packed;
+  }
+}
+
 /** At most this many parts in the zip. */
 const MAX_PARTS = 10_000;
 /** A part holds at most this many bytes once inflated. */
-const MAX_PART_BYTES = 256 * 1024 * 1024;
+export const MAX_PART_BYTES = 256 * 1024 * 1024;
 
 interface Entry {
   method: number;
@@ -48,54 +63,84 @@ interface Entry {
   local: number;
 }
 
-function entries(buf: Buffer): Map<string, Entry> {
+/** A buffer or a file read by range, so inspection need not load the ZIP. */
+interface ZipSource {
+  length: number;
+  subarray(start: number, end: number): Buffer;
+}
+
+function entries(buf: ZipSource): Map<string, Entry> {
+  // End record and the longest possible ZIP comment.
+  const tail = buf.subarray(Math.max(0, buf.length - 22 - 65535), buf.length);
   const sig = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
-  const end = buf.lastIndexOf(sig);
-  if (end < 0 || end + 22 > buf.length)
+  const end = tail.lastIndexOf(sig);
+  if (end < 0 || end + 22 > tail.length)
     throw new NotWorkbook('it is not a zip');
-  const count = buf.readUInt16LE(end + 10);
-  let at = buf.readUInt32LE(end + 16);
+  const count = tail.readUInt16LE(end + 10);
+  let at = tail.readUInt32LE(end + 16);
   if (count === 0xffff || at === 0xffffffff)
     throw new NotWorkbook('it is a zip64 archive, which is not read');
   if (count > MAX_PARTS)
     throw new NotWorkbook(`it holds more than ${MAX_PARTS} parts`);
   const out = new Map<string, Entry>();
   for (let i = 0; i < count; i++) {
-    if (at + 46 > buf.length || buf.readUInt32LE(at) !== 0x02014b50)
+    const header = buf.subarray(at, at + 46);
+    if (header.length < 46 || header.readUInt32LE(0) !== 0x02014b50)
       throw new NotWorkbook('its zip directory is damaged');
-    const nameLen = buf.readUInt16LE(at + 28);
+    const nameLen = header.readUInt16LE(28);
     const name = buf.subarray(at + 46, at + 46 + nameLen).toString('utf8');
     out.set(name.replace(/\\/g, '/'), {
-      method: buf.readUInt16LE(at + 10),
-      crc: buf.readUInt32LE(at + 16),
-      packed: buf.readUInt32LE(at + 20),
-      size: buf.readUInt32LE(at + 24),
-      local: buf.readUInt32LE(at + 42),
+      method: header.readUInt16LE(10),
+      crc: header.readUInt32LE(16),
+      packed: header.readUInt32LE(20),
+      size: header.readUInt32LE(24),
+      local: header.readUInt32LE(42),
     });
-    at += 46 + nameLen + buf.readUInt16LE(at + 30) + buf.readUInt16LE(at + 32);
+    at += 46 + nameLen + header.readUInt16LE(30) + header.readUInt16LE(32);
   }
   return out;
 }
 
-function partText(buf: Buffer, name: string, e: Entry): string {
-  if (e.local + 30 > buf.length || buf.readUInt32LE(e.local) !== 0x04034b50)
+function partText(
+  buf: ZipSource,
+  name: string,
+  e: Entry,
+  propertiesLimit?: number,
+): string {
+  const limit = propertiesLimit ?? MAX_PART_BYTES;
+  const header = buf.subarray(e.local, e.local + 30);
+  if (header.length < 30 || header.readUInt32LE(0) !== 0x04034b50)
     throw new NotWorkbook(`its part ${name} is damaged`);
-  if (e.size > MAX_PART_BYTES)
+  if (e.size > MAX_PART_BYTES || e.packed > 2 * MAX_PART_BYTES)
     throw new NotWorkbook(`its part ${name} is too large`);
   const start =
-    e.local +
-    30 +
-    buf.readUInt16LE(e.local + 26) +
-    buf.readUInt16LE(e.local + 28);
+    e.local + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
+  if (start + e.packed > buf.length)
+    throw new NotWorkbook(`its part ${name} is damaged`);
   const raw = buf.subarray(start, start + e.packed);
   let data: Buffer;
   try {
-    if (e.method === 0) data = Buffer.from(raw);
-    else if (e.method === 8)
-      data = inflateRawSync(raw, { maxOutputLength: MAX_PART_BYTES });
-    else throw new NotWorkbook(`its part ${name} is packed in an unknown way`);
+    if (e.method === 0) data = raw;
+    else if (e.method === 8) {
+      // The directory's packed size counts toward the properties allowance.
+      // Check the bytes actually consumed, including after another tool saves.
+      // Node's types omit the return shape for info: true.
+      const result = inflateRawSync(raw, {
+        maxOutputLength: limit,
+        info: true,
+      }) as unknown as { buffer: Buffer; engine: InflateRaw };
+      if (result.engine.bytesWritten !== e.packed)
+        throw new NotWorkbook(`its part ${name} is damaged`);
+      data = result.buffer;
+    } else
+      throw new NotWorkbook(`its part ${name} is packed in an unknown way`);
   } catch (error) {
     if (error instanceof NotWorkbook) throw error;
+    if (
+      propertiesLimit !== undefined &&
+      (error as NodeJS.ErrnoException).code === 'ERR_BUFFER_TOO_LARGE'
+    )
+      throw new PropertiesTooLarge(e);
     throw new NotWorkbook(`its part ${name} is damaged`);
   }
   if (data.length !== e.size || crc32(data) >>> 0 !== e.crc)
@@ -271,13 +316,32 @@ const OFFICE_DOC = /\/officeDocument$/;
 const CUSTOM_PROPS = /\/custom-properties$/;
 
 /** The cell values of every sheet of an .xlsx, and its custom properties. */
-export function readWorkbookValues(buf: Buffer): WorkbookValues {
+export function readWorkbookValues(
+  buf: ZipSource,
+  maxPropertiesBytes = MAX_PART_BYTES,
+  maxOtherBytes = Number.POSITIVE_INFINITY,
+): WorkbookValues {
   const index = entries(buf);
   const text = (name: string): string | undefined => {
     const e = index.get(name);
     return e ? partText(buf, name, e) : undefined;
   };
   const root = relations(text('_rels/.rels'));
+  const customRel = root.find((r) => CUSTOM_PROPS.test(r.type));
+  const customName = customRel
+    ? resolveTarget('', customRel.target)
+    : 'docProps/custom.xml';
+  const entry = index.get(customName);
+  const limit = Math.min(MAX_PART_BYTES, maxPropertiesBytes);
+  if (
+    entry &&
+    (entry.size > limit || (entry.method === 0 && entry.packed > limit))
+  )
+    throw new PropertiesTooLarge(entry);
+  // A stored properties part at the reading limit still leaves room for sheets.
+  if (buf.length - (entry?.packed ?? 0) > maxOtherBytes)
+    throw new WorkbookTooLarge();
+  const custom = entry ? partText(buf, customName, entry, limit) : undefined;
   const bookName = resolveTarget(
     '',
     root.find((r) => OFFICE_DOC.test(r.type))?.target ?? 'xl/workbook.xml',
@@ -313,10 +377,6 @@ export function readWorkbookValues(buf: Buffer): WorkbookValues {
     });
   }
   const properties = new Map<string, string>();
-  const customRel = root.find((r) => CUSTOM_PROPS.test(r.type));
-  const custom = text(
-    customRel ? resolveTarget('', customRel.target) : 'docProps/custom.xml',
-  );
   for (const p of custom ? elements(custom, 'property') : []) {
     const name = attr(p.attrs, 'name');
     const value = /<(?:[\w.-]+:)?(\w+)(?=[\s>])[^>]*>([\s\S]*?)<\//.exec(
@@ -325,5 +385,5 @@ export function readWorkbookValues(buf: Buffer): WorkbookValues {
     if (name !== undefined && value)
       properties.set(name, unescapeXml(value[2] ?? ''));
   }
-  return { sheets, properties };
+  return { sheets, properties, propertiesBytes: entry?.size ?? 0 };
 }

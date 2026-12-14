@@ -110,7 +110,13 @@ import {
   selectorFields,
   selectorRefs,
 } from './owner-labels.ts';
-import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
+import {
+  ANSWER,
+  ANSWER_LIMIT,
+  answerLimitOf,
+  billCheck,
+  billWorkbook,
+} from './stamp.ts';
 import { bands } from './workbook-bands.ts';
 
 type Json = Record<string, unknown>;
@@ -3401,6 +3407,7 @@ export async function bill(input: CommandInput): Promise<string> {
       : ownerLabels(readJson(input, ownerFile, '--owner-labels', 1024 * 1024));
   if (input.values.check !== undefined) return billCheck(input, owner);
   const colourWithin = colourWithinOf(str(input.values, 'colour-within'));
+  const answerLimit = answerLimitOf(str(input.values, 'answer-limit'));
   const display = { owner, colourWithin };
   const word = owner?.word ?? ((key: string) => key);
   const prose = owner?.prose ?? ((text: string) => text);
@@ -5538,6 +5545,7 @@ export async function bill(input: CommandInput): Promise<string> {
     filingRules: rulesUsed,
     legendStyles,
   });
+  let answerSizes: ReturnType<typeof billWorkbook>['sizes'];
   try {
     // In feet, the tables the bill builds are restated; an owner's own
     // --sheet is written as given. The answer kept in it stays in metres,
@@ -5586,11 +5594,11 @@ export async function bill(input: CommandInput): Promise<string> {
         }
       }
     }
-    writeFileSync(
-      xlsxPath,
-      stampedWorkbook(shown, 'bill', answer.json, otherBands),
-    );
+    const book = billWorkbook(shown, answer, otherBands, answerLimit);
+    answerSizes = book.sizes;
+    writeFileSync(xlsxPath, book.data);
   } catch (error) {
+    if (error instanceof AxiError) throw error;
     throw new AxiError(
       'not_found',
       `The file given to --xlsx cannot be written (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
@@ -5796,7 +5804,7 @@ export async function bill(input: CommandInput): Promise<string> {
               )
             : checks,
           not_filed: notFiled,
-          answer: JSON.parse(answer.json),
+          answer: answer.doc,
         }),
       )
     : null;
@@ -5849,6 +5857,8 @@ export async function bill(input: CommandInput): Promise<string> {
     summary: `bill of ${plural(floors.length, 'floor')} from ${plural(sheets.length, 'sheet')}: ${round(billM, 1)} m in ${plural(systemsN, 'system')}${onceAll ? `, ${round(onceAll, 1)} m drawn on two sheets counted once` : ''}${anyOutside ? `; ${outsideMetres} m outside the approved quantity, in no total` : ''}${unassignedAll > 0 ? `; ${round(unassignedAll, 1)} m unassigned, in no total` : ''}${counts.length ? `; ${plural(countedAll, countsSymbols ? 'counted item' : 'counted label')} in ${plural(countRows.length, 'row')}` : ''}${storeys.size ? `; the building with its storeys: ${round(buildingM, 1)} m` : ''}`,
     head: {
       workbook: xlsxPath,
+      ...answerSizes,
+      ...(answerLimit !== ANSWER_LIMIT ? { limit_mib: answerLimit } : {}),
       ...(saved ? { saved } : {}),
       workbook_sheets: workbookSheets,
       ...(colourWithin !== COLOUR_WITHIN

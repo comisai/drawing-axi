@@ -635,7 +635,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<floor>=<counts.json>'",
-        summary: 'Label, tag or --for-bill symbol counts',
+        summary: 'Label, tag or symbol counts',
       },
       assign: {
         type: 'string',
@@ -647,8 +647,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<group>=<reason>'",
-        summary:
-          'Unverified or background lines only, not a legend system: own subtotal, in no total',
+        summary: 'Unverified or background lines only. No legend systems',
       },
       ...BILL_SCOPE_FLAGS,
       'in-total': {
@@ -677,7 +676,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       rooms: {
         type: 'boolean',
-        summary: 'Include rooms if found',
+        summary: 'Include rooms',
       },
       'no-rooms': {
         type: 'boolean',
@@ -703,6 +702,11 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         value: '<d>',
         summary: 'RGB naming distance, default 128',
+      },
+      'answer-limit': {
+        type: 'string',
+        value: '<MiB>',
+        summary: 'Properties limit, default 16, max 256',
       },
       'ask-over': {
         type: 'string',
@@ -745,7 +749,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'pipe-words': {
         type: 'string',
         value: "'<word>|<word>'",
-        summary: "The sheet's words for pipe, or none",
+        summary: 'Pipe words or none',
       },
       'not-relevant': {
         type: 'string',
@@ -767,7 +771,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       heads: {
         type: 'string',
         value: "'<word>|<word>'",
-        summary: 'Head words, default head in en and he',
+        summary: 'Head words, default head',
       },
       'head-range': {
         type: 'string',
@@ -782,7 +786,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       units: {
         ...UNITS_FLAG,
-        summary: 'Feet (LF, SF) or metres, default m',
+        summary: 'Feet or metres, default m',
       },
       force: {
         type: 'boolean',
@@ -1135,7 +1139,12 @@ export async function main(argv: string[], io: Io): Promise<number> {
       spec = { ...spec, flags };
     }
     if (spec.name === 'bill') {
-      for (const flag of ['against', 'owner-labels', 'colour-within']) {
+      for (const flag of [
+        'against',
+        'owner-labels',
+        'colour-within',
+        'answer-limit',
+      ]) {
         if (
           beforeTerminator.some(
             (arg) => arg === `--${flag}` || arg.startsWith(`--${flag}=`),

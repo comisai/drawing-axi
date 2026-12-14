@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `bill` and `bill --check` report the answer's UTF-8 size and the size of the uncompressed workbook properties. Quotes in property text now take one byte. Existing workbook stamps still check.
+  - **Output that changes** – Above 16 MiB of properties, `bill` exits 1 with `too_large` and leaves the destination untouched. Use `--answer-limit <MiB>` for a different reader, up to 256 MiB. A check over 16 MiB reports `answer_over_limit` on success. Above the reading limit it fails with `too_large` and both ZIP sizes.
+
 - `bill` links every selector behind a colour question or note to its measurements. The stamped answer includes all palette names in `colour_names`. Each selector separates `colour_name` from the layer’s `purpose`.
   - When a joined system needs confirmation, `summary --save` keeps the selector boundaries read from the sheet. This preserves plus signs inside layer names.
   - **Output that changes** – `ask_selectors` now includes notes without `--owner-labels`. Follow the one-based `answer_row` and read the line’s `kind` before asking a question. Beyond the displayed lines the link is null. Use `from.table` and zero-based `from.index` for metres. The questions and `must_ask` stay the same.

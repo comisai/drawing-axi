@@ -14,20 +14,29 @@
 // Formatting is not in the stamp: widths, fonts and fills may change.
 
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
 import { storeysOfKey } from '../drawing/storeys.ts';
 import { AxiError, usage } from '../errors.ts';
 import { FEET_PER_M, LINEAR_FOOT } from '../output/units.ts';
 import { recordOutput } from '../output/views.ts';
-import { type Table, type WorkbookOptions, workbook } from '../output/xlsx.ts';
+import {
+  propertiesBytes,
+  type Table,
+  type WorkbookOptions,
+  workbook,
+} from '../output/xlsx.ts';
 import {
   type CellValue,
+  MAX_PART_BYTES,
   NotWorkbook,
+  PropertiesTooLarge,
   readWorkbookValues,
   type SheetValues,
+  WorkbookTooLarge,
   type WorkbookValues,
 } from '../output/xlsx-read.ts';
+import type { Answer } from './answer.ts';
 import { MAX_FILE_BYTES, resolvePath, str } from './common.ts';
 import {
   COLOUR_WITHIN,
@@ -40,20 +49,73 @@ export const STAMP = 'drawing-axi-bill';
 export const ANSWER = 'drawing-axi-answer';
 /** Excel keeps at most this many characters of a property's value. */
 const PROPERTY_MOST = 255;
+const MIB = 1024 * 1024;
+export const ANSWER_LIMIT = 16;
+
+export function answerLimitOf(raw: string | undefined): number {
+  if (raw === undefined) return ANSWER_LIMIT;
+  const limit = Number(raw);
+  if (
+    !/^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw.trim()) ||
+    !(limit > 0 && limit <= MAX_PART_BYTES / MIB)
+  )
+    throw usage(
+      `--answer-limit takes a positive number of MiB up to ${MAX_PART_BYTES / MIB}, default ${ANSWER_LIMIT}.`,
+    );
+  return limit;
+}
+
+// Serialize tables a row at a time. A refused answer can exceed the
+// runtime's string limit even though its individual rows fit easily.
+function* answerJson(doc: Record<string, unknown>): Generator<string> {
+  yield '{';
+  let comma = false;
+  for (const [key, value] of Object.entries(doc)) {
+    if (value === undefined) continue;
+    if (comma) yield ',';
+    comma = true;
+    yield JSON.stringify(key);
+    yield ':';
+    if (Array.isArray(value)) {
+      yield '[';
+      for (const [i, row] of value.entries()) {
+        if (i) yield ',';
+        yield JSON.stringify(row) ?? 'null';
+      }
+      yield ']';
+    } else if (value && typeof value === 'object') {
+      yield* answerJson(value as Record<string, unknown>);
+    } else yield JSON.stringify(value);
+  }
+  yield '}';
+}
 
 /** A value as properties of at most PROPERTY_MOST code units each. */
-function answerProperties(answer: string): Array<[string, string]> {
-  if (answer.length <= PROPERTY_MOST) return [[ANSWER, answer]];
-  const parts: string[] = [''];
-  for (const ch of answer) {
-    if ((parts[parts.length - 1] as string).length + ch.length > PROPERTY_MOST)
-      parts.push('');
-    parts[parts.length - 1] += ch;
+function* propertyValues(pieces: Iterable<string>) {
+  let rest = '';
+  for (const piece of pieces) {
+    const text = rest + piece;
+    let start = 0;
+    while (text.length - start > PROPERTY_MOST) {
+      let end = start + PROPERTY_MOST;
+      const last = text.charCodeAt(end - 1);
+      if (last >= 0xd800 && last <= 0xdbff) end--;
+      yield text.slice(start, end);
+      start = end;
+    }
+    rest = text.slice(start);
   }
-  return [
-    [ANSWER, `parts ${parts.length}`],
-    ...parts.map((p, i) => [`${ANSWER}-${i + 1}`, p] as [string, string]),
-  ];
+  yield rest;
+}
+
+function* answerProperties(
+  values: Iterable<string>,
+  count: number,
+): Generator<[string, string]> {
+  if (count > 1) yield [ANSWER, `parts ${count}`];
+  let i = 0;
+  for (const value of values)
+    yield [count > 1 ? `${ANSWER}-${++i}` : ANSWER, value];
 }
 
 /**
@@ -106,34 +168,99 @@ export const stampOf = (sheets: SheetValues[], answer?: string): string =>
 const sheetStampOf = (s: SheetValues): string =>
   sha(values(s)).slice(0, SHEET_HEX);
 
-/**
- * The workbook of these tables, stamped as the one `by` wrote. The stamp is
- * taken from the cells as the workbook itself holds them, read back, so a
- * check reads them the same way.
- */
+// Reserve the fixed-width hex digests. This lets us count every property
+// before building or reading back any potentially large worksheet.
+function stampProperties(tables: Table[], by: Writer): Array<[string, string]> {
+  return [
+    [STAMP, '0'.repeat(STAMP_HEX)],
+    ...tables.map(
+      (s, i) =>
+        [`${SHEET_STAMP}${i + 1}`, `${'0'.repeat(SHEET_HEX)} ${s.name}`] as [
+          string,
+          string,
+        ],
+    ),
+    [BY, by],
+  ];
+}
+
+// Read the cells back so verification sees exactly the values we stamp.
+function writeStamped(
+  tables: Table[],
+  properties: Array<[string, string]>,
+  answer: string | undefined,
+  options: WorkbookOptions,
+) {
+  const { sheets } = readWorkbookValues(workbook(tables, [], options));
+  properties[0] = [STAMP, stampOf(sheets, answer)];
+  for (const [i, s] of sheets.entries())
+    properties[i + 1] = [
+      `${SHEET_STAMP}${i + 1}`,
+      `${sheetStampOf(s)} ${s.name}`,
+    ];
+  return workbook(tables, properties, options);
+}
+
 export function stampedWorkbook(
   tables: Table[],
   by: Writer,
   answer?: string,
   options: WorkbookOptions = {},
 ): Buffer {
-  const { sheets } = readWorkbookValues(workbook(tables, [], options));
-  return workbook(
-    tables,
-    [
-      [STAMP, stampOf(sheets, answer)],
-      ...sheets.map(
-        (s, i) =>
-          [`${SHEET_STAMP}${i + 1}`, `${sheetStampOf(s)} ${s.name}`] as [
-            string,
-            string,
-          ],
-      ),
-      [BY, by],
-      ...(answer === undefined ? [] : answerProperties(answer)),
-    ],
-    options,
-  );
+  const properties = stampProperties(tables, by);
+  if (answer !== undefined) {
+    const values = [...propertyValues([answer])];
+    for (const part of answerProperties(values, values.length))
+      properties.push(part);
+  }
+  return writeStamped(tables, properties, answer, options);
+}
+
+// Preserve exact selectors in JSON while keeping the XML property valid.
+function* xmlSafeJson(doc: Record<string, unknown>) {
+  for (const piece of answerJson(doc))
+    yield piece.replace(
+      /[\ufffe\uffff]/g,
+      (ch) => `\\u${ch.charCodeAt(0).toString(16)}`,
+    );
+}
+
+/** Check the entire properties part before opening the workbook path. */
+export function billWorkbook(
+  tables: Table[],
+  answer: Pick<Answer, 'doc' | 'largestTables'>,
+  options: WorkbookOptions,
+  limit: number,
+) {
+  const parts = () => propertyValues(xmlSafeJson(answer.doc));
+  let count = 0;
+  let bytes = 0;
+  const values: string[] = [];
+  for (const value of parts()) {
+    count++;
+    bytes += Buffer.byteLength(value);
+    if (bytes <= limit * MIB) values.push(value);
+  }
+  // If even the JSON cannot fit, count XML from a fresh pass instead of
+  // keeping the oversized answer. Never join it before checking.
+  function* fields() {
+    yield* stampProperties(tables, 'bill');
+    yield* answerProperties(count === values.length ? values : parts(), count);
+  }
+  const sizes = {
+    answer_bytes: bytes,
+    properties_bytes: propertiesBytes(fields()),
+  };
+  if (sizes.properties_bytes > limit * MIB)
+    throw new AxiError(
+      'too_large',
+      `The answer properties would take ${sizes.properties_bytes} bytes, over the ${limit} MiB limit. The largest tables by row count are ${answer.largestTables}. File colours with --assign, omit a legend, key or title area with --exclude in summary, raise --ask-over, or bill buildings or floors apart and compare with --check --against. Raise --answer-limit only if the reader accepts more.`,
+      { ...sizes, limit_mib: limit },
+    );
+  return {
+    data: writeStamped(tables, [...fields()], values.join(''), options),
+    sizes,
+  };
 }
 
 /** How to change what each writer's workbook holds. */
@@ -149,32 +276,63 @@ const names = (list: string[]): string => list.join(', ');
 const sheetsWord = (list: string[]): string =>
   `${list.length === 1 ? 'sheet' : 'sheets'} ${names(list)}`;
 
-function readBook(input: CommandInput, flag: string) {
+function readBook(
+  input: CommandInput,
+  flag: string,
+  maxPropertiesBytes: number,
+) {
   const path = resolvePath(input.io, flag);
-  let buf: Buffer;
+  let fd: number | undefined;
   try {
-    if (statSync(path).size > MAX_FILE_BYTES)
+    const file = openSync(path, 'r');
+    fd = file;
+    const length = fstatSync(file).size;
+    const source = {
+      length,
+      subarray(start: number, end: number) {
+        const bytes = Buffer.allocUnsafe(
+          Math.max(0, Math.min(end, length) - start),
+        );
+        let n = 0;
+        while (n < bytes.length) {
+          const read = readSync(file, bytes, n, bytes.length - n, start + n);
+          if (!read) throw new NotWorkbook('the file ended during the read');
+          n += read;
+        }
+        return bytes;
+      },
+    };
+    return {
+      path,
+      book: readWorkbookValues(source, maxPropertiesBytes, MAX_FILE_BYTES),
+    };
+  } catch (error) {
+    if (error instanceof WorkbookTooLarge)
       throw new AxiError(
         'too_large',
-        `The --check file is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`,
+        `The --check file exceeds ${MAX_FILE_BYTES / MIB} MiB outside the properties part.`,
       );
-    buf = readFileSync(path);
-  } catch (error) {
-    if (error instanceof AxiError) throw error;
-    throw new AxiError(
-      'not_found',
-      `The --check file cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
-    );
-  }
-  try {
-    return { path, book: readWorkbookValues(buf) };
-  } catch (error) {
+    if (error instanceof PropertiesTooLarge)
+      throw new AxiError(
+        'too_large',
+        `The workbook properties exceed the ${maxPropertiesBytes} byte reading limit. Their ZIP directory sizes are given. The workbook could not be checked.`,
+        {
+          properties_bytes: error.size,
+          properties_compressed_bytes: error.packed,
+        },
+      );
     if (error instanceof NotWorkbook)
       throw new AxiError(
         'unsupported',
         `The --check file is not an .xlsx workbook: ${error.message}.`,
       );
-    throw error;
+    if (!(error as NodeJS.ErrnoException).code) throw error;
+    throw new AxiError(
+      'not_found',
+      `The --check file cannot be read (${(error as NodeJS.ErrnoException).code}).`,
+    );
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -182,7 +340,11 @@ function readBook(input: CommandInput, flag: string) {
  * `bill --check <file.xlsx>`: pass, naming the command that wrote it, or
  * which sheets differ from what it wrote.
  */
-export function billCheck(input: CommandInput, owner?: OwnerLabels): string {
+export function billCheck(
+  input: CommandInput,
+  owner?: OwnerLabels,
+  maxPropertiesBytes = MAX_PART_BYTES,
+): string {
   const flag = str(input.values, 'check') as string;
   const others = Object.keys(input.values).filter(
     (k) =>
@@ -207,10 +369,11 @@ export function billCheck(input: CommandInput, owner?: OwnerLabels): string {
         ? '--check takes one workbook and optionally --full and --owner-labels.'
         : '--check takes one workbook and no other argument or flag but --full: drawing-axi bill --check <file.xlsx>.',
     );
-  const { path, book } = readBook(input, flag);
+  const { path, book } = readBook(input, flag, maxPropertiesBytes);
   const checked = verifiedBook(book);
   const against = str(input.values, 'against');
-  const peer = against === undefined ? null : readBook(input, against);
+  const peer =
+    against === undefined ? null : readBook(input, against, maxPropertiesBytes);
   if (peer) {
     const other = verifiedBook(peer.book);
     if (checked.by !== 'bill' || other.by !== 'bill')
@@ -224,10 +387,21 @@ export function billCheck(input: CommandInput, owner?: OwnerLabels): string {
       check: 'pass',
       written_by: writer,
       workbook: path,
+      answer_bytes: answer === undefined ? 0 : Buffer.byteLength(answer),
+      properties_bytes: book.propertiesBytes,
+      ...(book.propertiesBytes > ANSWER_LIMIT * MIB
+        ? { answer_over_limit: true }
+        : {}),
       sheets: names(sheets.map((s) => s.name)),
       detail: `every cell of its ${sheets.length === 1 ? 'sheet' : `${sheets.length} sheets`}${answer === undefined ? '' : ` and its ${ANSWER} property`} hold${answer === undefined ? 's' : ''} what \`${writer}\` wrote; formatting is not checked`,
       ...answerFields(answer, owner),
       ...(peer ? { against: peer.path } : {}),
+      ...(peer && peer.book.propertiesBytes > ANSWER_LIMIT * MIB
+        ? {
+            against_answer_over_limit: true,
+            against_properties_bytes: peer.book.propertiesBytes,
+          }
+        : {}),
     },
     input.values.full === true,
     'drawing-axi bill --check',
