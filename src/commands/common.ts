@@ -1426,10 +1426,10 @@ export function pipeLabel(
  * A leader line from a pipe's label to its pipe is at most this long on
  * paper, in mm: a label for a riser in a shaft may stand well away from it.
  */
-const LABEL_LEADER_MM = 80;
+export const LABEL_LEADER_MM = 80;
 
 /** A leader's far end is at least this far from its label, in mm: a frame round it is not one. */
-const LEADER_AWAY_MM = 3;
+export const LEADER_AWAY_MM = 3;
 
 /**
  * Each pipe label given to the one band colour it is written on: along a

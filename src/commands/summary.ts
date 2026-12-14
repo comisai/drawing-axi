@@ -85,7 +85,7 @@ import {
   recordOutput,
 } from '../output/views.ts';
 import type { Cell, Table } from '../output/xlsx.ts';
-import { replayOf } from './again.ts';
+import { reachFlags, replayOf } from './again.ts';
 import { UNITS_EN } from './answer.ts';
 import { area, wallBandRows } from './area.ts';
 import { LABEL_RUNS, labelFilings, rowKey } from './bill.ts';
@@ -145,7 +145,7 @@ import {
   riserWords,
 } from './labels.ts';
 import { layers } from './layers.ts';
-import { bandGroupName, MAX_GROUPS, measure } from './measure.ts';
+import { bandGroupName, MAX_GROUPS, measure, reachOptions } from './measure.ts';
 import { stampedWorkbook } from './stamp.ts';
 import { renderCommand, symbolParts } from './symbols.ts';
 import {
@@ -1360,7 +1360,14 @@ export async function summary(input: CommandInput): Promise<string> {
   // A size written alone sizes a run when it lies on that run and on no
   // other (basis plain). measure leaves it out unless --plain is given.
   const sizing: Values = { 'plain-one': true };
-  for (const key of ['size-same', 'size-margin', 'bend-angle', 'chamber-width'])
+  reachOptions(input.values, true);
+  for (const key of [
+    'size-same',
+    'size-margin',
+    'bend-angle',
+    'chamber-width',
+    ...reachFlags,
+  ])
     if (input.values[key] !== undefined) sizing[key] = input.values[key];
   const cache = SheetCache.open(io.env);
   const deadline = deadlineOf(io);
@@ -1370,6 +1377,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // record is kept in memory. A command that cannot answer leaves a gap.
   const gaps: string[] = [];
   const countedLayers = new Set<number>();
+  const contested = new Set<Label>();
   const run = async (
     command: (i: CommandInput) => string | Promise<string>,
     values: Values,
@@ -1398,18 +1406,17 @@ export async function summary(input: CommandInput): Promise<string> {
       // another process replaces the PDF while this summary is running.
       if (command === area && inTime()) area(nested, sourcePage);
       else if (command === measure)
-        measure(
-          nested,
-          pipePage,
-          sheet,
-          countLayers && skipped.length ? countedLayers : undefined,
-        );
-      else if (command === layers) layers(nested, pipePage, sheet);
+        measure(nested, pipePage, sheet, {
+          ...(countLayers && skipped.length ? { countedLayers } : {}),
+          ...(countLayers ? { contested } : {}),
+        });
+      else if (command === layers) layers(nested, pipePage, sheet, contested);
       else await command(nested);
     } catch (error) {
       if (
         !(error instanceof AxiError) ||
         error.code === 'timed_out' ||
+        (command === measure && error.code === 'too_large') ||
         (error.code === 'usage' &&
           command === measure &&
           /^--(?:size-|bend-angle|chamber-width)/.test(error.message))
@@ -1700,9 +1707,8 @@ export async function summary(input: CommandInput): Promise<string> {
   const hasBands =
     bandsOf(clipStrokes(sheet.strokes, { region: null, exclude: excluded }))
       .length > 0;
-  const fillDoc = hasBands
-    ? await run(layers, { by: 'fill', exclude: excludeFlags }, 'fill')
-    : null;
+  const fill = () => run(layers, { by: 'fill', exclude: excludeFlags }, 'fill');
+  let fillDoc = hasBands ? await fill() : null;
 
   // The systems: each legend line in its colour, then each other colour.
   const taken = new Set<string>();
@@ -2098,6 +2104,7 @@ export async function summary(input: CommandInput): Promise<string> {
             {
               group: groups,
               bands: wholeBands,
+              ...sizing,
               exclude: [...legendBoxes, ...viewBoxes],
             },
             'whole measure',
@@ -2352,6 +2359,15 @@ export async function summary(input: CommandInput): Promise<string> {
   const viewRows: Row[] = [];
   const planGroups: Json[] = [];
   const conflicts = [...rows(measureDoc, 'size_conflicts')];
+  const proposals = [...rows(measureDoc, 'size_proposals')];
+  const missedSizes = [...rows(measureDoc, 'unplaced')].filter((l) => l.reason);
+  const sizeOptions = Object.fromEntries(
+    reachFlags
+      .filter((key) => input.values[key] !== undefined)
+      .map((key) => [key, input.values[key]]),
+  );
+  const sizingSettings = measureDoc?.settings as Json | undefined;
+  const sizedBy = [...rows(measureDoc, 'labels')];
   const planSizes: Json[] = [];
   const planLabels: Json[] = [];
   const planLabelSets: Json[] = [];
@@ -2389,6 +2405,9 @@ export async function summary(input: CommandInput): Promise<string> {
       if (!view.detail) {
         planGroups.push(...measured);
         conflicts.push(...rows(doc, 'size_conflicts'));
+        proposals.push(...rows(doc, 'size_proposals'));
+        missedSizes.push(...rows(doc, 'unplaced').filter((l) => l.reason));
+        sizedBy.push(...rows(doc, 'labels'));
         planSizes.push(...rows(doc, 'sizes'));
         planLabels.push(...rows(doc, 'run_labels'));
         planLabelSets.push(...rows(doc, 'run_label_sets'));
@@ -2406,6 +2425,9 @@ export async function summary(input: CommandInput): Promise<string> {
       const marks = rows(symbolsDoc, 'symbols');
       viewRows.push({
         view: `${viewName(view)}, ${viewRole(view)}`,
+        ...((doc?.settings as Json | undefined)?.reach_labels
+          ? { settings: doc?.settings }
+          : {}),
         length_m: lengthOf(counted),
         unassigned_m: lengthOf(
           measured.filter((g) => !isAssigned(text(g.group))),
@@ -2499,6 +2521,9 @@ export async function summary(input: CommandInput): Promise<string> {
   const measuredM = lengthOf(assigned(allGroups)) + lengthOf(apartGroups);
   const shareOf = (m: number): number =>
     measuredM ? Math.round((m / measuredM) * 100) : 0;
+  // Do not let the separate colour lookup put a refused size back in
+  // the bill. Exclude just those occurrences from the colour evidence.
+  if (hasBands && contested.size) fillDoc = await fill();
   // What is written on a colour, anywhere on the sheet: every size label
   // `measure` placed along its runs, on the plan and on a second plan at its
   // own scale (the reach that gives labelled_m), most written first, and the
@@ -4596,6 +4621,24 @@ export async function summary(input: CommandInput): Promise<string> {
     ...(conflicts.length
       ? { size_conflicts: full ? conflicts : conflicts.slice(0, 8) }
       : {}),
+    ...(sizingSettings?.reach_labels
+      ? {
+          settings: {
+            reach_mm: sizingSettings.reach_mm,
+            reach_labels: sizingSettings.reach_labels,
+          },
+        }
+      : {}),
+    ...(proposals.length
+      ? { size_proposals: full ? proposals : proposals.slice(0, bare ? 1 : 4) }
+      : {}),
+    ...(missedSizes.some((l) => l.runs)
+      ? {
+          unplaced: missedSizes
+            .filter((l) => l.runs)
+            .slice(0, full ? undefined : bare ? 1 : 4),
+        }
+      : {}),
     ...(full
       ? itemFields
       : Object.fromEntries(
@@ -4782,6 +4825,14 @@ export async function summary(input: CommandInput): Promise<string> {
       ...skippedRows(listed),
       ...annotationFields,
       ...(conflicts.length ? { size_conflicts: conflicts } : {}),
+      ...(proposals.length ? { size_proposals: proposals } : {}),
+      ...(missedSizes.length ? { unplaced: missedSizes } : {}),
+      ...(Object.keys(sizeOptions).length ? { size_options: sizeOptions } : {}),
+      ...(sizingSettings?.reach_labels ||
+      viewRows.some((v) => v.settings) ||
+      Object.keys(sizeOptions).length
+        ? { settings: sizingSettings, sized_by: sizedBy }
+        : {}),
       systems: systems.map((row) => {
         const { asked, ...r } = row;
         return {

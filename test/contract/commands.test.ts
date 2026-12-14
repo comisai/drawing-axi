@@ -1778,7 +1778,14 @@ describe('what real sheets showed', () => {
       ],
     );
     assert.deepEqual(rowsOf(doc, 'sized_by'), [
-      { group: 'blue', size: '3"', label: 'W-3"', labelled_m: 9, runs: 1 },
+      {
+        group: 'blue',
+        size: '3"',
+        label: 'W-3"',
+        off_mm: 0,
+        labelled_m: 9,
+        runs: 1,
+      },
     ]);
     assert.equal(doc.labels_apart, undefined);
   });
@@ -1790,6 +1797,7 @@ describe('what real sheets showed', () => {
         group: 'sewer',
         size: 'Ø160',
         label: 'Ø160-1%',
+        off_mm: 0,
         labelled_m: 20,
         runs: 1,
       },
@@ -1797,6 +1805,7 @@ describe('what real sheets showed', () => {
         group: 'sewer',
         size: 'Ø200',
         label: 'Ø200-1%',
+        off_mm: 0,
         labelled_m: 8,
         runs: 1,
       },
@@ -1804,10 +1813,18 @@ describe('what real sheets showed', () => {
         group: 'rain',
         size: 'Ø110',
         label: 'Ø110-2%',
+        off_mm: 0,
         labelled_m: 12,
         runs: 1,
       },
-      { group: 'water', size: '3"', label: 'W-3"', labelled_m: 9, runs: 1 },
+      {
+        group: 'water',
+        size: '3"',
+        label: 'W-3"',
+        off_mm: 0,
+        labelled_m: 9,
+        runs: 1,
+      },
     ]);
     const saved = JSON.parse(readFileSync(join(dir, 'e.json'), 'utf8'));
     assert.deepEqual(saved.labels, doc.sized_by);
@@ -2048,7 +2065,7 @@ describe('what a real level showed', () => {
     assert.equal(rowsOf(doc, 'sizes')[0]?.size, 'unsized');
     assert.match(
       String(doc.size_labels),
-      /; 1 more sits within 3 mm of a run: try --reach 3 and check sized_by$/,
+      /; 1 more sits 2\.505 mm from a run\. Try --reach 2\.505 and check sized_by$/,
     );
     const near = await ok(
       'measure',
@@ -2056,7 +2073,7 @@ describe('what a real level showed', () => {
       '--group',
       'sewer=SEW',
       '--reach',
-      '3',
+      '2.505',
     );
     assert.deepEqual(
       rowsOf(near, 'sizes').map((r) => [r.size, r.length_m]),

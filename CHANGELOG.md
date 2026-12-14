@@ -14,6 +14,12 @@
   - Generality comes from matching samples, catalogue codes, layers, styles and measured gaps. Use `--item` to supply a caption, `--frames-listed` to adjust the five-kind list and `--item-nested` to bill the outer length (default), inner length or both pieces.
   - Affected summaries report skipped kinds and pieces for visual review. Skipped rows add no quantities or owner questions. Bills count matching double outlines once per placement by default.
 
+- `measure` and `summary` learn the distance to repeated slope or system-code labels, report `off_mm` and refuse competing placements. A contrary size in a sentence can block a proposed size on its best-fitting run.
+  - Generality comes from paper distances, text height and the two nearest eligible runs. Tune `--reach-labels 3`, `--reach-max 3` and `--size-margin 0.5`. A fixed `--reach` or `--reach-learn off` disables learning.
+  - Affected bills can move metres between a size and unsized. Check `size_conflicts` and `unplaced`. Equal labels at different gaps can have separate rows.
+- `size_proposals` gives the length and evidence for a leg stopped at a chamber when the sizes at its ends agree.
+  - Generality comes from the run connections, label evidence and measured chamber geometry. Proposals leave the bill unchanged unless `--carry-chambers agree` applies them with basis `along`.
+
 ## 0.5.0
 
 - `summary` separates drawn text, frames and revision clouds from measured pipe. It flags matching strokes within legend systems and keeps their lengths.

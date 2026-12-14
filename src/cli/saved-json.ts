@@ -46,12 +46,12 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   ],
   measure: [
     `{file: string, page: number, scale: {${scale}, text: string}, size_labels: string, pictures?, gaps?, colours?, band_widths?, bands_left_out?, bands_note?, settings_text: string,`,
-    ` settings: {gap_mm, min_mm, reach_mm: number, plain_size_labels, bands: boolean, region: ${box} | null, exclude: ${box}[]},`,
+    ` settings: {gap_mm, min_mm, reach_mm, reach_labels?: number, carry_chambers?: 'agree', plain_size_labels, bands: boolean, region: ${box} | null, exclude: ${box}[]},`,
     ' groups: {group: string, length_m, runs, sized_m, unsized_m, along_m, edge_pairs: number, edge_pair_labels?: {none, one, several, each_edge, outlined: number}, layers: string[]}[],',
-    ' unsized_why?[], size_conflicts?: {group, at, length_m, given, own, labels, outcome}[],',
-    ' unplaced: {label, size: string, code: string | null, x, y: number}[],',
+    ' size_proposals?: {group, size, at, length_m, labels, applied}[], unsized_why?[], size_conflicts?: {group, at, length_m, given, own, labels, outcome}[],',
+    ' unplaced: {label, size: string, code: string | null, x, y: number, reason?, off_mm?, runs?[]}[],',
     ' sizes: {group, size: string, length_m: number, labelled_m, along_m?, width_m?, od_mm?: number | null, runs: number}[],',
-    ' labels: {group, size, label: string, labelled_m, runs: number}[], labels_apart: {group, size, label: string, labels: number}[], run_labels: {group, label: string, labels: number}[], run_label_sets: {group: string, labels: string[]}[],',
+    ' labels: {group, size, label: string, off_mm, labelled_m, runs: number}[], labels_apart: {group, size, label: string, labels: number}[], run_labels: {group, label: string, labels: number}[], run_label_sets: {group: string, labels: string[]}[],',
     " runs: {group: string, layer?: string, size: string | null, basis: 'label' | 'plain' | 'width' | 'neighbour' | 'along' | 'none', label: string | null, od_mm?, edges?: 2, length_m: number, from: [number, number], to: [number, number]}[]}",
     'Keys before one type share it.',
     lengthWarning,
@@ -74,7 +74,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   ],
   bill: ['{replay, floors, checks, not_filed, answer, sealed}'],
   summary: [
-    '{file, page, scale: {as in measure, text} | null, legend_box: B | null, excluded?: B[], excluded_m?, set_aside?[], items?[], framed_unnamed?[], item_nested?, framed_skipped?[], frames_listed?, framed_skipped_more?, excluded_runs?[], size_conflicts?[], legend_style_m?, open?[], emptied?[], outside_view?[], legend, legend_candidates?[], totals?, systems[], sizes, runs: as in measure, runs with scale?, note?, unassigned[], unassigned_note?, views[], symbols[], legend_samples[], legend_placed?[], symbol_key?[], storeys[], storey_groups[], tag_series[], risers[], rooms[], area?, measured, size_labels, notes[], sheet_floors, checks[], not_read: string[], resembles?: as in layers, by selector, resemblance?, legend_left_out?, sealed}',
+    '{file, page, scale: {as in measure, text} | null, legend_box: B | null, excluded?: B[], excluded_m?, set_aside?[], items?[], framed_unnamed?[], item_nested?, framed_skipped?[], frames_listed?, framed_skipped_more?, excluded_runs?[], size_conflicts?[], size_proposals?[], settings?, sized_by?[], unplaced?[], size_options?, legend_style_m?, open?[], emptied?[], outside_view?[], legend, legend_candidates?[], totals?, systems[], sizes, runs: as in measure, runs with scale?, note?, unassigned[], unassigned_note?, views[], symbols[], legend_samples[], legend_placed?[], symbol_key?[], storeys[], storey_groups[], tag_series[], risers[], rooms[], area?, measured, size_labels, notes[], sheet_floors, checks[], not_read: string[], resembles?: as in layers, by selector, resemblance?, legend_left_out?, sealed}',
     'B is [x0,y0,x1,y1]. --remember adds replay.',
   ],
   overlap: [

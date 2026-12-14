@@ -7,6 +7,13 @@ import { outsideKey } from './outside.ts';
 
 type Command = 'summary' | 'bill';
 type Json = Record<string, unknown>;
+export const reachFlags = [
+  'reach',
+  'reach-learn',
+  'reach-labels',
+  'reach-max',
+  'carry-chambers',
+] as const;
 const allowed = {
   summary: new Set([
     'page',
@@ -30,10 +37,10 @@ const allowed = {
     'aside',
     'bend-angle',
     'chamber-width',
+    ...reachFlags,
     'size-same',
     'size-margin',
     'id-series-min',
-    'reach',
     'storey-box',
     'storey-word',
     'sheet-floors',
@@ -141,6 +148,10 @@ function summaryFlags(doc: Json): Values {
   )
     flags['sheet-floors'] = doc.sheet_floors.text;
   if (typeof doc.legend_given === 'string') flags.legend = doc.legend_given;
+  if (object(doc.size_options))
+    for (const key of reachFlags)
+      if (typeof doc.size_options[key] === 'string')
+        flags[key] = doc.size_options[key];
   if (typeof doc.item_nested === 'string')
     flags['item-nested'] = doc.item_nested;
   if (typeof doc.frames_listed === 'number')

@@ -7,6 +7,7 @@ import {
   BAND,
   colorHex,
   type Label,
+  MM_PER_PT,
   type Sheet,
   type Stroke,
 } from '../drawing/model.ts';
@@ -27,11 +28,15 @@ import {
 import {
   alongFit,
   codeOf,
+  DEFAULT_REACH_MM,
   followLeaders,
   type GroupedRun,
+  learnReach,
   nominalSize,
   onOneRun,
+  outsideGroups,
   pipeSize,
+  type ReachMatch,
   type SizedRun,
   type SizeGrammar,
   type SizeLabel,
@@ -59,7 +64,9 @@ import {
   bandsOf,
   clipStrokes,
   inArea,
+  LABEL_LEADER_MM,
   type LayerPick,
+  LEADER_AWAY_MM,
   LETTER_GAPS,
   legendOf,
   linetypeLetters,
@@ -153,6 +160,53 @@ interface Leftover {
   pt: number;
 }
 
+function unselected(
+  strokes: readonly Stroke[],
+  groups: readonly Group[],
+  splitBands = false,
+) {
+  const picks = groups.flatMap((g) => g.picks);
+  const left = new Map<string, Stroke[]>();
+  for (const stroke of strokes) {
+    if (picks.some((p) => takes(p, stroke))) continue;
+    const key = `${stroke.layer}|${stroke.color}|${splitBands && stroke.dash === BAND ? stroke.width : ''}`;
+    const list = left.get(key);
+    if (list) list.push(stroke);
+    else left.set(key, [stroke]);
+  }
+  return left.values();
+}
+
+/** Runs outside the caller's selection can explain a nearby label,
+ * but contribute no measurements. Keep their layers and colours apart. */
+function otherRuns(
+  strokes: Stroke[],
+  groups: Group[],
+  settings: Settings,
+  bandSize: (width: number) => string | null,
+) {
+  const runs: GroupedRun[] = [];
+  const gap = paperMm(settings.gapMm);
+  const min = paperMm(settings.minMm);
+  for (const subset of unselected(strokes, groups, true)) {
+    const first = subset[0] as Stroke;
+    const band =
+      first.dash === BAND ? { width: first.width, edge: first.width / 2 } : {};
+    const segments = segmentsOf(subset);
+    const period = settings.gapGiven ? null : dashPeriodGap(segments, gap);
+    for (const run of buildRuns(segments, { gap: period ?? gap })) {
+      if (
+        run.length >= min ||
+        (band.width &&
+          run.length >= STUB_WIDTHS * band.width &&
+          bandSize(band.width))
+      )
+        runs.push({ ...run, ...band, group: -1 });
+    }
+  }
+  return runs;
+}
+
 /**
  * The band pipes no group takes, by layer and colour, with their run length
  * as measure would find it; longest first.
@@ -162,19 +216,14 @@ function leftoverBands(
   groups: readonly Group[],
   settings: Settings,
 ): Leftover[] {
-  const picks = groups.flatMap((g) => g.picks);
-  const left = new Map<string, Stroke[]>();
-  for (const stroke of bandsOf(clipStrokes(sheet.strokes, settings.area))) {
-    if (picks.some((p) => takes(p, stroke))) continue;
-    const key = `${stroke.layer}|${stroke.color}`;
-    const list = left.get(key);
-    if (list) list.push(stroke);
-    else left.set(key, [stroke]);
-  }
+  const left = unselected(
+    bandsOf(clipStrokes(sheet.strokes, settings.area)),
+    groups,
+  );
   const min = paperMm(settings.minMm);
   const letters = linetypeLetters(sheet);
   const out: Leftover[] = [];
-  for (const strokes of left.values()) {
+  for (const strokes of left) {
     let pt = 0;
     for (const run of buildRuns(segmentsOf(strokes), {
       gap: paperMm(settings.gapMm),
@@ -927,12 +976,34 @@ export function runs(input: CommandInput): string {
 /** A leader line from a size label to its pipe is at most this long on paper, in mm. */
 const LEADER_MM = 20;
 
+export function reachOptions(values: CommandInput['values'], summary = false) {
+  const learn = str(values, 'reach-learn') ?? 'on';
+  if (learn !== 'on' && learn !== 'off')
+    throw usage('--reach-learn takes on or off.');
+  const mode = str(values, 'carry-chambers') ?? 'off';
+  if (mode !== 'agree' && mode !== 'off')
+    throw usage('--carry-chambers takes off or agree.');
+  return {
+    // Summary shares this flag with numbered tags and their frames.
+    reachMm: positiveNumber(
+      values,
+      'reach',
+      DEFAULT_REACH_MM,
+      summary ? 100 : 50,
+    ),
+    learn: learn === 'on' && values.reach === undefined,
+    minimum: positiveInt(values, 'reach-labels', 3),
+    max: positiveNumber(values, 'reach-max', 3, 100),
+    agree: mode === 'agree',
+  };
+}
 export function measure(
   input: CommandInput,
   page?: OpenedSheet,
   scaleSheet?: OpenedSheet['sheet'],
-  countedLayers?: Set<number>,
+  summary?: { countedLayers?: Set<number>; contested?: Set<Label> },
 ): string {
+  const { countedLayers, contested } = summary ?? {};
   const { sheet, name } = page ?? openSheet(input);
   const groups = groupsOf(input, sheet);
   const settings = settingsOf(input);
@@ -950,7 +1021,8 @@ export function measure(
         ? 'every band pipe colour is in a group already, so --bands adds none'
         : 'no pipe in the area is drawn as a filled band, so --bands adds no group: name the layers with --group or --layer'
       : null;
-  const reachMm = positiveNumber(input.values, 'reach', 1.5, 50);
+  const policy = reachOptions(input.values, !!summary);
+  const { reachMm } = policy;
   const plain = input.values.plain === true;
   // A size written alone that lies on exactly one run sizes it: the label
   // can be no other run's. Beside two runs or more it is left out.
@@ -994,8 +1066,15 @@ export function measure(
       return [sizes[0], sizes[1]];
     },
   );
+  const ledCaptions = new Map<SizeLabel, SizeLabel>();
+  const strokes = clipStrokes(sheet.strokes, settings.area);
   const guard = {
     extra,
+    ledCaptions,
+    outside: outsideGroups(
+      () => otherRuns(strokes, groups, settings, bandSize),
+      odMm,
+    ),
     margin: positiveNumber(input.values, 'size-margin', 0.5, 1),
     same: sameSize(pairs),
   };
@@ -1021,6 +1100,24 @@ export function measure(
       labels.push({ ...size, bandOnly: true });
     else if (pipeSize(size.size)) extra.push(size);
   }
+  // The same long leader used to file a band colour also tells us a
+  // worded caption beside a different band cannot veto that band's size.
+  if (anyBand)
+    for (const end of followLeaders(
+      labels
+        .filter((l) => l.bandOnly && !l.alone)
+        .map((l) => ({ ...l, original: l })),
+      strokes,
+      found,
+      {
+        near: 2,
+        longest: paperMm(LABEL_LEADER_MM),
+        reach: paperMm(reachMm),
+        past: paperMm(reachMm),
+        away: paperMm(LEADER_AWAY_MM),
+      },
+    ))
+      ledCaptions.set(end.original, end);
   // A group named by the code its labels carry (F, CW, HF) takes only those
   // labels, and gives them to no other group.
   const labelCodes = new Set(labels.map((l) => l.code));
@@ -1029,7 +1126,13 @@ export function measure(
     return code !== null && labelCodes.has(code) ? code : null;
   });
   const boundCodes = codes.filter((c): c is string => c !== null);
-  const placed = { count: 0, missed: [] as SizeLabel[] };
+  const placements = () => ({
+    count: 0,
+    missed: [] as SizeLabel[],
+    far: new Map<SizeLabel, ReachMatch>(),
+    local: new Map<SizeLabel, 'outside' | 'line'>(),
+  });
+  let placed = placements();
   const why = input.values['why-unsized'] === true;
   const factor = positiveNumber(input.values, 'chamber-width', 4, 100);
   let frames:
@@ -1043,6 +1146,7 @@ export function measure(
     | undefined;
   const carry = {
     why,
+    agree: policy.agree,
     cos: Math.cos(
       (positiveNumber(input.values, 'bend-angle', 30, 90) * Math.PI) / 180,
     ),
@@ -1114,51 +1218,61 @@ export function measure(
     { reach: paperMm(reachMm), codes, bandSize, odMm, guard, carry },
     placed,
   );
-  // A label written away from its pipe, with a leader line drawn to it,
-  // sizes the run its leader ends on.
+  // Leaders take precedence. A leader endpoint is not a sample of the
+  // distance an author leaves between a label and its pipe.
   const led = followLeaders(
-    placed.missed,
-    clipStrokes(sheet.strokes, settings.area),
+    placed.missed.map((l) => ({ ...l, original: l })),
+    strokes,
     found,
     { near: 2, longest: paperMm(LEADER_MM), reach: paperMm(reachMm) },
   );
+  const moved = new Map(led.map((l) => [l.original, l]));
+  for (const l of moved.keys()) placed.far.delete(l);
+  const learned = policy.learn
+    ? learnReach(placed.far, policy.minimum, policy.max)
+    : undefined;
+  const used = learned ? round(learned.reach * MM_PER_PT, 3) : reachMm;
   let byLeader = 0;
-  if (led.length) {
-    const moved = new Set(led.map((l) => `${l.text}|${l.x0}|${l.y0}`));
-    const missed = new Set(placed.missed);
-    const again = { count: 0, missed: [] as SizeLabel[] };
+  if (led.length || learned) {
+    placed = placements();
     sized = sizeRuns(
       found,
-      [...labels.filter((l) => !missed.has(l)), ...led],
-      { reach: paperMm(reachMm), codes, bandSize, odMm, guard, carry },
-      again,
+      labels.map((l) => moved.get(l) ?? l),
+      {
+        reach: learned?.reach ?? paperMm(reachMm),
+        codes,
+        bandSize,
+        odMm,
+        guard,
+        carry,
+        ...(learned ? { learned: learned.labels } : {}),
+      },
+      placed,
     );
-    byLeader = again.count - placed.count;
-    placed.count = again.count;
-    placed.missed = again.missed.filter(
-      (l) => !moved.has(`${l.text}|${l.x0}|${l.y0}`),
-    );
+    const missed = new Set(placed.missed);
+    byLeader = led.filter((l) => !missed.has(l)).length;
   }
-  // Labels a reach twice as wide would place: an office may write its sizes
-  // a few millimetres off the pipe.
-  const wideReach = reachMm * 2;
-  const reachable = { count: 0 };
-  if (placed.missed.length)
-    sizeRuns(
-      found,
-      labels,
-      { reach: paperMm(wideReach), codes, odMm },
-      reachable,
-    );
-  const more = reachable.count - placed.count;
+  // Show an actionable distance only for labels with a clear match.
+  let more = 0,
+    nearest = Infinity,
+    wideReach = 0;
+  for (const { best, rival } of placed.far.values())
+    if (!rival) {
+      const gap = round(best.off * MM_PER_PT, 3);
+      more++;
+      nearest = Math.min(nearest, gap);
+      wideReach = Math.max(wideReach, gap);
+    }
+  const distances =
+    nearest === wideReach ? String(wideReach) : `${nearest} to ${wideReach}`;
   const picturesLine =
     sheet.pictureShare >= PICTURE_NOTE
       ? `pictures cover ${percent(sheet.pictureShare)} of the page; pipes drawn in them are not measured`
       : '';
-  const labelsLine = `${placed.count} of ${labels.length} size labels in the area sit on a measured run${byLeader > 0 ? ` (${byLeader} at the end of a leader line)` : ''}${plainCount > 0 ? ` (${plainCount} written alone, each within reach of exactly one run: basis plain${anyBand ? ', or label on a band' : ''})` : ''}${labels.length > placed.count ? '; the others belong to pipe that is not in these groups, or fit no run' : ''}${more > 0 ? `; ${more} more sit${more === 1 ? 's' : ''} within ${wideReach} mm of a run: try --reach ${wideReach} and check sized_by` : ''}`;
+  const labelsLine = `${placed.count} of ${labels.length} size labels in the area sit on a measured run${byLeader > 0 ? ` (${byLeader} at the end of a leader line)` : ''}${plainCount > 0 ? ` (${plainCount} written alone, each within reach of exactly one run: basis plain${anyBand ? ', or label on a band' : ''})` : ''}${labels.length > placed.count ? '; the others belong to pipe that is not in these groups, or fit no run' : ''}${more > 0 ? `; ${more} more sit${more === 1 ? 's' : ''} ${distances} mm from a run. Try --reach ${Math.max(used, wideReach)} and check sized_by` : ''}`;
   const settingsText = settingsLine(
     settings,
-    `; a size label counts within ${reachMm} mm of its run${plain ? ', plain sizes no tag claims included' : plainCount > 0 ? ', a plain size no tag claims included when it lies on exactly one run' : ''}${boundCodes.length ? `; labels coded ${boundCodes.join(', ')} go only to the groups of those names` : ''}`,
+    `; a size label counts within ${used} mm of its run${learned ? `, learned from ${learned.labels.size} labels` : ''}${plain ? ', plain sizes no tag claims included' : plainCount > 0 ? ', a plain size no tag claims included when it lies on exactly one run' : ''}${boundCodes.length ? `; labels coded ${boundCodes.join(', ')} go only to the groups of those names` : ''}`,
     notes,
     (pt) => pt / scale.ptPerM,
   );
@@ -1177,6 +1291,58 @@ export function measure(
           : [],
       )
     : [];
+  const proposals = sized.flatMap((r) =>
+    r.proposal
+      ? [
+          {
+            group: (groups[r.group] as Group).name,
+            at: {
+              x: round((r.x0 + r.x1) / 2, 1),
+              y: round((r.y0 + r.y1) / 2, 1),
+            },
+            length_m: round(m(r.length), 3),
+            ...r.proposal,
+            applied: policy.agree,
+          },
+        ]
+      : [],
+  );
+  // A leader moves a vote to its tip. Reports and colour evidence
+  // still refer to the text where it was written.
+  const origins = new Map<SizeLabel, SizeLabel>(
+    led.map((l) => [l, l.original]),
+  );
+  const original = (l: SizeLabel) => origins.get(l) ?? l;
+  const unplacedRows = placed.missed.map((miss) => {
+    const match = placed.far.get(miss);
+    const l = original(miss);
+    return {
+      label: l.text,
+      size: l.size,
+      code: l.code,
+      x: Math.round((l.x0 + l.x1) / 2),
+      y: Math.round((l.y0 + l.y1) / 2),
+      ...(match?.rival
+        ? {
+            reason: 'two runs compete',
+            runs: [match.best, match.rival].map(({ run, off }) => ({
+              group: (groups[run.group] as Group).name,
+              off_mm: round(off * MM_PER_PT, 3),
+              from: [round(run.x0, 1), round(run.y0, 1)],
+              to: [round(run.x1, 1), round(run.y1, 1)],
+            })),
+          }
+        : match
+          ? {
+              reason: 'outside reach',
+              off_mm: round(match.best.off * MM_PER_PT, 3),
+            }
+          : placed.local.get(miss) === 'outside'
+            ? { reason: 'beside a run outside these groups' }
+            : {}),
+    };
+  });
+  const competing = unplacedRows.filter((l) => 'runs' in l);
   const conflicts = sized.flatMap((r) =>
     r.conflict
       ? [
@@ -1343,16 +1509,25 @@ export function measure(
   // Which label sized what, so a wrong pairing can be seen.
   const byLabel = new Map<
     string,
-    { group: number; size: string; label: string; length: number; runs: number }
+    {
+      group: number;
+      size: string;
+      label: string;
+      length: number;
+      runs: number;
+      off_mm: number;
+    }
   >();
   for (const run of sized) {
     if ((run.basis !== 'label' && run.basis !== 'plain') || !run.size) continue;
     if (!run.label) continue;
-    const key = `${run.group}|${run.size}|${run.label}`;
+    const off_mm = round((run.off ?? 0) * MM_PER_PT, 3);
+    const key = `${run.group}|${run.size}|${run.label}|${off_mm}`;
     const e = byLabel.get(key) ?? {
       group: run.group,
       size: run.size,
       label: run.label,
+      off_mm,
       length: 0,
       runs: 0,
     };
@@ -1366,6 +1541,7 @@ export function measure(
       group: (groups[e.group] as Group).name,
       size: e.size,
       label: e.label,
+      off_mm: e.off_mm,
       labelled_m: round(m(e.length), 3),
       runs: e.runs,
       ...warning,
@@ -1403,12 +1579,26 @@ export function measure(
   // beside a colour the legend leaves out, and `bill` files a colour by it.
   // It sizes nothing.
   const at = (l: { text: string; x0: number; y0: number }) =>
-    `${l.text}|${l.x0}|${l.y0}`;
+    `${l.text.trim()}|${l.x0}|${l.y0}`;
   const sizing = new Set(labels.map(at));
-  const unplaced = new Set(placed.missed.map(at));
+  const unplaced = new Set(placed.missed.map((l) => at(original(l))));
+  // A contested position cannot identify a colour for automatic filing.
+  const refused = new Set(
+    placed.missed
+      .filter(
+        (l) => placed.far.get(l)?.rival || placed.local.get(l) === 'outside',
+      )
+      .map((l) => at(original(l))),
+  );
+  if (contested && anyBand && (refused.size || placed.local.size)) {
+    // Keep ordinary line captions as evidence on that line alone.
+    const local = new Set([...placed.local.keys()].map((l) => at(original(l))));
+    for (const l of inside)
+      if (refused.has(at(l)) || local.has(at(l))) contested.add(l);
+  }
   const tagged = claimed;
   const otherLabels = sizeLabels(inside.filter((l) => !tagged.has(l))).filter(
-    (l) => !sizing.has(at(l)) || unplaced.has(at(l)),
+    (l) => !refused.has(at(l)) && (!sizing.has(at(l)) || unplaced.has(at(l))),
   );
   const other = countedLayers
     ? { count: 0, missed: [] as SizeLabel[] }
@@ -1416,7 +1606,7 @@ export function measure(
   const evidence = sizeRuns(
     found,
     otherLabels,
-    { reach: paperMm(reachMm), codes, odMm },
+    { reach: paperMm(reachMm), codes, odMm, guard: { ...guard, extra: [] } },
     other,
   );
   // A repeated spelling on another layer is not evidence for that layer.
@@ -1425,9 +1615,7 @@ export function measure(
     const missed = new Set(other.missed);
     const counted = new Set(labels.map(at).filter((key) => !unplaced.has(key)));
     for (const l of otherLabels) if (!missed.has(l)) counted.add(at(l));
-    for (const l of inside)
-      if (counted.has(at({ text: l.text.trim(), x0: l.x0, y0: l.y0 })))
-        countedLayers.add(l.layer);
+    for (const l of inside) if (counted.has(at(l))) countedLayers.add(l.layer);
   }
   const along = new Map<string, { group: number; label: string; n: number }>();
   const alongPt = new Map<number, number>();
@@ -1489,7 +1677,9 @@ export function measure(
     settings: {
       gap_mm: settings.gapMm,
       min_mm: settings.minMm,
-      reach_mm: reachMm,
+      reach_mm: used,
+      ...(learned ? { reach_labels: learned.labels.size } : {}),
+      ...(policy.agree ? { carry_chambers: 'agree' } : {}),
       plain_size_labels: plain,
       ...(plainOne ? { plain_one: true } : {}),
       bands: input.values.bands === true,
@@ -1506,13 +1696,8 @@ export function measure(
       along_m: round(m(alongPt.get(index) ?? 0), 3),
     })),
     // Every size label that found no run, with its place, to look at.
-    unplaced: placed.missed.map((l) => ({
-      label: l.text,
-      size: l.size,
-      code: l.code,
-      x: Math.round((l.x0 + l.x1) / 2),
-      y: Math.round((l.y0 + l.y1) / 2),
-    })),
+    unplaced: unplacedRows,
+    ...(proposals.length ? { size_proposals: proposals } : {}),
     ...(conflicts.length ? { size_conflicts: conflicts } : {}),
     ...(reasons.length ? { unsized_why: reasons } : {}),
     sizes: sizeRows,
@@ -1596,6 +1781,12 @@ export function measure(
               fieldLimit,
             ),
           ),
+          ...(competing.length
+            ? { unplaced: full ? competing : competing.slice(0, 4) }
+            : {}),
+          ...(proposals.length
+            ? { size_proposals: full ? proposals : proposals.slice(0, 4) }
+            : {}),
           ...(conflicts.length
             ? { size_conflicts: full ? conflicts : conflicts.slice(0, 12) }
             : {}),
@@ -1623,6 +1814,7 @@ export function measure(
                         'group',
                         'size',
                         'label',
+                        'off_mm',
                         'labelled_m',
                         'runs',
                         ...Object.keys(warning),
