@@ -507,8 +507,8 @@ export interface AnswerInput extends ColourDisplay {
 export interface Answer {
   placedZero: ReturnType<typeof placedZeroOf>;
   rows: Row[];
-  /** The property's value. */
-  json: string;
+  /** The answer before encoding it into workbook properties. */
+  doc: Json;
   largestTables: string;
   buildingM: number;
   mustAsk: string[];
@@ -1409,7 +1409,9 @@ export function answerOf(a: AnswerInput): Answer {
     'storeys.sheets': doc.storeys?.sheets,
   })
     .flatMap(([name, value]) =>
-      Array.isArray(value) && value.length && typeof value[0] === 'object'
+      Array.isArray(value) &&
+      value.length &&
+      (typeof value[0] === 'object' || name === 'storeys.sheets')
         ? [{ name, rows: value.length }]
         : [],
     )
@@ -1417,14 +1419,9 @@ export function answerOf(a: AnswerInput): Answer {
     .slice(0, 3)
     .map(({ name, rows }) => `${name} ${rows}`)
     .join(', ');
-  // Preserve the exact selector in JSON while keeping the XML property valid.
-  const xmlSafe = JSON.stringify(doc).replace(
-    /[\ufffe\uffff]/g,
-    (ch) => `\\u${ch.charCodeAt(0).toString(16)}`,
-  );
   return {
     rows: lines,
-    json: xmlSafe,
+    doc,
     largestTables,
     buildingM,
     mustAsk,

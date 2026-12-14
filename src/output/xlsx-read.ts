@@ -327,7 +327,7 @@ export function readWorkbookValues(
   )
     throw new PropertiesTooLarge(entry);
   // A stored properties part at the reading limit still leaves room for sheets.
-  if (buf.length - Math.min(entry?.packed ?? 0, limit) > maxOtherBytes)
+  if (buf.length - (entry?.packed ?? 0) > maxOtherBytes)
     throw new WorkbookTooLarge();
   const custom = entry ? partText(buf, customName, entry, limit) : undefined;
   const bookName = resolveTarget(

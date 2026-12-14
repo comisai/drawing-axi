@@ -65,20 +65,57 @@ export function answerLimitOf(raw: string | undefined): number {
   return limit;
 }
 
-/** A value as properties of at most PROPERTY_MOST code units each. */
-function answerProperties(answer: string): Array<[string, string]> {
-  if (answer.length <= PROPERTY_MOST) return [[ANSWER, answer]];
-  const parts: Array<[string, string]> = [[ANSWER, '']];
-  for (let start = 0; start < answer.length; ) {
-    let end = start + PROPERTY_MOST;
-    // Never split a surrogate pair across XML elements.
-    const last = answer.charCodeAt(end - 1);
-    if (last >= 0xd800 && last <= 0xdbff && end < answer.length) end--;
-    parts.push([`${ANSWER}-${parts.length}`, answer.slice(start, end)]);
-    start = end;
+// Serialize tables a row at a time. A refused answer can exceed the
+// runtime's string limit even though its individual rows fit easily.
+function* answerJson(doc: Record<string, unknown>): Generator<string> {
+  yield '{';
+  let comma = false;
+  for (const [key, value] of Object.entries(doc)) {
+    if (value === undefined) continue;
+    if (comma) yield ',';
+    comma = true;
+    yield JSON.stringify(key);
+    yield ':';
+    if (Array.isArray(value)) {
+      yield '[';
+      for (const [i, row] of value.entries()) {
+        if (i) yield ',';
+        yield JSON.stringify(row) ?? 'null';
+      }
+      yield ']';
+    } else if (value && typeof value === 'object') {
+      yield* answerJson(value as Record<string, unknown>);
+    } else yield JSON.stringify(value);
   }
-  parts[0] = [ANSWER, `parts ${parts.length - 1}`];
-  return parts;
+  yield '}';
+}
+
+/** A value as properties of at most PROPERTY_MOST code units each. */
+function* propertyValues(pieces: Iterable<string>) {
+  let rest = '';
+  for (const piece of pieces) {
+    const text = rest + piece;
+    let start = 0;
+    while (text.length - start > PROPERTY_MOST) {
+      let end = start + PROPERTY_MOST;
+      const last = text.charCodeAt(end - 1);
+      if (last >= 0xd800 && last <= 0xdbff) end--;
+      yield text.slice(start, end);
+      start = end;
+    }
+    rest = text.slice(start);
+  }
+  yield rest;
+}
+
+function* answerProperties(
+  values: Iterable<string>,
+  count: number,
+): Generator<[string, string]> {
+  if (count > 1) yield [ANSWER, `parts ${count}`];
+  let i = 0;
+  for (const value of values)
+    yield [count > 1 ? `${ANSWER}-${++i}` : ANSWER, value];
 }
 
 /**
@@ -133,11 +170,7 @@ const sheetStampOf = (s: SheetValues): string =>
 
 // Reserve the fixed-width hex digests. This lets us count every property
 // before building or reading back any potentially large worksheet.
-function stampProperties(
-  tables: Table[],
-  by: Writer,
-  answer: string | undefined,
-): Array<[string, string]> {
+function stampProperties(tables: Table[], by: Writer): Array<[string, string]> {
   return [
     [STAMP, '0'.repeat(STAMP_HEX)],
     ...tables.map(
@@ -148,7 +181,6 @@ function stampProperties(
         ],
     ),
     [BY, by],
-    ...(answer === undefined ? [] : answerProperties(answer)),
   ];
 }
 
@@ -175,25 +207,49 @@ export function stampedWorkbook(
   answer?: string,
   options: WorkbookOptions = {},
 ): Buffer {
-  return writeStamped(
-    tables,
-    stampProperties(tables, by, answer),
-    answer,
-    options,
-  );
+  const properties = stampProperties(tables, by);
+  if (answer !== undefined) {
+    const values = [...propertyValues([answer])];
+    for (const part of answerProperties(values, values.length))
+      properties.push(part);
+  }
+  return writeStamped(tables, properties, answer, options);
+}
+
+// Preserve exact selectors in JSON while keeping the XML property valid.
+function* xmlSafeJson(doc: Record<string, unknown>) {
+  for (const piece of answerJson(doc))
+    yield piece.replace(
+      /[\ufffe\uffff]/g,
+      (ch) => `\\u${ch.charCodeAt(0).toString(16)}`,
+    );
 }
 
 /** Check the entire properties part before opening the workbook path. */
 export function billWorkbook(
   tables: Table[],
-  answer: Pick<Answer, 'json' | 'largestTables'>,
+  answer: Pick<Answer, 'doc' | 'largestTables'>,
   options: WorkbookOptions,
   limit: number,
 ) {
-  const properties = stampProperties(tables, 'bill', answer.json);
+  const parts = () => propertyValues(xmlSafeJson(answer.doc));
+  let count = 0;
+  let bytes = 0;
+  const values: string[] = [];
+  for (const value of parts()) {
+    count++;
+    bytes += Buffer.byteLength(value);
+    if (bytes <= limit * MIB) values.push(value);
+  }
+  // If even the JSON cannot fit, count XML from a fresh pass instead of
+  // keeping the oversized answer. Never join it before checking.
+  function* fields() {
+    yield* stampProperties(tables, 'bill');
+    yield* answerProperties(count === values.length ? values : parts(), count);
+  }
   const sizes = {
-    answer_bytes: Buffer.byteLength(answer.json),
-    properties_bytes: propertiesBytes(properties),
+    answer_bytes: bytes,
+    properties_bytes: propertiesBytes(fields()),
   };
   if (sizes.properties_bytes > limit * MIB)
     throw new AxiError(
@@ -202,7 +258,7 @@ export function billWorkbook(
       { ...sizes, limit_mib: limit },
     );
   return {
-    data: writeStamped(tables, properties, answer.json, options),
+    data: writeStamped(tables, [...fields()], values.join(''), options),
     sizes,
   };
 }

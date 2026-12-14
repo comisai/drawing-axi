@@ -5804,7 +5804,7 @@ export async function bill(input: CommandInput): Promise<string> {
               )
             : checks,
           not_filed: notFiled,
-          answer: JSON.parse(answer.json),
+          answer: answer.doc,
         }),
       )
     : null;

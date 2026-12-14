@@ -18,7 +18,7 @@ import {
 } from '../../src/output/xlsx-read.ts';
 import { accuracyCli } from '../accuracy-cli.ts';
 import { colourSamples, conventions } from '../fixtures/accuracy.ts';
-import { resave, unzip } from '../fixtures/xlsx.ts';
+import { resave, storedZip, unzip } from '../fixtures/xlsx.ts';
 import { body, rowsOf, runBinary } from '../helpers.ts';
 
 const MIB = 1024 * 1024;
@@ -180,7 +180,12 @@ it('checks the properties limit before constructing large sheets', () => {
   };
   assert.throws(
     () =>
-      billWorkbook([table], { json, largestTables: 'lines 6' }, {}, 1 / MIB),
+      billWorkbook(
+        [table],
+        { doc: JSON.parse(json), largestTables: 'lines 6' },
+        {},
+        1 / MIB,
+      ),
     (e) => {
       assert.ok(e instanceof AxiError);
       assert.equal(e.code, 'too_large');
@@ -191,6 +196,34 @@ it('checks the properties limit before constructing large sheets', () => {
         json,
       );
       assert.equal(e.fields.properties_bytes, propertiesXml(expected).length);
+      return true;
+    },
+  );
+});
+
+it('counts a refused table row by row without serializing the entire array', () => {
+  const tables = [{ name: 'Test', columns: ['x'], rows: [] }];
+  const lines = Array.from({ length: 1200 }, (_, i) => ({
+    kind: 'ask',
+    code: 'A',
+    text: `${i} ${layer}`,
+  }));
+  const doc = { schema: 1, lines };
+  const json = JSON.stringify(doc);
+  const expected = stampedWorkbook(tables, 'bill', json);
+  Object.defineProperty(lines, 'toJSON', {
+    value: () => assert.fail('serialized a whole table'),
+  });
+  assert.throws(
+    () => billWorkbook(tables, { doc, largestTables: 'lines 1200' }, {}, 0.001),
+    (error) => {
+      assert.ok(error instanceof AxiError);
+      assert.equal(error.code, 'too_large');
+      assert.equal(error.fields.answer_bytes, Buffer.byteLength(json));
+      assert.equal(
+        error.fields.properties_bytes,
+        propertiesXml(expected).length,
+      );
       return true;
     },
   );
@@ -218,6 +251,31 @@ it('names large nested tables in size guidance', async () => {
   assert.equal(result.code, 1, result.stdout);
   assert.equal(body(result.stdout).code, 'too_large');
   assert.match(String(body(result.stdout).message), /set_aside\.groups 20/);
+});
+
+it('counts the sheets behind a shared storey list', async () => {
+  const summary = read('col.json');
+  const inputs = Array.from({ length: 20 }, (_, i) => {
+    const name = `piece-${i}.json`;
+    writeFileSync(
+      path(name),
+      JSON.stringify(
+        seal({
+          ...summary,
+          file: `piece-${i}.pdf`,
+          storeys: [{ id: '1', storey: '1' }],
+        }),
+      ),
+    );
+    return `1=${name}`;
+  });
+  const result = await runBinary(
+    ['bill', ...inputs, '--xlsx', 'levels.xlsx', '--answer-limit', '0.001'],
+    dir,
+  );
+  assert.equal(result.code, 1, result.stdout);
+  assert.equal(body(result.stdout).code, 'too_large');
+  assert.match(String(body(result.stdout).message), /storeys\.sheets 20/);
 });
 
 it('refuses invalid answer limits as usage errors', async () => {
@@ -292,6 +350,18 @@ it('bounds stored properties separately from the rest of the workbook', () => {
     () => readWorkbookValues(stored, size, other - 1),
     WorkbookTooLarge,
   );
+});
+
+it('counts DEFLATE framing with the packed properties, never with the sheets', () => {
+  const zip = storedZip(
+    [...unzip(file)].map(([name, value]) => [name, value.toString()]),
+    true,
+  );
+  const packed = zip.readUInt32LE(zip.lastIndexOf(custom) - 46 + 20);
+  const size = propertiesXml(zip).length;
+  assert.ok(packed > size);
+  const book = readWorkbookValues(zip, size, zip.length - packed);
+  assert.equal(readAnswer(book.properties), answerOf(file));
 });
 
 it('checks an intact workbook whose resaved XML grew past the default', async () => {

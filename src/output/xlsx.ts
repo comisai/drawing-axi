@@ -411,15 +411,18 @@ function coreXml(title?: string) {
 /** The fmtid every custom document property carries. */
 const CUSTOM_FMTID = '{D5CDD505-2E9C-101B-9397-08002B2CF9AE}';
 
-function* customXml(properties: Array<[string, string]>) {
+function* customXml(properties: Iterable<[string, string]>) {
   yield `${XML}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">`;
-  for (const [i, [name, value]] of properties.entries())
-    yield `<property fmtid="${CUSTOM_FMTID}" pid="${i + 2}" name="${escapeXml(name)}"><vt:lpwstr>${escapeXmlText(value)}</vt:lpwstr></property>`;
+  let pid = 2;
+  for (const [name, value] of properties)
+    yield `<property fmtid="${CUSTOM_FMTID}" pid="${pid++}" name="${escapeXml(name)}"><vt:lpwstr>${escapeXmlText(value)}</vt:lpwstr></property>`;
   yield '</Properties>';
 }
 
 /** Count exactly what the reader inflates, without joining oversized XML. */
-export function propertiesBytes(properties: Array<[string, string]>): number {
+export function propertiesBytes(
+  properties: Iterable<[string, string]>,
+): number {
   let bytes = 0;
   for (const piece of customXml(properties)) bytes += Buffer.byteLength(piece);
   return bytes;
