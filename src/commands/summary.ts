@@ -4826,7 +4826,9 @@ export async function summary(input: CommandInput): Promise<string> {
       ...(proposals.length ? { size_proposals: proposals } : {}),
       ...(missedSizes.length ? { unplaced: missedSizes } : {}),
       ...(Object.keys(sizeOptions).length ? { size_options: sizeOptions } : {}),
-      ...(sizingSettings?.reach_labels || Object.keys(sizeOptions).length
+      ...(sizingSettings?.reach_labels ||
+      viewRows.some((v) => v.settings) ||
+      Object.keys(sizeOptions).length
         ? { settings: sizingSettings, sized_by: sizedBy }
         : {}),
       systems: systems.map((row) => {

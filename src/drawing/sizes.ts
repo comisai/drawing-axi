@@ -553,8 +553,10 @@ export function sizeRuns(
   const guard = options.guard;
   const candidates = guard ? [...labels, ...guard.extra] : labels;
   const disputed = new Map<SizedRun, SizeLabel[]>();
+  const refused = new Set<SizeLabel>();
   for (const [at, label] of candidates.entries()) {
     const rank = { best: Infinity, next: Infinity };
+    const voting = at < labels.length;
     const cx = (label.x0 + label.x1) / 2;
     const cy = (label.y0 + label.y1) / 2;
     const reach =
@@ -590,6 +592,14 @@ export function sizeRuns(
       const candidate = out[index] as SizedRun;
       const score = fit(label, cx, cy, candidate, { reach: inspect + EPS });
       if (!Number.isFinite(score)) continue;
+      // A bound system code can neither vote for nor veto another group.
+      if (
+        label.code &&
+        bound.has(label.code) &&
+        score >= 1 &&
+        codes[candidate.group] !== label.code
+      )
+        continue;
       if (guard) {
         if (score < rank.best) {
           rank.next = rank.best;
@@ -600,7 +610,7 @@ export function sizeRuns(
         evidence.set(candidate, list);
       }
       if (
-        at < labels.length &&
+        (voting || label.alone) &&
         score < bestScore &&
         (inspect === reach || labelGap(label, candidate) <= reach + EPS) &&
         eligible(candidate, score)
@@ -610,7 +620,7 @@ export function sizeRuns(
         off = labelGap(label, candidate);
       }
     }
-    if (at >= labels.length) continue;
+    if (!voting && best < 0) continue;
     // Search beyond the requested radius too. Just missing the cutoff
     // does not make a competing parallel run disappear.
     if (
@@ -618,12 +628,13 @@ export function sizeRuns(
       (best >= 0 && off > DEFAULT_REACH + EPS)
     ) {
       const limit = best < 0 ? MAX_REACH : off;
-      let nearest: Choice | undefined, next: Choice | undefined;
+      type Match = Choice & { index: number; score: number };
+      let nearest: Match | undefined, next: Match | undefined;
       for (const index of nearby(cx, cy, limit / margin + half)) {
         const run = out[index] as SizedRun;
         const score = fit(label, cx, cy, run, { reach: Infinity });
         if (!Number.isFinite(score) || !eligible(run, score)) continue;
-        const choice = { run, off: labelGap(label, run) };
+        const choice = { run, index, score, off: labelGap(label, run) };
         if (!nearest || choice.off < nearest.off) {
           next = nearest;
           nearest = choice;
@@ -636,12 +647,19 @@ export function sizeRuns(
             nearest.off > next.off * margin + EPS)
             ? next
             : undefined;
-        if (best < 0 || rival)
+        if (best >= 0) {
+          // Vote for the very run that passed the distance comparison.
+          best = nearest.index;
+          off = nearest.off;
+          bestScore = nearest.score;
+        }
+        if (rival) refused.add(label);
+        if (voting && (best < 0 || rival))
           placed?.far?.set(label, {
             best: nearest,
             ...(rival ? { rival } : {}),
           });
-        if (best >= 0 && rival) {
+        if (voting && best >= 0 && rival) {
           const candidate = out[best] as SizedRun;
           const lost = disputed.get(candidate) ?? [];
           lost.push(label);
@@ -650,6 +668,7 @@ export function sizeRuns(
         }
       }
     }
+    if (!voting) continue;
     if (best < 0) {
       placed?.missed?.push(label);
       continue;
@@ -736,9 +755,14 @@ export function sizeRuns(
       if (!others.length) continue;
       // A sentence can veto a proposed size just as a standalone size
       // can. Only its best fit can be blocked, including a tie.
-      const block =
-        own.some((e) => e.label.onRun && e.label.size === given) &&
-        others.some((e) => belongs(e, run));
+      const block = others.some((e) => {
+        if (!belongs(e, run)) return false;
+        // A multi-size fitting caption has no one size to oppose a
+        // standalone label. Disclose it without choosing a dimension.
+        const t = sizeText(e.label.text);
+        const first = sizeMatch(t);
+        return !first || !sizeMatch(t.slice(first.end));
+      });
       if (!run.size && !block) continue;
       report(run, given, others, block ? 'unsized' : 'own');
       if (block) {
@@ -758,6 +782,7 @@ export function sizeRuns(
     const clear = own.find(
       (e) =>
         e.label.alone &&
+        !refused.has(e.label) &&
         (!options.learned || labelGap(e.label, run) <= DEFAULT_REACH + EPS) &&
         e.score === e.rank.best &&
         e.score < e.rank.next &&
@@ -943,26 +968,47 @@ export function sizeRuns(
   if (chambers) {
     for (const [run, links] of graph) {
       if (run.size || run.conflict || !links.some((e) => e.stop)) continue;
-      const at = ends(run).map(([x, y]) =>
+      const [left, right] = ends(run);
+      const support = (
+        end: typeof left | typeof right,
+        other: typeof left | typeof right,
+      ) =>
         links.filter((e) => {
-          const d = e.gap ? Math.min(run.gap ?? 0, e.run.gap ?? 0) : touch;
-          return (
-            !e.tee &&
-            e.run.size &&
-            e.run.basis !== 'plain' &&
-            ends(e.run).some(([u, v]) => Math.hypot(x - u, y - v) <= d)
-          );
-        }),
-      );
-      const first = at[0]?.[0]?.run,
-        last = at[1]?.[0]?.run;
+          if (
+            !e.stop ||
+            e.tee ||
+            !e.run.size ||
+            e.run.basis === 'plain' ||
+            (e.gap && !source.has(e.run))
+          )
+            return false;
+          const limit = e.gap ? Math.min(run.gap ?? 0, e.run.gap ?? 0) : touch;
+          // A short leg can lie inside one gap radius. The closer end owns
+          // that connection. An equal distance proves neither end.
+          const distance = ([x, y]: readonly [number, number]) =>
+            Math.min(...ends(e.run).map(([u, v]) => Math.hypot(x - u, y - v)));
+          const d = distance(end);
+          return d <= limit && d + EPS < distance(other);
+        });
+      const from = support(left, right),
+        to = support(right, left);
+      const first = from[0]?.run,
+        last = to[0]?.run;
       if (!first?.size || !last || first === last) continue;
       const size = first.size;
-      const same = (s: string) => guard?.same(s, size) ?? s === size;
+      const sizes = new Set([...from, ...to].map((e) => e.run.size as string));
+      // Nominal matches need not be transitive. Check every pair, not
+      // just the first leg against each of its neighbours.
+      const agrees = (s: string) =>
+        [...sizes].every((t) => {
+          charge();
+          return guard?.same(s, t) ?? s === t;
+        });
       if (
-        !fitsBand(size, run.width, options.odMm) ||
-        at.flat().some((e) => !e.run.size || !same(e.run.size)) ||
-        evidence.get(run)?.some((e) => belongs(e, run) && !same(e.label.size))
+        [...sizes].some(
+          (s) => !fitsBand(s, run.width, options.odMm) || !agrees(s),
+        ) ||
+        evidence.get(run)?.some((e) => belongs(e, run) && !agrees(e.label.size))
       )
         continue;
       const a = source.get(first) ?? first.label,

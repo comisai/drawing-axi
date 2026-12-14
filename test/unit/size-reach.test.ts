@@ -5,6 +5,7 @@ import {
   learnReach,
   type Placements,
   type SizeLabel,
+  sameSize,
   sizeRuns,
 } from '../../src/drawing/sizes.ts';
 
@@ -110,4 +111,165 @@ it('vetoes a vote only on a sentence’s nearest run', () => {
   assert.equal(runs[0]?.size, close.size);
   assert.equal(runs[0]?.conflict?.outcome, 'own');
   assert.equal(runs[1]?.size, null);
+});
+
+const policy = {
+  guard: { margin: 0.5, extra: [], same: sameSize([]) },
+  carry: {
+    cos: Math.cos(Math.PI / 6),
+    stopped: () => true,
+    why: true,
+    agree: true,
+  },
+  reach: 4,
+};
+const segment = (
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  group = 0,
+): GroupedRun => {
+  const length = Math.hypot(x1 - x0, y1 - y0);
+  return {
+    x0,
+    y0,
+    x1,
+    y1,
+    group,
+    length,
+    parts: 1,
+    drawn: [0, length],
+    gap: 22,
+  };
+};
+function vote(
+  size: string,
+  x: number,
+  y: number,
+  vertical = false,
+  coded = false,
+): SizeLabel {
+  const w = vertical ? 3 : 16,
+    h = vertical ? 16 : 3;
+  return {
+    ...tag,
+    size,
+    text: coded ? `Q-${size}` : `${size}-1%`,
+    code: coded ? 'Q' : null,
+    vertical,
+    x0: x - w,
+    x1: x + w,
+    y0: y - h,
+    y1: y + h,
+  };
+}
+it('votes for the nearest eligible run past the default even with a different angle score', () => {
+  const d = 11 * Math.SQRT2;
+  const runs = [
+    segment(-50, -16.2, 50, -16.2),
+    segment(-50, -50 + d, 50, 50 + d, 1),
+  ];
+  const l = { ...vote('Ø125', 0, 0), y0: -6, y1: 6 };
+  const sized = sizeRuns(runs, [l], { ...policy, reach: 12 });
+  assert.deepEqual(
+    sized.map((r) => r.size),
+    [null, l.size],
+  );
+  assert.ok(Math.abs(Number(sized[1]?.off) - 5) < 0.001);
+});
+it('never rescues a contested standalone size when a branch offers another size', () => {
+  const runs = [
+    segment(0, 6, 100, 6),
+    segment(0, 31, 100, 31, 1),
+    segment(0, 6, 0, -90),
+  ];
+  const plain = {
+    ...tag,
+    size: 'Ø80',
+    text: 'Ø80',
+    alone: true,
+    onRun: false,
+    plain: true,
+    code: null,
+  };
+  const main = vote('Ø200', -3, -45, true);
+  for (const include of [true, false]) {
+    const sized = sizeRuns(runs, include ? [main, plain] : [main], {
+      reach: 8.5,
+      guard: { ...policy.guard, extra: include ? [] : [plain] },
+    });
+    assert.equal(sized[0]?.size, null);
+    assert.equal(sized[0]?.conflict?.outcome, 'unsized');
+    assert.equal(sized[2]?.size, main.size);
+  }
+});
+it('keeps a bound code from vetoing a closer label of another group', () => {
+  const runs = [segment(0, 0, 100, 0), segment(0, 11, 100, 11, 1)];
+  const labels = [
+    { ...vote('Ø50', 30, 7), text: 'W-Ø50', code: 'W' },
+    { ...vote('Ø110', 70, 14), text: 'S-Ø110', code: 'S' },
+  ];
+  const sized = sizeRuns(runs, labels, { ...policy, codes: ['W', 'S'] });
+  assert.deepEqual(
+    sized.map((r) => r.size),
+    ['Ø50', 'Ø110'],
+  );
+  assert.ok(sized.every((r) => !r.conflict));
+});
+it('keeps a coded gap closed when another group carries a slope', () => {
+  for (const unrelated of [false, true]) {
+    const runs = [leg, segment(-5, -90, -5, 0), segment(105, 0, 105, 90)];
+    const labels = [
+      vote('Ø80', -8, -50, true, true),
+      vote('Ø80', 108, 50, true, true),
+    ];
+    if (unrelated) {
+      runs.push(segment(0, 200, 100, 200, 1));
+      labels.push(vote('Ø125', 50, 203));
+    }
+    const sized = sizeRuns(
+      runs.map((r) => ({ ...r, gap: 22 })),
+      labels,
+      policy,
+    );
+    assert.equal(sized[0]?.size, null);
+    assert.equal(sized[0]?.proposal, undefined);
+  }
+});
+it('checks all end sizes against each other even when each matches one nominal size', () => {
+  const others = [
+    segment(0, -90, 0, 0),
+    segment(100, 0, 100, 90),
+    segment(100, 0, 200, 0),
+  ];
+  const labels = [
+    vote('DN100', -3, -50, true),
+    vote('Ø110', 103, 50, true),
+    vote('Ø125', 150, 3),
+  ];
+  for (const mid of [leg, segment(100, 0, 0, 0)]) {
+    const sized = sizeRuns([mid, ...others], labels, policy);
+    assert.equal(sized[0]?.size, null);
+    assert.equal(sized[0]?.proposal, undefined);
+    assert.deepEqual(
+      sized.slice(1).map((r) => r.size),
+      labels.map((l) => l.size),
+    );
+  }
+});
+it('does not turn two feeders at one chamber into support at both ends of a short run', () => {
+  const runs = [
+    segment(0, 0, 18, 0),
+    segment(-90, 0, 0, 0),
+    segment(0, 5, 0, 95),
+  ];
+  const labels = [vote('Ø80', -50, -3), vote('Ø80', -3, 50, true)];
+  const sized = sizeRuns(runs, labels, policy);
+  assert.equal(sized[0]?.proposal, undefined);
+  assert.equal(sized[0]?.size, null);
+  assert.deepEqual(
+    sized.slice(1).map((r) => r.size),
+    ['Ø80', 'Ø80'],
+  );
 });

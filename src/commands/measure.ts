@@ -1518,9 +1518,13 @@ export function measure(
     `${l.text}|${l.x0}|${l.y0}`;
   const sizing = new Set(labels.map(at));
   const unplaced = new Set(placed.missed.map(at));
+  // A contested position cannot identify a colour for automatic filing.
+  const refused = new Set(
+    placed.missed.filter((l) => placed.far.get(l)?.rival).map(at),
+  );
   const tagged = claimed;
   const otherLabels = sizeLabels(inside.filter((l) => !tagged.has(l))).filter(
-    (l) => !sizing.has(at(l)) || unplaced.has(at(l)),
+    (l) => !refused.has(at(l)) && (!sizing.has(at(l)) || unplaced.has(at(l))),
   );
   const other = countedLayers
     ? { count: 0, missed: [] as SizeLabel[] }
@@ -1528,7 +1532,7 @@ export function measure(
   const evidence = sizeRuns(
     found,
     otherLabels,
-    { reach: paperMm(reachMm), codes, odMm },
+    { reach: paperMm(reachMm), codes, odMm, guard: { ...guard, extra: [] } },
     other,
   );
   // A repeated spelling on another layer is not evidence for that layer.

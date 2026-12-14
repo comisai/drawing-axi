@@ -339,3 +339,110 @@ it('leaves a proposed size open when only a sentence disagrees, including on a l
     assert.deepEqual(doc.size_conflicts[0].own, ['2"']);
   }
 });
+
+it('does not reuse contested labels to file an unassigned colour in the bill', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content();
+  const comments: Comment[] = [];
+  const m = 720 / 25.4;
+  for (const [i, size] of ['Ø80', 'Ø100'].entries()) {
+    const y = 120 + 130 * i;
+    c.layer('FIRST')
+      .pen(0x0040d9, 1)
+      .line(100, y, 100 + 10 * m, y)
+      .end();
+    c.layer('SECOND')
+      .pen(0xce0033, 1)
+      .line(100, y + 34, 100 + 10 * m, y + 34)
+      .end();
+    comments.push({
+      text: `Q-${size}`,
+      x0: 135,
+      x1: 165,
+      y0: y + 8,
+      y1: y + 14,
+    });
+  }
+  c.grey(0).text('1:100', 450, 350, 8);
+  writeFileSync(
+    join(dir, 'p.pdf'),
+    buildPdf([{ width: 600, height: 420, content: c, comments }]),
+  );
+  await run(
+    'summary',
+    'p.pdf',
+    '--reach',
+    '3',
+    '--size-margin',
+    '0.3',
+    '--save',
+    's.json',
+  );
+  const s = read('s.json');
+  assert.equal(s.unplaced.length, 2);
+  assert.equal(s.unassigned.length, 2);
+  for (const row of s.unassigned) assert.equal(row.labelled_m, 0);
+  await run('bill', '1=s.json', '--xlsx', 'out.xlsx');
+  const rows = records(
+    readWorkbook(readFileSync(join(dir, 'out.xlsx'))),
+    'Bill',
+  );
+  assert.ok(
+    !rows.some((r) => r.quantity === 20),
+    JSON.stringify(rows).slice(0, 450),
+  );
+});
+it('checks contrary sentences even for a standalone size accepted by summary', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content()
+    .layer('ROUTE')
+    .pen(0x0040d9, 1)
+    .line(100, 100, 100 + 7200 / 25.4, 100)
+    .end()
+    .grey(0)
+    .text('1:100', 450, 350, 8);
+  const comments = [
+    { text: 'Ø125', x0: 140, x1: 160, y0: 92, y1: 98 },
+    { text: 'service line 2" to rack', x0: 215, x1: 310, y0: 92, y1: 98 },
+  ];
+  writeFileSync(
+    join(dir, 'p.pdf'),
+    buildPdf([{ width: 600, height: 420, content: c, comments }]),
+  );
+  await run(...summary);
+  const doc = read('s.json');
+  assert.equal(doc.size_conflicts[0].outcome, 'unsized');
+  assert.equal(doc.runs[0].size, null);
+  assert.equal(doc.runs[0].length_m, 10);
+});
+it('keeps the measured gaps learned only on a second counted plan', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content().layer('ROUTE').pen(0x0040d9, 1);
+  const m = 720 / 25.4;
+  const comments: Comment[] = [];
+  for (const y of [80, 110, 140, 170, 200, 230]) c.line(80, y, 80 + 12 * m, y);
+  for (const y of [520, 600, 680]) {
+    c.line(80, y, 80 + 10 * m, y);
+    const y1 = y - (5 * 72) / 25.4;
+    comments.push({ text: 'Ø125-2%', x0: 120, x1: 165, y0: y1 - 6, y1 });
+  }
+  c.end()
+    .grey(0.5, 0.4)
+    .line(90, 480, 90, 686)
+    .grey(0)
+    .text('GROUND PLAN SCALE 1:100', 80, 250, 10)
+    .text('ROOF PLAN SCALE 1:50', 80, 715, 10);
+  writeFileSync(
+    join(dir, 'p.pdf'),
+    buildPdf([{ width: 1200, height: 810, content: c, comments }]),
+  );
+  await run(...summary, '--scale', '1:100');
+  const doc = read('s.json');
+  assert.equal(
+    doc.views[0].settings?.reach_labels,
+    3,
+    JSON.stringify([doc.views, doc.runs, doc.measured, doc.size_labels]),
+  );
+  assert.equal(doc.sized_by[0].off_mm, 5);
+  assert.equal(doc.sized_by[0].labelled_m, 15);
+});
