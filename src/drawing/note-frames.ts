@@ -175,6 +175,7 @@ export function noteFrames(
     pipeText: (l: Label) => boolean;
     given: (s: Stroke) => boolean;
     spansView?: (box: Box) => boolean;
+    sample?: (x: number, y: number) => boolean;
   },
 ) {
   const charge = frameBudget(
@@ -286,7 +287,11 @@ export function noteFrames(
       if (!box) continue;
       if (group.some((p) => !p.complete)) continue;
       for (const p of group) p.outline = group;
-      if (!options.enabled || group.some((p) => options.given(p.stroke)))
+      if (
+        !options.enabled ||
+        options.sample?.((box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2) ||
+        group.some((p) => options.given(p.stroke))
+      )
         continue;
       const text = [];
       for (const l of labels.inBox(box.x0, box.y0, box.x1, box.y1, charge)) {

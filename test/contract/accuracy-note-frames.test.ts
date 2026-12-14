@@ -412,45 +412,49 @@ it('distinguishes a multiline comment from a tag using a caption code', async ()
     );
   }
 });
-it('protects a key sample whose caption fills the box', async () => {
-  const { dir, run, read } = accuracyCli();
-  const c = new Content().layer('BOX').pen(0x0040d9, 0.75);
-  for (const y of [80, 200, 270])
-    c.polyline(
-      [
-        [100, y],
-        [220, y],
-        [220, y + 20],
-        [100, y + 20],
-      ],
-      's',
-    );
-  c.end().grey(0).text('1:100', 580, 450, 9);
-  writeFileSync(
-    join(dir, 'p.pdf'),
-    buildPdf([
-      {
-        width: 970,
-        height: 520,
-        content: c,
-        comments: [
-          { text: 'Assembly section', x0: 110, x1: 200, y0: 86, y1: 94 },
+for (const flag of ['--key', '--legend'])
+  it(`protects a ${flag} sample whose caption fills the box`, async () => {
+    const { dir, run, read } = accuracyCli();
+    const c = new Content().layer('BOX').pen(0x0040d9, 0.75);
+    for (const y of [80, 200, 270])
+      c.polyline(
+        [
+          [100, y],
+          [220, y],
+          [220, y + 20],
+          [100, y + 20],
         ],
-      },
-    ]),
-  );
-  await run('summary', 'p.pdf', '--key', '80,65,245,115', '--save', 's.json');
-  const s = read('s.json');
-  assert.equal(s.items?.[0]?.count, 2);
-  assert.equal(s.items[0].basis, 'sample');
-  assert.equal(s.set_aside, undefined);
-  await run('bill', '1=s.json', '--xlsx', 'b.xlsx');
-  const rows = records(readWorkbook(readFileSync(join(dir, 'b.xlsx'))), 'Bill');
-  assert.equal(
-    rows.filter((r) => String(r.basis).endsWith(' items')).length,
-    2,
-  );
-});
+        's',
+      );
+    c.end().grey(0).text('1:100', 580, 450, 9);
+    writeFileSync(
+      join(dir, 'p.pdf'),
+      buildPdf([
+        {
+          width: 970,
+          height: 520,
+          content: c,
+          comments: [
+            { text: 'Assembly section', x0: 110, x1: 200, y0: 86, y1: 94 },
+          ],
+        },
+      ]),
+    );
+    await run('summary', 'p.pdf', flag, '80,65,245,115', '--save', 's.json');
+    const s = read('s.json');
+    assert.equal(s.items?.[0]?.count, 2);
+    assert.equal(s.items[0].basis, 'sample');
+    assert.equal(s.set_aside, undefined);
+    await run('bill', '1=s.json', '--xlsx', 'b.xlsx');
+    const rows = records(
+      readWorkbook(readFileSync(join(dir, 'b.xlsx'))),
+      'Bill',
+    );
+    assert.equal(
+      rows.filter((r) => String(r.basis).endsWith(' items')).length,
+      2,
+    );
+  });
 it('uses eligible legs of a clipped stroke in either drawing direction', async () => {
   const { dir, run, read } = accuracyCli();
   for (const reverse of [false, true]) {
@@ -571,5 +575,108 @@ it('keeps an external legend colour even when its sample layer is replotted', as
       'b.xlsx',
     ),
     /legend.*leave .*unassigned.*ask/i,
+  );
+});
+
+it('does not discount open legs inside a supplied item key', async () => {
+  const { dir, run, read } = accuracyCli();
+  writeFileSync(join(dir, 'p.pdf'), sample({ extra: 200 }));
+  await run(...summary, '--key', '450,200,550,280');
+  assert.ok(read('s.json').totals.unassigned > perimeter + 6);
+  await assert.rejects(
+    run(
+      'bill',
+      '1=s.json',
+      '--not-pipe',
+      `${hex}=${reason}`,
+      '--xlsx',
+      'b.xlsx',
+    ),
+    /less than 90%/,
+  );
+});
+it('requires evidence on unscaled sheets and on explicitly measured references', async () => {
+  const { dir, run, read } = accuracyCli();
+  writeFileSync(join(dir, 'p.pdf'), sample());
+  await run(...summary);
+  for (const scaled of [false, true]) {
+    const c = new Content()
+      .layer('REF|FEED')
+      .pen(0x0040d9, 0.7)
+      .line(10, 80, 10 + 30 * m, 80)
+      .end();
+    if (scaled) c.grey(0).text('1:100', 580, 450, 9);
+    writeFileSync(
+      join(dir, 'q.pdf'),
+      buildPdf([{ width: 970, height: 520, content: c }]),
+    );
+    await run(
+      'summary',
+      'q.pdf',
+      ...(scaled ? ['--system', 'Flow=REF|FEED'] : []),
+      '--save',
+      'other.json',
+    );
+    if (scaled) assert.equal(read('other.json').totals.assigned, 30);
+    await assert.rejects(
+      run(
+        'bill',
+        '1=s.json',
+        '2=other.json',
+        '--not-pipe',
+        `${hex}=${reason}`,
+        '--xlsx',
+        'b.xlsx',
+      ),
+      /leave .*unassigned.*ask/i,
+    );
+  }
+});
+it('protects the second line of a multiline side label', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content().layer('AUX').pen(0x0040d9, 0.7);
+  c.polyline(
+    [
+      [100, 100],
+      [270, 100],
+      [270, 210],
+      [100, 210],
+    ],
+    's',
+  )
+    .end()
+    .layer('FEED')
+    .pen(0x226600, 0.6)
+    .line(40, 330, 430, 330)
+    .end()
+    .grey(0)
+    .text('1:100', 580, 450, 9);
+  const comments = [
+    { text: 'Zone B\nHW-12', x0: 140, x1: 185, y0: 188, y1: 208 },
+  ];
+  writeFileSync(
+    join(dir, 'p.pdf'),
+    buildPdf([{ width: 970, height: 520, content: c, comments }]),
+  );
+  await run(
+    'summary',
+    'p.pdf',
+    '--system',
+    'HW - Flow=FEED',
+    '--save',
+    's.json',
+  );
+  assert.equal(read('s.json').set_aside, undefined);
+  assert.ok(read('s.json').totals.unassigned > 19);
+  await assert.rejects(
+    run(
+      'bill',
+      '1=s.json',
+      '--not-pipe',
+      `${hex}=${reason}`,
+      '--xlsx',
+      'b.xlsx',
+    ),
+    /label.*leave .*unassigned.*ask/i,
   );
 });

@@ -127,8 +127,12 @@ export function readNoteFrames(
   legend: readonly { color: string; text: string }[],
   allLayers = false,
 ) {
-  const keyBox = str(input.values, 'key');
-  if (keyBox !== undefined) excluded = [...excluded, parseBox(keyBox, 'key')];
+  // Caller-supplied sample boxes protect an item from note detection.
+  // They do not clip measured pipe or its outline evidence.
+  const sampleBoxes = ['key', 'legend'].flatMap((flag) => {
+    const box = str(input.values, flag);
+    return box === undefined ? [] : [parseBox(box, flag)];
+  });
   const colours = new Set(legend.map((r) => r.color.toLowerCase()));
   const names = [
     ...new Set(
@@ -174,8 +178,9 @@ export function readNoteFrames(
           : nominalPtPerM(own.ratio)
         : scale.ptPerM;
     },
+    sample: (x, y) => sampleBoxes.some((b) => inBox(b, x, y)),
     selector: (s) =>
-      sheet.layers[s.layer]?.name.includes('|') ? null : key(s),
+      sheet.layers[s.layer]?.name.includes('|') && !system(s) ? null : key(s),
     given: (s) =>
       isPale(s.color) ||
       (isGrey(s.color) &&
@@ -188,10 +193,15 @@ export function readNoteFrames(
     system,
     pipeText: (l) => {
       if (sizeOf(l.text)) return true;
-      const t = l.text.trim().toUpperCase();
-      return names.some(
-        (n) => t.startsWith(n) && !/^\p{L}/u.test(t.slice(n.length)),
-      );
+      return [l.text, ...l.raw.split(/[\n\r]+/u)].some((line) => {
+        const t = line.trim().toUpperCase();
+        return (
+          sizeOf(line) ||
+          names.some(
+            (n) => t.startsWith(n) && !/^\p{L}/u.test(t.slice(n.length)),
+          )
+        );
+      });
     },
   });
   const pipes = notes.removed.size

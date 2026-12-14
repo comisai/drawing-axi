@@ -1342,9 +1342,9 @@ function checkLowered(
   );
 }
 
-// The summaries, unlike default overlap, know which layers --system
-// protects. Only restore a candidate if the detail measured that exact
-// run. Net it against measured lines of the same system on earlier sheets.
+// Summaries know which layers --system protects, including a labelled
+// loop or one touched by another system. Replay just the affected layer
+// comparisons using the joined geometry that each summary retained.
 function outlineMatches(doc: Json, general: SheetIn) {
   const notes = rows(doc, 'note_runs');
   if (!notes.length) return null;
@@ -1353,7 +1353,7 @@ function outlineMatches(doc: Json, general: SheetIn) {
   );
   const earlier = new Map<string, GroupedRun[]>();
   const near = paperMm(num((doc.settings as Json).near_mm));
-  const added: Json[] = [];
+  const updated = new Map<string, Json[]>();
   const placedRun = (r: Json, transform?: Transform): GroupedRun => {
     const point = (p: unknown) => {
       const [x, y] = p as [number, number];
@@ -1373,42 +1373,75 @@ function outlineMatches(doc: Json, general: SheetIn) {
       drawn: [],
     };
   };
-  const remember = (runs: Json[], transform?: Transform) => {
+  const affected = new Set(notes.map((r) => text(r.system)));
+  const original = rows(doc, 'runs');
+  const choose = (sheet: SheetIn, filtered: Json[]) => {
+    const raw = notes.filter((n) => n.sheet === sheet.file && !n.filtered);
+    const restore = new Set<string>();
+    for (const selector of new Set(raw.map((n) => text(n.system)))) {
+      if (
+        rows(sheet.doc, 'set_aside').some(
+          (row) => row.kind === 'note frame' && row.selector === selector,
+        )
+      )
+        continue;
+      const listed = rows(sheet.doc, 'unassigned').some(
+        (r) => r.selector === selector,
+      );
+      const named = rows(sheet.doc, 'systems').some(
+        (r) =>
+          r.selector === selector ||
+          r.selector === layerOf(selector) ||
+          text(r.selector).startsWith(selector + ' '),
+      );
+      if (listed || named) restore.add(selector);
+    }
+    return [
+      ...filtered.filter((r) => !restore.has(text(r.system))),
+      ...raw.filter((r) => restore.has(text(r.system))),
+    ];
+  };
+  function remember(runs: Json[], transform?: Transform) {
     for (const r of runs) {
-      const key = text(r.group);
+      const key = text(r.system);
       const list = earlier.get(key) ?? [];
       list.push(placedRun(r, transform));
       earlier.set(key, list);
     }
-  };
-  remember(rows(general.doc, 'runs'));
+  }
+  remember(
+    choose(
+      general,
+      notes.filter((n) => n.filtered),
+    ),
+  );
   return {
-    added,
+    runs: () => [
+      ...original.filter(
+        (r) => !updated.has(text(r.sheet)) || !affected.has(text(r.system)),
+      ),
+      ...[...updated.values()].flat(),
+    ],
     resolve: (sheet: SheetIn, fit: Json) => {
-      let detail = 0,
-        shared = 0;
-      const runs = rows(sheet.doc, 'runs');
-      const used = new Set<Json>();
+      const before = original.filter(
+        (r) => r.sheet === sheet.file && affected.has(text(r.system)),
+      );
+      let detail = -before.reduce((t, r) => t + num(r.length_m), 0);
+      let shared = -before.reduce((t, r) => t + num(r.shared_m), 0);
       const transform = fit.transform as Transform;
-      for (const n of notes) {
-        if (n.sheet !== sheet.file) continue;
-        charge(runs.length);
-        const layer = layerOf(text(n.system));
-        const r = runs.find(
-          (r) => !used.has(r) && (!layer || layer === r.layer) && sameRun(r, n),
-        );
-        if (!r) continue;
-        used.add(r);
-        const before = earlier.get(text(r.group)) ?? [];
-        charge(before.length);
+      const current = choose(sheet, before);
+      const effective = current.map((r) => {
+        const cover = earlier.get(text(r.system)) ?? [];
+        charge(1 + cover.length);
+        const at = placedRun(r, transform);
         const m = num(r.length_m),
-          share = alongsideShare([placedRun(r, transform)], before, near);
+          same = m * alongsideShare([at], cover, near);
         detail += m;
-        shared += m * share;
-        if (share > 0)
-          added.push({ ...n, shared_m: m * share, measured_group: r.group });
-      }
-      remember(runs, transform);
+        shared += same;
+        return { ...r, shared_m: same };
+      });
+      updated.set(sheet.file, effective);
+      remember(current, transform);
       return { detail, shared };
     },
   };
@@ -1473,9 +1506,7 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
         sameScale: netted && !enough,
       };
     });
-    const measured = outlines?.added.length
-      ? { ...doc, runs: [...rows(doc, 'runs'), ...outlines.added] }
-      : doc;
+    const measured = outlines ? { ...doc, runs: outlines.runs() } : doc;
     return { index: i + 1, doc: measured, general: g, details };
   });
 }
@@ -2484,7 +2515,7 @@ function notPipeOf(
       if (
         !proof &&
         !same.length &&
-        (Array.isArray(doc.outline_proof) || !doc.totals)
+        (Array.isArray(doc.outline_proof) || isPicture(doc))
       )
         continue;
       if (proof?.system === true)
@@ -2496,7 +2527,7 @@ function notPipeOf(
         num(proof.closed_m) > num(proof.drawn_m)
       )
         return refuse(
-          `no closed-outline evidence on floor ${floor}, run summary again`,
+          `no closed-outline evidence on floor ${floor}, run summary again with a known scale`,
         );
       if (proof.labelled !== false || proof.system !== false)
         refuse(
@@ -3974,12 +4005,7 @@ export async function bill(input: CommandInput): Promise<string> {
         pool = rows(s.doc, 'runs');
         saved.set(s.key, pool);
       }
-      const match = pool.find(
-        (m) =>
-          !used.has(m) &&
-          (!r.measured_group || r.measured_group === m.group) &&
-          sameRun(m, r),
-      );
+      const match = pool.find((m) => !used.has(m) && sameRun(m, r));
       if (match) {
         used.add(match);
         const size = text(match.size);
@@ -3991,7 +4017,6 @@ export async function bill(input: CommandInput): Promise<string> {
         take(s.key, line, Math.min(shared, num(match.length_m)));
         continue;
       }
-      if (r.measured_group) continue;
       const system = text(r.system);
       const named = systemNamed(system, [s, o.general]);
       if (named) {
