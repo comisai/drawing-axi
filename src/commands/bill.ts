@@ -773,8 +773,12 @@ function frameLines(
     }
   type Point = [number, number];
   type Piece = { start: Point; end: Point };
-  const near = (p: Point, q: Point) =>
-    Math.hypot(p[0] - q[0], p[1] - q[1]) <= SAME_LABEL;
+  const gap = (p: Point, q: Point) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+  const separation = (a: Piece, b: Piece) =>
+    Math.min(
+      Math.max(gap(a.start, b.start), gap(a.end, b.end)),
+      Math.max(gap(a.start, b.end), gap(a.end, b.start)),
+    );
   const seen = new Map<string, Piece[]>();
   const framed = new Map<
     string,
@@ -789,8 +793,30 @@ function frameLines(
   const ordered = sheets
     .filter((s) => !fits.has(s.key))
     .concat(sheets.filter((s) => fits.has(s.key)));
-  for (const s of ordered)
+  for (const s of ordered) {
+    // Match all pens of one kind together so an exact repeat in a later
+    // row takes precedence over a nearby piece in an earlier row.
+    const matching = new Map<string, Json[]>();
     for (const r of rows(s.doc, 'items')) {
+      const group = JSON.stringify([
+        r.caption,
+        r.code,
+        r.section,
+        r.selector,
+        r.inner,
+        r.width_m,
+        r.inner_width_m,
+      ]);
+      const batch = matching.get(group) ?? [];
+      batch.push(r);
+      matching.set(group, batch);
+    }
+    for (const batch of matching.values()) {
+      const r = batch[0] as Json;
+      const length =
+        s.doc.item_nested === 'inner' && typeof r.inner_length_m === 'number'
+          ? 'inner_length_m'
+          : 'length_m';
       const key = JSON.stringify([
         r.caption,
         r.code,
@@ -809,37 +835,62 @@ function frameLines(
       const at = fits.get(s.key);
       const register = (p: Json): Point =>
         at ? apply(at.t, num(p.x), num(p.y)) : [num(p.x), num(p.y)];
-      const placeKey = JSON.stringify([at?.general ?? s.key, key]);
+      const placeKey = JSON.stringify([
+        at?.general ?? s.key,
+        key,
+        r.inner_width_m,
+      ]);
       const earlier = seen.get(placeKey) ?? [];
       const available = new Set(earlier);
       const added: Piece[] = [];
       let shared = 0,
         duplicates = 0;
-      for (const p of rows(r, 'places')) {
-        if (!p.start || !p.end) continue;
-        const start = register(p.start as Json),
-          end = register(p.end as Json);
+      const closest = (piece: Piece) => {
+        let distance = Infinity;
+        let match: Piece | undefined;
+        for (const old of available) {
+          const d = separation(piece, old);
+          if (d <= SAME_LABEL && d < distance) {
+            match = old;
+            distance = d;
+          }
+        }
+        return { distance, match };
+      };
+      // Give an exact repeat priority over a nearby parallel neighbour,
+      // regardless of PDF order. A used match cannot absorb a second copy.
+      const places = batch
+        .flatMap((row) => rows(row, 'places'))
+        .flatMap((p) => {
+          if (!p.start || !p.end) return [];
+          const piece = {
+            start: register(p.start as Json),
+            end: register(p.end as Json),
+          };
+          return [{ piece, length: num(p[length]), ...closest(piece) }];
+        });
+      for (const place of places.sort((a, b) => a.distance - b.distance)) {
         const same =
-          available.size &&
-          earlier.find(
-            (m) =>
-              available.has(m) &&
-              ((near(start, m.start) && near(end, m.end)) ||
-                (near(start, m.end) && near(end, m.start))),
-          );
+          place.match && available.has(place.match)
+            ? place.match
+            : place.match && closest(place.piece).match;
         if (same) {
           available.delete(same);
-          shared += num(p.length_m);
+          shared += place.length;
           duplicates++;
-        } else added.push({ start, end });
+        } else added.push(place.piece);
       }
       seen.set(placeKey, earlier.concat(added));
-      const fresh = num(r.count) - duplicates;
+      const fresh =
+        batch.reduce((n, row) => n + num(row.count), 0) - duplicates;
       item.count += fresh;
-      if (fresh) item.length += num(r.length_m) - shared;
+      if (fresh)
+        item.length +=
+          batch.reduce((n, row) => n + num(row[length]), 0) - shared;
       item.sheets.add(nameOf(s));
       framed.set(key, item);
     }
+  }
 
   return framed;
 }

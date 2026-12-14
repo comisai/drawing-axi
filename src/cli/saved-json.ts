@@ -74,7 +74,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   ],
   bill: ['{replay, floors, checks, not_filed, answer, sealed}'],
   summary: [
-    '{file, page, scale: {as in measure, text} | null, legend_box: B | null, excluded?: B[], excluded_m?, set_aside?[], items?[], framed_unnamed?[], excluded_runs?[], size_conflicts?[], legend_style_m?, open?[], emptied?[], outside_view?[], legend, legend_candidates?[], totals?, systems[], sizes, runs: as in measure, runs with scale?, note?, unassigned[], unassigned_note?, views[], symbols[], legend_samples[], legend_placed?[], symbol_key?[], storeys[], storey_groups[], tag_series[], risers[], rooms[], area?, measured, size_labels, notes[], sheet_floors, checks[], not_read: string[], resembles?: as in layers, by selector, resemblance?, legend_left_out?, sealed}',
+    '{file, page, scale: {as in measure, text} | null, legend_box: B | null, excluded?: B[], excluded_m?, set_aside?[], items?[], framed_unnamed?[], item_nested?, framed_skipped?[], frames_listed?, framed_skipped_more?, excluded_runs?[], size_conflicts?[], legend_style_m?, open?[], emptied?[], outside_view?[], legend, legend_candidates?[], totals?, systems[], sizes, runs: as in measure, runs with scale?, note?, unassigned[], unassigned_note?, views[], symbols[], legend_samples[], legend_placed?[], symbol_key?[], storeys[], storey_groups[], tag_series[], risers[], rooms[], area?, measured, size_labels, notes[], sheet_floors, checks[], not_read: string[], resembles?: as in layers, by selector, resemblance?, legend_left_out?, sealed}',
     'B is [x0,y0,x1,y1]. --remember adds replay.',
   ],
   overlap: [

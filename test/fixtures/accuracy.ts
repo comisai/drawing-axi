@@ -530,6 +530,11 @@ export function channelSheet(
     endToEndMm?: number;
     cornerGap?: number;
     leader?: boolean;
+    colour?: number;
+    layer?: string;
+    insetM?: number;
+    conflict?: boolean;
+    singleRow?: boolean;
   },
 ) {
   const { m, c, comments, words, random, finish } = plan(o);
@@ -537,25 +542,34 @@ export function channelSheet(
   const section = o.units === 'inch' ? '6" wide' : '150';
   const row = `CH-1 ${caption} ${section}`;
   const width = k.widthM * m;
-  const colour = 0x0040d9;
+  const colour = k.colour ?? 0x0040d9;
   const draw = (x: number, y: number, deg: number, length: number) => {
     const a = (deg * Math.PI) / 180;
     const point = (u: number, v: number): [number, number] => [
       x + u * Math.cos(a) - v * Math.sin(a),
       y + u * Math.sin(a) + v * Math.cos(a),
     ];
+    if (k.layer) c.layer(k.layer);
     c.pen(colour, 0.6);
     const gap = k.cornerGap ?? 0;
     c.line(...point(0, 0), ...point(length, 0));
     c.line(...point(0, width), ...point(length, width));
     for (const u of [gap, length - gap])
       c.line(...point(u, 0), ...point(u, width));
+    if (k.insetM) {
+      const d = k.insetM * m;
+      for (const v of [d, width - d])
+        c.line(...point(d, v), ...point(length - d, v));
+      for (const u of [d, length - d])
+        c.line(...point(u, d), ...point(u, width - d));
+    }
     if (k.inner !== 'none')
       for (let u = 0.1 * m; u < length - 0.05 * m; u += 0.1 * m) {
         const dx = k.inner === 'hatch' ? 1.2 : 0;
         c.line(...point(u - dx, 0), ...point(u + dx, width));
         if (dx) c.line(...point(u + dx, 0), ...point(u - dx, width));
       }
+    if (k.layer) c.end();
   };
   const start = 100 + Math.round(random() * 40);
   for (const [i, p] of k.pieces.entries()) {
@@ -581,12 +595,19 @@ export function channelSheet(
       y1: 270 - offset,
     });
     if (k.leader) c.grey(0, 0.3).line(start + 8, 270 - offset, start, 270);
+    if (k.conflict)
+      comments.push({ text: 'FD-1', x0: 575, x1: 595, y0: 298, y1: 304 });
   }
   if (k.catalogue) {
-    comments.push(
-      { text: row, x0: 850, x1: 980, y0: 548, y1: 556 },
-      { text: `FD-1 ${words.hot}`, x0: 850, x1: 974, y0: 562, y1: 570 },
-    );
+    comments.push({ text: row, x0: 850, x1: 980, y0: 548, y1: 556 });
+    if (!k.singleRow)
+      comments.push({
+        text: `FD-1 ${words.hot}`,
+        x0: 850,
+        x1: 974,
+        y0: 562,
+        y1: 570,
+      });
   }
   if (k.sample) {
     draw(830, 130, 0, 53);
@@ -622,6 +643,15 @@ export function channelSheet(
     expect: {
       count: k.pieces.length,
       lengthM: k.pieces.reduce((s, p) => s + p.lengthM, 0),
+      ...(k.insetM
+        ? {
+            innerLengthM: k.pieces.reduce(
+              (s, p) => s + p.lengthM - 2 * (k.insetM ?? 0),
+              0,
+            ),
+            innerWidthM: k.widthM - 2 * k.insetM,
+          }
+        : {}),
     },
   };
 }

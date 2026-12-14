@@ -931,6 +931,7 @@ export function measure(
   input: CommandInput,
   page?: OpenedSheet,
   scaleSheet?: OpenedSheet['sheet'],
+  countedLayers?: Set<number>,
 ): string {
   const { sheet, name } = page ?? openSheet(input);
   const groups = groupsOf(input, sheet);
@@ -1406,13 +1407,28 @@ export function measure(
   const sizing = new Set(labels.map(at));
   const unplaced = new Set(placed.missed.map(at));
   const tagged = claimed;
+  const otherLabels = sizeLabels(inside.filter((l) => !tagged.has(l))).filter(
+    (l) => !sizing.has(at(l)) || unplaced.has(at(l)),
+  );
+  const other = countedLayers
+    ? { count: 0, missed: [] as SizeLabel[] }
+    : undefined;
   const evidence = sizeRuns(
     found,
-    sizeLabels(inside.filter((l) => !tagged.has(l))).filter(
-      (l) => !sizing.has(at(l)) || unplaced.has(at(l)),
-    ),
+    otherLabels,
     { reach: paperMm(reachMm), codes, odMm },
+    other,
   );
+  // A repeated spelling on another layer is not evidence for that layer.
+  // Pass the placed label locations back to summary without changing saves.
+  if (countedLayers && other) {
+    const missed = new Set(other.missed);
+    const counted = new Set(labels.map(at).filter((key) => !unplaced.has(key)));
+    for (const l of otherLabels) if (!missed.has(l)) counted.add(at(l));
+    for (const l of inside)
+      if (counted.has(at({ text: l.text.trim(), x0: l.x0, y0: l.y0 })))
+        countedLayers.add(l.layer);
+  }
   const along = new Map<string, { group: number; label: string; n: number }>();
   const alongPt = new Map<number, number>();
   // The labels on each labelled run, once each: how many runs carry a

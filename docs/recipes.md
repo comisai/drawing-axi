@@ -157,6 +157,19 @@ A pipe drawn as a filled band is left out, and so are the fills it was read from
 
 Point `summary --key` or `--legend` at the sample and caption. A matching style, width and inner pattern identify the kind. A code beside one piece or at its leader can also link the kind to a catalogue row. Confirm that the measured `width_m` and the written `section` make sense together. A written section never sets the measured width.
 
+For black, grey or pale pieces, check the layer. A matching sample or a code on one piece can name the kind on that layer. A plan without layers needs a code or leader at each piece. Conflicting codes leave the kind open.
+
+Look at `framed_skipped` before billing. The check counts all skipped kinds and pieces. By default the list shows five kinds, with `framed_skipped_more` for the rest. Increase `--frames-listed` to see more or set it to 0 to keep just the counts. Render a box around `first_at`. Only name a selector after checking what else it covers.
+
+```sh
+drawing-axi summary plan.pdf --frames-listed 10 --save review.json
+drawing-axi render plan.pdf --region 110,240,320,350 --out piece.png
+drawing-axi summary plan.pdf --item 'PARTS@#000000=Assembly A' --item-nested inner --save floor.json
+drawing-axi bill F1=floor.json --xlsx pieces.xlsx
+```
+
+For a double outline, compare `length_m` with `inner_length_m`. The example bills the inner length. The default `outer` bills the outside length once. Use `separate` only when the two outlines represent separate pieces. Repeat the frame options on `overlap` when comparing plans. Use the key and legend boxes there only when they fit both sheets.
+
 For each `framed_unnamed` kind, render its `first_at` point. After the owner names it, rerun with `--item '(no layer)@#0040d9=Assembly A'`. The bill prices the count and length on separate rows and keeps both out of pipe lengths. Compare with `--no-items` to inspect the original runs.
 
 ### Level tags, chambers and pits

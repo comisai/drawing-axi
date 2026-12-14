@@ -1018,20 +1018,39 @@ export function answerOf(a: AnswerInput): Answer {
   for (const s of a.sheets)
     for (const r of rows(s.doc, 'size_conflicts'))
       line('note', null, `${s.floor} ${s.file} ${phrase(conflictText(r))}`);
+  const pens = new Map<string, Set<string>>();
   const frames = new Map<
     string,
-    { selector: string; inner: string; width: number; count: number; m: number }
+    {
+      kind: string;
+      selector: string;
+      inner: string;
+      style: string;
+      width: number;
+      inset: number;
+      count: number;
+      m: number;
+    }
   >();
   for (const sheet of a.sheets)
     for (const r of rows(sheet.doc, 'framed_unnamed')) {
       const selector = text(r.selector),
         inner = text(r.inner),
+        style = text(r.style),
         width = num(r.width_m),
-        key = JSON.stringify([selector, inner, width]);
+        inset = num(r.inner_width_m),
+        kind = JSON.stringify([selector, inner, width, inset]),
+        key = JSON.stringify([kind, style]);
+      const styles = pens.get(kind) ?? new Set<string>();
+      styles.add(style);
+      pens.set(kind, styles);
       const frame = frames.get(key) ?? {
+        kind,
         selector,
         inner,
+        style,
         width,
+        inset,
         count: 0,
         m: 0,
       };
@@ -1039,8 +1058,19 @@ export function answerOf(a: AnswerInput): Answer {
       frame.m += num(r.length_m);
       frames.set(key, frame);
     }
-  for (const { selector, inner, width, count, m } of frames.values()) {
-    const code = `${selector} (${inner}, ${width} m)`;
+  for (const {
+    kind,
+    selector,
+    inner,
+    style,
+    width,
+    inset,
+    count,
+    m,
+  } of frames.values()) {
+    const pen = style && (pens.get(kind)?.size ?? 0) > 1 ? ` ${style}` : '';
+    const widths = inset ? `${width} m / ${inset}` : String(width);
+    const code = `${selector}${pen} (${inner}, ${widths} m)`;
     const name = describe(
       code,
       [{ selector }],
@@ -1048,8 +1078,8 @@ export function answerOf(a: AnswerInput): Answer {
       lines.length + 1,
       selector,
     );
-    const start = `${phrase('What are the')} ${count} ${phrase('framed pieces in')} ${name} (${phrase(inner)}, `;
-    const dimensions = `${width} ${phrase('m wide')}, ${round(m, 3)} m)?`;
+    const start = `${phrase('What are the')} ${count} ${phrase('framed pieces in')} ${name}${pen} (${phrase(inner)}, `;
+    const dimensions = `${widths} ${phrase('m wide')}, ${round(m, 3)} m)?`;
     lines.push({
       kind: 'ask',
       code,

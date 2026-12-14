@@ -109,6 +109,17 @@ const GAP: FlagSpec = {
 };
 const FRAME_FLAGS = {
   'no-items': { type: 'boolean', summary: 'Keep frames as runs' },
+  item: {
+    type: 'string',
+    value: '<selector>=<caption>',
+    multiple: true,
+    summary: 'Name frames without a matching sample or code',
+  },
+  'item-nested': {
+    type: 'string',
+    value: '<outer|inner|separate>',
+    summary: 'Bill one outline (default outer) or count both',
+  },
   'item-width': { type: 'string', value: '<m-m>', summary: '0.05-1.0 m' },
   'item-aspect': {
     type: 'string',
@@ -247,11 +258,10 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary: 'Leave a box out',
       },
       ...FRAME_FLAGS,
-      item: {
+      'frames-listed': {
         type: 'string',
-        value: '<selector>=<caption>',
-        multiple: true,
-        summary: 'Name frames',
+        value: '<n>',
+        summary: 'Skipped frame kinds, default 5. Use 0 for counts only',
       },
       ...ID_FLAGS,
       ...SIZE_FLAGS,
@@ -551,6 +561,21 @@ export const COMMANDS: readonly CommandSpec[] = [
     ],
     flags: {
       ...FRAME_FLAGS,
+      key: {
+        type: 'string',
+        value: '<x0,y0,x1,y1>',
+        summary: 'Frame key on each sheet',
+      },
+      legend: {
+        type: 'string',
+        value: '<x0,y0,x1,y1>',
+        summary: 'Frame legend on each sheet',
+      },
+      reach: {
+        type: 'string',
+        value: '<mm>',
+        summary: 'Frame code reach, default 5',
+      },
       layer: {
         ...LAYER,
         summary:
@@ -1072,7 +1097,11 @@ function commandReference(spec: CommandSpec) {
   return {
     command: commandName(spec),
     summary: spec.summary,
-    usage: usageLine(spec),
+    // Long help already lists each option with its value and default.
+    usage:
+      spec.name === 'summary'
+        ? `${usageLine({ ...spec, flags: {} })} [flags]`
+        : usageLine(spec),
     ...(flags.length ? { flags } : {}),
     ...(savedJson ? { saved_json: savedJson } : {}),
   };
@@ -1188,6 +1217,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
       'no-items': _off,
       item: _item,
       'item-width': _width,
+      'item-nested': _nested,
+      'frames-listed': _listed,
       'item-aspect': _aspect,
       'item-gap': _gap,
       'item-tolerance': _tol,
@@ -1198,9 +1229,11 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const omit =
       spec.name === 'tags' || spec.name === 'summary'
         ? Object.keys(ID_FLAGS)
-        : spec.name === 'bill'
-          ? ['tag-identity', 'count-ids']
-          : [];
+        : spec.name === 'overlap'
+          ? ['key', 'legend', 'reach']
+          : spec.name === 'bill'
+            ? ['tag-identity', 'count-ids']
+            : [];
     usageText = usageLine({
       ...spec,
       flags: Object.fromEntries(

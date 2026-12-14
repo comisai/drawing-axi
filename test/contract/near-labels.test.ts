@@ -32,14 +32,18 @@ before(() => {
 
 describe('symbols near_labels', () => {
   it('gives each combined and style row the labels beside its symbols', async () => {
-    const doc = await ok(
+    // The absolute save path can contain a label even when the drawing
+    // results do not. Force that collision and check the path separately.
+    const file = 'near-T1.json';
+    const { saved: path, ...doc } = await ok(
       'symbols',
       'near.pdf',
       '--by',
       'style',
       '--save',
-      'near.json',
+      file,
     );
+    assert.equal(path, join(dir, file));
     assert.equal(
       doc.near_labels,
       "the labels within 10 mm on paper of a kind's symbols, as text ×times (on how many of its count): each goes to the symbol nearest it, a combined one before its parts. The key's symbol and type name the kind. Treat nearby labels as remarks. Split a kind only when the key or notes give the label as a type of its own",
@@ -80,11 +84,11 @@ describe('symbols near_labels', () => {
       'first_at',
       'layer',
     ]);
-    const all = JSON.stringify(doc);
+    const saved = JSON.parse(readFileSync(path, 'utf8'));
+    const all = JSON.stringify([doc, saved]);
     for (const text of ['SEE NOTE', 'K=9.9', 'T1'])
       assert.ok(!all.includes(text), text);
     // --save keeps them on each row.
-    const saved = JSON.parse(readFileSync(join(dir, 'near.json'), 'utf8'));
     assert.equal(saved.combined[0].near_labels, 'K=8.0 ×4; EC ×1 (on 4 of 5)');
     assert.equal(
       saved.symbols.find((r: { shape: string }) => r.shape === 'square')

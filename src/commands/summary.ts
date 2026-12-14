@@ -13,7 +13,6 @@ import {
 } from '../drawing/annotations.ts';
 import { SheetCache } from '../drawing/cache.ts';
 import { isFill } from '../drawing/hatch.ts';
-import { framedItems } from '../drawing/items.ts';
 import {
   captionBeside,
   cutBoxes,
@@ -137,7 +136,7 @@ import {
   styleWords,
 } from './empties.ts';
 import { lengthWarning, scaleLine } from './info.ts';
-import { itemGeometry } from './item-geometry.ts';
+import { framesListed, readItems } from './item-geometry.ts';
 import {
   countText,
   legend,
@@ -1370,10 +1369,12 @@ export async function summary(input: CommandInput): Promise<string> {
   // Each reading command runs on the page already read, and its --save
   // record is kept in memory. A command that cannot answer leaves a gap.
   const gaps: string[] = [];
+  const countedLayers = new Set<number>();
   const run = async (
     command: (i: CommandInput) => string | Promise<string>,
     values: Values,
     key: string,
+    countLayers = false,
   ): Promise<Json | null> => {
     const args = { ...shared, ...values };
     // Area saves include the file name. Only the nested command's inputs
@@ -1396,7 +1397,13 @@ export async function summary(input: CommandInput): Promise<string> {
       // Use the exact page whose bytes supplied the step key, even if
       // another process replaces the PDF while this summary is running.
       if (command === area && inTime()) area(nested, sourcePage);
-      else if (command === measure) measure(nested, pipePage, sheet);
+      else if (command === measure)
+        measure(
+          nested,
+          pipePage,
+          sheet,
+          countLayers && skipped.length ? countedLayers : undefined,
+        );
       else if (command === layers) layers(nested, pipePage, sheet);
       else await command(nested);
     } catch (error) {
@@ -1589,71 +1596,46 @@ export async function summary(input: CommandInput): Promise<string> {
   // Preserve the source page (and its cache) for scale, legend, tags,
   // area and symbols. Every length pass reads the same filtered strokes.
   const itemFields: Json = {};
+  const listed = framesListed(input.values);
+  let skipped: ReturnType<typeof readItems>['skipped'] = [];
   if (scale && !input.values['no-items']) {
-    const given = new Map<string, string>();
-    for (const row of list(input.values, 'item')) {
-      const i = row.indexOf('=');
-      if (i <= 0 || !row.slice(i + 1).trim())
-        throw usage('--item takes <selector>=<caption>.');
-      given.set(row.slice(0, i).trim(), row.slice(i + 1).trim());
-    }
-    const samples = [
-      ...(legendGiven ? [parseBox(legendGiven, 'legend')] : []),
-      ...legendBoxes.map((b) => parseBox(b, 'legend')),
-      ...(keyGiven ? [keyGiven] : []),
-    ];
-    const mainScale = scale.ptPerM;
-    const { items, unnamed, removed } = framedItems(
-      sheet.strokes,
-      sheet.labels,
-      {
-        scale: ({ x, y }) => {
-          const own = apart.find((v) => inBox(v.box, x, y));
-          return own
-            ? own.detail
-              ? null
-              : nominalPtPerM(own.ratio)
-            : mainScale;
-        },
-        ...itemGeometry(input.values),
-        bar: scale.bar,
-        reach: paperMm(positiveNumber(input.values, 'reach', 5, 100)),
-        given,
-        selector: (stroke) => {
-          const layer = sheet.layers[stroke.layer]?.name ?? NO_LAYER;
-          if (layer.includes('|')) return null;
-          const key = `${layer}@${colorHex(stroke.color)}`;
-          if (
-            (isGrey(stroke.color) || isPale(stroke.color)) &&
-            !given.has(key) &&
-            !legendRows.some(
-              (r) => key === `${text(r.layer)}@${text(r.color)}`,
-            ) &&
-            !namedSystems.some((n) => n.picks.some((p) => takes(p, stroke)))
-          )
-            return null;
-          return key;
-        },
-        sample: ({ x, y }) => samples.some((b) => inBox(b, x, y)),
-        exclude: ({ x, y }) => excluded.some((b) => inBox(b, x, y)),
-      },
+    const result = readItems(
+      input,
+      sheet,
+      scale,
+      excluded,
+      apart,
+      legendBoxes.map((box) => parseBox(box, 'legend')),
     );
+    const { items, unnamed, pipes, nested } = result;
+    skipped = result.skipped;
     if (items.length) itemFields.items = items;
     if (unnamed.length) itemFields.framed_unnamed = unnamed;
-    if (items.length || unnamed.length)
+    if (
+      items.some((r) => r.inner_length_m !== undefined) ||
+      unnamed.some((r) => r.inner_length_m !== undefined) ||
+      skipped.some((k) => 'inner_length_m' in k.row) ||
+      input.values['item-nested']
+    )
+      itemFields.item_nested = nested;
+    if (items.length || unnamed.length || skipped.length) {
+      const pieces = skipped.reduce((n, k) => n + k.row.count, 0);
       checks.push({
         check: 'framed items',
-        result: unnamed.length ? 'look' : 'pass',
-        detail: `${items.length} named kinds, ${unnamed.length} unnamed. Counted apart from pipe lengths.`,
+        result: unnamed.length || skipped.length ? 'look' : 'pass',
+        detail:
+          `${items.length} named kinds, ${unnamed.length} unnamed. Counted apart from pipe lengths.` +
+          (skipped.length
+            ? ` Skipped ${plural(skipped.length, 'kind')} (${plural(pieces, 'piece')}).`
+            : ''),
+        ...(skipped.length
+          ? {
+              next: "Run `drawing-axi render <file.pdf> --region <box round first_at> --out frame.png` for each framed_skipped kind, then rerun `drawing-axi summary <file.pdf> --item '<selector>=<caption>'` for confirmed pieces",
+            }
+          : {}),
       });
-    if (removed.size)
-      pipePage = {
-        ...sourcePage,
-        sheet: {
-          ...sheet,
-          strokes: sheet.strokes.filter((s) => !removed.has(s)),
-        },
-      };
+    }
+    if (pipes !== sheet) pipePage = { ...sourcePage, sheet: pipes };
   }
   const setAside: AsideRow[] = [];
   if (scale && !input.values['keep-drawn-text']) {
@@ -2096,6 +2078,7 @@ export async function summary(input: CommandInput): Promise<string> {
             ...sizing,
           },
           'measure',
+          true,
         )
       : null;
   // What the boxes left out: the same groups measured without them, saved
@@ -2394,6 +2377,7 @@ export async function summary(input: CommandInput): Promise<string> {
         measure,
         { group: groups, bands: hasBands, ...own, exclude, ...sizing },
         `view ${i + 1}`,
+        !view.detail,
       );
       const symbolsDoc = await run(
         symbolParts,
@@ -2707,7 +2691,10 @@ export async function summary(input: CommandInput): Promise<string> {
   });
   // Each total is the sum of the rows listed under it, to the centimetre.
   const totals =
-    measureDoc || setAside.length || Object.keys(itemFields).length
+    measureDoc ||
+    setAside.length ||
+    itemFields.items ||
+    itemFields.framed_unnamed
       ? {
           assigned: lengthOf(systems),
           ...(setAside.length
@@ -3850,6 +3837,49 @@ export async function summary(input: CommandInput): Promise<string> {
     riserWords(input),
   );
 
+  // Rank after counting labels, tags and legend marks. A skipped outline
+  // alone must never create a measured total or a question in the bill.
+  if (skipped.length) {
+    const priority = new Set(
+      samplesForOverlay.filter((s) => s.shape !== 'line').map((s) => s.layer),
+    );
+    const tagged = new Set(
+      [...points.tags, ...risers].map((t) => `${t.x},${t.y}`),
+    );
+    const frames = new Set(points.tags.map((t) => t.frame?.layer));
+    for (const [i, layer] of sheet.layers.entries())
+      if (frames.has(layer.name)) priority.add(i);
+    for (const layer of countedLayers) priority.add(layer);
+    const rooms = new Set(
+      spaces.map((s) => countText(text(s.room))).filter(Boolean),
+    );
+    for (const l of labels) {
+      const x = (l.x0 + l.x1) / 2,
+        y = (l.y0 + l.y1) / 2;
+      if (inLegend(l, 0) || excluded.some((b) => inBox(b, x, y))) continue;
+      if (tagged.has(`${x},${y}`) || rooms.has(countText(l.text)))
+        priority.add(l.layer);
+    }
+    priority.delete(-1);
+    skipped.sort(
+      (a, b) =>
+        Number(priority.has(b.layer)) - Number(priority.has(a.layer)) ||
+        b.longest - a.longest,
+    );
+  }
+  const skippedRows = (n: number) =>
+    skipped.length
+      ? {
+          frames_listed: listed,
+          framed_skipped: skipped.slice(0, n).map((k) => k.row),
+          ...(skipped.length > n
+            ? { framed_skipped_more: skipped.length - n }
+            : {}),
+        }
+      : input.values['frames-listed']
+        ? { frames_listed: listed }
+        : {};
+
   // Where this summary reads the plan: inside the main view, and in no
   // legend or symbol key.
   const notPlan: Box[] = [
@@ -4493,6 +4523,11 @@ export async function summary(input: CommandInput): Promise<string> {
   const notRead = [...gaps, ...unreadText(sheet)];
   // The rows shown, fewest symbol kinds and systems first given up, so no
   // field is cut; --save and --full hold every row.
+  // Even the shortest inspection row uses more than 80 characters. Avoid
+  // rendering a whole large save while fitting the short answer.
+  let framesShown = full
+    ? listed
+    : Math.min(skipped.length, listed, Math.ceil(OUTPUT_LIMIT / 80));
   const recordOf = (
     symbolsShown: number,
     systemsShown: number,
@@ -4575,6 +4610,7 @@ export async function summary(input: CommandInput): Promise<string> {
               : value,
           ]),
         )),
+    ...skippedRows(framesShown),
     ...(setAside.length
       ? { set_aside: full ? setAside : setAside.slice(0, UNASSIGNED_ROWS) }
       : {}),
@@ -4743,6 +4779,7 @@ export async function summary(input: CommandInput): Promise<string> {
         : {}),
       totals,
       ...itemFields,
+      ...skippedRows(listed),
       ...annotationFields,
       ...(conflicts.length ? { size_conflicts: conflicts } : {}),
       systems: systems.map((row) => {
@@ -4934,11 +4971,13 @@ export async function summary(input: CommandInput): Promise<string> {
       .length <=
     OUTPUT_LIMIT + over;
   while (!fits()) {
-    if (symbolsShown > 0 && symbolsShown >= roomsShown) symbolsShown--;
+    if (framesShown > 5) framesShown--;
+    else if (symbolsShown > 0 && symbolsShown >= roomsShown) symbolsShown--;
     else if (roomsShown > 0) roomsShown--;
     else if (sizesShown > 3) sizesShown--;
     else if (systemsShown > 3) systemsShown--;
     else if (sizesShown > 0) sizesShown = 0;
+    else if (framesShown > 0) framesShown--;
     else break;
   }
   const extra =
