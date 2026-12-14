@@ -883,3 +883,57 @@ it('ranks a counted label above an isolated copy with the same spelling', async 
   );
   assert.equal(read('s.json').framed_skipped[0].selector, 'A@#000000');
 });
+
+for (const named of [true, false])
+  it(`nets identical sheets when a text box is ${named ? 'explicitly measured' : 'on a listed grey layer'}`, async () => {
+    const { dir, run, read } = accuracyCli();
+    const c = registrationGrid()
+      .layer('AUX')
+      .pen(named ? 0x0040d9 : 0x777777, 0.75);
+    c.line(150, 200, 150 + 6 * m, 200);
+    frame(c, 180, 340, 6, 4);
+    c.end()
+      .layer('ROUTE')
+      .pen(0xc50022, 1)
+      .line(370, 290, 370 + 10 * m, 290)
+      .end();
+    const data = sheet(c, [
+      { text: 'First', x0: 210, x1: 254, y0: 370, y1: 378 },
+      { text: 'Second', x0: 210, x1: 254, y0: 395, y1: 403 },
+    ]);
+    for (const file of ['a', 'b']) {
+      writeFileSync(join(dir, `${file}.pdf`), data);
+      await run(
+        'summary',
+        `${file}.pdf`,
+        '--system',
+        'R=ROUTE',
+        ...(named ? ['--system', 'A=AUX'] : ['--list-layer', 'AUX']),
+        '--save',
+        `${file}.json`,
+      );
+      const s = read(`${file}.json`);
+      assert.equal(s.totals.assigned, named ? 36 : 10);
+      assert.equal(s.totals.unassigned, named ? 0 : 6);
+    }
+    await run('overlap', 'a.pdf', 'b.pdf', '--save', 'o.json');
+    const o = read('o.json');
+    assert.equal(o.details[0].placed, true);
+    assert.equal(o.note_runs.length, 4);
+    await run(
+      'bill',
+      '1=a.json',
+      '1=b.json',
+      '--overlap',
+      'o.json',
+      ...(named ? [] : ['--assign', 'AUX=A']),
+      '--xlsx',
+      'b.xlsx',
+    );
+    const doc = JSON.parse(
+      readAnswer(
+        readWorkbookValues(readFileSync(join(dir, 'b.xlsx'))).properties,
+      ) ?? '',
+    );
+    assert.equal(doc.set_total_m, named ? 36 : 16);
+  });

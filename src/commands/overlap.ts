@@ -447,8 +447,11 @@ export function overlap(input: CommandInput): string {
       notelines,
       which === 'layers' ? [] : systems,
       legend.rows,
+      which === 'layers',
     );
-    if (input.values['no-items']) return { ...original, sheet: notes.pipes };
+    const outlines = [...notes.removed];
+    if (input.values['no-items'])
+      return { ...original, sheet: notes.pipes, outlines };
     const { pipes } = readItems(
       input,
       notes.pipes,
@@ -458,7 +461,7 @@ export function overlap(input: CommandInput): string {
       legend.boxes,
       notes.keep,
     );
-    if (!apart.length) return { ...original, sheet: pipes };
+    if (!apart.length) return { ...original, sheet: pipes, outlines };
     const metres = (run: GroupedRun) => {
       const view = apart.find((v) =>
         inBox(v.box, (run.x0 + run.x1) / 2, (run.y0 + run.y1) / 2),
@@ -479,6 +482,7 @@ export function overlap(input: CommandInput): string {
       : pipes;
     return {
       sheet: filtered,
+      outlines,
       metres,
       total: (runs: GroupedRun[]) =>
         runs.reduce((sum, r) => sum + metres(r), 0),
@@ -524,6 +528,7 @@ export function overlap(input: CommandInput): string {
   const beforeAll: GroupedRun[] = [];
   const sheetRows: Row[] = [];
   const runRows: Row[] = [];
+  const noteRuns: Row[] = [];
   const savedSheets: Row[] = [];
   let generalNamed = which !== 'groups';
   for (const { d, groups, mapped } of selected) {
@@ -548,6 +553,27 @@ export function overlap(input: CommandInput): string {
     const fell = fitted && collapsed(reg, prior, sheet);
     const placed = fitted && !fell;
     const detailPlan = plan(sheet, d.scale, groups, settings.area.exclude);
+    // Default overlap does not know a summary's explicit --system picks.
+    // Save candidate endpoints separately so bill can restore only runs
+    // actually measured in the summaries, without charging a note as pipe.
+    if (placed && reg && detailPlan.outlines.length) {
+      for (const r of runsOf(
+        { ...sheet, strokes: detailPlan.outlines },
+        groups,
+        settings,
+      )) {
+        const at = laid(r, reg);
+        noteRuns.push({
+          sheet: d.opened.name,
+          system: (groups[r.group] as Group).name,
+          length_m: round(detailPlan.metres(r), 3),
+          from: [round(r.x0, 1), round(r.y0, 1)],
+          to: [round(r.x1, 1), round(r.y1, 1)],
+          at_from: [round(at.x0, 1), round(at.y0, 1)],
+          at_to: [round(at.x1, 1), round(at.y1, 1)],
+        });
+      }
+    }
     const dRuns = runsOf(detailPlan.sheet, groups, settings);
     let sheetDetail = 0;
     let sheetShared = 0;
@@ -707,6 +733,7 @@ export function overlap(input: CommandInput): string {
         on_general: _t.onGeneral || _t.general > 0,
       })),
       runs: runRows,
+      ...(noteRuns.length ? { note_runs: noteRuns } : {}),
     }),
   );
 

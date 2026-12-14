@@ -24,7 +24,9 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { CommandInput } from '../cli/table.ts';
 import { ASIDE_DEFAULTS } from '../drawing/annotations.ts';
+import { frameBudget } from '../drawing/items.ts';
 import { apply, type Transform } from '../drawing/register.ts';
+import type { GroupedRun } from '../drawing/sizes.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { FIELD_LIMIT } from '../output/toon.ts';
@@ -73,8 +75,10 @@ import {
   unfiledKinds,
 } from './checks.ts';
 import {
+  alongsideShare,
   list,
   NO_LAYER,
+  paperMm,
   readJson,
   resolvePath,
   round,
@@ -1338,6 +1342,78 @@ function checkLowered(
   );
 }
 
+// The summaries, unlike default overlap, know which layers --system
+// protects. Only restore a candidate if the detail measured that exact
+// run. Net it against measured lines of the same system on earlier sheets.
+function outlineMatches(doc: Json, general: SheetIn) {
+  const notes = rows(doc, 'note_runs');
+  if (!notes.length) return null;
+  const charge = frameBudget(
+    'Too many overlap candidates around notes. Limit the detail region.',
+  );
+  const earlier = new Map<string, GroupedRun[]>();
+  const near = paperMm(num((doc.settings as Json).near_mm));
+  const added: Json[] = [];
+  const placedRun = (r: Json, transform?: Transform): GroupedRun => {
+    const point = (p: unknown) => {
+      const [x, y] = p as [number, number];
+      return transform ? apply(transform, x, y) : ([x, y] as const);
+    };
+    const [x0, y0] = point(r.from),
+      [x1, y1] = point(r.to);
+    return {
+      x0,
+      y0,
+      x1,
+      y1,
+      length: Math.hypot(x1 - x0, y1 - y0),
+      parts: 1,
+      group: 0,
+      edge: 0,
+      drawn: [],
+    };
+  };
+  const remember = (runs: Json[], transform?: Transform) => {
+    for (const r of runs) {
+      const key = text(r.group);
+      const list = earlier.get(key) ?? [];
+      list.push(placedRun(r, transform));
+      earlier.set(key, list);
+    }
+  };
+  remember(rows(general.doc, 'runs'));
+  return {
+    added,
+    resolve: (sheet: SheetIn, fit: Json) => {
+      let detail = 0,
+        shared = 0;
+      const runs = rows(sheet.doc, 'runs');
+      const used = new Set<Json>();
+      const transform = fit.transform as Transform;
+      for (const n of notes) {
+        if (n.sheet !== sheet.file) continue;
+        charge(runs.length);
+        const layer = layerOf(text(n.system));
+        const r = runs.find(
+          (r) => !used.has(r) && (!layer || layer === r.layer) && sameRun(r, n),
+        );
+        if (!r) continue;
+        used.add(r);
+        const before = earlier.get(text(r.group)) ?? [];
+        charge(before.length);
+        const m = num(r.length_m),
+          share = alongsideShare([placedRun(r, transform)], before, near);
+        detail += m;
+        shared += m * share;
+        if (share > 0)
+          added.push({ ...n, shared_m: m * share, measured_group: r.group });
+      }
+      remember(runs, transform);
+      return { detail, shared };
+    },
+  };
+}
+
 function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
   const byKey = new Map(sheets.map((s) => [s.key, s] as const));
   const taken = new Map<string, number>();
@@ -1366,6 +1442,7 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
       return s;
     };
     const g = find(general, 'general');
+    const outlines = outlineMatches(doc, g);
     const details = rows(doc, 'details').map((d) => {
       const sheet = find(d, 'detail');
       const had = taken.get(sheet.key);
@@ -1375,8 +1452,9 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
         );
       taken.set(sheet.key, i + 1);
       const placed = d.placed === true;
-      const detailM = num(d.detail_m);
-      const sharedM = num(d.shared_m);
+      const extra = placed ? outlines?.resolve(sheet, d.fit as Json) : null;
+      const detailM = num(d.detail_m) + (extra?.detail ?? 0);
+      const sharedM = num(d.shared_m) + (extra?.shared ?? 0);
       const fitScale = (d.fit as Json | null | undefined)?.scale;
       // Two views of one floor at one scale, such as a floor and its
       // ceiling, share few runs, and each is drawn twice: net it, whatever
@@ -1395,7 +1473,10 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
         sameScale: netted && !enough,
       };
     });
-    return { index: i + 1, doc, general: g, details };
+    const measured = outlines?.added.length
+      ? { ...doc, runs: [...rows(doc, 'runs'), ...outlines.added] }
+      : doc;
+    return { index: i + 1, doc: measured, general: g, details };
   });
 }
 
@@ -2392,8 +2473,20 @@ function notPipeOf(
         ...rows(doc, 'unassigned'),
         ...rows(doc, 'framed_unnamed'),
       ].filter((u) => colourOf(text(u.selector)) === colour);
-      if (!same.length) continue;
+      const otherLegend = (doc.named_systems as Json | undefined)?.legend_from;
+      if (
+        rows(otherLegend, 'rows').some(
+          (r) => r.color === Number.parseInt(colour.slice(1), 16),
+        )
+      )
+        refuse('the external legend uses this colour');
       const proof = rows(doc, 'outline_proof').find((r) => r.colour === colour);
+      if (
+        !proof &&
+        !same.length &&
+        (Array.isArray(doc.outline_proof) || !doc.totals)
+      )
+        continue;
       if (proof?.system === true)
         refuse('the legend or a measured system uses this colour');
       if (
@@ -3881,7 +3974,12 @@ export async function bill(input: CommandInput): Promise<string> {
         pool = rows(s.doc, 'runs');
         saved.set(s.key, pool);
       }
-      const match = pool.find((m) => !used.has(m) && sameRun(m, r));
+      const match = pool.find(
+        (m) =>
+          !used.has(m) &&
+          (!r.measured_group || r.measured_group === m.group) &&
+          sameRun(m, r),
+      );
       if (match) {
         used.add(match);
         const size = text(match.size);
@@ -3893,6 +3991,7 @@ export async function bill(input: CommandInput): Promise<string> {
         take(s.key, line, Math.min(shared, num(match.length_m)));
         continue;
       }
+      if (r.measured_group) continue;
       const system = text(r.system);
       const named = systemNamed(system, [s, o.general]);
       if (named) {

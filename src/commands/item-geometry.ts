@@ -32,6 +32,7 @@ import {
   legendRowsLeftOut,
   sheetLegend,
 } from './labels.ts';
+import { captionCode } from './systems.ts';
 
 // Both passes must remove the same frames before measuring shared pipe.
 function itemGeometry(values: Values) {
@@ -124,11 +125,15 @@ export function readNoteFrames(
   lines: number,
   systems: readonly { name: string; picks: LayerPick[] }[],
   legend: readonly { color: string; text: string }[],
+  allLayers = false,
 ) {
+  const keyBox = str(input.values, 'key');
+  if (keyBox !== undefined) excluded = [...excluded, parseBox(keyBox, 'key')];
   const colours = new Set(legend.map((r) => r.color.toLowerCase()));
   const names = [
     ...new Set(
       [...systems.map((s) => s.name), ...legend.map((r) => r.text)]
+        .flatMap((s) => [s, captionCode(s) ?? ''])
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean),
     ),
@@ -175,7 +180,8 @@ export function readNoteFrames(
       isPale(s.color) ||
       (isGrey(s.color) &&
         (!sheet.layers[s.layer] ||
-          (!listed.has(sheet.layers[s.layer]?.name ?? '') &&
+          (!allLayers &&
+            !listed.has(sheet.layers[s.layer]?.name ?? '') &&
             !widths.has(s.width)))) ||
       given.has(key(s)) ||
       given.has(`${key(s)} ${styleText(s)}`),

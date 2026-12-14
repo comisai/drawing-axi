@@ -429,3 +429,12 @@ export function legendFromError(error: unknown, file: string): never {
     );
   throw error;
 }
+
+/**
+ * The code a legend caption starts with before a spaced dash, colon or
+ * equals sign: SW in "SW - Storm water". A code joined to what follows
+ * ("SW-3") is the whole name, not a code.
+ */
+export const captionCode = (name: string): string | null =>
+  /^([\p{L}\p{N}][\p{L}\p{N}.]{0,5})\s*[-–—:=]\s+\S/u.exec(name.trim())?.[1] ??
+  null;

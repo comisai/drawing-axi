@@ -18,10 +18,10 @@ type Point = { x: number; y: number };
 type Edge = GroupedRun;
 type Piece = {
   stroke: Stroke;
-  length: number;
-  scale: number;
+  metres: number;
+  complete: boolean;
   labelled: boolean;
-  closed: boolean;
+  outline?: Piece[];
 };
 type Charge = (n: number) => void;
 
@@ -108,7 +108,17 @@ function isNote(text: Label[], box: Box, minimum: number) {
         (aligned[j] as Label)[top] < (first[top] + first[bottom]) / 2
       )
         j++;
-      lines++;
+      // A multiline comment has one rectangle. Duplicate text objects
+      // on this same baseline still count only once.
+      let count = 1;
+      for (let k = i; k < j; k++) {
+        const l = aligned[k] as Label;
+        count = Math.max(
+          count,
+          l.raw.split(/[\r\n]+/u).filter((t) => t.trim()).length,
+        );
+      }
+      lines += count;
       let span = 0,
         right = -Infinity;
       for (const l of aligned.slice(i, j).sort((a, b) => a[start] - b[start])) {
@@ -201,22 +211,19 @@ export function noteFrames(
     const selector = options.selector(stroke);
     if (!selector) continue;
     const parts = edges(stroke);
-    const first = parts[0];
-    if (!first) continue;
-    const scale = options.at(
-      (first.x0 + first.x1) / 2,
-      (first.y0 + first.y1) / 2,
-    );
-    if (!scale) continue;
     const system = options.system(stroke);
-    if (system) marked.add(stroke.color);
-    const piece = { stroke, length: 0, scale, labelled: false, closed: false };
-    const list = groups.get(selector) ?? [];
-    list.push(piece);
-    groups.set(selector, list);
+    const piece: Piece = { stroke, metres: 0, complete: true, labelled: false };
     for (const e of parts) {
       charge(1);
-      piece.length += e.length;
+      // Match measurement's per-segment midpoint clipping, including
+      // alternate scales. A clipped path cannot prove closure.
+      const scale = options.at((e.x0 + e.x1) / 2, (e.y0 + e.y1) / 2);
+      if (!scale) {
+        piece.complete = false;
+        continue;
+      }
+      if (system) marked.add(stroke.color);
+      piece.metres += e.length / scale;
       const d = pad + (e.edge ?? 0) + 6;
       if (!piece.labelled)
         for (const l of pipeLabels.inBox(
@@ -245,6 +252,11 @@ export function noteFrames(
           y: e.y0 + ((e.y1 - e.y0) * i) / steps,
         });
     }
+    if (piece.metres > 0) {
+      const list = groups.get(selector) ?? [];
+      list.push(piece);
+      groups.set(selector, list);
+    }
   }
   const touches = (b: Box, path: number[]) => {
     const seen = new Set<Edge>();
@@ -272,7 +284,8 @@ export function noteFrames(
       if (!path) continue;
       const box = outline(path);
       if (!box) continue;
-      for (const p of group) p.closed = true;
+      if (group.some((p) => !p.complete)) continue;
+      for (const p of group) p.outline = group;
       if (!options.enabled || group.some((p) => options.given(p.stroke)))
         continue;
       const text = [];
@@ -298,7 +311,7 @@ export function noteFrames(
       if (!note) continue;
       for (const p of group) {
         removed.add(p.stroke);
-        m += p.length / p.scale;
+        m += p.metres;
       }
     }
     if (m)
@@ -311,7 +324,8 @@ export function noteFrames(
 
   // Use the remaining original strokes, before joined dashes, rounding
   // or a width collapse can create a closed path that was never drawn.
-  function proof(strokes: ReadonlySet<Stroke>, colours: ReadonlySet<string>) {
+  function proof(strokes: ReadonlySet<Stroke>) {
+    const complete = new Map<Piece[], boolean>();
     const byColour = new Map<
       string,
       {
@@ -326,7 +340,6 @@ export function noteFrames(
       for (const p of list) {
         if (!strokes.has(p.stroke)) continue;
         const colour = colorHex(p.stroke.color);
-        if (!colours.has(colour)) continue;
         const row = byColour.get(colour) ?? {
           colour,
           closed_m: 0,
@@ -334,8 +347,15 @@ export function noteFrames(
           labelled: labelled.has(p.stroke.color),
           system: marked.has(p.stroke.color),
         };
-        row.drawn_m += p.length / p.scale;
-        if (p.closed) row.closed_m += p.length / p.scale;
+        row.drawn_m += p.metres;
+        if (p.outline) {
+          if (!complete.has(p.outline))
+            complete.set(
+              p.outline,
+              p.outline.every((part) => strokes.has(part.stroke)),
+            );
+          if (complete.get(p.outline)) row.closed_m += p.metres;
+        }
         byColour.set(colour, row);
       }
     // A system colour can never qualify. Do not present the length of

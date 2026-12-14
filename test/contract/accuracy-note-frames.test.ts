@@ -32,6 +32,7 @@ function sample(
     symbol?: boolean;
     contact?: 'touch' | 'cross' | 'inside';
     sameLine?: boolean;
+    multiline?: boolean;
   } = {},
 ) {
   const c = new Content();
@@ -68,6 +69,14 @@ function sample(
   if (opt.extra) c.line(400, 240, 400 + opt.extra, 240);
   c.end().grey(0).text('1:100', 580, 450, 9);
   if (opt.symbol) c.square(180, 268, 5);
+  if (opt.multiline)
+    comments.push({
+      text: 'Check here\nThen above',
+      x0: 121,
+      x1: 177,
+      y0: 256,
+      y1: 278,
+    });
   for (let i = 0; i < (opt.rows ?? 0); i++) {
     const x = opt.sameLine ? 115 + i * 45 : 115,
       y = opt.sameLine ? 263 : 244 + 13 * i;
@@ -330,7 +339,12 @@ it('weighs the full colour across layers and sheets before accepting one selecto
   writeFileSync(join(dir, 'q.pdf'), sample({ lineOnly: true }));
   await run(...summary);
   await run('summary', 'q.pdf', ...summary.slice(2, -1), 'extra.json');
-  assert.equal(read('extra.json').outline_proof[0].closed_m, 0);
+  assert.equal(
+    read('extra.json').outline_proof.find(
+      (p: { colour: string }) => p.colour === hex,
+    ).closed_m,
+    0,
+  );
   await run('bill', '1=s.json', '1=extra.json', ...flag);
   await assert.rejects(
     run('bill', '1=s.json', '2=extra.json', ...flag),
@@ -367,4 +381,195 @@ it('rechecks a saved reason against the current geometry, including floor change
   writeFileSync(join(dir, 'p.pdf'), sample({ open: true }));
   await run(...summary);
   await assert.rejects(run(...replay), /leave .*unassigned.*ask/i);
+});
+
+it('distinguishes a multiline comment from a tag using a caption code', async () => {
+  const { dir, run, read } = accuracyCli();
+  writeFileSync(join(dir, 'p.pdf'), sample({ multiline: true }));
+  await run(...summary);
+  assert.equal(read('s.json').set_aside?.[0]?.length_m, perimeter);
+  for (const rows of [0, 2]) {
+    writeFileSync(join(dir, 'p.pdf'), sample({ label: 'SW-12', rows }));
+    await run(
+      'summary',
+      'p.pdf',
+      '--system',
+      'SW - Supply=ROUTE',
+      '--save',
+      's.json',
+    );
+    assert.equal(read('s.json').set_aside, undefined);
+    await assert.rejects(
+      run(
+        'bill',
+        '1=s.json',
+        '--not-pipe',
+        `${hex}=${reason}`,
+        '--xlsx',
+        'b.xlsx',
+      ),
+      /label.*leave .*unassigned.*ask/i,
+    );
+  }
+});
+it('protects a key sample whose caption fills the box', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content().layer('BOX').pen(0x0040d9, 0.75);
+  for (const y of [80, 200, 270])
+    c.polyline(
+      [
+        [100, y],
+        [220, y],
+        [220, y + 20],
+        [100, y + 20],
+      ],
+      's',
+    );
+  c.end().grey(0).text('1:100', 580, 450, 9);
+  writeFileSync(
+    join(dir, 'p.pdf'),
+    buildPdf([
+      {
+        width: 970,
+        height: 520,
+        content: c,
+        comments: [
+          { text: 'Assembly section', x0: 110, x1: 200, y0: 86, y1: 94 },
+        ],
+      },
+    ]),
+  );
+  await run('summary', 'p.pdf', '--key', '80,65,245,115', '--save', 's.json');
+  const s = read('s.json');
+  assert.equal(s.items?.[0]?.count, 2);
+  assert.equal(s.items[0].basis, 'sample');
+  assert.equal(s.set_aside, undefined);
+  await run('bill', '1=s.json', '--xlsx', 'b.xlsx');
+  const rows = records(readWorkbook(readFileSync(join(dir, 'b.xlsx'))), 'Bill');
+  assert.equal(
+    rows.filter((r) => String(r.basis).endsWith(' items')).length,
+    2,
+  );
+});
+it('uses eligible legs of a clipped stroke in either drawing direction', async () => {
+  const { dir, run, read } = accuracyCli();
+  for (const reverse of [false, true]) {
+    const c = new Content().layer('BOX').pen(0x0040d9, 0.75);
+    const line: [number, number][] = [
+      [300, 60],
+      [300, 160],
+      [700, 160],
+    ];
+    c.polyline(
+      [
+        [100, 200],
+        [200, 200],
+        [200, 300],
+        [100, 300],
+      ],
+      's',
+    ).polyline(reverse ? line.reverse() : line, 'S');
+    c.end().grey(0).text('1:100', 580, 450, 9);
+    writeFileSync(
+      join(dir, 'p.pdf'),
+      buildPdf([{ width: 970, height: 520, content: c }]),
+    );
+    await run(
+      'summary',
+      'p.pdf',
+      '--exclude',
+      '285,95,315,125',
+      '--save',
+      's.json',
+    );
+    const proof = read('s.json').outline_proof.find(
+      (r: { colour: string }) => r.colour === hex,
+    );
+    assert.equal(proof.drawn_m, proof.closed_m * 2);
+    await assert.rejects(
+      run(
+        'bill',
+        '1=s.json',
+        '--not-pipe',
+        `${hex}=${reason}`,
+        '--xlsx',
+        'b.xlsx',
+      ),
+      /less than 90%/,
+    );
+  }
+});
+it('checks other sheets even without an unassigned row for this colour', async () => {
+  const { dir, run, read } = accuracyCli();
+  writeFileSync(join(dir, 'p.pdf'), sample({ extra: 44 }));
+  await run(...summary);
+  for (const system of [true, false]) {
+    const c = new Content().layer('FEED').pen(0x0040d9, 0.75);
+    c.line(10, 50, 10 + (system ? 30 : 0.8) * m, 50)
+      .end()
+      .grey(0)
+      .text('1:100', 580, 450, 9);
+    writeFileSync(
+      join(dir, 'q.pdf'),
+      buildPdf([{ width: 970, height: 520, content: c }]),
+    );
+    await run(
+      'summary',
+      'q.pdf',
+      ...(system ? ['--system', 'Flow=FEED'] : []),
+      '--save',
+      'other.json',
+    );
+    assert.equal(read('other.json').unassigned.length, 0);
+    await assert.rejects(
+      run(
+        'bill',
+        '1=s.json',
+        '1=other.json',
+        '--not-pipe',
+        `${hex}=${reason}`,
+        '--xlsx',
+        'b.xlsx',
+      ),
+      /leave .*unassigned.*ask/i,
+    );
+  }
+});
+
+it('keeps an external legend colour even when its sample layer is replotted', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content();
+  for (const [i, layer] of ['ROUTE', 'SECOND', 'THIRD'].entries()) {
+    const y = 70 + i * 30;
+    c.layer(layer)
+      .pen([0x0040d9, 0x005522, 0x552211][i] as number, 1)
+      .line(120, y, 185, y)
+      .end()
+      .grey(0)
+      .text(`Supply ${layer}`, 200, y + 3, 9);
+  }
+  writeFileSync(
+    join(dir, 'key.pdf'),
+    buildPdf([{ width: 970, height: 520, content: c }]),
+  );
+  writeFileSync(join(dir, 'p.pdf'), sample({ rows: 2 }));
+  await run('summary', 'p.pdf', '--legend-from', 'key.pdf', '--save', 's.json');
+  const doc = read('s.json');
+  assert.ok(
+    doc.named_systems.legend_from.rows.some(
+      (r: { color: number }) => r.color === 0x0040d9,
+    ),
+  );
+  assert.equal(doc.set_aside, undefined);
+  await assert.rejects(
+    run(
+      'bill',
+      '1=s.json',
+      '--not-pipe',
+      `${hex}=${reason}`,
+      '--xlsx',
+      'b.xlsx',
+    ),
+    /legend.*leave .*unassigned.*ask/i,
+  );
 });

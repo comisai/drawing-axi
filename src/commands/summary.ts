@@ -150,6 +150,7 @@ import { bandGroupName, MAX_GROUPS, measure, reachOptions } from './measure.ts';
 import { stampedWorkbook } from './stamp.ts';
 import { renderCommand, symbolParts } from './symbols.ts';
 import {
+  captionCode,
   type LegendSheet,
   legendFromError,
   legendFromFlag,
@@ -359,15 +360,6 @@ const CUT_SHARE = 50;
 
 /** Own labels a refusal names, the first ones. */
 const OWN_LABELS_SHOWN = 3;
-
-/**
- * The code a legend caption starts with before a spaced dash, colon or
- * equals sign: SW in "SW - Storm water". A code joined to what follows
- * ("SW-3") is the whole name, not a code.
- */
-const captionCode = (name: string): string | null =>
-  /^([\p{L}\p{N}][\p{L}\p{N}.]{0,5})\s*[-–—:=]\s+\S/u.exec(name.trim())?.[1] ??
-  null;
 
 /**
  * How long a label's text starts with a name, as a word, followed by a
@@ -1599,6 +1591,10 @@ export async function summary(input: CommandInput): Promise<string> {
         asideOptions.notelines,
         namedSystems,
         [
+          ...(legendSheet?.rows ?? []).map((r) => ({
+            color: colorHex(r.color),
+            text: r.caption,
+          })),
           ...legendRows.map((r) => ({
             color: text(r.color),
             text: text(r.text),
@@ -2713,18 +2709,11 @@ export async function summary(input: CommandInput): Promise<string> {
     ...u,
     ...evidence.get(unassigned[i] as Row),
   }));
-  const outlineColours = new Set(
-    [...unassigned, ...rows(itemFields, 'framed_unnamed')].map((r) =>
-      colourOf(text(r.selector)),
-    ),
-  );
+  // Another sheet may carry a question in any of this sheet's colours.
+  // Keep even open runs too short for their own unassigned row.
   const outlineProof =
-    noteFrames && outlineColours.size
-      ? noteFrames.proof(
-          new Set([...pipePage.sheet.strokes, ...unnamedInk]),
-          outlineColours,
-        )
-      : [];
+    noteFrames?.proof(new Set([...pipePage.sheet.strokes, ...unnamedInk])) ??
+    [];
   // Saved apart from the rows, at the end of the file, and only for the rows
   // a swatch lies within the distance of, so that the rows read as they did.
   const savedResembles = unassigned.flatMap((u) => {
@@ -4871,7 +4860,7 @@ export async function summary(input: CommandInput): Promise<string> {
       sizes: sizeRows,
       ...(unassignedNote ? { unassigned_note: unassignedNote } : {}),
       unassigned: savedUnassigned,
-      ...(outlineProof.length ? { outline_proof: outlineProof } : {}),
+      ...(noteFrames ? { outline_proof: outlineProof } : {}),
       views: viewRows,
       runs: assigned([...rows(measureDoc, 'runs'), ...planRuns]).map(qualified),
       symbols: kindList.map((k) => {

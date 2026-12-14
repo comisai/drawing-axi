@@ -44,3 +44,18 @@ it('bounds the containment work for dense outlines and coincident labels', () =>
     code: 'too_large',
   });
 });
+
+it('never credits the remaining sides after another filter opens a loop', () => {
+  const strokes = [
+    [0, 0, 100, 0],
+    [100, 0, 100, 100],
+    [100, 100, 0, 100],
+    [0, 100, 0, 0],
+  ].map((pts) => ({ layer: 0, color: 0x1166cc, width: 1, dash: '', pts }));
+  const { proof } = noteFrames({ strokes, labels: [] }, options);
+  const all = proof(new Set(strokes))[0],
+    partial = proof(new Set(strokes.slice(1)))[0];
+  assert.ok(all && 'closed_m' in all && partial && 'closed_m' in partial);
+  assert.equal(all.closed_m, 40);
+  assert.equal(partial.closed_m, 0);
+});
