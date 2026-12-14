@@ -34,6 +34,8 @@ export interface SizeLabel {
    * its box is that point, and it sizes the run the point lies on.
    */
   leader?: boolean;
+  /** The endpoint beside the text, to recognise the leader's own stroke. */
+  leaderFrom?: readonly [number, number];
   /**
    * Sizes only a pipe drawn as a filled band: a size written alone or in a
    * caption, which beside a line may be a fixture's or a riser's.
@@ -403,6 +405,7 @@ export interface Placements {
   count: number;
   missed?: SizeLabel[];
   far?: Map<SizeLabel, ReachMatch>;
+  local?: Map<SizeLabel, 'outside' | 'line'>;
 }
 
 const heightOf = (l: SizeLabel) => (l.vertical ? l.x1 - l.x0 : l.y1 - l.y0);
@@ -539,6 +542,33 @@ function runGrid(
   };
 }
 
+// A stroke reaching the leader tip may be the leader itself. A line
+// continuing through the tip, however, may explain the label.
+function localFit(label: SizeLabel, run: GroupedRun, cx: number, cy: number) {
+  if (label.leader) {
+    if (!label.leaderFrom) return true;
+    const [x, y] = label.leaderFrom;
+    const isLeader = (x0: number, y0: number, x1: number, y1: number) =>
+      Math.hypot(cx - x0, cy - y0) <= EPS && Math.hypot(x - x1, y - y1) <= EPS;
+    return (
+      !isLeader(run.x0, run.y0, run.x1, run.y1) &&
+      !isLeader(run.x1, run.y1, run.x0, run.y0)
+    );
+  }
+  // A diagonal can pass through the text centre. Its ink must not rule
+  // out a valid wider fit. For horizontal and vertical lines fit() already
+  // checks whether the line is broken for the label.
+  const ux = (run.x1 - run.x0) / run.length,
+    uy = (run.y1 - run.y0) / run.length;
+  if (Math.min(Math.abs(ux), Math.abs(uy)) <= 0.2) return true;
+  const dx = cx - run.x0,
+    dy = cy - run.y0;
+  const radius = Math.min(label.x1 - label.x0, label.y1 - label.y0) / 4;
+  if (Math.abs(dx * uy - dy * ux) >= radius) return true;
+  const along = dx * ux + dy * uy;
+  return drawnWithin(run, along - radius, along + radius) === 0;
+}
+
 /** A wider reach cannot claim a label already beside an unselected
  * run. Build that index only if a wider match is actually possible. */
 export function outsideGroups(
@@ -560,6 +590,7 @@ export function outsideGroups(
       if (
         Number.isFinite(score) &&
         (!bound || score < 1) &&
+        localFit(label, run, cx, cy) &&
         fitsBand(label.size, run.width, odMm)
       )
         return true;
@@ -591,6 +622,7 @@ export function sizeRuns(
   const candidates = guard ? [...labels, ...guard.extra] : labels;
   const disputed = new Map<SizedRun, SizeLabel[]>();
   const refused = new Set<SizeLabel>();
+  const elsewhere = new Set<SizeLabel>();
   const placedOn = new Map<SizeLabel, SizedRun>();
   for (const [at, label] of candidates.entries()) {
     const rank = { best: Infinity, next: Infinity };
@@ -678,8 +710,12 @@ export function sizeRuns(
         const run = out[index] as SizedRun;
         const score = fit(label, cx, cy, run, { reach: Infinity });
         if (!Number.isFinite(score)) continue;
-        if (label.bandOnly && !label.leader && !run.width) {
-          if (labelGap(label, run) <= DEFAULT_REACH + EPS) besideLine = true;
+        if (label.bandOnly && !run.width) {
+          if (
+            labelGap(label, run) <= DEFAULT_REACH + EPS &&
+            localFit(label, run, cx, cy)
+          )
+            besideLine = true;
           continue;
         }
         if (!eligible(run, score)) continue;
@@ -691,30 +727,31 @@ export function sizeRuns(
       }
       // A caption along a line, or a label on an unselected run, still
       // has a local explanation. Widening reach must not claim it.
-      if (
-        nearest &&
-        nearest.off <= limit + EPS &&
-        nearest.off > DEFAULT_REACH + EPS &&
-        (besideLine ||
-          (!label.leader &&
-            guard?.outside?.(label, !!label.code && bound.has(label.code))))
-      ) {
-        best = -1;
-      } else if (nearest && nearest.off <= limit + EPS) {
+      if (nearest && nearest.off <= limit + EPS) {
+        const wide = nearest.off > DEFAULT_REACH + EPS;
+        const outside =
+          wide &&
+          guard?.outside?.(label, !!label.code && bound.has(label.code));
+        const local = outside || (wide && besideLine);
         const rival =
           next &&
           (nearest.off + EPS >= next.off ||
             nearest.off > next.off * margin + EPS)
             ? next
             : undefined;
-        if (best >= 0) {
+        if (local) {
+          refused.add(label);
+          if (outside) elsewhere.add(label);
+          if (voting) placed?.local?.set(label, outside ? 'outside' : 'line');
+          best = -1;
+        } else if (best >= 0) {
           // Vote for the very run that passed the distance comparison.
           best = nearest.index;
           off = nearest.off;
           bestScore = nearest.score;
         }
         if (rival) refused.add(label);
-        if (voting && (best < 0 || rival))
+        if (voting && ((!local && best < 0) || rival))
           placed?.far?.set(label, {
             best: nearest,
             ...(rival ? { rival } : {}),
@@ -763,6 +800,12 @@ export function sizeRuns(
         plain: label.plain === true,
       });
   }
+  if (elsewhere.size)
+    for (const [run, entries] of evidence)
+      evidence.set(
+        run,
+        entries.filter((e) => !elsewhere.has(e.label)),
+      );
   out.forEach((run, index) => {
     let chosen: string | null = null;
     let top: Vote = {
@@ -1332,7 +1375,10 @@ export function followLeaders<T extends SizeLabel>(
     }
     return best;
   };
-  const found = new Map<number, { x: number; y: number; d: number }>();
+  const found = new Map<
+    number,
+    { x: number; y: number; d: number; from: [number, number] }
+  >();
   for (const stroke of strokes) {
     if (stroke.dash === BAND) continue;
     const p = stroke.pts;
@@ -1363,7 +1409,8 @@ export function followLeaders<T extends SizeLabel>(
           const d = clearance(bx, by);
           if (d > options.reach) continue;
           const had = found.get(i);
-          if (!had || d < had.d) found.set(i, { x: bx, y: by, d });
+          if (!had || d < had.d)
+            found.set(i, { x: bx, y: by, d, from: [ax, ay] });
         }
       }
     }
@@ -1379,6 +1426,7 @@ export function followLeaders<T extends SizeLabel>(
       y1: at.y + 0.5,
       short: true,
       leader: true,
+      leaderFrom: at.from,
     });
   }
   return out;

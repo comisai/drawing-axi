@@ -179,7 +179,12 @@ function unselected(
 
 /** Runs outside the caller's selection can explain a nearby label,
  * but contribute no measurements. Keep their layers and colours apart. */
-function otherRuns(strokes: Stroke[], groups: Group[], settings: Settings) {
+function otherRuns(
+  strokes: Stroke[],
+  groups: Group[],
+  settings: Settings,
+  bandSize: (width: number) => string | null,
+) {
   const runs: GroupedRun[] = [];
   const gap = paperMm(settings.gapMm);
   const min = paperMm(settings.minMm);
@@ -187,8 +192,16 @@ function otherRuns(strokes: Stroke[], groups: Group[], settings: Settings) {
     const first = subset[0] as Stroke;
     const band =
       first.dash === BAND ? { width: first.width, edge: first.width / 2 } : {};
-    for (const run of buildRuns(segmentsOf(subset), { gap })) {
-      if (run.length >= min) runs.push({ ...run, ...band, group: -1 });
+    const segments = segmentsOf(subset);
+    const period = settings.gapGiven ? null : dashPeriodGap(segments, gap);
+    for (const run of buildRuns(segments, { gap: period ?? gap })) {
+      if (
+        run.length >= min ||
+        (band.width &&
+          run.length >= STUB_WIDTHS * band.width &&
+          bandSize(band.width))
+      )
+        runs.push({ ...run, ...band, group: -1 });
     }
   }
   return runs;
@@ -1058,7 +1071,10 @@ export function measure(
   const guard = {
     extra,
     ledCaptions,
-    outside: outsideGroups(() => otherRuns(strokes, groups, settings), odMm),
+    outside: outsideGroups(
+      () => otherRuns(strokes, groups, settings, bandSize),
+      odMm,
+    ),
     margin: positiveNumber(input.values, 'size-margin', 0.5, 1),
     same: sameSize(pairs),
   };
@@ -1114,6 +1130,7 @@ export function measure(
     count: 0,
     missed: [] as SizeLabel[],
     far: new Map<SizeLabel, ReachMatch>(),
+    local: new Map<SizeLabel, 'outside' | 'line'>(),
   });
   let placed = placements();
   const why = input.values['why-unsized'] === true;
@@ -1320,7 +1337,9 @@ export function measure(
               reason: 'outside reach',
               off_mm: round(match.best.off * MM_PER_PT, 3),
             }
-          : {}),
+          : placed.local.get(miss) === 'outside'
+            ? { reason: 'beside a run outside these groups' }
+            : {}),
     };
   });
   const competing = unplacedRows.filter((l) => 'runs' in l);
@@ -1566,11 +1585,17 @@ export function measure(
   // A contested position cannot identify a colour for automatic filing.
   const refused = new Set(
     placed.missed
-      .filter((l) => placed.far.get(l)?.rival)
+      .filter(
+        (l) => placed.far.get(l)?.rival || placed.local.get(l) === 'outside',
+      )
       .map((l) => at(original(l))),
   );
-  if (contested && anyBand && refused.size)
-    for (const l of inside) if (refused.has(at(l))) contested.add(l);
+  if (contested && anyBand && (refused.size || placed.local.size)) {
+    // Keep ordinary line captions as evidence on that line alone.
+    const local = new Set([...placed.local.keys()].map((l) => at(original(l))));
+    for (const l of inside)
+      if (refused.has(at(l)) || local.has(at(l))) contested.add(l);
+  }
   const tagged = claimed;
   const otherLabels = sizeLabels(inside.filter((l) => !tagged.has(l))).filter(
     (l) => !refused.has(at(l)) && (!sizing.has(at(l)) || unplaced.has(at(l))),

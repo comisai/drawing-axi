@@ -453,8 +453,9 @@ it('keeps the measured gaps learned only on a second counted plan', async () => 
   assert.equal(doc.sized_by[0].labelled_m, 15);
 });
 
-for (const leader of [false, true])
-  it(`does not file a band colour by contested labels picked up in the fill lookup (leader=${leader})`, async () => {
+for (const mode of ['simple', 'leader', 'local', 'local-fixed'])
+  it(`does not file a band colour by contested labels picked up in the fill lookup (${mode})`, async () => {
+    const leader = mode === 'leader';
     const { dir, run, read } = accuracyCli();
     const c = new Content();
     const comments: Comment[] = [];
@@ -474,6 +475,8 @@ for (const leader of [false, true])
       band(c, 100, other, 100 + 10 * m, other, 0.1 * m);
       c.end();
       if (leader) c.grey(0, 0.2).line(165, y - 24, 185, y + 8);
+      if (mode.startsWith('local'))
+        c.grey(0, 0.25).line(100, y0 - 1, 300, y0 - 1);
       comments.push({
         text: `Q-${size}`,
         x0: 135,
@@ -493,7 +496,13 @@ for (const leader of [false, true])
       fill?.some((r: { labels: unknown[] }) => r.labels.length === 2),
       JSON.stringify(read('l.json')).slice(0, 1200),
     );
-    await run('summary', 'p.pdf', '--reach', '3', '--save', 's.json');
+    await run(
+      'summary',
+      'p.pdf',
+      ...(mode === 'local' ? [] : ['--reach', '3']),
+      '--save',
+      's.json',
+    );
     const s = read('s.json');
     assert.equal(s.unplaced.length, 2);
     for (const row of s.unplaced) assert.equal(row.runs.length, 2);
@@ -583,7 +592,15 @@ it('suggests a fixed reach that preserves the learned placements', async () => {
 it('does not borrow a repeated gap from labels already beside unselected runs', async () => {
   const { dir, run, read } = accuracyCli();
   const m = 720 / 25.4;
-  for (const other of ['beside', 'through', 'absent']) {
+  for (const other of [
+    'beside',
+    'through',
+    'diagonal',
+    'absent',
+    'dashes',
+    'stubs',
+  ]) {
+    const local = ['beside', 'dashes', 'stubs'].includes(other);
     const c = new Content();
     const comments: Comment[] = [];
     for (const y of [100, 200, 300]) {
@@ -592,13 +609,21 @@ it('does not borrow a repeated gap from labels already beside unselected runs', 
         .pen(0x0040d9, 1)
         .line(100, y, 100 + 10 * m, y)
         .end();
-      const at = other === 'beside' ? y1 + 1 : y1 - 3;
-      if (other !== 'absent')
-        c.layer('OTHER')
-          .pen(0xce0033, 1)
-          .line(100, at, 100 + 10 * m, at)
-          .end();
-      comments.push({ text: 'Ø125-2%', x0: 150, x1: 188, y0: y1 - 6, y1 });
+      const at = local ? y1 + 3 : y1 - 3;
+      c.layer('OTHER').pen(0xce0033, 1);
+      if (other === 'diagonal') c.line(140, at - 29, 198, at + 29);
+      else if (other === 'dashes') {
+        for (let i = 0; i < 7; i++) c.line(100 + 40 * i, at, 112 + 40 * i, at);
+      } else if (other === 'stubs') band(c, 161, at, 176, at, 2.1);
+      else if (other !== 'absent') c.line(100, at, 100 + 10 * m, at);
+      c.end();
+      comments.push({
+        text: other === 'stubs' ? 'Ø75-2%' : 'Ø125-2%',
+        x0: 150,
+        x1: 188,
+        y0: y1 - 6,
+        y1,
+      });
     }
     c.grey(0).text('1:100', 450, 350, 8);
     writeFileSync(
@@ -608,12 +633,61 @@ it('does not borrow a repeated gap from labels already beside unselected runs', 
     for (const flags of [[], ['--reach', '6']]) {
       const doc = await run(...args, ...flags);
       const saved = read('m.json');
-      assert.equal(saved.groups[0].sized_m, other === 'beside' ? 0 : 30);
-      if (other === 'beside') {
+      assert.equal(saved.groups[0].sized_m, local ? 0 : 30, other);
+      if (local) {
         assert.equal(saved.unplaced.length, 3);
         assert.doesNotMatch(String(doc.size_labels), /Try --reach/);
         assert.equal(saved.settings.reach_labels, undefined);
       }
     }
   }
+});
+
+it('does not turn a line split beside a caption into a leader to a different band', async () => {
+  const { dir, run, read } = accuracyCli();
+  for (const split of [false, true]) {
+    const c = new Content().layer('ROUTE').pen(0x0040d9, 1);
+    if (split)
+      c.line(60, 100, 100, 100)
+        .line(100, 100, 150, 100)
+        .line(150, 100, 400, 100);
+    else c.line(60, 100, 400, 100);
+    c.end().layer('OTHER').pen(0xce0033, 0.1);
+    band(c, 60, 116, 400, 116, (0.11 * 720) / 25.4);
+    c.end().grey(0).text('1:100', 450, 350, 8);
+    const comments = [
+      { text: 'Route Ø125', x0: 100, x1: 136, y0: 101, y1: 107 },
+    ];
+    writeFileSync(
+      join(dir, 'p.pdf'),
+      buildPdf([{ width: 600, height: 420, content: c, comments }]),
+    );
+    await run(...args, '--group', 'B=OTHER', '--reach', '6');
+    const r = read('m.json').runs.find(
+      (r: { group: string }) => r.group === 'B',
+    );
+    assert.equal(r.size, 'Ø110');
+    assert.equal(r.basis, 'width');
+  }
+});
+
+it('keeps a real leader from competing with its own tip on a wider reach', async () => {
+  const { dir, run, read } = accuracyCli();
+  const c = new Content()
+    .layer('ROUTE')
+    .pen(0x0040d9, 1)
+    .line(100, 100, 400, 100)
+    .end()
+    .grey(0, 0.2)
+    .line(80, 65, 115, 94)
+    .text('1:100', 450, 350, 8);
+  const comments = [{ text: 'Ø125-2%', x0: 45, x1: 80, y0: 59, y1: 65 }];
+  writeFileSync(
+    join(dir, 'p.pdf'),
+    buildPdf([{ width: 600, height: 420, content: c, comments }]),
+  );
+  await run(...args, '--reach', '3');
+  const m = read('m.json');
+  assert.equal(m.runs[0].size, 'Ø125');
+  assert.equal(m.labels[0].off_mm, 2.117);
 });

@@ -382,3 +382,39 @@ it('keeps a caption beside a line from naming a distant band', () => {
     caption.size,
   );
 });
+
+it('does not rescue a standalone size beside an unselected line through an incoming leg', () => {
+  const runs = [leg, segment(0, 26, 100, 26, 1), segment(0, 0, 0, -100)];
+  const plain = {
+    ...vote('Ø80', 50, 11),
+    text: 'Ø80',
+    onRun: false,
+    alone: true,
+  };
+  const labels = [plain, vote('Ø200', -3, -45, true)];
+  const placed = { count: 0, missed: [], far: new Map() };
+  const sized = sizeRuns(
+    runs,
+    labels,
+    { reach: 8.5, guard: { ...policy.guard, outside: (l) => l === plain } },
+    placed,
+  );
+  assert.deepEqual(placed.missed, [plain]);
+  assert.equal(sized[0]?.size, 'Ø200');
+  assert.equal(sized[0]?.basis, 'neighbour');
+});
+
+it('does not let a slope on an unselected line veto an unrelated coded pipe', () => {
+  const runs = [leg, segment(0, 28, 100, 28, 1)];
+  const slope = vote('Ø125', 50, 11);
+  const labels = [slope, { ...vote('Ø50', 35, -3), text: 'W-Ø50', code: 'W' }];
+  const sized = sizeRuns(runs, labels, {
+    reach: 17,
+    codes: ['W', null],
+    guard: { ...policy.guard, outside: (l) => l === slope },
+  });
+  assert.deepEqual(
+    sized.map((r) => r.size),
+    ['Ø50', null],
+  );
+});
