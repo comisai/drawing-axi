@@ -579,3 +579,41 @@ it('suggests a fixed reach that preserves the learned placements', async () => {
   await run(...args, '--reach', '5');
   assert.equal(read('m.json').groups[0].sized_m, 4 * s.length);
 });
+
+it('does not borrow a repeated gap from labels already beside unselected runs', async () => {
+  const { dir, run, read } = accuracyCli();
+  const m = 720 / 25.4;
+  for (const other of ['beside', 'through', 'absent']) {
+    const c = new Content();
+    const comments: Comment[] = [];
+    for (const y of [100, 200, 300]) {
+      const y1 = y - (5 * 72) / 25.4;
+      c.layer('ROUTE')
+        .pen(0x0040d9, 1)
+        .line(100, y, 100 + 10 * m, y)
+        .end();
+      const at = other === 'beside' ? y1 + 1 : y1 - 3;
+      if (other !== 'absent')
+        c.layer('OTHER')
+          .pen(0xce0033, 1)
+          .line(100, at, 100 + 10 * m, at)
+          .end();
+      comments.push({ text: 'Ø125-2%', x0: 150, x1: 188, y0: y1 - 6, y1 });
+    }
+    c.grey(0).text('1:100', 450, 350, 8);
+    writeFileSync(
+      join(dir, 'p.pdf'),
+      buildPdf([{ width: 600, height: 420, content: c, comments }]),
+    );
+    for (const flags of [[], ['--reach', '6']]) {
+      const doc = await run(...args, ...flags);
+      const saved = read('m.json');
+      assert.equal(saved.groups[0].sized_m, other === 'beside' ? 0 : 30);
+      if (other === 'beside') {
+        assert.equal(saved.unplaced.length, 3);
+        assert.doesNotMatch(String(doc.size_labels), /Try --reach/);
+        assert.equal(saved.settings.reach_labels, undefined);
+      }
+    }
+  }
+});

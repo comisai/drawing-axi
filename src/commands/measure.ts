@@ -34,6 +34,7 @@ import {
   learnReach,
   nominalSize,
   onOneRun,
+  outsideGroups,
   pipeSize,
   type ReachMatch,
   type SizedRun,
@@ -159,6 +160,40 @@ interface Leftover {
   pt: number;
 }
 
+function unselected(
+  strokes: readonly Stroke[],
+  groups: readonly Group[],
+  splitBands = false,
+) {
+  const picks = groups.flatMap((g) => g.picks);
+  const left = new Map<string, Stroke[]>();
+  for (const stroke of strokes) {
+    if (picks.some((p) => takes(p, stroke))) continue;
+    const key = `${stroke.layer}|${stroke.color}|${splitBands && stroke.dash === BAND ? stroke.width : ''}`;
+    const list = left.get(key);
+    if (list) list.push(stroke);
+    else left.set(key, [stroke]);
+  }
+  return left.values();
+}
+
+/** Runs outside the caller's selection can explain a nearby label,
+ * but contribute no measurements. Keep their layers and colours apart. */
+function otherRuns(strokes: Stroke[], groups: Group[], settings: Settings) {
+  const runs: GroupedRun[] = [];
+  const gap = paperMm(settings.gapMm);
+  const min = paperMm(settings.minMm);
+  for (const subset of unselected(strokes, groups, true)) {
+    const first = subset[0] as Stroke;
+    const band =
+      first.dash === BAND ? { width: first.width, edge: first.width / 2 } : {};
+    for (const run of buildRuns(segmentsOf(subset), { gap })) {
+      if (run.length >= min) runs.push({ ...run, ...band, group: -1 });
+    }
+  }
+  return runs;
+}
+
 /**
  * The band pipes no group takes, by layer and colour, with their run length
  * as measure would find it; longest first.
@@ -168,19 +203,14 @@ function leftoverBands(
   groups: readonly Group[],
   settings: Settings,
 ): Leftover[] {
-  const picks = groups.flatMap((g) => g.picks);
-  const left = new Map<string, Stroke[]>();
-  for (const stroke of bandsOf(clipStrokes(sheet.strokes, settings.area))) {
-    if (picks.some((p) => takes(p, stroke))) continue;
-    const key = `${stroke.layer}|${stroke.color}`;
-    const list = left.get(key);
-    if (list) list.push(stroke);
-    else left.set(key, [stroke]);
-  }
+  const left = unselected(
+    bandsOf(clipStrokes(sheet.strokes, settings.area)),
+    groups,
+  );
   const min = paperMm(settings.minMm);
   const letters = linetypeLetters(sheet);
   const out: Leftover[] = [];
-  for (const strokes of left.values()) {
+  for (const strokes of left) {
     let pt = 0;
     for (const run of buildRuns(segmentsOf(strokes), {
       gap: paperMm(settings.gapMm),
@@ -1024,9 +1054,11 @@ export function measure(
     },
   );
   const ledCaptions = new Map<SizeLabel, SizeLabel>();
+  const strokes = clipStrokes(sheet.strokes, settings.area);
   const guard = {
     extra,
     ledCaptions,
+    outside: outsideGroups(() => otherRuns(strokes, groups, settings), odMm),
     margin: positiveNumber(input.values, 'size-margin', 0.5, 1),
     same: sameSize(pairs),
   };
@@ -1054,7 +1086,6 @@ export function measure(
   }
   // The same long leader used to file a band colour also tells us a
   // worded caption beside a different band cannot veto that band's size.
-  const strokes = clipStrokes(sheet.strokes, settings.area);
   if (anyBand)
     for (const end of followLeaders(
       labels

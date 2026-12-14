@@ -329,6 +329,7 @@ export interface SizeOptions {
   guard?: {
     extra: SizeLabel[];
     ledCaptions?: ReadonlyMap<SizeLabel, SizeLabel>;
+    outside?: ReturnType<typeof outsideGroups>;
     margin: number;
     same: (a: string, b: string) => boolean;
   };
@@ -485,24 +486,12 @@ function matchBudget() {
   };
 }
 
-export function sizeRuns(
-  runs: readonly GroupedRun[],
-  labels: readonly SizeLabel[],
-  options: SizeOptions,
-  /** Set to how many labels found a run to size. */
-  placed?: Placements,
-): SizedRun[] {
-  const out: SizedRun[] = runs.map((r) => ({
-    ...r,
-    size: null,
-    basis: 'none',
-    label: null,
-  }));
-  const codes = options.codes ?? [];
-  const bound = new Set(codes.filter((c): c is string => c !== null));
+function runGrid(
+  out: readonly GroupedRun[],
+  charge: ReturnType<typeof matchBudget>,
+) {
   // Runs in a grid, so each label looks only at those near it. A label names
   // one pipe, so it gives its size to the one run that fits it best.
-  const charge = matchBudget();
   const cell = 48;
   let maxEdge = 0;
   const grid = new Map<number, number[]>();
@@ -526,7 +515,7 @@ export function sizeRuns(
   });
   // A sampled run may be half a step from its projection. For very wide
   // searches scan the finite run list instead of an unbounded cell box.
-  function* nearby(cx: number, cy: number, range: number) {
+  return function* nearby(cx: number, cy: number, range: number) {
     const d = Math.ceil((range + maxEdge + cell / 2) / cell);
     if (d > 12) {
       charge(out.length);
@@ -547,7 +536,55 @@ export function sizeRuns(
             yield index;
           }
       }
-  }
+  };
+}
+
+/** A wider reach cannot claim a label already beside an unselected
+ * run. Build that index only if a wider match is actually possible. */
+export function outsideGroups(
+  getRuns: () => GroupedRun[],
+  odMm: (width: number) => number,
+) {
+  let runs: GroupedRun[];
+  let nearby: ReturnType<typeof runGrid>;
+  return (label: SizeLabel, bound: boolean) => {
+    if (!nearby) {
+      runs = getRuns();
+      nearby = runGrid(runs, matchBudget());
+    }
+    const cx = (label.x0 + label.x1) / 2;
+    const cy = (label.y0 + label.y1) / 2;
+    for (const i of nearby(cx, cy, DEFAULT_REACH + heightOf(label) / 2)) {
+      const run = runs[i] as GroupedRun;
+      const score = fit(label, cx, cy, run, { reach: DEFAULT_REACH + EPS });
+      if (
+        Number.isFinite(score) &&
+        (!bound || score < 1) &&
+        fitsBand(label.size, run.width, odMm)
+      )
+        return true;
+    }
+    return false;
+  };
+}
+
+export function sizeRuns(
+  runs: readonly GroupedRun[],
+  labels: readonly SizeLabel[],
+  options: SizeOptions,
+  /** Set to how many labels found a run to size. */
+  placed?: Placements,
+): SizedRun[] {
+  const out: SizedRun[] = runs.map((r) => ({
+    ...r,
+    size: null,
+    basis: 'none',
+    label: null,
+  }));
+  const codes = options.codes ?? [];
+  const bound = new Set(codes.filter((c): c is string => c !== null));
+  const charge = matchBudget();
+  const nearby = runGrid(out, charge);
   const votes: Array<Map<string, Vote>> = out.map(() => new Map());
   const evidence = new Map<SizedRun, Evidence[]>();
   const guard = options.guard;
@@ -652,10 +689,16 @@ export function sizeRuns(
           nearest = choice;
         } else if (!next || choice.off < next.off) next = choice;
       }
-      // A caption along an ordinary line can describe that line even
-      // when it cannot size it. Do not offer or apply a wider reach to
-      // a different pipe just because that pipe is drawn as a band.
-      if (besideLine && nearest && nearest.off > DEFAULT_REACH + EPS) {
+      // A caption along a line, or a label on an unselected run, still
+      // has a local explanation. Widening reach must not claim it.
+      if (
+        nearest &&
+        nearest.off <= limit + EPS &&
+        nearest.off > DEFAULT_REACH + EPS &&
+        (besideLine ||
+          (!label.leader &&
+            guard?.outside?.(label, !!label.code && bound.has(label.code))))
+      ) {
         best = -1;
       } else if (nearest && nearest.off <= limit + EPS) {
         const rival =
