@@ -14,7 +14,8 @@
 // architect's (see `tagLayer`). `--loose` pairs any id and size stacked one
 // line apart, as before.
 
-import type { Label, Sheet } from './model.ts';
+import { components, loop } from './chains.ts';
+import type { Label, Sheet, Stroke } from './model.ts';
 import { pipeSize, sizeOf, sizeText } from './sizes.ts';
 
 export interface Tag {
@@ -41,6 +42,19 @@ const ID =
  * is as often a grid line, a view or a dimension.
  */
 const FRAMED_ID = /^(?:[A-Za-z]|\d{1,3}-\d{1,2})$/;
+
+/** A joined label must repeat the entire id and its prefix. */
+export function tagIds(text: string): string[] {
+  if (ID.test(text)) return [text];
+  if (text.length > 200) return [];
+  const ids = text.split(/\s*(?:[+,/&]|-(?=[A-Za-z\u05d0-\u05ea]))\s*|\s+/u);
+  const first = ids[0] ?? '';
+  return ids.length > 1 &&
+    !/^\d/.test(first) &&
+    ids.every((id) => ID.test(id) && seriesOf(id) === seriesOf(first))
+    ? [...new Set(ids)]
+    : [];
+}
 
 /** Whether a label's middle lies in a frame's box. */
 export const middleIn = (
@@ -84,7 +98,7 @@ export function seriesOf(id: string): string {
 export function findTags(
   labels: readonly Label[],
   frames?: ReadonlyMap<string, readonly Frame[]>,
-  options: { loose?: boolean } = {},
+  options: { loose?: boolean; selected?: ReadonlySet<Label> | undefined } = {},
 ): Tag[] {
   const ids: Label[] = [];
   const framedOnly = new Set<Label>();
@@ -100,7 +114,8 @@ export function findTags(
     // reads it, and pairs with no tag.
     if (size && pipeSize(size) && /^\u00d8?\s*[\d./ ]+"?$/.test(sizeText(text)))
       sizes.push({ label, size });
-    else if (ID.test(text)) ids.push(label);
+    else if (options.selected && !options.selected.has(label)) continue;
+    else if (tagIds(text).length) ids.push(label);
     else if (frames && FRAMED_ID.test(text)) {
       ids.push(label);
       framedOnly.add(label);
@@ -133,8 +148,13 @@ export function findTags(
           const ix = (id.x0 + id.x1) / 2;
           const iy = (id.y0 + id.y1) / 2;
           // Stacked: one above the other, about a text line apart.
-          const across = Math.abs(ix - cx);
-          const down = Math.abs(iy - cy);
+          const turned =
+            id.vertical &&
+            label.vertical &&
+            frames &&
+            frameShared(id, label, frames);
+          const across = Math.abs(turned ? iy - cy : ix - cx);
+          const down = Math.abs(turned ? ix - cx : iy - cy);
           if (down > height * 1.8 || across > height * 1.5) continue;
           if (down < height * 0.3) continue;
           if (frames && !options.loose && !framed(id, cx, cy, frames)) continue;
@@ -399,6 +419,35 @@ function boxesOfLines(
   return out;
 }
 
+// A circle may be stroked one arc at a time. Only combine open
+// curves on one layer in one colour when they close to a circle.
+function* framePaths(sheet: Sheet) {
+  const open = new Map<string, { stroke: Stroke }[]>();
+  for (const stroke of sheet.strokes) {
+    const p = stroke.pts;
+    if (p.length < 6) continue;
+    if (
+      Math.hypot(
+        (p[0] as number) - (p.at(-2) as number),
+        (p[1] as number) - (p.at(-1) as number),
+      ) <= FRAME_CLOSED
+    ) {
+      yield stroke;
+      continue;
+    }
+    const key = `${stroke.layer}|${stroke.color}`;
+    const parts = open.get(key) ?? [];
+    parts.push({ stroke });
+    open.set(key, parts);
+  }
+  for (const list of open.values())
+    for (const group of components(list)) {
+      const pts = loop(group);
+      if (pts && group[0] && frameShape(pts) === 'circle')
+        yield { ...group[0].stroke, pts };
+    }
+}
+
 /**
  * The closed outlines on a sheet small enough to be tag frames: a closed
  * path, or a box drawn as four separate lines. A layer of a referenced file,
@@ -411,17 +460,10 @@ export function tagFrames(
   options: { xrefs?: boolean } = {},
 ): Map<string, Frame[]> {
   const grid = new Map<string, Frame[]>();
-  for (const stroke of sheet.strokes) {
+  for (const stroke of framePaths(sheet)) {
     const p = stroke.pts;
     const n = p.length;
     if (n < 8) continue;
-    if (
-      Math.hypot(
-        (p[0] as number) - (p[n - 2] as number),
-        (p[1] as number) - (p[n - 1] as number),
-      ) > FRAME_CLOSED
-    )
-      continue;
     if (!options.xrefs && sheet.layers[stroke.layer]?.name.includes('|'))
       continue;
     let x0 = Infinity;
@@ -859,10 +901,10 @@ export const SERIES_KINDS: ReadonlySet<string> = new Set([
  * With no legend labels given, `legend` is null: unknown, not missing.
  */
 export function tagSeriesOf(
-  tags: readonly Tag[],
+  tags: readonly import('./numbered.ts').PointTag[],
   legendLabels: readonly Label[] | null,
 ): TagSeries[] {
-  const bySeries = new Map<string, Tag[]>();
+  const bySeries = new Map<string, import('./numbered.ts').PointTag[]>();
   for (const t of tags) {
     const list = bySeries.get(t.series) ?? [];
     list.push(t);
@@ -893,7 +935,7 @@ export function tagSeriesOf(
         code: SERIES_KINDS.has(series) ? (ids[0] as string) : series,
         count: list.length,
         ids,
-        sizes: [...new Set(list.map((t) => t.size))],
+        sizes: [...new Set(list.flatMap((t) => (t.size ? [t.size] : [])))],
         legend: written(series),
       };
     })

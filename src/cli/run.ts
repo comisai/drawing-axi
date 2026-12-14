@@ -107,6 +107,56 @@ const GAP: FlagSpec = {
   value: '<mm>',
   summary: 'Join pieces this far apart on paper, default 8',
 };
+const FRAME_FLAGS = {
+  'no-items': { type: 'boolean', summary: 'Keep frames as runs' },
+  'item-width': { type: 'string', value: '<m-m>', summary: '0.05-1.0 m' },
+  'item-aspect': {
+    type: 'string',
+    value: '<n>',
+    summary: 'Length/width, min 4',
+  },
+  'item-gap': {
+    type: 'string',
+    value: '<mm>',
+    summary: 'Corners, default 0.5',
+  },
+  'item-tolerance': {
+    type: 'string',
+    value: '<%>',
+    summary: 'Caps, default 15',
+  },
+} as const;
+const SIZE_FLAGS = {
+  'bend-angle': {
+    type: 'string',
+    value: '<deg>',
+    summary: 'Slope turns, default 30',
+  },
+  'chamber-width': {
+    type: 'string',
+    value: '<n>',
+    summary: 'Stop at n widths, default 4',
+  },
+  'size-same': {
+    type: 'string',
+    multiple: true,
+    value: '<a>=<b>',
+    summary: 'Equivalent sizes, repeatable',
+  },
+  'size-margin': {
+    type: 'string',
+    value: '<ratio>',
+    summary: 'Best/next fit, default 0.5',
+  },
+} as const;
+const ID_FLAGS = {
+  'id-series-min': {
+    type: 'string',
+    value: '<n>',
+    summary: 'Unsized series minimum, default 3',
+  },
+  reach: { type: 'string', value: '<mm>', summary: 'Tag to symbol, default 5' },
+} as const;
 const GROUP_GAP: FlagSpec = {
   type: 'string',
   multiple: true,
@@ -195,6 +245,25 @@ export const COMMANDS: readonly CommandSpec[] = [
       exclude: {
         ...AREA_FLAGS.exclude,
         summary: 'Leave a box out',
+      },
+      ...FRAME_FLAGS,
+      item: {
+        type: 'string',
+        value: '<selector>=<caption>',
+        multiple: true,
+        summary: 'Name frames',
+      },
+      ...ID_FLAGS,
+      ...SIZE_FLAGS,
+      'keep-drawn-text': {
+        type: 'boolean',
+        summary: 'Keep text, frames and clouds',
+      },
+      aside: {
+        type: 'string',
+        multiple: true,
+        value: '<key>=<n>',
+        summary: 'pad .5, span 1.5, glyphs 3, viewport 20%, arcs 6, share 90%',
       },
       'main-view': {
         type: 'string',
@@ -392,6 +461,7 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'tags',
     args: FILE,
     flags: {
+      ...ID_FLAGS,
       loose: {
         type: 'boolean',
         summary:
@@ -452,6 +522,8 @@ export const COMMANDS: readonly CommandSpec[] = [
         value: '<mm>',
         summary: 'Gap from size label to run, default 1.5',
       },
+      ...SIZE_FLAGS,
+      'why-unsized': { type: 'boolean', summary: 'Explain each unsized run' },
       plain: {
         type: 'boolean',
         summary: 'Include standalone sizes unclaimed by riser tags',
@@ -467,7 +539,8 @@ export const COMMANDS: readonly CommandSpec[] = [
       full: FULL_FLAG,
       save: SAVE_FLAG,
     },
-    summary: 'Run length by group and pipe size for a bill of quantities',
+    summary:
+      'Run length by group and pipe size. Read size_conflicts with sized_by',
     run: measure,
   },
   {
@@ -477,6 +550,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       { name: '<detail.pdf>', required: true, variadic: true },
     ],
     flags: {
+      ...FRAME_FLAGS,
       layer: {
         ...LAYER,
         summary:
@@ -529,6 +603,16 @@ export const COMMANDS: readonly CommandSpec[] = [
     ],
     flags: {
       ...BILL_OPTIONS,
+      'tag-identity': {
+        type: 'string',
+        value: '<number|place>',
+        summary: 'Across sheets, default number',
+      },
+      'count-ids': {
+        type: 'string',
+        value: '<points|numbers>',
+        summary: 'Joined tags, default points',
+      },
       ...BAND_FLAGS,
       xlsx: {
         type: 'string',
@@ -613,7 +697,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'owner-labels': {
         type: 'string',
         value: '<json>',
-        summary: 'Owner wording',
+        summary: 'Label colour questions and filing notes',
       },
       'ask-over': {
         type: 'string',
@@ -1079,7 +1163,36 @@ export async function main(argv: string[], io: Io): Promise<number> {
         ),
       };
     }
-    usageText = usageLine(spec);
+    // Reading errors, including a locked PDF, keep the same usage with
+    // the annotation filter on or off. Help always lists the full command.
+    const {
+      'size-same': _same,
+      'size-margin': _margin,
+      'why-unsized': _why,
+      'chamber-width': _chamber,
+      'bend-angle': _bend,
+      'no-items': _off,
+      item: _item,
+      'item-width': _width,
+      'item-aspect': _aspect,
+      'item-gap': _gap,
+      'item-tolerance': _tol,
+      aside: _aside,
+      'keep-drawn-text': _keep,
+      ...diagnostic
+    } = spec.flags;
+    const omit =
+      spec.name === 'tags' || spec.name === 'summary'
+        ? Object.keys(ID_FLAGS)
+        : spec.name === 'bill'
+          ? ['tag-identity', 'count-ids']
+          : [];
+    usageText = usageLine({
+      ...spec,
+      flags: Object.fromEntries(
+        Object.entries(diagnostic).filter(([k]) => !omit.includes(k)),
+      ),
+    });
     const parsed = parseCommand(spec, rest);
     if (spec.name === 'help') {
       const target = parsed.positionals[0];

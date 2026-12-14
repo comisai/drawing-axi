@@ -23,6 +23,7 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { CommandInput } from '../cli/table.ts';
+import { apply, type Transform } from '../drawing/register.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { FIELD_LIMIT } from '../output/toon.ts';
@@ -34,7 +35,9 @@ import {
   type Row,
 } from '../output/views.ts';
 import { replayOf } from './again.ts';
+import { conflictText } from './answer.ts';
 import { MAX_CSV_BYTES, MAX_CSV_ROWS, parseCsv } from './csv.ts';
+import { idsAt, TagIdentity } from './tag-identity.ts';
 
 export { parseCsv } from './csv.ts';
 
@@ -256,9 +259,10 @@ const WORDS = {
     yes: 'yes',
     no: 'no',
     pass: 'pass',
-    sizedBy: (l: number, w: number, c: number) =>
+    sizedBy: (l: number, w: number, c: number, a: number) =>
       [
         l ? `by label ${l} m` : '',
+        a ? `along the run ${a} m` : '',
         w ? `by band width ${w} m` : '',
         c ? `by connection ${c} m` : '',
       ]
@@ -318,6 +322,8 @@ const WORDS = {
     tagText: (series: string, frame: string, legend: string | null) =>
       `${legend ? `${legend}: ` : ''}${series} tags${frame === 'none' ? ', no frame' : `, frame: ${frame}`}`,
     riserText: (series: string) => `${series} riser`,
+    countOnceById: (n: number) =>
+      `${n} drawn on two sheets, counted once by number`,
     countOnce: (n: number) => `${n} drawn on two sheets, counted once`,
     countLeftOut: (n: number) =>
       `${n} in the legend box or a box left out, not counted`,
@@ -489,9 +495,10 @@ const WORDS = {
     yes: 'כן',
     no: 'לא',
     pass: 'תקין',
-    sizedBy: (l: number, w: number, c: number) =>
+    sizedBy: (l: number, w: number, c: number, a: number) =>
       [
         l ? `לפי תווית ${l} מ'` : '',
+        a ? `along the run ${a} m` : '',
         w ? `לפי רוחב פס ${w} מ'` : '',
         c ? `לפי חיבור ${c} מ'` : '',
       ]
@@ -549,6 +556,8 @@ const WORDS = {
     tagText: (series: string, frame: string, legend: string | null) =>
       `${legend ? `${legend}: ` : ''}תגי ${series}${frame === 'none' ? ', ללא מסגרת' : `, מסגרת ${frameHe(frame)}`}`,
     riserText: (series: string) => `זקף ${series}`,
+    countOnceById: (n: number) =>
+      `${n} drawn on two sheets, counted once by number`,
     countOnce: (n: number) => `${n} מצוירות בשני גיליונות, נספרו פעם אחת`,
     countLeftOut: (n: number) => `${n} בתיבת המקרא או בתיבה שהושמטה, לא נספרו`,
     countNone: 'אין תווית בנוסח הזה: ראו פערים',
@@ -726,6 +735,99 @@ interface OverlapIn {
     /** Netted only as a view at the general sheet's scale. */
     sameScale: boolean;
   }>;
+}
+
+// Match both ends of a piece in the general sheet's coordinates. Each
+// earlier place can match at most once on each subsequent sheet.
+function frameLines(
+  sheets: SheetIn[],
+  overlaps: OverlapIn[],
+  nameOf: (s: SheetIn) => string,
+) {
+  const fits = new Map<string, { general: string; t: Transform }>();
+  for (const o of overlaps)
+    for (const d of o.details) {
+      if (!d.placed || d.sheet.floor !== o.general.floor) continue;
+      const fit = (d.doc.fit as Json | undefined)?.transform as
+        | Json
+        | undefined;
+      if (fit)
+        fits.set(d.sheet.key, {
+          general: o.general.key,
+          t: { a: num(fit.a), b: num(fit.b), tx: num(fit.tx), ty: num(fit.ty) },
+        });
+    }
+  type Point = [number, number];
+  type Piece = { start: Point; end: Point };
+  const near = (p: Point, q: Point) =>
+    Math.hypot(p[0] - q[0], p[1] - q[1]) <= SAME_LABEL;
+  const seen = new Map<string, Piece[]>();
+  const framed = new Map<
+    string,
+    {
+      caption: string;
+      section: string;
+      count: number;
+      length: number;
+      sheets: Set<string>;
+    }
+  >();
+  const ordered = sheets
+    .filter((s) => !fits.has(s.key))
+    .concat(sheets.filter((s) => fits.has(s.key)));
+  for (const s of ordered)
+    for (const r of rows(s.doc, 'items')) {
+      const key = JSON.stringify([
+        r.caption,
+        r.code,
+        r.section,
+        r.selector,
+        r.inner,
+        r.width_m,
+      ]);
+      const item = framed.get(key) ?? {
+        caption: text(r.caption),
+        section: text(r.section),
+        count: 0,
+        length: 0,
+        sheets: new Set<string>(),
+      };
+      const at = fits.get(s.key);
+      const register = (p: Json): Point =>
+        at ? apply(at.t, num(p.x), num(p.y)) : [num(p.x), num(p.y)];
+      const placeKey = JSON.stringify([at?.general ?? s.key, key]);
+      const earlier = seen.get(placeKey) ?? [];
+      const available = new Set(earlier);
+      const added: Piece[] = [];
+      let shared = 0,
+        duplicates = 0;
+      for (const p of rows(r, 'places')) {
+        if (!p.start || !p.end) continue;
+        const start = register(p.start as Json),
+          end = register(p.end as Json);
+        const same =
+          available.size &&
+          earlier.find(
+            (m) =>
+              available.has(m) &&
+              ((near(start, m.start) && near(end, m.end)) ||
+                (near(start, m.end) && near(end, m.start))),
+          );
+        if (same) {
+          available.delete(same);
+          shared += num(p.length_m);
+          duplicates++;
+        } else added.push({ start, end });
+      }
+      seen.set(placeKey, earlier.concat(added));
+      const fresh = num(r.count) - duplicates;
+      item.count += fresh;
+      if (fresh) item.length += num(r.length_m) - shared;
+      item.sheets.add(nameOf(s));
+      framed.set(key, item);
+    }
+
+  return framed;
 }
 
 const sheetKey = (file: string, page: number) => `${file}#${page}`;
@@ -1251,6 +1353,7 @@ interface CountsIn {
   rows: Array<{
     text: string;
     size: string | null;
+    ids?: Map<[number, number], string>;
     /** Places outside the legend box and the boxes the summary left out. */
     places: Array<[number, number]>;
     leftOut: number;
@@ -1331,9 +1434,11 @@ function tagRows(
   text: string;
   size: string | null;
   names: Set<string>;
+  ids?: Map<[number, number], string>;
   places: Array<[number, number]>;
 }> {
-  const out = rows(doc, 'tags').map((r) => {
+  const out: ReturnType<typeof tagRows> = rows(doc, 'tags').map((r) => {
+    const ids = new Map<[number, number], string>();
     const series = text(r.series);
     const size = text(r.size) || null;
     const frame = text(r.frame) || 'none';
@@ -1344,13 +1449,18 @@ function tagRows(
           (text(p.size) || null) === size &&
           (text(p.frame) || 'none') === frame,
       )
-      .map(pointOf)
+      .map((p) => {
+        const place = pointOf(p);
+        if (place) ids.set(place, text(p.tag));
+        return place;
+      })
       .filter((p): p is [number, number] => p !== null);
     return {
       text: w.tagText(series, frame, text(r.legend) || null),
       size,
       names: new Set<string>(),
       places,
+      ids,
     };
   });
   for (const r of rows(doc, 'risers')) {
@@ -1556,6 +1666,7 @@ function readCounts(
         rows: tagRows(doc, w).map((r) => ({
           text: r.text,
           size: r.size,
+          ...(r.ids ? { ids: r.ids } : {}),
           ...keep(r.names, r.places),
         })),
       };
@@ -1755,6 +1866,8 @@ function readRooms(
 }
 
 interface CountLine {
+  byId?: number;
+  joined?: Set<string>;
   kind: CountsIn['kind'];
   text: string;
   size: string | null;
@@ -1774,6 +1887,7 @@ interface CountLine {
 function countLines(
   counts: CountsIn[],
   overlaps: OverlapIn[],
+  identity?: TagIdentity,
 ): Map<string, CountLine[]> {
   const out = new Map<string, CountLine[]>();
   const lineOf = (
@@ -1852,6 +1966,41 @@ function countLines(
       laid.set(c.key, { general: c.key, transform: null });
       order.push(...(byKey.get(c.key) ?? []));
     }
+  if (identity?.byNumber && !identity.numbers)
+    for (const c of order)
+      for (const row of c.rows)
+        if (row.ids)
+          for (const p of row.places)
+            identity.join(c.floor, row.text, idsAt(row.ids, p));
+  // Resolve the size on all representations before the first sheet
+  // consumes a point. A conflicting pair leaves its size cell blank.
+  if (identity?.byNumber)
+    for (const c of order)
+      for (const row of c.rows)
+        if (row.ids)
+          for (const p of row.places)
+            identity.recordSize(c.floor, row.text, idsAt(row.ids, p), row.size);
+  function bySize(c: CountsIn) {
+    if (!identity?.byNumber || c.kind !== 'tags') return c.rows;
+    return c.rows.flatMap((row) => {
+      if (!row.ids || !row.places.length) return [row];
+      const groups = new Map<string | null, typeof row>();
+      for (const p of row.places) {
+        const size =
+          identity?.size(c.floor, row.text, idsAt(row.ids, p), row.size) ??
+          null;
+        const group = groups.get(size) ?? {
+          ...row,
+          size,
+          places: [],
+          leftOut: groups.size ? 0 : row.leftOut,
+        };
+        group.places.push(p);
+        groups.set(size, group);
+      }
+      return [...groups.values()];
+    });
+  }
   // The places counted so far on each general sheet, by text.
   const placed = new Map<string, Array<[number, number]>>();
   for (const c of order) {
@@ -1860,25 +2009,50 @@ function countLines(
       transform: { a: number; b: number; tx: number; ty: number } | null;
     };
     const fresh = new Map<string, Array<[number, number]>>();
-    for (const r of c.rows) {
+    for (const r of bySize(c)) {
       const line = lineOf(c.floor, c.kind, r.text, r.size);
       line.leftOut += r.leftOut;
       // A tag is placed by its series, size and frame: its row's text.
       const k = `${at.general}\u0000${c.kind}\u0000${r.text}\u0000${c.kind !== 'counted' ? (r.size ?? '') : ''}`;
       const before = placed.get(k) ?? [];
       let n = 0;
-      for (const [x, y] of r.places) {
+      for (const place of r.places) {
+        const [x, y] = place;
         const t = at.transform;
         const gx = t ? t.a * x - t.b * y + t.tx : x;
         const gy = t ? t.b * x + t.a * y + t.ty : y;
+        const ids = r.ids ? idsAt(r.ids, place) : [];
+        const weight = identity?.numbers && ids.length ? ids.length : 1;
+        if (ids.length > 1) {
+          line.joined ??= new Set();
+          line.joined.add(
+            `${ids.length} numbers at one point: ${ids.join(', ')}`,
+          );
+        }
+        if (identity?.byNumber && ids.length) {
+          const added = identity.place(
+            c,
+            r.text,
+            ids,
+            place,
+            at.general,
+            gx,
+            gy,
+            SAME_LABEL,
+          );
+          n += added;
+          line.once += weight - added;
+          line.byId = (line.byId ?? 0) + weight - added;
+          continue;
+        }
         if (
           t &&
           before.some(([px, py]) => Math.hypot(px - gx, py - gy) <= SAME_LABEL)
         ) {
-          line.once++;
+          line.once += weight;
           continue;
         }
-        n++;
+        n += weight;
         const list = fresh.get(k);
         if (list) list.push([gx, gy]);
         else fresh.set(k, [[gx, gy]]);
@@ -2984,6 +3158,7 @@ interface Line {
   labelled: number | null;
   byLabel: number;
   byWidth: number;
+  along: number;
   once: number;
   /** Each sheet's own length, in order. */
   sheets: Map<string, number>;
@@ -3301,7 +3476,17 @@ export async function bill(input: CommandInput): Promise<string> {
   ];
   const overlaps = readOverlaps(input, sheets);
   const counts = readCounts(input, sheets, w);
-  const counted = countLines(counts, overlaps);
+  const identity = new TagIdentity(input.values);
+  const counted = countLines(counts, overlaps, identity);
+  identity.finish();
+  for (const c of counts)
+    for (const t of rows(c.doc, 'ambiguous_ids'))
+      identity.checks.push({
+        floor: c.floor,
+        check: 'ambiguous_ids',
+        result: 'look',
+        detail: `${text(t.id)} at ${t.x},${t.y} in ${c.file} may be a range. Left out.`,
+      });
   checkAssign(assign, sheets, confirmedKeys);
   checkMetreRows(extra, sheets, w);
   checkRepeatRows(extra, sheets, w, input);
@@ -3420,6 +3605,7 @@ export async function bill(input: CommandInput): Promise<string> {
         labelled: null,
         byLabel: 0,
         byWidth: 0,
+        along: 0,
         once: 0,
         sheets: new Map(),
         filed,
@@ -3486,6 +3672,7 @@ export async function bill(input: CommandInput): Promise<string> {
         line.byLabel += z.labelled_m;
       }
       line.byWidth += num(z.width_m);
+      line.along += num(z.along_m);
     }
     if (Math.abs(sum - s.assigned) > SUM_SLACK)
       sumFails.push(`${nameOf(s)}: ${w.sumText(round(sum, 2), s.assigned)}`);
@@ -3922,7 +4109,8 @@ export async function bill(input: CommandInput): Promise<string> {
             : w.sizedBy(
                 r1(l.byLabel),
                 r1(l.byWidth),
-                r1(Math.max(0, l.length - l.byLabel - l.byWidth)),
+                r1(Math.max(0, l.length - l.byLabel - l.byWidth - l.along)),
+                r1(l.along),
               ) || null;
       const reason = lineReasonOf(l);
       const override = overrideOf(l);
@@ -3940,6 +4128,21 @@ export async function bill(input: CommandInput): Promise<string> {
           text: w.unsizedText(l.system, r1(l.length)),
         });
     }
+    // These rows are priced alongside the pipes, but only pipe metres
+    // belong in the floor and building length formulas.
+    const framed = frameLines(sheetsOf(floor), overlaps, nameOf);
+    for (const item of framed.values())
+      for (const length of [false, true]) {
+        const cells: Cell[] = new Array(w.billColumns.length).fill(null);
+        cells[C.floor] = floor;
+        cells[C.description] = item.caption;
+        cells[C.size] = item.section || null;
+        cells[C.unit] = length ? w.metre : w.each;
+        cells[C.quantity] = length ? round(item.length, 3) : item.count;
+        cells[C.basis] = length ? 'measured items' : 'counted items';
+        cells[C.sheet] = [...item.sheets].join('; ');
+        put(cells, { name: item.caption, code: null }, null);
+      }
     for (const l of counted.get(floor) ?? []) {
       const cells: Cell[] = new Array(w.billColumns.length).fill(null);
       cells[C.floor] = floor;
@@ -3965,7 +4168,12 @@ export async function bill(input: CommandInput): Promise<string> {
               ? `${word('symbols')}: 0`
               : w.countNone
             : null,
-          l.once ? w.countOnce(l.once) : null,
+          l.byId
+            ? w.countOnceById(l.byId)
+            : l.once
+              ? w.countOnce(l.once)
+              : null,
+          ...(l.joined ?? []),
           l.leftOut ? w.countLeftOut(l.leftOut) : null,
         ]
           .filter(Boolean)
@@ -4020,7 +4228,9 @@ export async function bill(input: CommandInput): Promise<string> {
     total[C.quantity] =
       last >= first
         ? {
-            formula: `SUMIF(${u}${first}:${u}${last},"${w.metre}",${q}${first}:${q}${last})`,
+            formula: framed.size
+              ? `SUMIFS(${q}${first}:${q}${last},${u}${first}:${u}${last},"${w.metre}",${col(C.basis)}${first}:${col(C.basis)}${last},"<>measured items")`
+              : `SUMIF(${u}${first}:${u}${last},"${w.metre}",${q}${first}:${q}${last})`,
             value: round(metres, 1),
           }
         : 0;
@@ -4162,6 +4372,7 @@ export async function bill(input: CommandInput): Promise<string> {
         value: number;
         floors: string[];
         outside: boolean;
+        frame: boolean;
         overrideReason: string | null;
       }
     >();
@@ -4172,10 +4383,12 @@ export async function bill(input: CommandInput): Promise<string> {
         (c) => cells[c] ?? null,
       );
       const isOutside = outsideSet.has(cells);
+      const frame = cells[C.basis] === 'measured items';
       if (isOutside) named[0] = w.outsideItem(String(named[0] ?? ''));
       const overrideReason = overrideReasons.get(cells) ?? null;
       const key = [
         isOutside,
+        frame,
         ...named.map((v) => v ?? ''),
         overrideReason,
       ].join('\u0000');
@@ -4185,6 +4398,7 @@ export async function bill(input: CommandInput): Promise<string> {
         value: 0,
         floors: [],
         outside: isOutside,
+        frame,
         overrideReason,
       };
       items.set(key, it);
@@ -4217,6 +4431,7 @@ export async function bill(input: CommandInput): Promise<string> {
       return it.cells[2] === w.metre ? value : 0;
     };
     // A total of the rows from `first` to `last`: its metres and its price.
+    let itemStart = 0;
     const totalRow = (
       name: string,
       first: number,
@@ -4228,7 +4443,10 @@ export async function bill(input: CommandInput): Promise<string> {
       w.metre,
       last >= first
         ? {
-            formula: `SUMIF(C${first}:C${last},"${w.metre}",D${first}:D${last})`,
+            formula:
+              itemStart && first < itemStart && last >= itemStart
+                ? `SUMIF(C${first}:C${itemStart - 1},"${w.metre}",D${first}:D${itemStart - 1})`
+                : `SUMIF(C${first}:C${last},"${w.metre}",D${first}:D${last})`,
             value: round(m, 1),
           }
         : 0,
@@ -4237,7 +4455,12 @@ export async function bill(input: CommandInput): Promise<string> {
       last >= first ? { formula: `SUM(G${first}:G${last})`, value: 0 } : null,
     ];
     for (const it of items.values())
-      if (!it.outside) buildingM += writeItem(it);
+      if (!it.outside && !it.frame) buildingM += writeItem(it);
+    for (const it of items.values())
+      if (it.frame) {
+        itemStart ||= summaryRows.length + otherFirst;
+        writeItem(it);
+      }
     const last = summaryRows.length + otherFirst - 1;
     if (outsideRows.length) {
       for (const it of items.values()) if (it.outside) writeItem(it);
@@ -4649,6 +4872,8 @@ export async function bill(input: CommandInput): Promise<string> {
         roleText = w.roles.only;
         net = round(s.assigned, 1);
       }
+      for (const r of rows(s.doc, 'size_conflicts'))
+        gap(floor, nameOf(s), 'own size', conflictText(r));
       coverage.push([
         floor,
         s.file,
@@ -4733,6 +4958,21 @@ export async function bill(input: CommandInput): Promise<string> {
         null,
         null,
         word('--exclude'),
+      ]);
+  for (const s of sheets)
+    for (const r of rows(s.doc, 'set_aside'))
+      boxedUnassigned.push([
+        s.floor,
+        s.file,
+        text(r.selector),
+        num(r.length_m),
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        `set aside: ${text(r.kind)}`,
       ]);
   if (unassigned.length) {
     const L = col(3);
@@ -4935,6 +5175,7 @@ export async function bill(input: CommandInput): Promise<string> {
     if (!c.summary && !c.ownLegend)
       gap(c.floor, c.file, w.gap.counts, w.countNoSummaryText);
   }
+  for (const r of identity.checks) gap(r.floor, null, r.check, r.detail);
   const countsApart: string[] = [];
   for (const [floor, files] of countSheets) {
     // A symbol count and a label count of one sheet need no overlap.
@@ -4942,6 +5183,15 @@ export async function bill(input: CommandInput): Promise<string> {
       ? [...new Map(files.map((c) => [c.key, c])).values()]
       : files;
     if (here.length < 2) continue;
+    if (
+      identity.byNumber &&
+      files.every(
+        (c) =>
+          c.kind === 'tags' &&
+          c.rows.every((r) => r.places.every((p) => idsAt(r.ids, p).length)),
+      )
+    )
+      continue;
     const placedOn = new Set<string>();
     for (const o of overlaps) {
       if (!here.some((c) => c.key === o.general.key)) continue;
@@ -5174,6 +5424,8 @@ export async function bill(input: CommandInput): Promise<string> {
   const roomsRead = roomsIn.asked?.length === 0 ? 0 : roomLabelsRead(sheets);
   const pricingM = storeys.size ? r1(buildingM) : setMetres;
   const answer = answerOf({
+    sharedIds: identity.shared,
+    pointCounts: identity.points,
     lang,
     owner,
     pricingM,
@@ -5230,6 +5482,7 @@ export async function bill(input: CommandInput): Promise<string> {
         ? [
             {
               code: key,
+              selectors: filedSelectors.get(key) ?? new Set([key]),
               system: r.system,
               distance: r.distance,
               within: r.within,
@@ -5247,6 +5500,7 @@ export async function bill(input: CommandInput): Promise<string> {
     ),
     legendFiled: [...legendFiled].map(([key, f]) => ({
       code: f.code,
+      selectors: filedSelectors.get(key) ?? new Set([key]),
       row: f.row,
       floors: floors
         .map((floor): [string, number] => [
@@ -5300,7 +5554,7 @@ export async function bill(input: CommandInput): Promise<string> {
         const fields = selectorList(selector, owner, systemRows.has(i));
         if (owner) {
           row[2] = selector;
-          if (i >= unassigned.length) row[10] = word('--exclude');
+          if (i >= unassigned.length) row[10] = source.rows[i]?.[10] ?? null;
         }
         for (const [j, key] of keys.entries()) {
           const values = fields.map((f) => f[key]).filter(Boolean);
@@ -5358,6 +5612,12 @@ export async function bill(input: CommandInput): Promise<string> {
           : 'each floor has one measured sheet',
     },
   ];
+  for (const c of identity.checks)
+    checks.push({
+      check: c.check,
+      detail: `${c.floor} ${c.detail}`,
+      result: c.result,
+    });
   const countRows = [...counted.values()].flat();
   const countedAll = countRows.reduce((a, l) => a + l.quantity, 0);
   const countedOnce = countRows.reduce((a, l) => a + l.once, 0);

@@ -82,7 +82,9 @@ drawing-axi measure plan.pdf \
 - If `labels --sizes` shows many sizes with no code and no slope, and the sheet writes sizes beside its pipes, `--plain` uses those that no riser tag claims. Check `sized_by`. `summary` already uses such a size where it lies on exactly one run (basis `plain`).
 - The saved file lists every label that found no run (`unplaced`) with its place, and the layers of each group.
 - Run `drawing-axi help measure` for the saved JSON fields and types, or `drawing-axi help --all` for the full command reference.
-- `unsized` rows are pipe with no label along it. Size them from riser tags or the legend, with the owner. Never guess.
+- Check `labels --sizes` for the written slope, including `i=2%`. On a broken bend compare `labelled_m` with `along_m`. The saved `along` runs carry the original label. Use `measure --why-unsized` to find where the carry stops. Check the indicated gap against the plot before changing `--group-gap`, `--bend-angle` (30 degrees) or `--chamber-width` (4 pipe widths).
+- Look up each `size_conflicts` place on the drawing. Compare `given` with `own` and the original `labels`. A size written alone needs a best score at most half the next score to override a connection (`--size-margin 0.5`). A conflicting plain label that fits no other run better leaves a directly labelled run open. Check the local nominal sizes before adding repeatable pairs such as `--size-same 'Ø125=DN125'`.
+- `unsized` rows have no settled size. Size them from riser tags or the legend, with the owner. Never guess.
 
 ## Where is that run?
 
@@ -100,7 +102,9 @@ drawing-axi tags plan.pdf --exclude 1000,0,1400,900
 drawing-axi tags plan.pdf --each --match '^O|Ø'
 ```
 
-A tag is an identifier with a size beside it. Each row is a series, a size and the tag's frame, the closed outline round it, as plain geometry: `circle`, `4 corners`, `4 corners, turned 45°`, `6 corners`, `other outline` or `none`. Its `legend` is the caption beside the legend's sample of the same frame. Shapes mean what each office's legend says they mean, so read the type from `legend`, never from the shape's name; when `no_legend` names a frame, read the legend or the notes (`drawing-axi labels plan.pdf --match <word>`) or ask. A riser written as one label, such as `P-7 Ø4" UP/DN`, is a row with `frame` `riser label`; give an office's own direction words with `--risers 'RISE|DROP'`. `--save` writes every tag with its place, so a tag on both the floor sheet and the ceiling sheet of a level can be matched and counted once.
+A tag can pair an identifier with a size. Each row is a series, a size and the tag's frame, the closed outline round it, as plain geometry: `circle`, `4 corners`, `4 corners, turned 45°`, `6 corners`, `other outline` or `none`. Its `legend` is the caption beside the legend's sample of the same frame. Shapes mean what each office's legend says they mean, so read the type from `legend`, never from the shape's name; when `no_legend` names a frame, read the legend or the notes (`drawing-axi labels plan.pdf --match <word>`) or ask. A riser written as one label, such as `P-7 Ø4" UP/DN`, is a row with `frame` `riser label`; give an office's own direction words with `--risers 'RISE|DROP'`. Use `--save` on each sheet. A numbered point repeated on the ceiling sheet counts once on that floor even without a fitted overlap. Use `bill --tag-identity place` when the sheets number separate sets independently.
+
+For a series without sizes, look for three distinct numbers in frames, near symbols or at leader ends. For shorter series use `--id-series-min 2` or `tags --match V`. Read the `numbers` column. A joined label counts as one point unless you give `bill --count-ids numbers`. Render the area around a gap in the sequence. Count only the tags actually found.
 
 Price the tags per floor and storey with the summaries, never in a script: `bill <floor>=<summary.json>... --counts <floor>=<tags.json> --xlsx bill.xlsx`. Each series, size and frame is a row on its floor, and a range floor such as `3-7` counts each once per storey on the `Summary` sheet.
 
@@ -148,6 +152,12 @@ drawing-axi render plan.pdf --layer SYMBOLS --region 380,300,600,400 --out symbo
 The shape names an outline and what is drawn in it or round it: `circle`, `square`, `rectangle`, `triangle`, `pentagon`, `hexagon` or `octagon`; `filled`, `hatched`, `with cross`, `with dot` or `with line`; a `star` (a line with points, or three lines or more through the middle); and `with rays` for a ring or a disc with three arms or more out from it, as sprinkler heads are drawn. An upright head is often a `circle with rays` and a pendent head a `filled circle with rays`, so the heads are a kind of their own even when the legend is empty. Rays drawn apart from their ring, such as small triangles round it, still count as its rays. A disc in the middle of a ring is that ring's, not a symbol of its own.
 
 A pipe drawn as a filled band is left out, and so are the fills it was read from: pipe of the heads' own colour never joins them into one group, and never counts as a symbol.
+
+### Count and measure framed pieces
+
+Point `summary --key` or `--legend` at the sample and caption. A matching style, width and inner pattern identify the kind. A code beside one piece or at its leader can also link the kind to a catalogue row. Confirm that the measured `width_m` and the written `section` make sense together. A written section never sets the measured width.
+
+For each `framed_unnamed` kind, render its `first_at` point. After the owner names it, rerun with `--item '(no layer)@#0040d9=Assembly A'`. The bill prices the count and length on separate rows and keeps both out of pipe lengths. Compare with `--no-items` to inspect the original runs.
 
 ### Level tags, chambers and pits
 
@@ -317,6 +327,8 @@ When handing in two workbooks for one takeoff, run `drawing-axi bill --check pub
 
 ## Ask about a colour
 
+Check `set_aside` in the saved summary first. The Unassigned sheet shows these annotation strokes below the total. A pipe crossing the lettering may still need a question. If the picture contradicts a classification, compare with `drawing-axi summary site.pdf --keep-drawn-text`. Use `--aside share=100` to keep every unmatched stroke.
+
 Save the [owner labels](../README.md#owner-labels) in `words.json` and use them when writing the bill.
 
 ```sh
@@ -325,6 +337,7 @@ drawing-axi bill --check priced.xlsx
 ```
 
 Match each colour question to the `ask_selectors` rows with its `answer_row`, counting the answer table from 1.
+Read the linked line’s `kind`. A `note` names a colour filed by the legend, filed by resemblance or labelled below the threshold. Ask only about `ask` lines and the remaining codes in `must_ask`.
 Keep the selector for filing. Give the owner the label and the measured length, then ask what the layer represents.
 For example, “The pink outline measures 8 m on the ground floor. What does it mark, and should we include it?”
 If the workbook already exists, `drawing-axi bill --check priced.xlsx --owner-labels words.json` gives the labels without changing the file.

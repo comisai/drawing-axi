@@ -300,7 +300,7 @@ const LEADER_ON_MM = 1;
  * on one place, the filled one is named. Two labels on one outline give it
  * the nearer.
  */
-function depthsOf(
+export function depthsOf(
   groups: ReadonlyArray<{ g: SymbolGroup }>,
   labels: readonly Label[],
   strokes: readonly Stroke[],

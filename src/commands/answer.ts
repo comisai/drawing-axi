@@ -38,7 +38,9 @@
 // tolerance; smaller colours are summed in one line, still with metres.
 
 import type { Values } from '../cli/table.ts';
+import { JoinedIds, sequence } from '../drawing/numbered.ts';
 import { type Storey, storeyRanges, storeysOfKey } from '../drawing/storeys.ts';
+import { tagIds } from '../drawing/tags.ts';
 import { usage } from '../errors.ts';
 import { feetText } from '../output/units.ts';
 import type { Row } from '../output/views.ts';
@@ -330,6 +332,8 @@ const WORDS = {
 } as const;
 
 export interface AnswerInput {
+  pointCounts?: ReadonlyMap<string, number>;
+  sharedIds?: import('./tag-identity.ts').TagIdentity['shared'];
   pricingM: number;
   pricingSheet: string;
   totalDifferences: ReadonlyArray<{
@@ -440,6 +444,7 @@ export interface AnswerInput {
    * row's text and their metres per floor.
    */
   legendFiled?: ReadonlyArray<{
+    selectors: ReadonlySet<string>;
     code: string;
     row: string;
     floors: Array<[string, number]>;
@@ -460,6 +465,7 @@ export interface AnswerInput {
    * with its distance and the setting, and their metres per floor.
    */
   resembled?: ReadonlyArray<{
+    selectors: ReadonlySet<string>;
     code: string;
     system: string;
     distance: number;
@@ -707,7 +713,13 @@ export function answerOf(a: AnswerInput): Answer {
   // named, with its evidence: a note, not a question.
   const noted = rest.filter((c) => c.question);
   for (const c of noted.slice(0, MAX_LINES)) {
-    const name = describe(c.code, c.selectors, undefined, c.code, c.system);
+    const name = describe(
+      c.code,
+      c.selectors,
+      a.owner ? lines.length + 1 : undefined,
+      c.code,
+      c.system,
+    );
     colourLine('note', c.code, c.floors, (amounts) =>
       evidence(c, false, name, amounts),
     );
@@ -733,6 +745,12 @@ export function answerOf(a: AnswerInput): Answer {
       sizes: string[];
       floors: string[];
       unwritten: boolean;
+      numbers: Map<string, Set<number>>;
+      joins: Map<string, JoinedIds>;
+      pointIds: Map<string, Set<string>>;
+      shared: boolean;
+      repeats: Map<string, number>;
+      numbered: boolean;
     }
   >();
   for (const s of a.sheets)
@@ -750,9 +768,43 @@ export function answerOf(a: AnswerInput): Answer {
         sizes: [],
         floors: [],
         unwritten: false,
+        numbers: new Map<string, Set<number>>(),
+        joins: new Map<string, JoinedIds>(),
+        pointIds: new Map<string, Set<string>>(),
+        shared: false,
+        repeats: new Map<string, number>(),
+        numbered: false,
       };
       series.set(key, e);
       e.count += num(t.count);
+      e.numbered ||= Array.isArray(t.numbers);
+      const groups = e.joins.get(s.floor) ?? new JoinedIds();
+      const points = e.pointIds.get(s.floor) ?? new Set<string>();
+      e.pointIds.set(s.floor, points);
+      e.joins.set(s.floor, groups);
+      const numbers = e.numbers.get(s.floor) ?? new Set<number>();
+      for (const id of Array.isArray(t.ids) ? t.ids : [])
+        if (typeof id === 'string' && tagIds(id).length === 1) {
+          points.add(id);
+          numbers.add(Number(id.match(/\d+/)?.[0]));
+        }
+      e.numbers.set(s.floor, numbers);
+      // Each set of joined numbers removes k-1 places, once per floor.
+      // A repeat on the same sheet is still a separate point.
+      let joined = 0;
+      for (const point of rows(t, 'shared_points')) {
+        if (!Array.isArray(point.ids) || point.ids.length < 2) continue;
+        groups.join(
+          point.ids.filter((id): id is string => typeof id === 'string'),
+        );
+        e.shared = true;
+        joined += point.ids.length - 1;
+      }
+      if (Array.isArray(t.ids)) {
+        const extra = num(t.count) + joined - t.ids.length;
+        if (extra > 0)
+          e.repeats.set(s.floor, Math.max(extra, e.repeats.get(s.floor) ?? 0));
+      }
       if (t.legend === false) e.unwritten = true;
       for (const id of Array.isArray(t.ids) ? t.ids : [])
         if (typeof id === 'string' && !e.ids.includes(id)) e.ids.push(id);
@@ -760,6 +812,21 @@ export function answerOf(a: AnswerInput): Answer {
         if (typeof z === 'string' && !e.sizes.includes(z)) e.sizes.push(z);
       if (!e.floors.includes(s.floor)) e.floors.push(s.floor);
     }
+  function pointCount(
+    key: string,
+    e: NonNullable<ReturnType<typeof series.get>>,
+  ) {
+    const counted = a.pointCounts?.get(key);
+    if (counted !== undefined) return counted;
+    let distinct = 0;
+    for (const [floor, ids] of e.pointIds) {
+      const groups = e.joins.get(floor);
+      distinct += new Set([...ids].map((id) => groups?.key(id))).size;
+    }
+    if (!distinct) return e.count;
+    const repeated = [...e.repeats.values()].reduce((sum, n) => sum + n, 0);
+    return distinct + repeated;
+  }
   const order = (ids: string[]) =>
     [...ids].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
   const tagsAsked = [...series]
@@ -772,7 +839,7 @@ export function answerOf(a: AnswerInput): Answer {
       e.code,
       w.tags(
         w.kinds[k] ?? k,
-        e.count,
+        pointCount(k, e),
         `${ids.slice(0, IDS_NAMED).join(', ')}${ids.length > IDS_NAMED ? '…' : ''}`,
         e.floors.join(', '),
       ),
@@ -856,16 +923,16 @@ export function answerOf(a: AnswerInput): Answer {
     line('note', null, w.more(notesDiffer.length - MAX_LINES, w.notesWord));
   // Colours filed by the legend's colour: always named, any length.
   const legendFiled = a.legendFiled ?? [];
-  for (const f of legendFiled)
-    line(
-      'note',
+  for (const f of legendFiled) {
+    const name = describe(
       f.code,
-      w.legendFiled(
-        f.code,
-        f.row,
-        f.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
-      ),
+      f.selectors,
+      a.owner ? lines.length + 1 : undefined,
     );
+    colourLine('note', f.code, f.floors, (amounts) =>
+      w.legendFiled(name, f.row, amounts),
+    );
+  }
   // Pipe whose building or floor is open: each name once, always asked.
   const open = a.open ?? [];
   for (const o of open) {
@@ -888,18 +955,16 @@ export function answerOf(a: AnswerInput): Answer {
   }
   // Colours filed by resemblance: always named, any length.
   const resembled = a.resembled ?? [];
-  for (const f of resembled)
-    line(
-      'note',
+  for (const f of resembled) {
+    const name = describe(
       f.code,
-      w.resembled(
-        f.code,
-        f.system,
-        f.distance,
-        f.within,
-        f.floors.map(([floor, m]) => w.metres(floor, r1(m))).join(', '),
-      ),
+      f.selectors,
+      a.owner ? lines.length + 1 : undefined,
     );
+    colourLine('note', f.code, f.floors, (amounts) =>
+      w.resembled(name, f.system, f.distance, f.within, amounts),
+    );
+  }
   const boxedByColour = new Map<
     string,
     { floors: Map<string, number>; labels: Set<string>; selectors: Set<string> }
@@ -948,6 +1013,67 @@ export function answerOf(a: AnswerInput): Answer {
   if (boxed.length > MAX_LINES)
     line('note', null, w.more(boxed.length - MAX_LINES, w.colours));
 
+  const phrase = a.owner?.prose ?? ((s: string) => s);
+  for (const s of a.sheets)
+    for (const r of rows(s.doc, 'size_conflicts'))
+      line('note', null, `${s.floor} ${s.file} ${phrase(conflictText(r))}`);
+  const frames = new Map<
+    string,
+    { selector: string; inner: string; width: number; count: number; m: number }
+  >();
+  for (const sheet of a.sheets)
+    for (const r of rows(sheet.doc, 'framed_unnamed')) {
+      const selector = text(r.selector),
+        inner = text(r.inner),
+        width = num(r.width_m),
+        key = JSON.stringify([selector, inner, width]);
+      const frame = frames.get(key) ?? {
+        selector,
+        inner,
+        width,
+        count: 0,
+        m: 0,
+      };
+      frame.count += num(r.count);
+      frame.m += num(r.length_m);
+      frames.set(key, frame);
+    }
+  for (const { selector, inner, width, count, m } of frames.values()) {
+    const code = `${selector} (${inner}, ${width} m)`;
+    const name = describe(
+      code,
+      new Set([selector]),
+      lines.length + 1,
+      selector,
+    );
+    const ask = askSelectors.at(-1);
+    if (ask && !ask.owner_label)
+      ask.owner_label = ask.colour_key ?? ask.layer ?? selector;
+    line(
+      'ask',
+      code,
+      `${phrase('What are the')} ${count} ${phrase('framed pieces in')} ${name} (${phrase(inner)}, ${width} ${phrase('m wide')}, ${round(m, 3)} m)?`,
+    );
+    mustAsk.push(code);
+  }
+  const aside = a.sheets.flatMap((s) =>
+    rows(s.doc, 'set_aside').map((r) => ({
+      floor: s.floor,
+      selector: text(r.selector),
+      kind: text(r.kind),
+      length_m: num(r.length_m),
+    })),
+  );
+  const asideM = round(
+    aside.reduce((sum, r) => sum + r.length_m, 0),
+    2,
+  );
+  if (aside.length)
+    line(
+      'note',
+      null,
+      `${asideM} ${phrase('m of annotation strokes set aside, outside all totals.')}`,
+    );
   // Systems a summary emptied with a reason (--empties '<system>=<reason>'):
   // runs the boxes left out that may be its pipe, asked with their metres.
   const emptiedBy = new Map<
@@ -1113,6 +1239,7 @@ export function answerOf(a: AnswerInput): Answer {
       ? { legend_overrides: a.legendOverrides }
       : {}),
     ...(a.legendStyles?.length ? { legend_style_m: a.legendStyles } : {}),
+    ...(aside.length ? { set_aside: { total_m: asideM, groups: aside } } : {}),
     ask_over_pct: a.askOver,
     ...(boxed.length
       ? {
@@ -1145,14 +1272,32 @@ export function answerOf(a: AnswerInput): Answer {
           m: r1(summed.reduce((t, c) => t + c.total, 0)),
         }
       : null,
-    tag_series: tagsAsked.map(([series, e]) => ({
-      code: e.code,
-      series,
-      count: e.count,
-      ids: order(e.ids),
-      sizes: e.sizes,
-      floors: e.floors,
-    })),
+    ...(a.sharedIds?.length ? { tag_ids: a.sharedIds } : {}),
+    tag_series: tagsAsked.map(([series, e]) => {
+      const numbers = [
+        ...new Set([...e.numbers.values()].flatMap((n) => [...n])),
+      ].sort((a, b) => a - b);
+      const missing = [
+        ...new Set([...e.numbers.values()].flatMap((n) => sequence(n).missing)),
+      ];
+      const points = pointCount(series, e);
+      return {
+        ...(numbers.length && (e.shared || points !== e.count)
+          ? { points, numbers }
+          : {}),
+        ...(numbers.length &&
+        missing.length &&
+        (e.numbered || points !== e.count)
+          ? { missing }
+          : {}),
+        code: e.code,
+        series,
+        count: e.count,
+        ids: order(e.ids),
+        sizes: e.sizes,
+        floors: e.floors,
+      };
+    }),
     tag_series_unchecked: unchecked.map(([, e]) => e.code),
     storeys: listed.length
       ? {
@@ -1311,4 +1456,9 @@ export function levelsNotSent(
     ranges: storeyRanges(left),
     blind,
   };
+}
+
+export function conflictText(r: Record<string, unknown>) {
+  const at = r.at as { x: number; y: number };
+  return `${text(r.group)} at ${at?.x},${at?.y} (${num(r.length_m)} m) got ${text(r.given)} against ${Array.isArray(r.own) ? r.own.join(', ') : ''} on the drawing. Check the design (${text(r.outcome)}).`;
 }

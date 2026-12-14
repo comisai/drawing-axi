@@ -38,6 +38,7 @@ import {
   NOT_IN_LEGEND,
   namedByLabels,
   nearestSwatch,
+  type OpenedSheet,
   openSheet,
   paperMm,
   pipeLabel,
@@ -84,7 +85,11 @@ function captionsOf(
   );
 }
 
-export function layers(input: CommandInput): string {
+export function layers(
+  input: CommandInput,
+  page?: OpenedSheet,
+  scaleSheet?: OpenedSheet['sheet'],
+): string {
   const by = str(input.values, 'by')?.toLowerCase();
   if (by !== undefined && !['color', 'colour', 'style', 'fill'].includes(by))
     throw usage(
@@ -94,7 +99,7 @@ export function layers(input: CommandInput): string {
   // A band's row is named by its style, as the measuring commands take it.
   const byStyle = by === 'style' || byFill;
   const split = input.values.split === true || by !== undefined;
-  const { sheet, name } = openSheet(input);
+  const { sheet, name } = page ?? openSheet(input);
   const match = str(input.values, 'match')?.toLowerCase();
   const limit = positiveInt(input.values, 'limit', 20);
   const gap = paperMm(positiveNumber(input.values, 'gap', 8, 100));
@@ -106,7 +111,7 @@ export function layers(input: CommandInput): string {
   let ptPerM: number | null = null;
   let scaleText = 'not stated; lengths are left out, pass --scale 1:N';
   try {
-    const scale = scaleOf(input.values, sheet);
+    const scale = scaleOf(input.values, scaleSheet ?? sheet);
     warning = lengthWarning(scale);
     ptPerM = scale.ptPerM;
     scaleText = scaleLine(scale);

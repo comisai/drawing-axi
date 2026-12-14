@@ -6,8 +6,14 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
+import {
+  ASIDE_DEFAULTS,
+  type AsideRow,
+  annotations,
+} from '../drawing/annotations.ts';
 import { SheetCache } from '../drawing/cache.ts';
 import { isFill } from '../drawing/hatch.ts';
+import { framedItems } from '../drawing/items.ts';
 import {
   captionBeside,
   cutBoxes,
@@ -37,6 +43,7 @@ import {
   styleText,
 } from '../drawing/model.ts';
 import { notesOf } from '../drawing/notes.ts';
+import { numberedPoints, sequence } from '../drawing/numbered.ts';
 import {
   NEAR_LABEL_PT,
   type OverlayMark,
@@ -68,12 +75,7 @@ import {
   storeyWords,
   titleWords,
 } from '../drawing/storeys.ts';
-import {
-  findRisers,
-  findTags,
-  tagFrames,
-  tagSeriesOf,
-} from '../drawing/tags.ts';
+import { findRisers, tagFrames, tagIds, tagSeriesOf } from '../drawing/tags.ts';
 import { AxiError, usage } from '../errors.ts';
 import { OUTPUT_LIMIT } from '../output/toon.ts';
 import { feetDoc, feetTables, unitsOf } from '../output/units.ts';
@@ -94,6 +96,7 @@ import {
   captionName,
   clipStrokes,
   deadlineOf,
+  inArea,
   inBox,
   knockoutRows,
   knockoutsOf,
@@ -104,9 +107,12 @@ import {
   openSheet,
   PICTURE_NOTE,
   PICTURED,
+  paperMm,
   parseBox,
   percent,
   pickLayers,
+  positiveInt,
+  positiveNumber,
   type Resemblance,
   resemblance,
   resemblanceText,
@@ -131,6 +137,7 @@ import {
   styleWords,
 } from './empties.ts';
 import { lengthWarning, scaleLine } from './info.ts';
+import { itemGeometry } from './item-geometry.ts';
 import {
   countText,
   legend,
@@ -1211,6 +1218,22 @@ export async function summary(input: CommandInput): Promise<string> {
   if (input.values.remember && !input.values.save)
     throw usage('--remember needs --save.');
   bands(input.values);
+  const asideOptions = { ...ASIDE_DEFAULTS };
+  for (const arg of list(input.values, 'aside')) {
+    const [key, value, ...rest] = arg.split('=');
+    const n = Number(value);
+    if (
+      !key ||
+      !Object.hasOwn(asideOptions, key) ||
+      rest.length ||
+      !(n > 0 && n <= 100) ||
+      ((key === 'arcs' || key === 'glyphs') && (!Number.isInteger(n) || n < 2))
+    )
+      throw usage(
+        '--aside takes pad, span, glyphs, viewport, arcs or share followed by = and a number above 0 up to 100. Counts must be whole numbers of at least 2.',
+      );
+    asideOptions[key as keyof typeof asideOptions] = n;
+  }
   const full = input.values.full === true;
   const outFlag = str(input.values, 'out');
   if (outFlag !== undefined && !/\.(png|svg)$/i.test(outFlag))
@@ -1297,6 +1320,7 @@ export async function summary(input: CommandInput): Promise<string> {
       legendFromError(error, legendFrom.file);
     }
   const sourcePage = openSheet(input);
+  let pipePage = sourcePage;
   const { sheet, name, sheetKey } = sourcePage;
   // Systems the caller names: by --system, and the rows of the legend on
   // another sheet that match a plan layer. A --system wins where both take
@@ -1337,6 +1361,8 @@ export async function summary(input: CommandInput): Promise<string> {
   // A size written alone sizes a run when it lies on that run and on no
   // other (basis plain). measure leaves it out unless --plain is given.
   const sizing: Values = { 'plain-one': true };
+  for (const key of ['size-same', 'size-margin', 'bend-angle', 'chamber-width'])
+    if (input.values[key] !== undefined) sizing[key] = input.values[key];
   const cache = SheetCache.open(io.env);
   const deadline = deadlineOf(io);
   const readScale = () =>
@@ -1370,9 +1396,17 @@ export async function summary(input: CommandInput): Promise<string> {
       // Use the exact page whose bytes supplied the step key, even if
       // another process replaces the PDF while this summary is running.
       if (command === area && inTime()) area(nested, sourcePage);
+      else if (command === measure) measure(nested, pipePage, sheet);
+      else if (command === layers) layers(nested, pipePage, sheet);
       else await command(nested);
     } catch (error) {
-      if (!(error instanceof AxiError) || error.code === 'timed_out')
+      if (
+        !(error instanceof AxiError) ||
+        error.code === 'timed_out' ||
+        (error.code === 'usage' &&
+          command === measure &&
+          /^--(?:size-|bend-angle|chamber-width)/.test(error.message))
+      )
         throw error;
       gaps.push(`${key}: ${error.message}`);
       return null;
@@ -1552,6 +1586,128 @@ export async function summary(input: CommandInput): Promise<string> {
     ...(legendBox ? [legendBox.join(',')] : []),
     ...cutRowBoxes,
   ];
+  // Preserve the source page (and its cache) for scale, legend, tags,
+  // area and symbols. Every length pass reads the same filtered strokes.
+  const itemFields: Json = {};
+  if (scale && !input.values['no-items']) {
+    const given = new Map<string, string>();
+    for (const row of list(input.values, 'item')) {
+      const i = row.indexOf('=');
+      if (i <= 0 || !row.slice(i + 1).trim())
+        throw usage('--item takes <selector>=<caption>.');
+      given.set(row.slice(0, i).trim(), row.slice(i + 1).trim());
+    }
+    const samples = [
+      ...(legendGiven ? [parseBox(legendGiven, 'legend')] : []),
+      ...legendBoxes.map((b) => parseBox(b, 'legend')),
+      ...(keyGiven ? [keyGiven] : []),
+    ];
+    const mainScale = scale.ptPerM;
+    const { items, unnamed, removed } = framedItems(
+      sheet.strokes,
+      sheet.labels,
+      {
+        scale: ({ x, y }) => {
+          const own = apart.find((v) => inBox(v.box, x, y));
+          return own
+            ? own.detail
+              ? null
+              : nominalPtPerM(own.ratio)
+            : mainScale;
+        },
+        ...itemGeometry(input.values),
+        bar: scale.bar,
+        reach: paperMm(positiveNumber(input.values, 'reach', 5, 100)),
+        given,
+        selector: (stroke) => {
+          const layer = sheet.layers[stroke.layer]?.name ?? NO_LAYER;
+          if (layer.includes('|')) return null;
+          const key = `${layer}@${colorHex(stroke.color)}`;
+          if (
+            (isGrey(stroke.color) || isPale(stroke.color)) &&
+            !given.has(key) &&
+            !legendRows.some(
+              (r) => key === `${text(r.layer)}@${text(r.color)}`,
+            ) &&
+            !namedSystems.some((n) => n.picks.some((p) => takes(p, stroke)))
+          )
+            return null;
+          return key;
+        },
+        sample: ({ x, y }) => samples.some((b) => inBox(b, x, y)),
+        exclude: ({ x, y }) => excluded.some((b) => inBox(b, x, y)),
+      },
+    );
+    if (items.length) itemFields.items = items;
+    if (unnamed.length) itemFields.framed_unnamed = unnamed;
+    if (items.length || unnamed.length)
+      checks.push({
+        check: 'framed items',
+        result: unnamed.length ? 'look' : 'pass',
+        detail: `${items.length} named kinds, ${unnamed.length} unnamed. Counted apart from pipe lengths.`,
+      });
+    if (removed.size)
+      pipePage = {
+        ...sourcePage,
+        sheet: {
+          ...sheet,
+          strokes: sheet.strokes.filter((s) => !removed.has(s)),
+        },
+      };
+  }
+  const setAside: AsideRow[] = [];
+  if (scale && !input.values['keep-drawn-text']) {
+    const protectedSelectors = new Set([
+      ...legendRows.map((r) => `${text(r.layer)}@${text(r.color)}`),
+      ...cutRows.map(entrySelector),
+    ]);
+    const area = {
+      region: null,
+      exclude: [...excluded, ...legendBoxes.map((b) => parseBox(b, 'legend'))],
+    };
+    const key = (s: Stroke) =>
+      `${sheet.layers[s.layer]?.name ?? NO_LAYER}@${colorHex(s.color)}`;
+    const sourceScale = scale.ptPerM;
+    const result = annotations(
+      pipePage.sheet,
+      asideOptions,
+      (x, y) => {
+        const view = apart.find((v) => inBox(v.box, x, y));
+        return view ? nominalPtPerM(view.ratio) : sourceScale;
+      },
+      (s) => {
+        if (sheet.layers[s.layer]?.name.includes('|')) return null;
+        const p = s.pts;
+        return inArea(
+          area,
+          ((p[0] as number) + (p[2] as number)) / 2,
+          ((p[1] as number) + (p[3] as number)) / 2,
+        )
+          ? key(s)
+          : null;
+      },
+      (s) =>
+        protectedSelectors.has(key(s)) ||
+        namedSystems.some((n) => n.picks.some((p) => takes(p, s))),
+    );
+    if (result.removed.size) {
+      pipePage = {
+        ...sourcePage,
+        sheet: {
+          ...sheet,
+          strokes: pipePage.sheet.strokes.filter((s) => !result.removed.has(s)),
+        },
+      };
+      setAside.push(...result.apart);
+    }
+    for (const r of result.kept)
+      checks.push({
+        check: 'annotation in system',
+        result: 'look',
+        detail: `${r.selector} has ${r.length_m} m of ${r.kind} strokes. They stay in the system.`,
+      });
+  }
+  const annotationFields = setAside.length ? { set_aside: setAside } : {};
   // Layers of referenced files, whose names hold a bar, are the background
   // drawn by others: walls, furniture and their marks.
   const layerDoc = await run(
@@ -2212,6 +2368,7 @@ export async function summary(input: CommandInput): Promise<string> {
     ].join(', ')})`;
   const viewRows: Row[] = [];
   const planGroups: Json[] = [];
+  const conflicts = [...rows(measureDoc, 'size_conflicts')];
   const planSizes: Json[] = [];
   const planLabels: Json[] = [];
   const planLabelSets: Json[] = [];
@@ -2247,6 +2404,7 @@ export async function summary(input: CommandInput): Promise<string> {
       const counted = assigned(measured);
       if (!view.detail) {
         planGroups.push(...measured);
+        conflicts.push(...rows(doc, 'size_conflicts'));
         planSizes.push(...rows(doc, 'sizes'));
         planLabels.push(...rows(doc, 'run_labels'));
         planLabelSets.push(...rows(doc, 'run_label_sets'));
@@ -2299,7 +2457,7 @@ export async function summary(input: CommandInput): Promise<string> {
       if (!had) out.set(key(r), { ...r });
       else {
         had.runs = num(had.runs) + num(r.runs);
-        for (const k of ['length_m', 'labelled_m', 'width_m'])
+        for (const k of ['length_m', 'labelled_m', 'width_m', 'along_m'])
           if (typeof r[k] === 'number') had[k] = round(num(had[k]) + r[k], 3);
         if (typeof r.od_mm === 'number') had.od_mm ??= r.od_mm;
       }
@@ -2548,14 +2706,23 @@ export async function summary(input: CommandInput): Promise<string> {
       : [];
   });
   // Each total is the sum of the rows listed under it, to the centimetre.
-  const totals = measureDoc
-    ? {
-        assigned: lengthOf(systems),
-        unassigned: lengthOf(unassigned),
-        unassigned_share_pct: shareOf(lengthOf(unassigned)),
-        ...warning,
-      }
-    : null;
+  const totals =
+    measureDoc || setAside.length || Object.keys(itemFields).length
+      ? {
+          assigned: lengthOf(systems),
+          ...(setAside.length
+            ? {
+                set_aside: round(
+                  setAside.reduce((sum, r) => sum + r.length_m, 0),
+                  2,
+                ),
+              }
+            : {}),
+          unassigned: lengthOf(unassigned),
+          unassigned_share_pct: shareOf(lengthOf(unassigned)),
+          ...warning,
+        }
+      : null;
   const unassignedM = round(totals?.unassigned ?? 0, 1);
   const unassignedShare = `${totals?.unassigned_share_pct ?? 0}% of the measured length`;
   let unassignedNote: string | null = null;
@@ -2608,6 +2775,7 @@ export async function summary(input: CommandInput): Promise<string> {
         size: text(s.size) || 'unsized',
         length_m: num(s.length_m),
         labelled_m: s.labelled_m ?? null,
+        ...(s.along_m ? { along_m: s.along_m } : {}),
         ...warning,
       }))
     : [];
@@ -2893,6 +3061,12 @@ export async function summary(input: CommandInput): Promise<string> {
   }
   // Short parallel lines in a system's colour, such as the hatch of a tank,
   // are left out of its length; whoever reads the total is told where.
+  if (conflicts.length)
+    checks.push({
+      check: 'own size',
+      result: 'look',
+      detail: `Check ${conflicts.length} runs against their written sizes in size_conflicts.`,
+    });
   const hatched = rows(measureDoc, 'hatch_fields').filter((h) =>
     isAssigned(text(h.group)),
   );
@@ -3602,20 +3776,56 @@ export async function summary(input: CommandInput): Promise<string> {
       y <= legendBox[3] + margin
     );
   };
-  const series = tagSeriesOf(
-    findTags(
-      labels.filter(
-        (l) =>
-          !inLegend(l, 0) &&
-          !excluded.some((b) => inBox(b, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)),
-      ),
-      // As `tags` reads them: an id pairs with a size in a tag frame, a
-      // referenced plan's frames among them, and a letter alone or a number
-      // with a sub-number is a tag where it shares a frame with its size.
-      tagFrames(sheet, { xrefs: true }),
+  const points = numberedPoints(
+    sheet,
+    labels.filter(
+      (l) =>
+        !inLegend(l, 0) &&
+        !excluded.some((b) => inBox(b, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)),
     ),
-    legendBox ? labels.filter((l) => inLegend(l, LEGEND_MARGIN)) : null,
+    // As `tags` reads them: an id pairs with a size in a tag frame, a
+    // referenced plan's frames among them, and a letter alone or a number
+    // with a sub-number is a tag where it shares a frame with its size.
+    tagFrames(sheet, { xrefs: true }),
+    {
+      min: positiveInt(input.values, 'id-series-min', 3, 1000),
+      reach: paperMm(positiveNumber(input.values, 'reach', 5, 100)),
+    },
   );
+  const series = tagSeriesOf(
+    points.tags,
+    legendBox ? labels.filter((l) => inLegend(l, LEGEND_MARGIN)) : null,
+  ).map((s) => {
+    if (!points.active.has(s.series)) return s;
+    const table = points.extra.ids?.filter((r) => r.series === s.series) ?? [];
+    const { numbers, missing } = sequence(table.map((r) => r.number));
+    const shared = points.tags
+      .filter((t) => t.series === s.series && tagIds(t.id).length > 1)
+      .map((t) => ({
+        x: Math.round(t.x),
+        y: Math.round(t.y),
+        ids: tagIds(t.id),
+      }));
+    if (missing.length)
+      checks.push({
+        check: 'missing_ids',
+        result: 'look',
+        detail: `${s.series} skips ${missing.join(', ')}. Check the drawing before counting.`,
+      });
+    return {
+      ...s,
+      ids: table.map((r) => r.id),
+      ...(numbers.length ? { numbers } : {}),
+      ...(missing.length ? { missing } : {}),
+      ...(shared.length ? { shared_points: shared } : {}),
+    };
+  });
+  for (const t of points.extra.ambiguous_ids ?? [])
+    checks.push({
+      check: 'ambiguous_ids',
+      result: 'look',
+      detail: `${t.id} at ${t.x},${t.y} may be a range. Left out.`,
+    });
   const seriesLine = (list: typeof series) =>
     list
       .slice(0, SERIES_SHOWN)
@@ -4193,6 +4403,7 @@ export async function summary(input: CommandInput): Promise<string> {
             systems,
             sizes,
             unassigned,
+            setAside,
             excludedRuns,
             unassignedM,
             unassignedShare: totals?.unassigned_share_pct ?? 0,
@@ -4333,6 +4544,26 @@ export async function summary(input: CommandInput): Promise<string> {
       ? `${emptied.map((e) => `${e.system} ${e.length_m} m (${e.why})`).join('; ')}: the boxes leave out all of ${emptied.length === 1 ? 'it' : 'them'} on this sheet`
       : null,
     totals,
+    ...(conflicts.length
+      ? { size_conflicts: full ? conflicts : conflicts.slice(0, 8) }
+      : {}),
+    ...(full
+      ? itemFields
+      : Object.fromEntries(
+          Object.entries(itemFields).map(([key, value]) => [
+            key,
+            Array.isArray(value)
+              ? value
+                  .slice(0, bare ? 1 : 4)
+                  .map((r) =>
+                    r.places ? { ...r, places: r.places.slice(0, 1) } : r,
+                  )
+              : value,
+          ]),
+        )),
+    ...(setAside.length
+      ? { set_aside: full ? setAside : setAside.slice(0, UNASSIGNED_ROWS) }
+      : {}),
     systems: systems.length ? systems.slice(0, systemsShown) : null,
     systems_more:
       systems.length > systemsShown
@@ -4497,6 +4728,9 @@ export async function summary(input: CommandInput): Promise<string> {
           }
         : {}),
       totals,
+      ...itemFields,
+      ...annotationFields,
+      ...(conflicts.length ? { size_conflicts: conflicts } : {}),
       systems: systems.map((row) => {
         const { asked, ...r } = row;
         return {
@@ -4727,6 +4961,7 @@ function workbookTables(t: {
   systems: Row[];
   sizes: Row[];
   unassigned: Row[];
+  setAside: AsideRow[];
   excludedRuns?: Row[];
   unassignedM: number;
   unassignedShare: number;
@@ -4824,7 +5059,7 @@ function workbookTables(t: {
         t.symbolRows,
       ),
     );
-  if (t.unassigned.length || t.excludedRuns?.length)
+  if (t.unassigned.length || t.excludedRuns?.length || t.setAside.length)
     tables.push(
       tableOf(
         'Unassigned',
@@ -4842,10 +5077,11 @@ function workbookTables(t: {
           ...('layer' in (t.unassigned[0] ?? {}) ? ['layer'] : []),
           'legend',
           ...warningColumn,
-          ...(t.excludedRuns?.length ? ['status'] : []),
+          ...(t.excludedRuns?.length || t.setAside.length ? ['status'] : []),
         ],
         [
           ...t.unassigned.map((u) => ({ ...u, legend: String(u.legend) })),
+          ...t.setAside.map((r) => ({ ...r, status: `set aside: ${r.kind}` })),
           ...(t.excludedRuns ?? []).map((u) => ({ ...u, status: '--exclude' })),
         ],
       ),

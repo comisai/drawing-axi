@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0
+
+- `summary` separates drawn text, frames and revision clouds from measured pipe. It flags matching strokes within legend systems and keeps their lengths.
+  - Generality: the tests use text boxes, repeated strokes and geometry. Tune with `--aside` or keep the original linework with `--keep-drawn-text`.
+  - Output that changes: affected summaries, Unassigned rows, answers and checks report the set-aside metres and the revised totals.
+- `bill --owner-labels` names colours filed by the legend, filed by resemblance or noted below the question threshold.
+  - Generality: the caller supplies the names. Each selector retains its colour and layer.
+  - Output that changes: affected answer notes, selector records and workbook checks include the owner label and answer row. The questions stay the same.
+- `tags` reads supported numbered series without sizes, joined identifiers and possible ranges. `bill` counts a numbered point once across sheets of one floor.
+  - Generality: prefixes, frames and captions come from the sheets. Set `--id-series-min`, `--tag-identity place` or `--count-ids numbers` to suit the set.
+  - Output that changes: affected tag and summary records, count remarks, answers and checks show places, shared numbers, gaps, repetitions and moves.
+- `measure` checks a proposed size against the run's own labels. A clear plain size applies to that run alone. A tie leaves the size open.
+  - Generality: compare finite fits and nominal sizes across families. Add local pairs with `--size-same` and set the fit ratio with `--size-margin`.
+  - Output that changes: affected measurements and summaries include `size_conflicts`. Bills show the disagreements in Gaps and answer notes.
+- A written slope follows a continuous run through small breaks at bends. Chambers and conflicting sizes stop the carry.
+  - Generality: only slope labels can cross the wider gap. The group's joining distance, `--bend-angle` and `--chamber-width` bound it.
+  - Output that changes: affected runs and bills distinguish `along` metres. `labels --sizes` shares the slope grammar and `measure --why-unsized` explains open runs.
+- `summary` measures framed pieces between their caps, apart from pipe lengths. A matching sample, catalogue code or `--item` supplies the name.
+  - Generality: matching uses style, width and inner pattern. Width, aspect, corner gap and tolerance are adjustable. `--no-items` restores the previous reading.
+  - Output that changes: affected summaries list named and unnamed kinds. Bills price counts and lengths separately and ask about each unnamed kind. With the same frame settings, `overlap` leaves these pieces out of shared pipe metres and the bill counts coincident pieces once per floor.
+
 ## 0.4.2
 
 - Trace each room and pocket inside its own bounds, scan grid rows consecutively and index symbol captions once per sheet. Grid resolution and measurement rules stay the same.
