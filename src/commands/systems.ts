@@ -36,8 +36,6 @@ export interface NamedSystem {
   /** The selector as `measure --group` takes it after `<name>=`. */
   spec: string;
   picks: LayerPick[];
-  /** Original flag parts, with literal '+' characters resolved on the sheet. */
-  selectors?: string[];
   basis: 'flag' | 'legend-from';
 }
 
@@ -63,14 +61,12 @@ export function systemFlags(input: CommandInput, sheet: Sheet): NamedSystem[] {
       throw usage(
         'A system name is 1 to 60 characters, without =, control characters or invisible format characters such as a soft hyphen. Use a short name such as CW.',
       );
-    const selectors: string[] = [];
-    const picks = pickLayers(sheet, spec, selectors);
+    const picks = pickLayers(sheet, spec);
     const had = out.find((s) => s.name === name);
     if (had) {
       had.picks.push(...picks);
-      had.selectors?.push(...selectors);
       had.spec = `${had.spec}+${spec}`;
-    } else out.push({ name, spec, picks, selectors, basis: 'flag' });
+    } else out.push({ name, spec, picks, basis: 'flag' });
   }
   return out;
 }

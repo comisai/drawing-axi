@@ -32,7 +32,8 @@ import { MAX_FILE_BYTES, resolvePath, str } from './common.ts';
 import {
   COLOUR_WITHIN,
   type OwnerLabels,
-  selectorList,
+  selectorFields,
+  selectorRefs,
 } from './owner-labels.ts';
 
 export const STAMP = 'drawing-axi-bill';
@@ -518,31 +519,32 @@ function answerFields(
         Array.isArray(source) &&
         Number.isSafeInteger(index) &&
         source[index]?.[table === 'confirmed' ? 'system' : 'code'] === r.code;
-      return selectorList(
-        selector,
-        { owner, colourWithin },
-        { system: !Array.isArray(doc.ask_selectors), layer: r.layer },
-      ).map((fields) => ({
-        code: r.code,
-        ...(linked ? { from: { table, index } } : {}),
-        answer_row: Number.isSafeInteger(r.answer_row) ? r.answer_row : null,
-        ...fields,
-        // Only a new dictionary can replace a stamped name or a deliberate
-        // lack of one. The original palette may differ from today's.
-        ...(!owner && Array.isArray(doc.ask_selectors)
-          ? {
-              colour_key:
-                typeof r.colour_key === 'string' || r.colour_key === null
-                  ? r.colour_key
-                  : fields.colour_key,
-              colour_name:
-                typeof r.colour_name === 'string' ? r.colour_name : null,
-              purpose: typeof r.purpose === 'string' ? r.purpose : null,
-              owner_label:
-                typeof r.owner_label === 'string' ? r.owner_label : null,
-            }
-          : {}),
-      }));
+      return selectorRefs(selector, {
+        system: !Array.isArray(doc.ask_selectors),
+        layer: r.layer,
+      })
+        .map((ref) => selectorFields(ref, { owner, colourWithin }))
+        .map((fields) => ({
+          code: r.code,
+          ...(linked ? { from: { table, index } } : {}),
+          answer_row: Number.isSafeInteger(r.answer_row) ? r.answer_row : null,
+          ...fields,
+          // Only a new dictionary can replace a stamped name or a deliberate
+          // lack of one. The original palette may differ from today's.
+          ...(!owner && Array.isArray(doc.ask_selectors)
+            ? {
+                colour_key:
+                  typeof r.colour_key === 'string' || r.colour_key === null
+                    ? r.colour_key
+                    : fields.colour_key,
+                colour_name:
+                  typeof r.colour_name === 'string' ? r.colour_name : null,
+                purpose: typeof r.purpose === 'string' ? r.purpose : null,
+                owner_label:
+                  typeof r.owner_label === 'string' ? r.owner_label : null,
+              }
+            : {}),
+        }));
     });
     // bill's own sheets it wrote under another title, own=title.
     const retitled = Array.isArray(doc.retitled)

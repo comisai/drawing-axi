@@ -105,8 +105,10 @@ import {
   COLOUR_WITHIN,
   colourWithinOf,
   ownerLabels,
-  selectorList,
-  systemSelectors,
+  rowSelectors,
+  type SelectorRef,
+  selectorFields,
+  selectorRefs,
 } from './owner-labels.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 import { bands } from './workbook-bands.ts';
@@ -3658,8 +3660,7 @@ export async function bill(input: CommandInput): Promise<string> {
         : null;
     if (!resembledKeys.has(filed.key) || !by) resembledKeys.set(filed.key, by);
   };
-  const filedSelectors = new Map<string, Set<string>>();
-  const filedLayers = new Map<string, string>();
+  const filedSelectors = new Map<string, SelectorRef[]>();
   const sumFails: string[] = [];
   for (const s of sheets) {
     if (!s.measured) continue;
@@ -3691,13 +3692,8 @@ export async function bill(input: CommandInput): Promise<string> {
       const filed = filedRow(assign, u);
       if (!filed) continue;
       noteResembled(filed, u, s.doc);
-      const selectors = filedSelectors.get(filed.key) ?? new Set<string>();
-      const selector = text(u.selector);
-      if (u.layer === selector) filedLayers.set(filed.key, selector);
-      if (text(u.asked_as)) {
-        for (const part of systemSelectors(selector, u.selector_parts))
-          selectors.add(part);
-      } else selectors.add(selector);
+      const selectors = filedSelectors.get(filed.key) ?? [];
+      for (const part of rowSelectors(u)) selectors.push(part);
       filedSelectors.set(filed.key, selectors);
       const line = lineOf(s.floor, filed.system, w.unsized, filed.key);
       line.length += num(u.length_m);
@@ -4930,10 +4926,7 @@ export async function bill(input: CommandInput): Promise<string> {
   // Unassigned colours: each sheet's, in no total.
   const unassigned: Cell[][] = [];
   const boxedUnassigned: Cell[][] = [];
-  const selectorSources = new Map<
-    number,
-    { system: boolean; layer: string; parts: unknown }
-  >();
+  const selectorSources = new Map<number, SelectorRef[]>();
   let unassignedAll = 0;
   let unassignedStyles = false;
   const colours = new Set<string>();
@@ -4947,11 +4940,7 @@ export async function bill(input: CommandInput): Promise<string> {
         unassignedStyles ||= u.style_remainder === true;
       }
       if (text(u.asked_as) || u.layer === u.selector)
-        selectorSources.set(unassigned.length, {
-          system: !!text(u.asked_as),
-          layer: text(u.layer),
-          parts: u.selector_parts,
-        });
+        selectorSources.set(unassigned.length, rowSelectors(u));
       unassigned.push([
         s.floor,
         s.file,
@@ -5421,14 +5410,17 @@ export async function bill(input: CommandInput): Promise<string> {
           .map((y) => ({
             floor: s.floor,
             key: rowKey(y),
-            selectors: systemSelectors(text(y.selector), y.selector_parts),
+            selectors: selectorRefs(text(y.selector), {
+              system: true,
+              parts: y.selector_parts,
+            }),
           })),
       );
       const on = new Set(asked.map((a) => a.floor));
       return {
         system,
         code: asked[0]?.key ?? system,
-        selectors: new Set(asked.flatMap((a) => a.selectors).filter(Boolean)),
+        selectors: asked.flatMap((a) => a.selectors).filter((r) => r.selector),
         floors: floors
           .filter((floor) => on.has(floor))
           .map((floor): [string, number] => [
@@ -5440,8 +5432,7 @@ export async function bill(input: CommandInput): Promise<string> {
     ...[...heldTargets, ...refiled, ...lowered].map(({ key, system }) => ({
       system,
       code: hexOf(key) ?? key,
-      layer: filedLayers.get(key),
-      selectors: filedSelectors.get(key) ?? new Set([key]),
+      selectors: filedSelectors.get(key) ?? [{ selector: key }],
       floors: floors.map((floor): [string, number] => [
         floor,
         netOf(floor, (l) => l.filed === key),
@@ -5511,7 +5502,7 @@ export async function bill(input: CommandInput): Promise<string> {
         ? [
             {
               code: key,
-              selectors: filedSelectors.get(key) ?? new Set([key]),
+              selectors: filedSelectors.get(key) ?? [{ selector: key }],
               system: r.system,
               distance: r.distance,
               within: r.within,
@@ -5529,7 +5520,7 @@ export async function bill(input: CommandInput): Promise<string> {
     ),
     legendFiled: [...legendFiled].map(([key, f]) => ({
       code: f.code,
-      selectors: filedSelectors.get(key) ?? new Set([key]),
+      selectors: filedSelectors.get(key) ?? [{ selector: key }],
       row: f.row,
       floors: floors
         .map((floor): [string, number] => [
@@ -5580,7 +5571,9 @@ export async function bill(input: CommandInput): Promise<string> {
       for (const [i, row] of sheet.rows.entries()) {
         if (sheet.rowKinds?.[i] === 'total') continue;
         const selector = text(source.rows[i]?.[2]);
-        const fields = selectorList(selector, display, selectorSources.get(i));
+        const fields = (selectorSources.get(i) ?? [{ selector }]).map((ref) =>
+          selectorFields(ref, display),
+        );
         if (owner) {
           row[2] = selector;
           if (i >= unassigned.length) row[10] = source.rows[i]?.[10] ?? null;

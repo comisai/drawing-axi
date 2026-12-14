@@ -154,23 +154,27 @@ for (const o of conventions()) {
   });
 
   it(`retains the sheet's split between bare and coloured layers ${JSON.stringify(o)}`, async () => {
+    const bare = o.seed === 17 ? 'A+B' : 'Top Solid';
     const { bill, doc } = await samples(
       o,
       [
         [0xff0000, 'End'],
-        [0x800080, 'A+B'],
+        [0x800080, bare],
       ],
       1,
-      'X=A+B+End@#ff0000',
+      `X=${bare}+End@#ff0000`,
     );
     const system = doc.systems.find(
       (row: { system: string }) => row.system === 'X',
     );
     assert.equal(system.length_m, 4);
-    assert.deepEqual(system.selector_parts, ['A+B', 'End@#ff0000']);
+    assert.deepEqual(system.selector_parts, [
+      { selector: bare, layer: bare },
+      { selector: 'End@#ff0000', layer: 'End' },
+    ]);
     for (const confirmed of [false, true]) {
       const a = await bill(
-        confirmed ? { layers: { 'A+B': 'upper' } } : undefined,
+        confirmed ? { layers: { [bare]: 'upper', Top: 'other' } } : undefined,
         '--ask-over',
         '0',
         ...(confirmed ? ['--confirm', 'X'] : []),
@@ -180,13 +184,46 @@ for (const o of conventions()) {
       assert.deepEqual(
         selectors.map((s) => [s.layer, s.hex, s.from]),
         [
-          ['A+B', null, { table, index: 0 }],
+          [bare, null, { table, index: 0 }],
           ['End', '#ff0000', { table, index: 0 }],
         ],
       );
       assert.equal(selectors[0]?.purpose, confirmed ? 'upper' : null);
       assert.equal(a[table][0].floors[0].m, 4);
     }
+  });
+
+  it(`links repeated flags to the layer the joined group measured ${JSON.stringify(o)}`, async () => {
+    // A is 2 m, B is 6 m and the literal A+B layer is 4 m.
+    const { bill, doc } = await samples(
+      o,
+      [
+        [0xff0000, 'A+B'],
+        [0xff0000, 'A+B'],
+        [0xff0000, 'A'],
+        [0xff0000, 'B'],
+        [0xff0000, 'B'],
+        [0xff0000, 'B'],
+      ],
+      1,
+      'X=A',
+      'X=B@#ff0000',
+    );
+    const system = doc.systems.find(
+      (s: { system: string }) => s.system === 'X',
+    );
+    assert.equal(system.length_m, 4);
+    assert.deepEqual(system.selector_parts, [
+      { selector: 'A+B@#ff0000', layer: 'A+B' },
+    ]);
+    const a = await bill({ layers: { 'A+B': 'combined' } }, '--confirm', 'X');
+    assert.equal(a.confirmed[0].floors[0].m, 4);
+    assert.deepEqual(
+      rowsOf(a, 'ask_selectors')
+        .filter((s) => s.code === 'X')
+        .map((s) => [s.selector, s.purpose, s.from]),
+      [['A+B@#ff0000', 'combined', { table: 'confirmed', index: 0 }]],
+    );
   });
 
   it(`keeps all 26 notes and sums the unlabelled sample ${JSON.stringify(o)}`, async () => {
@@ -346,7 +383,7 @@ async function samples(
   o: SheetOptions,
   inks: Parameters<typeof colourSamples>[1],
   labelled = 0,
-  system?: string,
+  ...systems: string[]
 ) {
   const { dir, run, read } = accuracyCli();
   const { pdf, legend } = colourSamples(o, inks, labelled);
@@ -356,7 +393,7 @@ async function samples(
     'lines.pdf',
     '--legend',
     legend,
-    ...(system ? ['--system', system] : []),
+    ...systems.flatMap((system) => ['--system', system]),
     '--save',
     'lines.json',
   );

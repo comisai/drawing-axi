@@ -52,8 +52,9 @@ import {
   COLOUR_WITHIN,
   type ColourDisplay,
   colourNames,
+  rowSelectors,
+  type SelectorRef,
   selectorFields,
-  systemSelectors,
 } from './owner-labels.ts';
 import { captionWords, placedZeroOf } from './placed-zero.ts';
 
@@ -446,7 +447,7 @@ export interface AnswerInput extends ColourDisplay {
    * row's text and their metres per floor.
    */
   legendFiled?: ReadonlyArray<{
-    selectors: ReadonlySet<string>;
+    selectors: readonly SelectorRef[];
     code: string;
     row: string;
     floors: Array<[string, number]>;
@@ -467,7 +468,7 @@ export interface AnswerInput extends ColourDisplay {
    * with its distance and the setting, and their metres per floor.
    */
   resembled?: ReadonlyArray<{
-    selectors: ReadonlySet<string>;
+    selectors: readonly SelectorRef[];
     code: string;
     system: string;
     distance: number;
@@ -481,8 +482,7 @@ export interface AnswerInput extends ColourDisplay {
   confirmed?: ReadonlyArray<{
     system: string;
     code: string;
-    layer?: string | undefined;
-    selectors: ReadonlySet<string>;
+    selectors: readonly SelectorRef[];
     floors: Array<[string, number]>;
   }>;
   /** The titles of the sheets --sheet added. */
@@ -529,15 +529,17 @@ export function answerOf(a: AnswerInput): Answer {
   const askSelectors: AskSelector[] = [];
   const describe = (
     code: string,
-    selectors: ReadonlySet<string>,
+    selectors: readonly SelectorRef[],
     from: AskSelector['from'],
     answerRow: number | null = lines.length + 1,
     fallback = code,
-    layer?: string,
   ) => {
     const names = new Set<string>();
-    for (const selector of selectors) {
-      const fields = selectorFields(selector, a, selector === layer);
+    const seen = new Set<string>();
+    for (const ref of selectors) {
+      if (seen.has(ref.selector)) continue;
+      seen.add(ref.selector);
+      const fields = selectorFields(ref, a);
       askSelectors.push({
         code,
         ...(from ? { from } : {}),
@@ -604,8 +606,7 @@ export function answerOf(a: AnswerInput): Answer {
     labels: [] as string[],
     key,
     leftOut: [] as string[],
-    selectors: new Set<string>(),
-    layer: '',
+    selectors: [] as SelectorRef[],
   });
   const byCode = new Map<string, ReturnType<typeof fresh>>();
   for (const s of a.sheets)
@@ -620,11 +621,7 @@ export function answerOf(a: AnswerInput): Answer {
           : codeOf(selector);
       const e = byCode.get(code) ?? fresh(a.keyOf(u));
       byCode.set(code, e);
-      if (text(u.asked_as)) {
-        for (const part of systemSelectors(selector, u.selector_parts))
-          e.selectors.add(part);
-      } else e.selectors.add(selector);
-      if (layer === selector) e.layer = layer;
+      for (const part of rowSelectors(u)) e.selectors.push(part);
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
       // A legend row the summary's --legend box left out draws this line.
       for (const r of rows(s.doc, 'legend_left_out'))
@@ -651,7 +648,6 @@ export function answerOf(a: AnswerInput): Answer {
       question: questionOf.get(e.key) ?? null,
       leftOut: e.leftOut,
       selectors: e.selectors,
-      layer: e.layer,
     }))
     .filter((c) => c.floors.length)
     .sort((x, y) => y.total - x.total);
@@ -706,8 +702,6 @@ export function answerOf(a: AnswerInput): Answer {
       c.selectors,
       { table: 'unassigned', index },
       index < MAX_LINES ? lines.length + 1 : null,
-      c.code,
-      c.layer,
     );
     if (index >= MAX_LINES) continue;
     colourLine('ask', c.code, c.floors, (amounts) =>
@@ -728,8 +722,6 @@ export function answerOf(a: AnswerInput): Answer {
       c.selectors,
       { table: 'unassigned_labelled', index },
       index < MAX_LINES ? lines.length + 1 : null,
-      c.code,
-      c.layer,
     );
     if (index >= MAX_LINES) continue;
     colourLine('note', c.code, c.floors, (amounts) =>
@@ -1000,7 +992,7 @@ export function answerOf(a: AnswerInput): Answer {
     labels: [...entry.labels].slice(0, LABELS_NAMED),
     name: describe(
       code,
-      entry.selectors,
+      [...entry.selectors].map((selector) => ({ selector })),
       { table: 'excluded_runs', index: i },
       i < MAX_LINES ? lines.length + i + 1 : null,
     ),
@@ -1050,7 +1042,7 @@ export function answerOf(a: AnswerInput): Answer {
     const code = `${selector} (${inner}, ${width} m)`;
     const name = describe(
       code,
-      new Set([selector]),
+      [{ selector }],
       undefined,
       lines.length + 1,
       selector,
@@ -1130,7 +1122,6 @@ export function answerOf(a: AnswerInput): Answer {
       { table: 'confirmed', index },
       lines.length + 1,
       c.code,
-      c.layer,
     );
     colourLine('ask', c.system, c.floors, (amounts) =>
       w.confirmed(c.system, name, amounts),

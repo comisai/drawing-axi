@@ -3960,11 +3960,21 @@ export async function summary(input: CommandInput): Promise<string> {
     );
     if (tagRuns.size >= LABEL_RUNS) continue;
     s.asked = `labels on ${runs.length} of its runs, under ${LABEL_RUNS}, on a colour the legend does not list: bill asks the owner and keeps it out of the totals until --confirm '${group}'`;
-    const parts = selector.includes('+')
-      ? flagged.find((f) => f.spec === selector)?.selectors
-      : undefined;
+    // Measure resolves the combined group, even for repeated --system flags.
+    // A literal layer can span several of those flag values.
+    const parts: string[] = [];
+    const picks = selector.includes('+')
+      ? pickLayers(sheet, selector, parts)
+      : [];
     askedEvidence.set(s, {
-      ...(parts ? { selector_parts: parts } : {}),
+      ...(parts.length
+        ? {
+            selector_parts: parts.map((part, i) => ({
+              selector: part,
+              layer: picks[i]?.name,
+            })),
+          }
+        : {}),
       labels: labelsOf(group, selector),
       labels_name: labelsNameOf(selector),
       labelled_m: labelledOf(group),

@@ -172,11 +172,11 @@ export interface ColourDisplay {
 }
 
 export function selectorFields(
-  selector: string,
+  { selector, layer: literal }: SelectorRef,
   { owner, colourWithin }: ColourDisplay,
-  layerOnly = false,
 ) {
   // A saved layer name may itself end in a style word such as "solid".
+  const layerOnly = selector === literal;
   const parts = layerOnly
     ? { layer: selector, color: null }
     : selectorParts(selector);
@@ -212,39 +212,51 @@ export function selectorFields(
   };
 }
 
+export interface SelectorRef {
+  selector: string;
+  layer?: string | undefined;
+}
+
 // Layer names can contain '+'. Use the boundaries resolved on the sheet.
 // Older summaries only let us split after a complete colour selector.
-export function systemSelectors(selector: string, saved?: unknown): string[] {
-  if (!selector.includes('+')) return [selector];
+export function selectorRefs(
+  selector: string,
+  {
+    system,
+    layer,
+    parts: saved,
+  }: { system?: boolean; layer?: string; parts?: unknown } = {},
+): SelectorRef[] {
+  if (!system || !selector.includes('+')) return [{ selector, layer }];
   if (
     Array.isArray(saved) &&
-    saved.every((p) => typeof p === 'string' && p.trim()) &&
-    saved.join('+') === selector
+    saved.every(
+      (p) =>
+        typeof p?.selector === 'string' &&
+        p.selector.trim() &&
+        typeof p.layer === 'string',
+    ) &&
+    saved.map((p) => p.selector).join('+') === selector
   )
-    return saved.map((p) => p.trim());
+    return saved.map((p) => ({ selector: p.selector.trim(), layer: p.layer }));
   const parts = selector.split('+');
   const selectors = [];
   let first = 0;
   for (const [i, part] of parts.entries()) {
     if (i < parts.length - 1 && selectorParts(part).color === null) continue;
     const item = parts.slice(first, i + 1).join('+');
-    selectors.push(item.trim());
+    selectors.push({ selector: item.trim() });
     first = i + 1;
   }
   return selectors;
 }
 
-export function selectorList(
-  selector: string,
-  display: ColourDisplay,
-  {
-    system,
-    layer,
-    parts,
-  }: { system?: boolean; layer?: string; parts?: unknown } = {},
-) {
-  const selectors = system ? systemSelectors(selector, parts) : [selector];
-  return selectors.map((s) => selectorFields(s, display, s === layer));
+export function rowSelectors(row: Record<string, unknown>) {
+  return selectorRefs(typeof row.selector === 'string' ? row.selector : '', {
+    system: !!row.asked_as,
+    layer: typeof row.layer === 'string' ? row.layer : '',
+    parts: row.selector_parts,
+  });
 }
 
 export type AskSelector = {
