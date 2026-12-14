@@ -203,17 +203,14 @@ function selectorFields(
 }
 
 // A system can join selectors with '+'. Layer names can contain '+' too,
-// so only split after a complete colour selector. No layer list is saved.
+// so only split after a complete colour selector. A display dictionary
+// must never change the number of selectors or their identities.
 export function selectorList(
   selector: string,
   display: ColourDisplay,
   system = false,
 ) {
-  if (
-    !system ||
-    !selector.includes('+') ||
-    display.owner?.layers.has(selectorParts(selector).layer)
-  )
+  if (!system || !selector.includes('+'))
     return [selectorFields(selector, display)];
   const parts = selector.split('+');
   const fields = [];

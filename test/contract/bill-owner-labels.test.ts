@@ -517,6 +517,10 @@ it('keeps layer names and display labels literal when converting measured length
 
 it('keeps individual colours in a joined system and preserves plus signs in layer names', async () => {
   const selector = 'A+B@#f00+Q@#00ffff';
+  save('joined-words.json', {
+    ...labels,
+    layers: { ...labels.layers, 'A+B@#f00+Q': 'unrelated' },
+  });
   save(
     'joined.json',
     seal({
@@ -533,12 +537,33 @@ it('keeps individual colours in a joined system and preserves plus signs in laye
     '--confirm',
     'A',
     '--owner-labels',
-    'words.json',
+    'joined-words.json',
     '--xlsx',
     'joined.xlsx',
   );
   const check = await ok('--check', 'joined.xlsx');
   assert.deepEqual(doc.ask_selectors, check.ask_selectors);
+  const plain = await ok(
+    '1=joined.json',
+    '--confirm',
+    'A',
+    '--xlsx',
+    'joined-plain.xlsx',
+  );
+  const relabelled = await ok(
+    '--check',
+    'joined-plain.xlsx',
+    '--owner-labels',
+    'joined-words.json',
+  );
+  assert.deepEqual(relabelled.ask_selectors, doc.ask_selectors);
+  assert.deepEqual(
+    rowsOf(plain, 'ask_selectors').map((r) => r.from),
+    [
+      { table: 'confirmed', index: 0 },
+      { table: 'confirmed', index: 0 },
+    ],
+  );
   assert.deepEqual(
     rowsOf(doc, 'ask_selectors').map((r) => [r.layer, r.hex, r.owner_label]),
     [
