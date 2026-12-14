@@ -171,7 +171,7 @@ export interface ColourDisplay {
   colourWithin: number;
 }
 
-function selectorFields(
+export function selectorFields(
   selector: string,
   { owner, colourWithin }: ColourDisplay,
   layerOnly = false,
@@ -212,27 +212,39 @@ function selectorFields(
   };
 }
 
-// A system can join selectors with '+'. Layer names can contain '+' too,
-// so only split after a complete colour selector. A display dictionary
-// must never change the number of selectors or their identities.
-export function selectorList(
-  selector: string,
-  display: ColourDisplay,
-  { system, layer }: { system?: boolean; layer?: string } = {},
-) {
-  if (selector === layer) return [selectorFields(selector, display, true)];
-  if (!system || !selector.includes('+'))
-    return [selectorFields(selector, display)];
+// Layer names can contain '+'. Use the boundaries resolved on the sheet.
+// Older summaries only let us split after a complete colour selector.
+export function systemSelectors(selector: string, saved?: unknown): string[] {
+  if (!selector.includes('+')) return [selector];
+  if (
+    Array.isArray(saved) &&
+    saved.every((p) => typeof p === 'string' && p.trim()) &&
+    saved.join('+') === selector
+  )
+    return saved.map((p) => p.trim());
   const parts = selector.split('+');
-  const fields = [];
+  const selectors = [];
   let first = 0;
   for (const [i, part] of parts.entries()) {
     if (i < parts.length - 1 && selectorParts(part).color === null) continue;
     const item = parts.slice(first, i + 1).join('+');
-    fields.push(selectorFields(item.trim(), display));
+    selectors.push(item.trim());
     first = i + 1;
   }
-  return fields;
+  return selectors;
+}
+
+export function selectorList(
+  selector: string,
+  display: ColourDisplay,
+  {
+    system,
+    layer,
+    parts,
+  }: { system?: boolean; layer?: string; parts?: unknown } = {},
+) {
+  const selectors = system ? systemSelectors(selector, parts) : [selector];
+  return selectors.map((s) => selectorFields(s, display, s === layer));
 }
 
 export type AskSelector = {

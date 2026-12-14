@@ -3960,7 +3960,11 @@ export async function summary(input: CommandInput): Promise<string> {
     );
     if (tagRuns.size >= LABEL_RUNS) continue;
     s.asked = `labels on ${runs.length} of its runs, under ${LABEL_RUNS}, on a colour the legend does not list: bill asks the owner and keeps it out of the totals until --confirm '${group}'`;
+    const parts = selector.includes('+')
+      ? flagged.find((f) => f.spec === selector)?.selectors
+      : undefined;
     askedEvidence.set(s, {
+      ...(parts ? { selector_parts: parts } : {}),
       labels: labelsOf(group, selector),
       labels_name: labelsNameOf(selector),
       labelled_m: labelledOf(group),

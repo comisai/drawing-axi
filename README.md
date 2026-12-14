@@ -434,6 +434,7 @@ Beyond the displayed lines, `answer_row` is null. Keep the questions listed in `
 Use `from.table` and the zero-based `from.index` in the stamped JSON to find the metres.
 For example, the same code and length can appear in both `unassigned` and `excluded_runs`.
 Several selectors can point to the same row. Count that length once.
+For a joined `--system` that needs confirmation, `summary --save` keeps the original `selector_parts` so a plus sign in a layer name stays literal. With older summaries, `bill` can only split after a complete colour selector.
 If the selector table would push `bill --full` over the output limit, `ask_selectors_in_workbook` gives its row count. Read the table with `bill --check` without `--full`.
 A code can cover several selectors, for example two line styles on one layer.
 The stamp covers the selectors and the answer.

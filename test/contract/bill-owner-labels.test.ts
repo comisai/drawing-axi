@@ -587,6 +587,70 @@ it('keeps individual colours in a joined system and preserves plus signs in laye
   );
 });
 
+it('preserves a bare layer ending in a style word through confirmation', async () => {
+  const layer = 'Top Solid';
+  save(
+    'literal-layer.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      excluded_runs: [],
+      unassigned: [
+        {
+          layer,
+          selector: layer,
+          length_m: 12,
+          labels: 'T1-Ø40; T1-Ø50',
+          run_labels: [{ label: 'T1-Ø40' }, { label: 'T1-Ø50' }],
+          label_runs: [[0, 1]],
+        },
+      ],
+    }),
+  );
+  save('layer-labels.json', { layers: { Top: 'other', [layer]: 'upper' } });
+  const doc = await ok(
+    '1=literal-layer.json',
+    '--assign',
+    `${layer}=A`,
+    '--confirm',
+    'A',
+    '--owner-labels',
+    'layer-labels.json',
+    '--xlsx',
+    'literal-layer.xlsx',
+  );
+  const check = await ok(
+    '--check',
+    'literal-layer.xlsx',
+    '--owner-labels',
+    'layer-labels.json',
+  );
+  assert.deepEqual(doc.ask_selectors, check.ask_selectors);
+  const [s] = rowsOf(doc, 'ask_selectors');
+  assert.deepEqual(s?.from, { table: 'confirmed', index: 0 });
+  assert.equal(s?.layer, layer);
+  assert.equal(s?.purpose, 'upper');
+});
+
+it('escapes characters outside XML in the JSON while preserving the selector', async () => {
+  const selector = 'L\uffff@#ff0000';
+  save(
+    'xml.json',
+    seal({
+      ...sheet,
+      tag_series: [],
+      excluded_runs: [],
+      unassigned: [{ selector, length_m: 12 }],
+    }),
+  );
+  await ok('1=xml.json', '--xlsx', 'xml.xlsx');
+  const raw = readAnswer(book('xml.xlsx').properties) ?? '';
+  assert.doesNotMatch(raw, /[\ufffe\uffff]/u);
+  assert.equal(JSON.parse(raw).ask_selectors[0].selector, selector);
+  const check = await ok('--check', 'xml.xlsx');
+  assert.equal(rowsOf(check, 'ask_selectors')[0]?.selector, selector);
+});
+
 it('keeps a gap for a joined selector outside the palette', async () => {
   const selector = 'A@#007ca5+B@#ff0000';
   save(

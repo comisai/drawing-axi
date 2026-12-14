@@ -52,7 +52,8 @@ import {
   COLOUR_WITHIN,
   type ColourDisplay,
   colourNames,
-  selectorList,
+  selectorFields,
+  systemSelectors,
 } from './owner-labels.ts';
 import { captionWords, placedZeroOf } from './placed-zero.ts';
 
@@ -480,6 +481,7 @@ export interface AnswerInput extends ColourDisplay {
   confirmed?: ReadonlyArray<{
     system: string;
     code: string;
+    layer?: string | undefined;
     selectors: ReadonlySet<string>;
     floors: Array<[string, number]>;
   }>;
@@ -531,22 +533,18 @@ export function answerOf(a: AnswerInput): Answer {
     from: AskSelector['from'],
     answerRow: number | null = lines.length + 1,
     fallback = code,
-    source: { system?: boolean; layer?: string } = {},
+    layer?: string,
   ) => {
     const names = new Set<string>();
-    const seen = new Set<string>();
     for (const selector of selectors) {
-      for (const fields of selectorList(selector, a, source)) {
-        if (seen.has(fields.selector)) continue;
-        seen.add(fields.selector);
-        askSelectors.push({
-          code,
-          ...(from ? { from } : {}),
-          answer_row: answerRow,
-          ...fields,
-        });
-        if (fields.owner_label) names.add(fields.owner_label);
-      }
+      const fields = selectorFields(selector, a, selector === layer);
+      askSelectors.push({
+        code,
+        ...(from ? { from } : {}),
+        answer_row: answerRow,
+        ...fields,
+      });
+      if (fields.owner_label) names.add(fields.owner_label);
     }
     return names.size ? [...names].join(' / ') : fallback;
   };
@@ -607,7 +605,6 @@ export function answerOf(a: AnswerInput): Answer {
     key,
     leftOut: [] as string[],
     selectors: new Set<string>(),
-    system: false,
     layer: '',
   });
   const byCode = new Map<string, ReturnType<typeof fresh>>();
@@ -623,8 +620,10 @@ export function answerOf(a: AnswerInput): Answer {
           : codeOf(selector);
       const e = byCode.get(code) ?? fresh(a.keyOf(u));
       byCode.set(code, e);
-      e.selectors.add(selector);
-      e.system ||= !!text(u.asked_as);
+      if (text(u.asked_as)) {
+        for (const part of systemSelectors(selector, u.selector_parts))
+          e.selectors.add(part);
+      } else e.selectors.add(selector);
       if (layer === selector) e.layer = layer;
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
       // A legend row the summary's --legend box left out draws this line.
@@ -652,7 +651,6 @@ export function answerOf(a: AnswerInput): Answer {
       question: questionOf.get(e.key) ?? null,
       leftOut: e.leftOut,
       selectors: e.selectors,
-      system: e.system,
       layer: e.layer,
     }))
     .filter((c) => c.floors.length)
@@ -709,7 +707,7 @@ export function answerOf(a: AnswerInput): Answer {
       { table: 'unassigned', index },
       index < MAX_LINES ? lines.length + 1 : null,
       c.code,
-      c,
+      c.layer,
     );
     if (index >= MAX_LINES) continue;
     colourLine('ask', c.code, c.floors, (amounts) =>
@@ -731,7 +729,7 @@ export function answerOf(a: AnswerInput): Answer {
       { table: 'unassigned_labelled', index },
       index < MAX_LINES ? lines.length + 1 : null,
       c.code,
-      c,
+      c.layer,
     );
     if (index >= MAX_LINES) continue;
     colourLine('note', c.code, c.floors, (amounts) =>
@@ -1057,11 +1055,14 @@ export function answerOf(a: AnswerInput): Answer {
       lines.length + 1,
       selector,
     );
-    line(
-      'ask',
+    const start = `${phrase('What are the')} ${count} ${phrase('framed pieces in')} ${name} (${phrase(inner)}, `;
+    const dimensions = `${width} ${phrase('m wide')}, ${round(m, 3)} m)?`;
+    lines.push({
+      kind: 'ask',
       code,
-      `${phrase('What are the')} ${count} ${phrase('framed pieces in')} ${name} (${phrase(inner)}, ${width} ${phrase('m wide')}, ${round(m, 3)} m)?`,
-    );
+      text: start + dimensions,
+      ...(a.owner ? { feet: start + feetText(dimensions) } : {}),
+    });
     mustAsk.push(code);
   }
   const aside = a.sheets.flatMap((s) =>
@@ -1129,7 +1130,7 @@ export function answerOf(a: AnswerInput): Answer {
       { table: 'confirmed', index },
       lines.length + 1,
       c.code,
-      { system: true },
+      c.layer,
     );
     colourLine('ask', c.system, c.floors, (amounts) =>
       w.confirmed(c.system, name, amounts),
@@ -1408,7 +1409,19 @@ export function answerOf(a: AnswerInput): Answer {
     ...(askSelectors.length ? { ask_selectors: askSelectors } : {}),
     lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
   });
-  return { rows: lines, json, buildingM, mustAsk, askSelectors, placedZero };
+  // Preserve the exact selector in JSON while keeping the XML property valid.
+  const xmlSafe = json.replace(
+    /[\ufffe\uffff]/g,
+    (ch) => `\\u${ch.charCodeAt(0).toString(16)}`,
+  );
+  return {
+    rows: lines,
+    json: xmlSafe,
+    buildingM,
+    mustAsk,
+    askSelectors,
+    placedZero,
+  };
 }
 
 /**

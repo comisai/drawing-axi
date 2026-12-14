@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `bill` links every selector behind a colour question or note to its measurements. The stamped answer includes all palette names in `colour_names`. Each selector separates `colour_name` from the layer’s `purpose`.
+  - When a joined system needs confirmation, `summary --save` keeps the selector boundaries read from the sheet. This preserves plus signs inside layer names.
   - **Output that changes** – `ask_selectors` now includes notes without `--owner-labels`. Follow the one-based `answer_row` and read the line’s `kind` before asking a question. Beyond the displayed lines the link is null. Use `from.table` and zero-based `from.index` for metres. The questions and `must_ask` stay the same.
 - `--owner-labels` accepts a `palette` of replacement or additional swatches. Set `--colour-within` to control naming distance in 8-bit RGB.
   - **Output that changes** – Unassigned, selector records and owner wording can now name orange, brown, purple, pink and more shades of grey. Beyond the default distance of 128 the colour stays unnamed. Use 0 for exact swatches or 442 to always use the nearest.

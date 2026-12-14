@@ -309,13 +309,18 @@ it('keeps single plan callouts and asks separately about distinct widths', async
   assert.equal(new Set(answer.must_ask).size, 2);
   writeFileSync(
     join(dir, 'words.json'),
-    JSON.stringify({ words: { 'framed pieces': 'capped lengths' } }),
+    JSON.stringify({
+      colours: { blue: 'Level 3 m' },
+      words: { 'framed pieces': 'capped lengths' },
+    }),
   );
-  await run(
+  const local = await run(
     'bill',
     '1=s.json',
     '--xlsx',
     'local.xlsx',
+    '--units',
+    'ft',
     '--owner-labels',
     'words.json',
     '--lang',
@@ -325,4 +330,7 @@ it('keeps single plan callouts and asks separately about distinct widths', async
     readWorkbookValues(readFileSync(join(dir, 'local.xlsx'))).properties,
   );
   assert.ok(stamp?.includes('capped lengths'));
+  assert.ok(
+    rowsOf(local, 'answer').some((r) => /Level 3 m.*ft/.test(String(r.text))),
+  );
 });

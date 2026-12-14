@@ -106,6 +106,7 @@ import {
   colourWithinOf,
   ownerLabels,
   selectorList,
+  systemSelectors,
 } from './owner-labels.ts';
 import { ANSWER, billCheck, stampedWorkbook } from './stamp.ts';
 import { bands } from './workbook-bands.ts';
@@ -1114,6 +1115,7 @@ function askedApart(
         ...rows(s.doc, 'unassigned'),
         ...asked.map((y) => ({
           selector: text(y.selector),
+          selector_parts: y.selector_parts,
           length_m: num(y.length_m),
           runs: num(y.runs),
           share_pct: Math.round((num(y.length_m) / measured) * 100),
@@ -3657,6 +3659,7 @@ export async function bill(input: CommandInput): Promise<string> {
     if (!resembledKeys.has(filed.key) || !by) resembledKeys.set(filed.key, by);
   };
   const filedSelectors = new Map<string, Set<string>>();
+  const filedLayers = new Map<string, string>();
   const sumFails: string[] = [];
   for (const s of sheets) {
     if (!s.measured) continue;
@@ -3689,7 +3692,12 @@ export async function bill(input: CommandInput): Promise<string> {
       if (!filed) continue;
       noteResembled(filed, u, s.doc);
       const selectors = filedSelectors.get(filed.key) ?? new Set<string>();
-      selectors.add(text(u.selector));
+      const selector = text(u.selector);
+      if (u.layer === selector) filedLayers.set(filed.key, selector);
+      if (text(u.asked_as)) {
+        for (const part of systemSelectors(selector, u.selector_parts))
+          selectors.add(part);
+      } else selectors.add(selector);
       filedSelectors.set(filed.key, selectors);
       const line = lineOf(s.floor, filed.system, w.unsized, filed.key);
       line.length += num(u.length_m);
@@ -4922,7 +4930,10 @@ export async function bill(input: CommandInput): Promise<string> {
   // Unassigned colours: each sheet's, in no total.
   const unassigned: Cell[][] = [];
   const boxedUnassigned: Cell[][] = [];
-  const selectorSources = new Map<number, { system: boolean; layer: string }>();
+  const selectorSources = new Map<
+    number,
+    { system: boolean; layer: string; parts: unknown }
+  >();
   let unassignedAll = 0;
   let unassignedStyles = false;
   const colours = new Set<string>();
@@ -4939,6 +4950,7 @@ export async function bill(input: CommandInput): Promise<string> {
         selectorSources.set(unassigned.length, {
           system: !!text(u.asked_as),
           layer: text(u.layer),
+          parts: u.selector_parts,
         });
       unassigned.push([
         s.floor,
@@ -5409,14 +5421,14 @@ export async function bill(input: CommandInput): Promise<string> {
           .map((y) => ({
             floor: s.floor,
             key: rowKey(y),
-            selector: text(y.selector),
+            selectors: systemSelectors(text(y.selector), y.selector_parts),
           })),
       );
       const on = new Set(asked.map((a) => a.floor));
       return {
         system,
         code: asked[0]?.key ?? system,
-        selectors: new Set(asked.map((a) => a.selector).filter(Boolean)),
+        selectors: new Set(asked.flatMap((a) => a.selectors).filter(Boolean)),
         floors: floors
           .filter((floor) => on.has(floor))
           .map((floor): [string, number] => [
@@ -5428,6 +5440,7 @@ export async function bill(input: CommandInput): Promise<string> {
     ...[...heldTargets, ...refiled, ...lowered].map(({ key, system }) => ({
       system,
       code: hexOf(key) ?? key,
+      layer: filedLayers.get(key),
       selectors: filedSelectors.get(key) ?? new Set([key]),
       floors: floors.map((floor): [string, number] => [
         floor,

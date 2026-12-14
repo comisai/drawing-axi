@@ -153,6 +153,42 @@ for (const o of conventions()) {
     assert.deepEqual(relabelled.ask_selectors, selectors);
   });
 
+  it(`retains the sheet's split between bare and coloured layers ${JSON.stringify(o)}`, async () => {
+    const { bill, doc } = await samples(
+      o,
+      [
+        [0xff0000, 'End'],
+        [0x800080, 'A+B'],
+      ],
+      1,
+      'X=A+B+End@#ff0000',
+    );
+    const system = doc.systems.find(
+      (row: { system: string }) => row.system === 'X',
+    );
+    assert.equal(system.length_m, 4);
+    assert.deepEqual(system.selector_parts, ['A+B', 'End@#ff0000']);
+    for (const confirmed of [false, true]) {
+      const a = await bill(
+        confirmed ? { layers: { 'A+B': 'upper' } } : undefined,
+        '--ask-over',
+        '0',
+        ...(confirmed ? ['--confirm', 'X'] : []),
+      );
+      const table = confirmed ? 'confirmed' : 'unassigned';
+      const selectors = rowsOf(a, 'ask_selectors');
+      assert.deepEqual(
+        selectors.map((s) => [s.layer, s.hex, s.from]),
+        [
+          ['A+B', null, { table, index: 0 }],
+          ['End', '#ff0000', { table, index: 0 }],
+        ],
+      );
+      assert.equal(selectors[0]?.purpose, confirmed ? 'upper' : null);
+      assert.equal(a[table][0].floors[0].m, 4);
+    }
+  });
+
   it(`keeps all 26 notes and sums the unlabelled sample ${JSON.stringify(o)}`, async () => {
     const inks = Array.from({ length: 26 }, (_, i) => 0xe01010 + i * 0x400);
     const { bill } = await samples(o, [...inks, 0x008080], 26);
@@ -310,11 +346,20 @@ async function samples(
   o: SheetOptions,
   inks: Parameters<typeof colourSamples>[1],
   labelled = 0,
+  system?: string,
 ) {
   const { dir, run, read } = accuracyCli();
   const { pdf, legend } = colourSamples(o, inks, labelled);
   writeFileSync(join(dir, 'lines.pdf'), pdf);
-  await run('summary', 'lines.pdf', '--legend', legend, '--save', 'lines.json');
+  await run(
+    'summary',
+    'lines.pdf',
+    '--legend',
+    legend,
+    ...(system ? ['--system', system] : []),
+    '--save',
+    'lines.json',
+  );
   const doc = read('lines.json');
   const bill = async (owner?: object, ...options: string[]) => {
     writeFileSync(join(dir, 'sample.json'), JSON.stringify(seal(doc)));
