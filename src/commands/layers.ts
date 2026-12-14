@@ -89,6 +89,7 @@ export function layers(
   input: CommandInput,
   page?: OpenedSheet,
   scaleSheet?: OpenedSheet['sheet'],
+  contested?: ReadonlySet<Label>,
 ): string {
   const by = str(input.values, 'by')?.toLowerCase();
   if (by !== undefined && !['color', 'colour', 'style', 'fill'].includes(by))
@@ -282,6 +283,7 @@ export function layers(
     const labels = sheet.labels.filter(
       (l) =>
         !skip.has(l) &&
+        !contested?.has(l) &&
         within(area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2) &&
         pipeLabel(l.text, systems),
     );

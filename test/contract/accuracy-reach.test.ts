@@ -3,8 +3,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { it } from 'node:test';
 import { accuracyCli } from '../accuracy-cli.ts';
-import { chamberLegs, conventions, reachSheet } from '../fixtures/accuracy.ts';
+import {
+  chamberLegs,
+  conventions,
+  reachSheet,
+  tagSet,
+} from '../fixtures/accuracy.ts';
 import { buildPdf, type Comment, Content, turnPage } from '../fixtures/pdf.ts';
+import { band, swatchKey } from '../fixtures/sample.ts';
 import { readWorkbook, records } from '../fixtures/xlsx.ts';
 
 const args = ['measure', 'p.pdf', '--group', 'G=ROUTE', '--save', 'm.json'];
@@ -445,4 +451,131 @@ it('keeps the measured gaps learned only on a second counted plan', async () => 
   );
   assert.equal(doc.sized_by[0].off_mm, 5);
   assert.equal(doc.sized_by[0].labelled_m, 15);
+});
+
+for (const leader of [false, true])
+  it(`does not file a band colour by contested labels picked up in the fill lookup (leader=${leader})`, async () => {
+    const { dir, run, read } = accuracyCli();
+    const c = new Content();
+    const comments: Comment[] = [];
+    const m = 720 / 25.4;
+    c.layer('Key');
+    swatchKey(c, 0x008c33, 500, 40);
+    swatchKey(c, 0xff7f00, 500, 92);
+    c.end();
+    for (const [i, size] of ['Ø90', 'Ø110'].entries()) {
+      const y = 120 + 130 * i;
+      const y0 = y + (2 * 72) / 25.4,
+        y1 = y0 + 6;
+      const other = y1 + (2.5 * 72) / 25.4;
+      c.layer('FIRST').pen(0x0040d9, 0.1);
+      band(c, 100, y, 100 + 10 * m, y, 0.1 * m);
+      c.end().layer('SECOND').pen(0xce0033, 0.1);
+      band(c, 100, other, 100 + 10 * m, other, 0.1 * m);
+      c.end();
+      if (leader) c.grey(0, 0.2).line(165, y - 24, 185, y + 8);
+      comments.push({
+        text: `Q-${size}`,
+        x0: 135,
+        x1: 165,
+        y0: leader ? y - 30 : y0,
+        y1: leader ? y - 24 : y1,
+      });
+    }
+    c.grey(0).text('1:100', 450, 350, 8);
+    writeFileSync(
+      join(dir, 'p.pdf'),
+      buildPdf([{ width: 760, height: 420, content: c, comments }]),
+    );
+    await run('layers', 'p.pdf', '--by', 'fill', '--save', 'l.json');
+    const fill = read('l.json').not_in_legend;
+    assert.ok(
+      fill?.some((r: { labels: unknown[] }) => r.labels.length === 2),
+      JSON.stringify(read('l.json')).slice(0, 1200),
+    );
+    await run('summary', 'p.pdf', '--reach', '3', '--save', 's.json');
+    const s = read('s.json');
+    assert.equal(s.unplaced.length, 2);
+    for (const row of s.unplaced) assert.equal(row.runs.length, 2);
+    assert.equal(s.unassigned.length, 2);
+    await run('bill', '1=s.json', '--xlsx', 'out.xlsx');
+    const rows = records(
+      readWorkbook(readFileSync(join(dir, 'out.xlsx'))),
+      'Bill',
+    );
+    assert.ok(
+      !rows.some((r) => r.quantity === 20),
+      JSON.stringify(rows).slice(0, 450),
+    );
+    for (const row of s.unassigned) assert.doesNotMatch(row.labels, /Q-/);
+  });
+
+it('uses the same fixed sizing reach for the whole plan in the exclusion share check', async () => {
+  const { dir, run } = accuracyCli();
+  const m = 720 / 25.4;
+  const c = new Content()
+    .layer('ROUTE')
+    .pen(0x0040d9, 1)
+    .line(100, 100, 100 + 12 * m, 100)
+    .line(100, 250, 100 + 8 * m, 250)
+    .end()
+    .grey(0)
+    .text('1:100', 450, 350, 8);
+  const y0 = 250 + (3 * 72) / 25.4;
+  const comments = [{ text: 'Ø125-2%', x0: 135, x1: 165, y0, y1: y0 + 6 }];
+  writeFileSync(
+    join(dir, 'p.pdf'),
+    buildPdf([{ width: 600, height: 420, content: c, comments }]),
+  );
+  await assert.rejects(
+    run(
+      ...summary,
+      '--reach',
+      '4',
+      '--main-view',
+      '50,50,480,330',
+      '--exclude',
+      '90,95,450,105',
+    ),
+    /leave out 60% of G/,
+  );
+});
+
+it('replays the large tag reach accepted by earlier summaries', async () => {
+  const { dir, run, read } = accuracyCli();
+  const s = tagSet(first, {
+    series: 'V',
+    numbers: [1, 2, 3],
+    onBoth: [],
+    shared: [],
+    sizes: true,
+  });
+  writeFileSync(join(dir, 'p.pdf'), s.floor);
+  await run(
+    'summary',
+    'p.pdf',
+    '--legend',
+    s.legends[0],
+    '--reach',
+    '60',
+    '--remember',
+    '--save',
+    's.json',
+  );
+  const original = read('s.json');
+  assert.ok(original.tag_series.length);
+  await run('summary', 'p.pdf', '--again', 's.json', '--save', 'again.json');
+  assert.deepEqual(read('again.json').tag_series, original.tag_series);
+  assert.equal(read('again.json').settings.reach_mm, 60);
+});
+
+it('suggests a fixed reach that preserves the learned placements', async () => {
+  const { dir, run, read } = accuracyCli();
+  const s = reachSheet(first, [2, 5, 5, 5]);
+  writeFileSync(join(dir, 'p.pdf'), s.pdf);
+  const doc = await run(...args);
+  assert.equal(read('m.json').groups[0].sized_m, 3 * s.length);
+  assert.match(String(doc.size_labels), /Try --reach 5 /);
+  await run(...args, '--reach', '5');
+  assert.equal(read('m.json').groups[0].sized_m, 4 * s.length);
 });

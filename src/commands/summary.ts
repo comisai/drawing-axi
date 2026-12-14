@@ -1360,7 +1360,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // A size written alone sizes a run when it lies on that run and on no
   // other (basis plain). measure leaves it out unless --plain is given.
   const sizing: Values = { 'plain-one': true };
-  reachOptions(input.values);
+  reachOptions(input.values, true);
   for (const key of [
     'size-same',
     'size-margin',
@@ -1377,6 +1377,7 @@ export async function summary(input: CommandInput): Promise<string> {
   // record is kept in memory. A command that cannot answer leaves a gap.
   const gaps: string[] = [];
   const countedLayers = new Set<number>();
+  const contested = new Set<Label>();
   const run = async (
     command: (i: CommandInput) => string | Promise<string>,
     values: Values,
@@ -1405,13 +1406,11 @@ export async function summary(input: CommandInput): Promise<string> {
       // another process replaces the PDF while this summary is running.
       if (command === area && inTime()) area(nested, sourcePage);
       else if (command === measure)
-        measure(
-          nested,
-          pipePage,
-          sheet,
-          countLayers && skipped.length ? countedLayers : undefined,
-        );
-      else if (command === layers) layers(nested, pipePage, sheet);
+        measure(nested, pipePage, sheet, {
+          ...(countLayers && skipped.length ? { countedLayers } : {}),
+          ...(countLayers ? { contested } : {}),
+        });
+      else if (command === layers) layers(nested, pipePage, sheet, contested);
       else await command(nested);
     } catch (error) {
       if (
@@ -1708,9 +1707,8 @@ export async function summary(input: CommandInput): Promise<string> {
   const hasBands =
     bandsOf(clipStrokes(sheet.strokes, { region: null, exclude: excluded }))
       .length > 0;
-  const fillDoc = hasBands
-    ? await run(layers, { by: 'fill', exclude: excludeFlags }, 'fill')
-    : null;
+  const fill = () => run(layers, { by: 'fill', exclude: excludeFlags }, 'fill');
+  let fillDoc = hasBands ? await fill() : null;
 
   // The systems: each legend line in its colour, then each other colour.
   const taken = new Set<string>();
@@ -2106,6 +2104,7 @@ export async function summary(input: CommandInput): Promise<string> {
             {
               group: groups,
               bands: wholeBands,
+              ...sizing,
               exclude: [...legendBoxes, ...viewBoxes],
             },
             'whole measure',
@@ -2522,6 +2521,9 @@ export async function summary(input: CommandInput): Promise<string> {
   const measuredM = lengthOf(assigned(allGroups)) + lengthOf(apartGroups);
   const shareOf = (m: number): number =>
     measuredM ? Math.round((m / measuredM) * 100) : 0;
+  // Do not let the separate colour lookup put a refused size back in
+  // the bill. Exclude just those occurrences from the colour evidence.
+  if (hasBands && contested.size) fillDoc = await fill();
   // What is written on a colour, anywhere on the sheet: every size label
   // `measure` placed along its runs, on the plan and on a second plan at its
   // own scale (the reach that gives labelled_m), most written first, and the

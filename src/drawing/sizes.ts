@@ -554,6 +554,7 @@ export function sizeRuns(
   const candidates = guard ? [...labels, ...guard.extra] : labels;
   const disputed = new Map<SizedRun, SizeLabel[]>();
   const refused = new Set<SizeLabel>();
+  const placedOn = new Map<SizeLabel, SizedRun>();
   for (const [at, label] of candidates.entries()) {
     const rank = { best: Infinity, next: Infinity };
     const voting = at < labels.length;
@@ -686,6 +687,7 @@ export function sizeRuns(
     }
     if (placed) placed.count++;
     const run = out[best] as SizedRun;
+    placedOn.set(label, run);
     if (run.placed) run.placed.push(label.text);
     else run.placed = [label.text];
     const tally = votes[best] as Map<string, Vote>;
@@ -754,7 +756,10 @@ export function sizeRuns(
     };
   }
   const belongs = (e: Evidence, run: SizedRun) => {
-    if (e.score !== e.rank.best) return false;
+    // A placed label belongs to its eligible pipe even if an ineligible
+    // one (for instance a different system) lies closer to the text.
+    const owner = placedOn.get(e.label);
+    if (owner ? owner !== run : e.score !== e.rank.best) return false;
     const end = guard?.ledCaptions?.get(e.label);
     return !end || alongFit(end, run, options.reach) < Infinity;
   };
@@ -825,17 +830,15 @@ export function sizeRuns(
     }
 
   const touch = options.touch ?? 3;
-  const source = new Map<SizedRun, string>();
+  const source = new Map<SizedRun, SizedRun>();
   if (options.carry)
     for (const run of out)
       if (run.size && run.basis === 'label' && run.label && slopeOf(run.label))
-        source.set(run, run.label);
+        source.set(run, run);
   // Coded runs can also meet a chamber at a true connection. Only
   // slope labels can carry across a gap or past a branch.
   const carry = source.size ? options.carry : undefined;
-  const chambers = out.some((r) => r.basis === 'label')
-    ? options.carry
-    : undefined;
+  const chambers = options.carry;
   interface Link {
     run: SizedRun;
     gap: boolean;
@@ -926,7 +929,7 @@ export function sizeRuns(
     for (const [run, links] of graph) {
       if (run.size || run.conflict) continue;
       const sizes = new Set<string>();
-      let slope: string | undefined;
+      let slope: SizedRun | undefined;
       let direct = false;
       const through = !!carry && links.some((e) => !e.tee);
       for (const edge of links) {
@@ -964,7 +967,7 @@ export function sizeRuns(
         run.basis = direct ? 'neighbour' : 'along';
         if (slope) {
           source.set(run, slope);
-          if (!direct) run.label = slope;
+          if (!direct) run.label = slope.label;
         }
       });
     }
@@ -1003,9 +1006,18 @@ export function sizeRuns(
         });
       const from = support(left, right),
         to = support(right, left);
-      const first = from[0]?.run,
-        last = to[0]?.run;
-      if (!first?.size || !last || first === last) continue;
+      // A slope may reach both ends around a loop. Require two written
+      // sources, even when their wording is identical. Every other inlet
+      // (including those sized by width) must still agree.
+      const written = (edges: Link[]) =>
+        edges
+          .map((e) => source.get(e.run) ?? e.run)
+          .filter((r) => r.basis === 'label' && r.label);
+      const starts = written(from),
+        finishes = written(to);
+      const last = finishes.find((r) => r !== starts[0]) ?? finishes[0];
+      const first = starts.find((r) => r !== last);
+      if (!first?.size || !first.label || !last?.label) continue;
       const size = first.size;
       const sizes = new Set([...from, ...to].map((e) => e.run.size as string));
       // Nominal matches need not be transitive. Check every pair, not
@@ -1022,10 +1034,7 @@ export function sizeRuns(
         evidence.get(run)?.some((e) => belongs(e, run) && !agrees(e.label.size))
       )
         continue;
-      const a = source.get(first) ?? first.label,
-        b = source.get(last) ?? last.label;
-      if (!a || !b) continue;
-      run.proposal = { size, labels: [a, b] };
+      run.proposal = { size, labels: [first.label, last.label] };
     }
     if (chambers.agree)
       for (const run of out)

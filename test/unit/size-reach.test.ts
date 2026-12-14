@@ -273,3 +273,76 @@ it('does not turn two feeders at one chamber into support at both ends of a shor
     ['Ø80', 'Ø80'],
   );
 });
+
+it('does not let a placed slope veto a nearer pipe that rejects slopes', () => {
+  const runs = [segment(0, 0, 100, 0), segment(0, 12, 100, 12, 1)];
+  const labels = [
+    { ...vote('Ø50', 30, -3), text: 'W-Ø50', code: 'W' },
+    vote('Ø125', 70, 5),
+  ];
+  const sized = sizeRuns(runs, labels, { ...policy, codes: ['W', null] });
+  assert.deepEqual(
+    sized.map((r) => r.size),
+    ['Ø50', 'Ø125'],
+  );
+});
+
+it('requires independent labels when a slope travels both ways around a loop', () => {
+  const runs = [
+    segment(0, 100, 100, 100),
+    segment(0, 0, 0, 100),
+    segment(100, 0, 100, 100),
+    segment(0, 0, 100, 0),
+  ];
+  const options = {
+    ...policy,
+    carry: {
+      ...policy.carry,
+      stopped: (_r: GroupedRun, _x: number, y: number) => y === 100,
+    },
+  };
+  const labels = [vote('Ø110', 50, -3)];
+  const one = sizeRuns(runs, labels, options);
+  assert.deepEqual(
+    one.map((r) => r.size),
+    [null, 'Ø110', 'Ø110', 'Ø110'],
+  );
+  assert.equal(one[0]?.proposal, undefined);
+  const two = sizeRuns(runs, [...labels, vote('Ø110', 103, 50, true)], options);
+  assert.deepEqual(two[0]?.proposal?.labels, [
+    labels[0]?.text,
+    labels[0]?.text,
+  ]);
+});
+
+it('stops a width at a chamber whether another system has a written size or not', () => {
+  for (const unrelated of [false, true]) {
+    const runs = [leg, { ...segment(-100, 0, 0, 0), width: 3 }];
+    if (unrelated) runs.push(segment(0, 200, 100, 200, 1));
+    const sized = sizeRuns(
+      runs,
+      unrelated ? [vote('Ø125', 50, 203, false, true)] : [],
+      { ...policy, bandSize: () => 'Ø110' },
+    );
+    assert.equal(sized[1]?.size, 'Ø110');
+    assert.equal(sized[0]?.size, null);
+  }
+});
+
+it('keeps agreeing written inlets when an extra width also agrees', () => {
+  const width = { ...segment(-100, 0, 0, 0), width: 3 };
+  const left = segment(0, -90, 0, 0),
+    right = segment(100, 0, 100, 90);
+  const labels = [vote('Ø110', -3, -50, true), vote('Ø110', 103, 50, true)];
+  for (const runs of [
+    [leg, width, left, right],
+    [leg, left, right, width],
+  ]) {
+    const sized = sizeRuns(runs, labels, { ...policy, bandSize: () => 'Ø110' });
+    assert.equal(sized[0]?.size, 'Ø110');
+    assert.deepEqual(
+      sized[0]?.proposal?.labels,
+      labels.map((l) => l.text),
+    );
+  }
+});
