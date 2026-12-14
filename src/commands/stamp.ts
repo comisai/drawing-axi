@@ -14,7 +14,7 @@
 // Formatting is not in the stamp: widths, fonts and fills may change.
 
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import type { CommandInput } from '../cli/table.ts';
 import { storeysOfKey } from '../drawing/storeys.ts';
 import { AxiError, usage } from '../errors.ts';
@@ -33,6 +33,7 @@ import {
   PropertiesTooLarge,
   readWorkbookValues,
   type SheetValues,
+  WorkbookTooLarge,
   type WorkbookValues,
 } from '../output/xlsx-read.ts';
 import type { Answer } from './answer.ts';
@@ -130,23 +131,18 @@ export const stampOf = (sheets: SheetValues[], answer?: string): string =>
 const sheetStampOf = (s: SheetValues): string =>
   sha(values(s)).slice(0, SHEET_HEX);
 
-/**
- * The workbook of these tables, stamped as the one `by` wrote. The stamp is
- * taken from the cells as the workbook itself holds them, read back, so a
- * check reads them the same way.
- */
+// Reserve the fixed-width hex digests. This lets us count every property
+// before building or reading back any potentially large worksheet.
 function stampProperties(
   tables: Table[],
   by: Writer,
   answer: string | undefined,
-  options: WorkbookOptions,
 ): Array<[string, string]> {
-  const { sheets } = readWorkbookValues(workbook(tables, [], options));
   return [
-    [STAMP, stampOf(sheets, answer)],
-    ...sheets.map(
+    [STAMP, '0'.repeat(STAMP_HEX)],
+    ...tables.map(
       (s, i) =>
-        [`${SHEET_STAMP}${i + 1}`, `${sheetStampOf(s)} ${s.name}`] as [
+        [`${SHEET_STAMP}${i + 1}`, `${'0'.repeat(SHEET_HEX)} ${s.name}`] as [
           string,
           string,
         ],
@@ -156,15 +152,33 @@ function stampProperties(
   ];
 }
 
+// Read the cells back so verification sees exactly the values we stamp.
+function writeStamped(
+  tables: Table[],
+  properties: Array<[string, string]>,
+  answer: string | undefined,
+  options: WorkbookOptions,
+) {
+  const { sheets } = readWorkbookValues(workbook(tables, [], options));
+  properties[0] = [STAMP, stampOf(sheets, answer)];
+  for (const [i, s] of sheets.entries())
+    properties[i + 1] = [
+      `${SHEET_STAMP}${i + 1}`,
+      `${sheetStampOf(s)} ${s.name}`,
+    ];
+  return workbook(tables, properties, options);
+}
+
 export function stampedWorkbook(
   tables: Table[],
   by: Writer,
   answer?: string,
   options: WorkbookOptions = {},
 ): Buffer {
-  return workbook(
+  return writeStamped(
     tables,
-    stampProperties(tables, by, answer, options),
+    stampProperties(tables, by, answer),
+    answer,
     options,
   );
 }
@@ -172,11 +186,11 @@ export function stampedWorkbook(
 /** Check the entire properties part before opening the workbook path. */
 export function billWorkbook(
   tables: Table[],
-  answer: Answer,
+  answer: Pick<Answer, 'json' | 'largestTables'>,
   options: WorkbookOptions,
   limit: number,
 ) {
-  const properties = stampProperties(tables, 'bill', answer.json, options);
+  const properties = stampProperties(tables, 'bill', answer.json);
   const sizes = {
     answer_bytes: Buffer.byteLength(answer.json),
     properties_bytes: propertiesBytes(properties),
@@ -184,10 +198,13 @@ export function billWorkbook(
   if (sizes.properties_bytes > limit * MIB)
     throw new AxiError(
       'too_large',
-      `The answer properties would take ${sizes.properties_bytes} bytes, over the ${limit} MiB limit. Largest tables by row count: ${answer.largestTables}. File colours with --assign, omit a legend, key or title area with --exclude in summary, raise --ask-over, or bill buildings or floors apart and compare with --check --against. Raise --answer-limit only if the reader accepts more.`,
+      `The answer properties would take ${sizes.properties_bytes} bytes, over the ${limit} MiB limit. The largest tables by row count are ${answer.largestTables}. File colours with --assign, omit a legend, key or title area with --exclude in summary, raise --ask-over, or bill buildings or floors apart and compare with --check --against. Raise --answer-limit only if the reader accepts more.`,
       { ...sizes, limit_mib: limit },
     );
-  return { data: workbook(tables, properties, options), sizes };
+  return {
+    data: writeStamped(tables, properties, answer.json, options),
+    sizes,
+  };
 }
 
 /** How to change what each writer's workbook holds. */
@@ -209,24 +226,36 @@ function readBook(
   maxPropertiesBytes: number,
 ) {
   const path = resolvePath(input.io, flag);
-  let buf: Buffer;
+  let fd: number | undefined;
   try {
-    if (statSync(path).size > MAX_FILE_BYTES)
+    const file = openSync(path, 'r');
+    fd = file;
+    const length = fstatSync(file).size;
+    const source = {
+      length,
+      subarray(start: number, end: number) {
+        const bytes = Buffer.allocUnsafe(
+          Math.max(0, Math.min(end, length) - start),
+        );
+        let n = 0;
+        while (n < bytes.length) {
+          const read = readSync(file, bytes, n, bytes.length - n, start + n);
+          if (!read) throw new NotWorkbook('the file ended during the read');
+          n += read;
+        }
+        return bytes;
+      },
+    };
+    return {
+      path,
+      book: readWorkbookValues(source, maxPropertiesBytes, MAX_FILE_BYTES),
+    };
+  } catch (error) {
+    if (error instanceof WorkbookTooLarge)
       throw new AxiError(
         'too_large',
-        `The --check file is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB.`,
+        `The --check file exceeds ${MAX_FILE_BYTES / MIB} MiB outside the properties part.`,
       );
-    buf = readFileSync(path);
-  } catch (error) {
-    if (error instanceof AxiError) throw error;
-    throw new AxiError(
-      'not_found',
-      `The --check file cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
-    );
-  }
-  try {
-    return { path, book: readWorkbookValues(buf, maxPropertiesBytes) };
-  } catch (error) {
     if (error instanceof PropertiesTooLarge)
       throw new AxiError(
         'too_large',
@@ -241,7 +270,13 @@ function readBook(
         'unsupported',
         `The --check file is not an .xlsx workbook: ${error.message}.`,
       );
-    throw error;
+    if (!(error as NodeJS.ErrnoException).code) throw error;
+    throw new AxiError(
+      'not_found',
+      `The --check file cannot be read (${(error as NodeJS.ErrnoException).code}).`,
+    );
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 

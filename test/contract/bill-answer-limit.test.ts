@@ -2,14 +2,20 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, it } from 'node:test';
+import { seal } from '../../src/commands/common.ts';
 import {
   billCheck,
+  billWorkbook,
   readAnswer,
   stampedWorkbook,
 } from '../../src/commands/stamp.ts';
 import { AxiError } from '../../src/errors.ts';
 import { workbook } from '../../src/output/xlsx.ts';
-import { readWorkbookValues } from '../../src/output/xlsx-read.ts';
+import {
+  PropertiesTooLarge,
+  readWorkbookValues,
+  WorkbookTooLarge,
+} from '../../src/output/xlsx-read.ts';
 import { accuracyCli } from '../accuracy-cli.ts';
 import { colourSamples, conventions } from '../fixtures/accuracy.ts';
 import { resave, unzip } from '../fixtures/xlsx.ts';
@@ -18,7 +24,7 @@ import { body, rowsOf, runBinary } from '../helpers.ts';
 const MIB = 1024 * 1024;
 const custom = 'docProps/custom.xml';
 const layer = 'A "B" & <C>\n\u0633\u0645\u0627';
-const { dir, run } = accuracyCli();
+const { dir, run, read } = accuracyCli();
 const path = (name: string) => join(dir, name);
 const args = ['bill', '1=col.json', '--ask-over', '0', '--xlsx'];
 let file: Buffer;
@@ -163,6 +169,57 @@ it('writes at the byte limit and refuses one byte over without touching either d
   assert.deepEqual(readFileSync(path('raised.xlsx')), file);
 });
 
+it('checks the properties limit before constructing large sheets', () => {
+  const json = answerOf(file);
+  const table = {
+    name: 'Items & "groups"',
+    columns: ['item'],
+    get rows(): never {
+      throw Error('oversized answers must not render rows');
+    },
+  };
+  assert.throws(
+    () =>
+      billWorkbook([table], { json, largestTables: 'lines 6' }, {}, 1 / MIB),
+    (e) => {
+      assert.ok(e instanceof AxiError);
+      assert.equal(e.code, 'too_large');
+      assert.equal(e.fields.answer_bytes, Buffer.byteLength(json));
+      const expected = stampedWorkbook(
+        [{ name: table.name, columns: table.columns, rows: [] }],
+        'bill',
+        json,
+      );
+      assert.equal(e.fields.properties_bytes, propertiesXml(expected).length);
+      return true;
+    },
+  );
+});
+
+it('names large nested tables in size guidance', async () => {
+  const summary = read('col.json');
+  summary.set_aside = Array.from({ length: 20 }, (_, i) => ({
+    selector: `Group ${i}`,
+    kind: 'frame',
+    length_m: 1,
+  }));
+  writeFileSync(path('groups.json'), JSON.stringify(seal(summary)));
+  const result = await runBinary(
+    [
+      'bill',
+      '1=groups.json',
+      '--xlsx',
+      'groups.xlsx',
+      '--answer-limit',
+      '0.001',
+    ],
+    dir,
+  );
+  assert.equal(result.code, 1, result.stdout);
+  assert.equal(body(result.stdout).code, 'too_large');
+  assert.match(String(body(result.stdout).message), /set_aside\.groups 20/);
+});
+
 it('refuses invalid answer limits as usage errors', async () => {
   for (const raw of ['0', '-1', '256.01', 'Infinity', '1MB', '0x10']) {
     const result = await runBinary(
@@ -214,6 +271,27 @@ it('refuses unread properties with both ZIP sizes, also on the comparison workbo
     assert.equal(failure.properties_compressed_bytes, packed);
     assert.doesNotMatch(result.stdout, /check: pass|removed/);
   }
+});
+
+it('bounds stored properties separately from the rest of the workbook', () => {
+  const stored = resave(file);
+  const size = propertiesXml(stored).length;
+  const other = stored.length - size;
+  const book = readWorkbookValues(stored, size, other);
+  assert.equal(readAnswer(book.properties), answerOf(file));
+  assert.throws(
+    () => readWorkbookValues(stored, size - 1, other),
+    (e) => {
+      assert.ok(e instanceof PropertiesTooLarge);
+      assert.equal(e.size, size);
+      assert.equal(e.packed, size);
+      return true;
+    },
+  );
+  assert.throws(
+    () => readWorkbookValues(stored, size, other - 1),
+    WorkbookTooLarge,
+  );
 });
 
 it('checks an intact workbook whose resaved XML grew past the default', async () => {

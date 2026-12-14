@@ -647,7 +647,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<group>=<reason>'",
-        summary: 'Unverified or background only, separate subtotal',
+        summary: 'Unverified or background lines only. No legend systems',
       },
       ...BILL_SCOPE_FLAGS,
       'in-total': {
@@ -676,7 +676,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       },
       rooms: {
         type: 'boolean',
-        summary: 'Include rooms if found',
+        summary: 'Include rooms',
       },
       'no-rooms': {
         type: 'boolean',
@@ -749,7 +749,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'pipe-words': {
         type: 'string',
         value: "'<word>|<word>'",
-        summary: "The sheet's words for pipe, or none",
+        summary: 'Pipe words or none',
       },
       'not-relevant': {
         type: 'string',

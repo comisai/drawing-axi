@@ -1401,9 +1401,15 @@ export function answerOf(a: AnswerInput): Answer {
     ...(askSelectors.length ? { ask_selectors: askSelectors } : {}),
     lines: lines.map((l) => ({ kind: l.kind, code: l.code, text: l.text })),
   };
-  const largestTables = Object.entries(doc)
+  const largestTables = Object.entries({
+    ...doc,
+    'outside.groups': doc.outside?.groups,
+    'set_aside.groups': doc.set_aside?.groups,
+    'per_head.floors': doc.per_head?.floors,
+    'storeys.sheets': doc.storeys?.sheets,
+  })
     .flatMap(([name, value]) =>
-      Array.isArray(value) && value.length && name !== 'must_ask'
+      Array.isArray(value) && value.length && typeof value[0] === 'object'
         ? [{ name, rows: value.length }]
         : [],
     )

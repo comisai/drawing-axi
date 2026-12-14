@@ -37,6 +37,8 @@ export interface WorkbookValues {
 /** Why a file cannot be read as a workbook. */
 export class NotWorkbook extends Error {}
 
+export class WorkbookTooLarge extends NotWorkbook {}
+
 /** The ZIP directory can give both sizes without reading the properties. */
 export class PropertiesTooLarge extends NotWorkbook {
   readonly size: number;
@@ -61,60 +63,62 @@ interface Entry {
   local: number;
 }
 
-function entries(buf: Buffer): Map<string, Entry> {
+/** A buffer or a file read by range, so inspection need not load the ZIP. */
+interface ZipSource {
+  length: number;
+  subarray(start: number, end: number): Buffer;
+}
+
+function entries(buf: ZipSource): Map<string, Entry> {
+  // End record and the longest possible ZIP comment.
+  const tail = buf.subarray(Math.max(0, buf.length - 22 - 65535), buf.length);
   const sig = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
-  const end = buf.lastIndexOf(sig);
-  if (end < 0 || end + 22 > buf.length)
+  const end = tail.lastIndexOf(sig);
+  if (end < 0 || end + 22 > tail.length)
     throw new NotWorkbook('it is not a zip');
-  const count = buf.readUInt16LE(end + 10);
-  let at = buf.readUInt32LE(end + 16);
+  const count = tail.readUInt16LE(end + 10);
+  let at = tail.readUInt32LE(end + 16);
   if (count === 0xffff || at === 0xffffffff)
     throw new NotWorkbook('it is a zip64 archive, which is not read');
   if (count > MAX_PARTS)
     throw new NotWorkbook(`it holds more than ${MAX_PARTS} parts`);
   const out = new Map<string, Entry>();
   for (let i = 0; i < count; i++) {
-    if (at + 46 > buf.length || buf.readUInt32LE(at) !== 0x02014b50)
+    const header = buf.subarray(at, at + 46);
+    if (header.length < 46 || header.readUInt32LE(0) !== 0x02014b50)
       throw new NotWorkbook('its zip directory is damaged');
-    const nameLen = buf.readUInt16LE(at + 28);
+    const nameLen = header.readUInt16LE(28);
     const name = buf.subarray(at + 46, at + 46 + nameLen).toString('utf8');
     out.set(name.replace(/\\/g, '/'), {
-      method: buf.readUInt16LE(at + 10),
-      crc: buf.readUInt32LE(at + 16),
-      packed: buf.readUInt32LE(at + 20),
-      size: buf.readUInt32LE(at + 24),
-      local: buf.readUInt32LE(at + 42),
+      method: header.readUInt16LE(10),
+      crc: header.readUInt32LE(16),
+      packed: header.readUInt32LE(20),
+      size: header.readUInt32LE(24),
+      local: header.readUInt32LE(42),
     });
-    at += 46 + nameLen + buf.readUInt16LE(at + 30) + buf.readUInt16LE(at + 32);
+    at += 46 + nameLen + header.readUInt16LE(30) + header.readUInt16LE(32);
   }
   return out;
 }
 
 function partText(
-  buf: Buffer,
+  buf: ZipSource,
   name: string,
   e: Entry,
   propertiesLimit?: number,
 ): string {
   const limit = propertiesLimit ?? MAX_PART_BYTES;
-  if (
-    propertiesLimit !== undefined &&
-    (e.size > limit || (e.method === 0 && e.packed > limit))
-  )
-    throw new PropertiesTooLarge(e);
-  if (e.local + 30 > buf.length || buf.readUInt32LE(e.local) !== 0x04034b50)
+  const header = buf.subarray(e.local, e.local + 30);
+  if (header.length < 30 || header.readUInt32LE(0) !== 0x04034b50)
     throw new NotWorkbook(`its part ${name} is damaged`);
-  if (e.size > MAX_PART_BYTES)
+  if (e.size > MAX_PART_BYTES || e.packed > 2 * MAX_PART_BYTES)
     throw new NotWorkbook(`its part ${name} is too large`);
   const start =
-    e.local +
-    30 +
-    buf.readUInt16LE(e.local + 26) +
-    buf.readUInt16LE(e.local + 28);
+    e.local + 30 + header.readUInt16LE(26) + header.readUInt16LE(28);
   const raw = buf.subarray(start, start + e.packed);
   let data: Buffer;
   try {
-    if (e.method === 0) data = Buffer.from(raw);
+    if (e.method === 0) data = raw;
     else if (e.method === 8)
       data = inflateRawSync(raw, { maxOutputLength: limit });
     else throw new NotWorkbook(`its part ${name} is packed in an unknown way`);
@@ -301,8 +305,9 @@ const CUSTOM_PROPS = /\/custom-properties$/;
 
 /** The cell values of every sheet of an .xlsx, and its custom properties. */
 export function readWorkbookValues(
-  buf: Buffer,
+  buf: ZipSource,
   maxPropertiesBytes = MAX_PART_BYTES,
+  maxOtherBytes = Number.POSITIVE_INFINITY,
 ): WorkbookValues {
   const index = entries(buf);
   const text = (name: string): string | undefined => {
@@ -315,14 +320,16 @@ export function readWorkbookValues(
     ? resolveTarget('', customRel.target)
     : 'docProps/custom.xml';
   const entry = index.get(customName);
-  const custom = entry
-    ? partText(
-        buf,
-        customName,
-        entry,
-        Math.min(MAX_PART_BYTES, maxPropertiesBytes),
-      )
-    : undefined;
+  const limit = Math.min(MAX_PART_BYTES, maxPropertiesBytes);
+  if (
+    entry &&
+    (entry.size > limit || (entry.method === 0 && entry.packed > limit))
+  )
+    throw new PropertiesTooLarge(entry);
+  // A stored properties part at the reading limit still leaves room for sheets.
+  if (buf.length - Math.min(entry?.packed ?? 0, limit) > maxOtherBytes)
+    throw new WorkbookTooLarge();
+  const custom = entry ? partText(buf, customName, entry, limit) : undefined;
   const bookName = resolveTarget(
     '',
     root.find((r) => OFFICE_DOC.test(r.type))?.target ?? 'xl/workbook.xml',
