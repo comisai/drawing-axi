@@ -75,7 +75,9 @@ import {
   unfiledKinds,
 } from './checks.ts';
 import {
+  type Area,
   alongsideShare,
+  inArea,
   list,
   NO_LAYER,
   paperMm,
@@ -1376,12 +1378,21 @@ function outlineMatches(doc: Json, general: SheetIn) {
   const affected = new Set(notes.map((r) => text(r.system)));
   const original = rows(doc, 'runs');
   const choose = (sheet: SheetIn, filtered: Json[]): Json[] => {
-    const raw = notes.filter((n) => n.sheet === sheet.file && !n.filtered);
+    const raw = notes.filter(
+      (n) =>
+        n.sheet === sheet.file && pageOf(n.page) === sheet.page && !n.filtered,
+    );
     const restore = new Set<string>();
     const mixed = rows(sheet.doc, 'outline_runs').filter((r) =>
       affected.has(text(r.selector)),
     );
     const mixedKeys = new Set(mixed.map((r) => text(r.selector)));
+    const area = doc.settings as Area;
+    function included(r: Json) {
+      if (sheet === general) return true;
+      const { x0, x1, y0, y1 } = placedRun(r);
+      return inArea(area, (x0 + x1) / 2, (y0 + y1) / 2);
+    }
     for (const selector of new Set(raw.map((n) => text(n.system)))) {
       if (
         rows(sheet.doc, 'set_aside').some(
@@ -1396,7 +1407,14 @@ function outlineMatches(doc: Json, general: SheetIn) {
         (r) =>
           r.selector === selector ||
           r.selector === layerOf(selector) ||
-          text(r.selector).startsWith(`${selector} `),
+          text(r.selector).startsWith(`${selector} `) ||
+          // A literal layer name can itself contain '+'. Identify members
+          // of combined systems from the layers the summary measured.
+          (text(r.selector).includes('+') &&
+            rows(sheet.doc, 'runs').some(
+              (run) =>
+                run.group === r.system && run.layer === layerOf(selector),
+            )),
       );
       if (listed || named) restore.add(selector);
     }
@@ -1405,7 +1423,9 @@ function outlineMatches(doc: Json, general: SheetIn) {
         (r) => !mixedKeys.has(text(r.system)) && !restore.has(text(r.system)),
       ),
       ...raw.filter((r) => restore.has(text(r.system))),
-      ...mixed.map((r) => ({ ...r, system: r.selector, sheet: sheet.file })),
+      ...mixed
+        .filter(included)
+        .map((r) => ({ ...r, system: r.selector, sheet: sheet.file })),
     ];
   };
   function remember(runs: Json[], transform?: Transform) {

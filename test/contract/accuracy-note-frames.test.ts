@@ -680,3 +680,66 @@ it('protects the second line of a multiline side label', async () => {
     /label.*leave .*unassigned.*ask/i,
   );
 });
+
+for (const style of ['branch', 'branch with text', 'gap tag', 'tall label'])
+  it(`does not dismiss a loop with a ${style}`, async () => {
+    const { dir, run, read } = accuracyCli();
+    const c = new Content().layer('AUX').pen(0x0040d9, 0.7);
+    if (style.startsWith('branch'))
+      c.polyline(
+        [
+          [100, 100],
+          [200, 100],
+          [800, 100],
+          [200, 100],
+          [200, 200],
+          [100, 200],
+        ],
+        's',
+      );
+    else
+      c.polyline(
+        [
+          [100, 100],
+          [300, 100],
+          [300, 200],
+          [100, 200],
+        ],
+        's',
+      );
+    if (style === 'gap tag') c.line(320, 100, 360, 100);
+    c.end()
+      .layer('FEED')
+      .pen(0x226600, 0.6)
+      .line(40, 330, 430, 330)
+      .end()
+      .grey(0)
+      .text('1:100', 580, 450, 9);
+    const comments =
+      style === 'tall label'
+        ? [{ text: 'Zone\nEast\nHW-12', x0: 160, x1: 182, y0: 168, y1: 198 }]
+        : style === 'gap tag'
+          ? [{ text: 'HW-12', x0: 299, x1: 321, y0: 90, y1: 98 }]
+          : style === 'branch with text'
+            ? [{ text: 'Left\nRight', x0: 130, x1: 158, y0: 120, y1: 139 }]
+            : [];
+    writeFileSync(
+      join(dir, 'p.pdf'),
+      buildPdf([{ width: 970, height: 520, content: c, comments }]),
+    );
+    await run('summary', 'p.pdf', '--system', 'HW=FEED', '--save', 's.json');
+    const s = read('s.json');
+    assert.equal(s.set_aside, undefined);
+    assert.ok(s.totals.unassigned > 19, JSON.stringify(s.totals));
+    await assert.rejects(
+      run(
+        'bill',
+        '1=s.json',
+        '--not-pipe',
+        `${hex}=${reason}`,
+        '--xlsx',
+        'b.xlsx',
+      ),
+      /leave .*unassigned.*ask/i,
+    );
+  });

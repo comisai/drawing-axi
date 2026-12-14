@@ -554,6 +554,7 @@ export function overlap(input: CommandInput): string {
     for (const r of runsOf(withNotes, affected, options)) {
       noteRuns.push({
         sheet: name,
+        page: planSheet.sheet.page,
         system: (affected[r.group] as Group).name,
         length_m: round(planSheet.metres(r), 3),
         from: [round(r.x0, 1), round(r.y0, 1)],
@@ -717,6 +718,7 @@ export function overlap(input: CommandInput): string {
       if (affected.has(system))
         noteRuns.push({
           sheet: general.name,
+          page: general.sheet.page,
           system,
           filtered: true,
           length_m: round(generalPlan.metres(r), 3),

@@ -12,6 +12,7 @@ import {
   type Stroke,
 } from './model.ts';
 import { PointGrid } from './overlays.ts';
+import { buildRuns, distanceToRun, segmentsOf } from './runs.ts';
 import { type GroupedRun, labelAlong } from './sizes.ts';
 
 type Point = { x: number; y: number };
@@ -133,6 +134,23 @@ function isNote(text: Label[], box: Box, minimum: number) {
 }
 
 function outline(path: number[]) {
+  // Returning to a vertex or doubling back along an edge can hide an
+  // open branch within a closed PDF path.
+  const seen = new Set<string>();
+  const n = path.length - 2;
+  for (let i = 0; i < n; i += 2) {
+    const x = path[i] as number,
+      y = path[i + 1] as number;
+    const vertex = `${Math.round(x * 100)},${Math.round(y * 100)}`;
+    if (seen.has(vertex)) return null;
+    seen.add(vertex);
+    const j = (i + n - 2) % n;
+    const a = x - (path[j] as number),
+      b = y - (path[j + 1] as number);
+    const c = (path[i + 2] as number) - x,
+      d = (path[i + 3] as number) - y;
+    if (a * c + b * d < 0 && Math.abs(a * d - b * c) < 1e-6) return null;
+  }
   let x0 = Infinity,
     y0 = Infinity,
     x1 = -Infinity,
@@ -168,6 +186,7 @@ export function noteFrames(
   options: {
     lines: number;
     reach: number;
+    gap?: number;
     enabled: boolean;
     at: (x: number, y: number) => number | null;
     selector: (s: Stroke) => string | null;
@@ -185,6 +204,7 @@ export function noteFrames(
   const labels = new PointGrid<Mark>();
   const pipeLabels = new PointGrid<Mark>();
   let pad = options.reach;
+  let anyPipeLabels = false;
   for (const label of sheet.labels) {
     if (label.unreliable || !label.text.trim()) continue;
     const mark = {
@@ -194,7 +214,46 @@ export function noteFrames(
     };
     labels.add(mark);
     if (options.pipeText(label)) {
+      anyPipeLabels = true;
       pipeLabels.add(mark);
+      // A tall multiline comment may contain horizontal text. Protect
+      // tags at the side in either plausible reading direction.
+      const lines = label.raw.split(/\r\n?|\n/);
+      if (lines.length > 1) {
+        const h = (label.y1 - label.y0) / lines.length,
+          w = (label.x1 - label.x0) / lines.length;
+        for (const [i, text] of lines.entries()) {
+          charge(1);
+          if (!text.trim() || !options.pipeText({ ...label, text, raw: text }))
+            continue;
+          const x0 = label.x0 + w * i,
+            y0 = label.y0 + h * i;
+          pipeLabels.add({
+            ...mark,
+            y: y0 + h / 2,
+            label: {
+              ...label,
+              text,
+              raw: text,
+              y0,
+              y1: y0 + h,
+              vertical: false,
+            },
+          });
+          pipeLabels.add({
+            ...mark,
+            x: x0 + w / 2,
+            label: {
+              ...label,
+              text,
+              raw: text,
+              x0,
+              x1: x0 + w,
+              vertical: true,
+            },
+          });
+        }
+      }
       pad = Math.max(
         pad,
         options.reach + Math.max(label.x1 - label.x0, label.y1 - label.y0) / 2,
@@ -208,6 +267,20 @@ export function noteFrames(
   const keep = new Set<Stroke>();
   const removed = new Set<Stroke>();
   const apart: AsideRow[] = [];
+  function hasLabel(e: Edge) {
+    const d = pad + (e.edge ?? 0) + 6;
+    for (const l of pipeLabels.inBox(
+      Math.min(e.x0, e.x1) - d,
+      Math.min(e.y0, e.y1) - d,
+      Math.max(e.x0, e.x1) + d,
+      Math.max(e.y0, e.y1) + d,
+      charge,
+    )) {
+      charge(1);
+      if (labelAlong(l.label, e, options.reach)) return true;
+    }
+    return false;
+  }
   for (const stroke of sheet.strokes) {
     const selector = options.selector(stroke);
     if (!selector) continue;
@@ -225,22 +298,10 @@ export function noteFrames(
       }
       if (system) marked.add(stroke.color);
       piece.metres += e.length / scale;
-      const d = pad + (e.edge ?? 0) + 6;
-      if (!piece.labelled)
-        for (const l of pipeLabels.inBox(
-          Math.min(e.x0, e.x1) - d,
-          Math.min(e.y0, e.y1) - d,
-          Math.max(e.x0, e.x1) + d,
-          Math.max(e.y0, e.y1) + d,
-          charge,
-        )) {
-          charge(1);
-          if (labelAlong(l.label, e, options.reach)) {
-            labelled.add(stroke.color);
-            piece.labelled = true;
-            break;
-          }
-        }
+      if (!piece.labelled && hasLabel(e)) {
+        labelled.add(stroke.color);
+        piece.labelled = true;
+      }
       if (!system || !options.enabled) continue;
       // No point of the segment lies more than 16 pt from an indexed
       // sample. The exact test below still uses the original segment.
@@ -278,6 +339,18 @@ export function noteFrames(
   };
   for (const [selector, pieces] of groups) {
     let m = 0;
+    // A tag centred in a gap can be too far from either individual
+    // segment. Test joined runs for protection only, never for closure.
+    const joined =
+      anyPipeLabels && options.gap
+        ? buildRuns(
+            segmentsOf(pieces.filter((p) => p.complete).map((p) => p.stroke)),
+            { gap: options.gap },
+          ).filter(
+            (run) => run.parts > 1 && hasLabel({ ...run, group: 0, edge: 0 }),
+          )
+        : [];
+    if (joined.length) labelled.add((pieces[0] as Piece).stroke.color);
     for (const group of components(
       pieces.filter((p) => p.stroke.dash !== BAND),
     )) {
@@ -303,7 +376,18 @@ export function noteFrames(
       if (!text.length) continue;
       const note = isNote(text, box, options.lines);
       const protectedSide = group.some(
-        (p) => p.labelled || options.system(p.stroke),
+        (p) =>
+          p.labelled ||
+          options.system(p.stroke) ||
+          (joined.length > 0 &&
+            edges(p.stroke).some((e) => {
+              charge(joined.length);
+              return joined.some(
+                (r) =>
+                  distanceToRun(e.x0, e.y0, r) < 0.5 &&
+                  distanceToRun(e.x1, e.y1, r) < 0.5,
+              );
+            })),
       );
       const connected = note && touches(box, path);
       // Leave large plan borders enclosing systems to the existing viewport

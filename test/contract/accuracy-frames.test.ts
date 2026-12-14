@@ -889,13 +889,15 @@ for (const mode of [
   'grey',
   'touched grey',
   'mixed grey',
+  'restricted mixed grey',
+  'joined system',
   'general only',
   'detail only',
   'extension',
 ])
   it(`nets registered sheets with a text box, ${mode}`, async () => {
     const named = !mode.includes('grey');
-    const touched = mode === 'touched grey' || mode === 'mixed grey';
+    const touched = mode === 'touched grey' || mode.endsWith('mixed grey');
     const extra = mode === 'extension' ? 0.6 : 0;
     const { dir, run, read } = accuracyCli();
     const c = registrationGrid()
@@ -903,7 +905,7 @@ for (const mode of [
       .pen(named ? 0x0040d9 : 0x777777, 0.75);
     c.line(150, 200, 150 + 6 * m, 200);
     frame(c, 180, 340, 6, 4);
-    if (mode === 'mixed grey') frame(c, 480, 340, 6, 4);
+    if (mode.endsWith('mixed grey')) frame(c, 480, 340, 6, 4);
     if (extra) c.line(180 + 6.1 * m, 340, 180 + 6.6 * m, 340);
     c.end()
       .layer('ROUTE')
@@ -915,7 +917,7 @@ for (const mode of [
       { text: 'First', x0: 210, x1: 254, y0: 370, y1: 378 },
       { text: 'Second', x0: 210, x1: 254, y0: 395, y1: 403 },
     ];
-    if (mode === 'mixed grey')
+    if (mode.endsWith('mixed grey'))
       notes.push(
         ...notes.map((n) => ({ ...n, x0: n.x0 + 300, x1: n.x1 + 300 })),
       );
@@ -928,9 +930,13 @@ for (const mode of [
       await run(
         'summary',
         `${file}.pdf`,
-        '--system',
-        'R=ROUTE',
-        ...(named ? ['--system', 'A=AUX'] : ['--list-layer', 'AUX']),
+        ...(mode === 'joined system'
+          ? ['--system', 'Flow=AUX+ROUTE']
+          : [
+              '--system',
+              'R=ROUTE',
+              ...(named ? ['--system', 'A=AUX'] : ['--list-layer', 'AUX']),
+            ]),
         '--save',
         `${file}.json`,
       );
@@ -938,7 +944,16 @@ for (const mode of [
       assert.equal(s.totals.assigned, named ? 36 + extra : touched ? 12 : 10);
       assert.equal(s.totals.unassigned, named ? 0 : touched ? 26 : 6);
     }
-    await run('overlap', 'a.pdf', 'b.pdf', '--save', 'o.json');
+    await run(
+      'overlap',
+      'a.pdf',
+      'b.pdf',
+      ...(mode === 'restricted mixed grey'
+        ? ['--exclude', '135,185,340,215']
+        : []),
+      '--save',
+      'o.json',
+    );
     const o = read('o.json');
     assert.equal(o.details[0].placed, true);
     assert.ok(o.note_runs.length >= 4);
@@ -957,5 +972,73 @@ for (const mode of [
         readWorkbookValues(readFileSync(join(dir, 'b.xlsx'))).properties,
       ) ?? '',
     );
-    assert.equal(doc.set_total_m, named ? 36 + extra : touched ? 38 : 16);
+    assert.equal(
+      doc.set_total_m,
+      named
+        ? 36 + extra
+        : mode === 'restricted mixed grey'
+          ? 44
+          : touched
+            ? 38
+            : 16,
+    );
   });
+
+it('nets registered sheets from different pages of the same file without matching a page to itself', async () => {
+  const { dir, run, read } = accuracyCli();
+  const pages = [1, 2].map((page) => {
+    const c = registrationGrid().layer('AUX').pen(0x0040d9, 0.75);
+    c.line(150, 200, 150 + 6 * m, 200);
+    if (page === 2) frame(c, 180, 340, 6, 4);
+    c.end().grey(0).text('1:100', 950, 760, 8);
+    return {
+      width: 1200,
+      height: 820,
+      content: c,
+      comments:
+        page === 1
+          ? []
+          : [
+              { text: 'First', x0: 210, x1: 254, y0: 370, y1: 378 },
+              { text: 'Second', x0: 210, x1: 254, y0: 395, y1: 403 },
+            ],
+    };
+  });
+  writeFileSync(join(dir, 'plan.pdf'), buildPdf(pages));
+  for (const page of ['1', '2'])
+    await run(
+      'summary',
+      'plan.pdf',
+      '--page',
+      page,
+      '--system',
+      'A=AUX',
+      '--save',
+      `p${page}.json`,
+    );
+  await run(
+    'overlap',
+    'plan.pdf',
+    'plan.pdf',
+    '--detail-page',
+    '2',
+    '--save',
+    'o.json',
+  );
+  assert.ok(read('o.json').details[0].placed);
+  await run(
+    'bill',
+    '1=p1.json',
+    '1=p2.json',
+    '--overlap',
+    'o.json',
+    '--xlsx',
+    'b.xlsx',
+  );
+  const doc = JSON.parse(
+    readAnswer(
+      readWorkbookValues(readFileSync(join(dir, 'b.xlsx'))).properties,
+    ) ?? '',
+  );
+  assert.equal(doc.set_total_m, 26);
+});

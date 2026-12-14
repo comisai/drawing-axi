@@ -165,6 +165,7 @@ export function readNoteFrames(
       );
     },
     lines,
+    gap: paperMm(positiveNumber(input.values, 'gap', 8, 100)),
     enabled: !input.values['keep-drawn-text'],
     reach: paperMm(
       positiveNumber(input.values, 'reach', DEFAULT_REACH_MM, 100),
