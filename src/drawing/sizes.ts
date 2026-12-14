@@ -7,6 +7,7 @@
 // Pipes of different systems run side by side and cross. A line that passes
 // straight through a label's text is not that label's pipe, so it is refused.
 
+import { AxiError } from '../errors.ts';
 import { BAND, type Label, MM_PER_PT, type Stroke } from './model.ts';
 import { distanceToRun, drawnWithin, type Run, runsTouch } from './runs.ts';
 
@@ -300,6 +301,9 @@ export interface SizedRun extends GroupedRun {
    * or not its size won the run: the labels lying along the pipe.
    */
   placed?: string[];
+  /** Paper gap in points from the label that won this run. */
+  off?: number;
+  proposal?: { size: string; labels: string[] };
   conflict?: {
     given: string;
     own: string[];
@@ -319,15 +323,19 @@ export interface SizeOptions {
     cos: number;
     stopped: (run: GroupedRun, x: number, y: number) => boolean;
     why: boolean;
+    agree?: boolean;
   };
   // A label may be inadmissible as a vote yet contradict a proposed size.
   guard?: {
     extra: SizeLabel[];
+    ledCaptions?: ReadonlyMap<SizeLabel, SizeLabel>;
     margin: number;
     same: (a: string, b: string) => boolean;
   };
   /** A label beside a run may leave this much clear space to it, in points. */
   reach: number;
+  /** Only members of a learned cluster can use its wider reach. */
+  learned?: ReadonlySet<SizeLabel>;
   /** Runs within this distance touch, in points. */
   touch?: number;
   /**
@@ -375,7 +383,88 @@ function fitsBand(
   return share <= BAND_WIDER && share >= BAND_NARROWER;
 }
 
+function labelGap(l: SizeLabel, r: GroupedRun) {
+  const x = (l.x0 + l.x1) / 2 - r.x0,
+    y = (l.y0 + l.y1) / 2 - r.y0;
+  const d = Math.abs(x * (r.y1 - r.y0) - y * (r.x1 - r.x0)) / r.length;
+  const half = l.leader ? 0 : Math.min(l.x1 - l.x0, l.y1 - l.y0) / 2;
+  return Math.max(0, d - (r.edge ?? 0) - half);
+}
+
+export const DEFAULT_REACH_MM = 1.5;
+const DEFAULT_REACH = DEFAULT_REACH_MM / MM_PER_PT;
+const MAX_REACH = 50 / MM_PER_PT;
+// PDF coordinates can be rounded to a hundredth of a point.
+const EPS = 0.01;
+type Choice = { run: GroupedRun; off: number };
+export type ReachMatch = { best: Choice; rival?: Choice };
+export interface Placements {
+  count: number;
+  missed?: SizeLabel[];
+  far?: Map<SizeLabel, ReachMatch>;
+}
+
+const heightOf = (l: SizeLabel) => (l.vertical ? l.x1 - l.x0 : l.y1 - l.y0);
+
+/** Find a unique largest interval. The full spread has to fit half
+ * the shortest text height in it. A sliding minimum keeps this linear
+ * after sorting, even when thousands of labels agree. */
+export function learnReach(
+  matches: Map<SizeLabel, ReachMatch>,
+  min: number,
+  max: number,
+) {
+  const offsets = [...matches]
+    .flatMap(([label, { best, rival }]) => {
+      const height = heightOf(label);
+      return !rival &&
+        !label.leader &&
+        label.onRun &&
+        !label.alone &&
+        (label.code || slopeOf(label.text)) &&
+        best.off <= height * max + EPS
+        ? [{ label, height, off: best.off }]
+        : [];
+    })
+    .sort((a, b) => a.off - b.off);
+  const minima: number[] = [];
+  const point = (i: number) => offsets[i] as (typeof offsets)[number];
+  let head = 0,
+    left = 0,
+    count = 0,
+    start = 0,
+    tied = false;
+  for (const [i, r] of offsets.entries()) {
+    while (
+      minima.length > head &&
+      point(minima.at(-1) as number).height >= r.height
+    )
+      minima.pop();
+    minima.push(i);
+    while (
+      r.off - point(left).off >
+      point(minima[head] as number).height / 2 + EPS
+    ) {
+      if (minima[head] === left) head++;
+      left++;
+    }
+    const n = i - left + 1;
+    if (n > count) {
+      count = n;
+      start = left;
+      tied = false;
+    } else if (n === count) tied = true;
+  }
+  if (tied || count < min) return undefined;
+  const chosen = offsets.slice(start, start + count);
+  return {
+    labels: new Set(chosen.map((l) => l.label)),
+    reach: point(start + count - 1).off,
+  };
+}
+
 interface Vote {
+  off: number;
   count: number;
   score: number;
   /** The best-fitting label of this size, as written. */
@@ -384,12 +473,24 @@ interface Vote {
   plain: boolean;
 }
 
+function matchBudget() {
+  let left = 25_000_000;
+  return (n = 1) => {
+    left -= n;
+    if (left < 0)
+      throw new AxiError(
+        'too_large',
+        'Too many possible run and label matches. Use --region or fewer groups.',
+      );
+  };
+}
+
 export function sizeRuns(
   runs: readonly GroupedRun[],
   labels: readonly SizeLabel[],
   options: SizeOptions,
   /** Set to how many labels found a run to size. */
-  placed?: { count: number; missed?: SizeLabel[] },
+  placed?: Placements,
 ): SizedRun[] {
   const out: SizedRun[] = runs.map((r) => ({
     ...r,
@@ -401,11 +502,15 @@ export function sizeRuns(
   const bound = new Set(codes.filter((c): c is string => c !== null));
   // Runs in a grid, so each label looks only at those near it. A label names
   // one pipe, so it gives its size to the one run that fits it best.
+  const charge = matchBudget();
   const cell = 48;
+  let maxEdge = 0;
   const grid = new Map<number, number[]>();
   const keyOf = (gx: number, gy: number) => gx * 1_000_003 + gy;
   out.forEach((run, index) => {
     const steps = Math.max(1, Math.ceil(run.length / (cell / 2)));
+    maxEdge = Math.max(maxEdge, run.edge ?? 0);
+    charge(steps);
     let last = Number.NaN;
     for (let s = 0; s <= steps; s++) {
       const k = keyOf(
@@ -419,66 +524,128 @@ export function sizeRuns(
       else grid.set(k, [index]);
     }
   });
+  // A sampled run may be half a step from its projection. For very wide
+  // searches scan the finite run list instead of an unbounded cell box.
+  function* nearby(cx: number, cy: number, range: number) {
+    const d = Math.ceil((range + maxEdge + cell / 2) / cell);
+    if (d > 12) {
+      charge(out.length);
+      yield* out.keys();
+      return;
+    }
+    const gx = Math.floor(cx / cell),
+      gy = Math.floor(cy / cell);
+    const seen = new Set<number>();
+    for (let x = gx - d; x <= gx + d; x++)
+      for (let y = gy - d; y <= gy + d; y++) {
+        const indices = grid.get(keyOf(x, y));
+        if (!indices) continue;
+        charge(indices.length);
+        for (const index of indices)
+          if (!seen.has(index)) {
+            seen.add(index);
+            yield index;
+          }
+      }
+  }
   const votes: Array<Map<string, Vote>> = out.map(() => new Map());
   const evidence = new Map<SizedRun, Evidence[]>();
   const guard = options.guard;
   const candidates = guard ? [...labels, ...guard.extra] : labels;
+  const disputed = new Map<SizedRun, SizeLabel[]>();
   for (const [at, label] of candidates.entries()) {
     const rank = { best: Infinity, next: Infinity };
     const cx = (label.x0 + label.x1) / 2;
     const cy = (label.y0 + label.y1) / 2;
-    const gx = Math.floor(cx / cell);
-    const gy = Math.floor(cy / cell);
-    let best = -1;
-    let bestScore = Infinity;
-    const tried = new Set<number>();
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        for (const index of grid.get(keyOf(gx + dx, gy + dy)) ?? []) {
-          if (tried.has(index)) continue;
-          tried.add(index);
-          const candidate = out[index] as SizedRun;
-          const score = fit(label, cx, cy, candidate, options);
-          if (!Number.isFinite(score)) continue;
-          if (guard) {
-            if (score < rank.best) {
-              rank.next = rank.best;
-              rank.best = score;
-            } else if (score < rank.next) rank.next = score;
-            const list = evidence.get(candidate) ?? [];
-            list.push({ label, score, rank });
-            evidence.set(candidate, list);
-            if (at >= labels.length) continue;
-          }
-          if (label.bandOnly && !(out[index] as SizedRun).width) continue;
-          // A band far wider or narrower than the label's pipe is not it.
-          if (
-            !fitsBand(label.size, (out[index] as SizedRun).width, options.odMm)
-          )
-            continue;
-          const groupCode = codes[(out[index] as SizedRun).group] ?? null;
-          // A group named by a code takes only labels of that code, and sizes
-          // written alone; never a slope label, which is a gravity pipe's.
-          if (groupCode !== null && label.code !== groupCode && !label.alone)
-            continue;
-          // A label written in a break of an unnamed group's line is that
-          // line's. Beside a line, a coded label belongs to the group of its
-          // code, when there is one.
-          if (
-            score >= 1 &&
-            label.code !== null &&
-            bound.has(label.code) &&
-            groupCode !== label.code
-          )
-            continue;
-          if (score < bestScore) {
-            best = index;
-            bestScore = score;
-          }
-        }
+    const reach =
+      options.learned && !options.learned.has(label)
+        ? DEFAULT_REACH
+        : options.reach;
+    const half = label.leader ? 0 : heightOf(label) / 2;
+    const margin = guard?.margin ?? 0.5;
+    let best = -1,
+      bestScore = Infinity,
+      off = Infinity;
+    const eligible = (r: SizedRun, score: number) => {
+      if (
+        (label.bandOnly && !r.width) ||
+        !fitsBand(label.size, r.width, options.odMm)
+      )
+        return false;
+      const groupCode = codes[r.group] ?? null;
+      if (groupCode !== null && label.code !== groupCode && !label.alone)
+        return false;
+      // A break in the line takes precedence over a group name.
+      return (
+        score < 1 ||
+        !label.code ||
+        !bound.has(label.code) ||
+        groupCode === label.code
+      );
+    };
+    for (const index of nearby(cx, cy, reach + half)) {
+      const candidate = out[index] as SizedRun;
+      const score = fit(label, cx, cy, candidate, { reach: reach + EPS });
+      if (!Number.isFinite(score)) continue;
+      if (guard) {
+        if (score < rank.best) {
+          rank.next = rank.best;
+          rank.best = score;
+        } else if (score < rank.next) rank.next = score;
+        const list = evidence.get(candidate) ?? [];
+        list.push({ label, score, rank });
+        evidence.set(candidate, list);
+      }
+      if (
+        at < labels.length &&
+        score < bestScore &&
+        eligible(candidate, score)
+      ) {
+        best = index;
+        bestScore = score;
+        off = labelGap(label, candidate);
       }
     }
     if (at >= labels.length) continue;
+    // Search beyond the requested radius too. Just missing the cutoff
+    // does not make a competing parallel run disappear.
+    if (
+      (best < 0 && placed?.far && !label.leader) ||
+      (best >= 0 && off > DEFAULT_REACH + EPS)
+    ) {
+      const limit = best < 0 ? MAX_REACH : off;
+      let nearest: Choice | undefined, next: Choice | undefined;
+      for (const index of nearby(cx, cy, limit / margin + half)) {
+        const run = out[index] as SizedRun;
+        const score = fit(label, cx, cy, run, { reach: Infinity });
+        if (!Number.isFinite(score) || !eligible(run, score)) continue;
+        const choice = { run, off: labelGap(label, run) };
+        if (!nearest || choice.off < nearest.off) {
+          next = nearest;
+          nearest = choice;
+        } else if (!next || choice.off < next.off) next = choice;
+      }
+      if (nearest && nearest.off <= limit + EPS) {
+        const rival =
+          next &&
+          (nearest.off + EPS >= next.off ||
+            nearest.off > next.off * margin + EPS)
+            ? next
+            : undefined;
+        if (best < 0 || rival)
+          placed?.far?.set(label, {
+            best: nearest,
+            ...(rival ? { rival } : {}),
+          });
+        if (best >= 0 && rival) {
+          const candidate = out[best] as SizedRun;
+          const lost = disputed.get(candidate) ?? [];
+          lost.push(label);
+          disputed.set(candidate, lost);
+          best = -1;
+        }
+      }
+    }
     if (best < 0) {
       placed?.missed?.push(label);
       continue;
@@ -495,18 +662,26 @@ export function sizeRuns(
       if (bestScore < entry.score) {
         entry.score = bestScore;
         entry.label = label.text;
+        entry.off = off;
       }
     } else
       tally.set(label.size, {
         count: 1,
         score: bestScore,
+        off,
         label: label.text,
         plain: label.plain === true,
       });
   }
   out.forEach((run, index) => {
     let chosen: string | null = null;
-    let top: Vote = { count: 0, score: Infinity, label: '', plain: false };
+    let top: Vote = {
+      count: 0,
+      score: Infinity,
+      label: '',
+      plain: false,
+      off: 0,
+    };
     const tally = votes[index] as Map<string, Vote>;
     // A size written alone never outvotes a run label on the same run: the
     // run label names its system or slope, the size alone may be a branch's.
@@ -527,6 +702,7 @@ export function sizeRuns(
       // always was; on a line it is basis plain.
       run.basis = top.plain && !run.width ? 'plain' : 'label';
       run.label = top.label;
+      run.off = top.off;
     }
   });
 
@@ -543,17 +719,23 @@ export function sizeRuns(
       outcome,
     };
   }
+  const belongs = (e: Evidence, run: SizedRun) => {
+    if (e.score !== e.rank.best) return false;
+    const end = guard?.ledCaptions?.get(e.label);
+    return !end || alongFit(end, run, options.reach) < Infinity;
+  };
   if (guard)
     for (const [run, own] of evidence) {
-      if (!run.size) continue;
-      const given = run.size;
+      const given = run.size ?? disputed.get(run)?.[0]?.size;
+      if (!given) continue;
       const others = own.filter((e) => !guard.same(e.label.size, given));
       if (!others.length) continue;
-      // A tie gives no reason to disregard the plain label. A label
-      // fitting another pipe better is disclosed without moving the vote.
+      // A sentence can veto a proposed size just as a standalone size
+      // can. Only its best fit can be blocked, including a tie.
       const block =
         own.some((e) => e.label.onRun && e.label.size === given) &&
-        others.some((e) => e.label.alone && e.score === e.rank.best);
+        others.some((e) => belongs(e, run));
+      if (!run.size && !block) continue;
       report(run, given, others, block ? 'unsized' : 'own');
       if (block) {
         run.size = null;
@@ -562,11 +744,11 @@ export function sizeRuns(
       }
     }
   function blocked(run: SizedRun, given: string) {
-    const own = evidence.get(run);
+    const own = evidence.get(run)?.filter((e) => belongs(e, run));
     if (
       !guard ||
       !own?.length ||
-      own.some((e) => guard.same(e.label.size, given))
+      own.every((e) => guard.same(e.label.size, given))
     )
       return false;
     const clear = own.find(
@@ -583,6 +765,7 @@ export function sizeRuns(
     ) {
       run.size = clear.label.size;
       run.label = clear.label.text;
+      run.off = labelGap(clear.label, run);
       run.basis = 'plain';
     }
     report(run, given, own, run.size ? 'own' : 'unsized');
@@ -606,7 +789,12 @@ export function sizeRuns(
     for (const run of out)
       if (run.size && run.basis === 'label' && run.label && slopeOf(run.label))
         source.set(run, run.label);
+  // Coded runs can also meet a chamber at a true connection. Only
+  // slope labels can carry across a gap or past a branch.
   const carry = source.size ? options.carry : undefined;
+  const chambers = out.some((r) => r.basis === 'label')
+    ? options.carry
+    : undefined;
   interface Link {
     run: SizedRun;
     gap: boolean;
@@ -658,14 +846,15 @@ export function sizeRuns(
     return false;
   }
   const inside = (a: SizedRun, b: SizedRun, d: number) =>
-    carry &&
+    chambers &&
     ends(a).some(
-      ([x, y]) => distanceToRun(x, y, b) <= d && carry.stopped(a, x, y),
+      ([x, y]) => distanceToRun(x, y, b) <= d && chambers.stopped(a, x, y),
     );
   boxed.forEach((a, at) => {
     for (let k = at + 1; k < boxed.length; k++) {
       const b = boxed[k] as typeof a;
       if (b.x0 > a.x1) break;
+      charge();
       const l = a.run,
         r = b.run;
       if (l.group !== r.group || b.y0 > a.y1 || b.y1 < a.y0) continue;
@@ -704,7 +893,7 @@ export function sizeRuns(
         if (!other.size || other.basis === 'plain') continue;
         const origin = source.get(other);
         if (edge.gap && !origin) continue;
-        if (origin && edge.stop) {
+        if (edge.stop) {
           run.why = 'stopped at a chamber';
           continue;
         }
@@ -743,6 +932,47 @@ export function sizeRuns(
       defer = false;
     }
     for (const take of taken) take();
+  }
+  // Test both ends against the completed graph. A proposal must not
+  // become evidence for another proposal in the same pass.
+  if (chambers) {
+    for (const [run, links] of graph) {
+      if (run.size || run.conflict || !links.some((e) => e.stop)) continue;
+      const at = ends(run).map(([x, y]) =>
+        links.filter((e) => {
+          const d = e.gap ? Math.min(run.gap ?? 0, e.run.gap ?? 0) : touch;
+          return (
+            !e.tee &&
+            e.run.size &&
+            e.run.basis !== 'plain' &&
+            ends(e.run).some(([u, v]) => Math.hypot(x - u, y - v) <= d)
+          );
+        }),
+      );
+      const first = at[0]?.[0]?.run,
+        last = at[1]?.[0]?.run;
+      if (!first?.size || !last || first === last) continue;
+      const size = first.size;
+      const same = (s: string) => guard?.same(s, size) ?? s === size;
+      if (
+        !fitsBand(size, run.width, options.odMm) ||
+        at.flat().some((e) => !e.run.size || !same(e.run.size)) ||
+        evidence.get(run)?.some((e) => belongs(e, run) && !same(e.label.size))
+      )
+        continue;
+      const a = source.get(first) ?? first.label,
+        b = source.get(last) ?? last.label;
+      if (!a || !b) continue;
+      run.proposal = { size, labels: [a, b] };
+    }
+    if (chambers.agree)
+      for (const run of out)
+        if (run.proposal) {
+          run.size = run.proposal.size;
+          run.basis = 'along';
+          run.label = run.proposal.labels[0] as string;
+          delete run.why;
+        }
   }
   if (options.carry?.why)
     for (const [run, links] of graph) {
@@ -938,6 +1168,7 @@ export function followLeaders<T extends SizeLabel>(
   const near = options.near;
   const past = options.past ?? near;
   const away = options.away ?? near;
+  const charge = matchBudget();
   const boxes = new Map<number, number[]>();
   const keyOf = (gx: number, gy: number) => gx * 1_000_003 + gy;
   labels.forEach((l, i) => {
@@ -951,6 +1182,7 @@ export function followLeaders<T extends SizeLabel>(
         gy <= Math.floor((l.y1 + near) / cell);
         gy++
       ) {
+        charge();
         const list = boxes.get(keyOf(gx, gy));
         if (list) list.push(i);
         else boxes.set(keyOf(gx, gy), [i]);
@@ -961,6 +1193,7 @@ export function followLeaders<T extends SizeLabel>(
   /** How far a point is from the nearest run's edge, in points. */
   const clearance = (x: number, y: number): number => {
     let best = Infinity;
+    charge(runs.length);
     for (const run of runs) {
       if (!run.length) continue;
       const ux = (run.x1 - run.x0) / run.length;
@@ -998,6 +1231,7 @@ export function followLeaders<T extends SizeLabel>(
         for (const i of boxes.get(
           keyOf(Math.floor(ax / cell), Math.floor(ay / cell)),
         ) ?? []) {
+          charge();
           const label = labels[i] as T;
           if (!inside(label, ax, ay, near) || inside(label, bx, by, away))
             continue;

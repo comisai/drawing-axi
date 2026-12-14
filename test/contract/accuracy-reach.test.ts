@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { it } from 'node:test';
+import { accuracyCli } from '../accuracy-cli.ts';
+import { chamberLegs, conventions, reachSheet } from '../fixtures/accuracy.ts';
+import { buildPdf, type Comment, Content } from '../fixtures/pdf.ts';
+import { readWorkbook, records } from '../fixtures/xlsx.ts';
+
+const args = ['measure', 'p.pdf', '--group', 'G=ROUTE', '--save', 'm.json'];
+const summary = ['summary', 'p.pdf', '--system', 'G=ROUTE', '--save', 's.json'];
+const first = [...conventions()][0];
+assert.ok(first);
+for (const c of conventions())
+  for (const o of c.rotate ? [c] : [c, { ...c, rotate: 180 as const }]) {
+    it(`learns a repeated paper gap ${JSON.stringify(o)}`, async () => {
+      const { dir, run, read } = accuracyCli();
+      for (const gap of [2.5, 5]) {
+        const s = reachSheet(o, [1, ...Array(5).fill(gap)]);
+        writeFileSync(join(dir, 'p.pdf'), s.pdf);
+        const doc = await run(...args);
+        const m = read('m.json');
+        assert.equal(m.groups[0].sized_m, 6 * s.length, JSON.stringify(m.runs));
+        assert.equal(m.settings.reach_mm, gap);
+        assert.equal(m.settings.reach_labels, 5);
+        assert.deepEqual(
+          m.labels.map((l: { off_mm: number }) => l.off_mm),
+          [gap, 1],
+        );
+        assert.deepEqual(doc.sized_by, m.labels);
+        assert.match(String(doc.settings), /learned from 5 labels/);
+        for (const flags of [
+          ['--reach-learn', 'off'],
+          ['--reach', '1.5'],
+        ]) {
+          await run(...args, ...flags);
+          assert.equal(read('m.json').groups[0].sized_m, s.length);
+        }
+      }
+    });
+    it(`offers a leg only between agreeing chambers ${JSON.stringify(o)}`, async () => {
+      const { dir, run, read } = accuracyCli();
+      for (const last of ['same', 'different', 'absent'] as const) {
+        const s = chamberLegs(o, last);
+        writeFileSync(join(dir, 'p.pdf'), s.pdf);
+        await run(...args);
+        const m = read('m.json');
+        assert.equal(
+          m.groups[0].unsized_m,
+          s.middle + (last === 'absent' ? s.width : 0),
+          JSON.stringify(m.runs),
+        );
+        if (last !== 'same') {
+          assert.equal(m.size_proposals, undefined);
+          continue;
+        }
+        assert.equal(m.size_proposals?.length, 1);
+        const p = m.size_proposals[0];
+        assert.equal(p.length_m, s.middle);
+        assert.equal(p.size, s.size);
+        assert.deepEqual(p.labels.sort(), [`${s.size}-1%`, `${s.size}-2%`]);
+        await run(...args, '--carry-chambers', 'agree');
+        const carried = read('m.json');
+        assert.equal(carried.groups[0].unsized_m, 0);
+        assert.equal(
+          carried.runs.find(
+            (r: { length_m: number }) => r.length_m === s.middle,
+          ).basis,
+          'along',
+        );
+      }
+    });
+  }
+
+it('does not learn from isolated, scattered, distant or standalone sizes', async () => {
+  const { dir, run, read } = accuracyCli();
+  for (const [gaps, plain] of [
+    [[5, 5, null, null, null, null], false],
+    [[2, 4, 6], false],
+    [[7, 7, 7], false],
+    [[5, 5, 5], true],
+  ] as const) {
+    const s = reachSheet(first, [...gaps], plain);
+    writeFileSync(join(dir, 'p.pdf'), s.pdf);
+    const doc = await run(...args, ...(plain ? ['--plain'] : []));
+    const m = read('m.json');
+    assert.equal(m.groups[0].sized_m, 0);
+    assert.equal(m.settings.reach_mm, 1.5);
+    if (gaps.length === 6) {
+      assert.match(String(doc.size_labels), /2 more sit 5 mm from a run/);
+      await run(...args, '--reach-labels', '2');
+      assert.equal(read('m.json').groups[0].sized_m, 2 * s.length);
+    }
+    if (gaps[0] === 7) {
+      await run(...args, '--reach-max', '4');
+      assert.equal(read('m.json').groups[0].sized_m, 3 * s.length);
+    }
+  }
+});
+
+function competing(second: number, note?: string) {
+  const c = new Content();
+  const m = 720 / 25.4;
+  c.layer('ONE')
+    .pen(0x0040d9, 1)
+    .line(100, 100, 100 + 10 * m, 100)
+    .end();
+  c.layer('TWO')
+    .pen(0xce0033, 1)
+    .line(100, second, 100 + 10 * m, second)
+    .end();
+  c.grey(0).text('1:100', 450, 200, 8);
+  const comments: Comment[] = [
+    { text: 'Ø125-2%', x0: 150, x1: 195, y0: 111, y1: 118 },
+  ];
+  if (note)
+    comments.push({
+      text: note,
+      x0: 250,
+      x1: 320,
+      y0: second + 1,
+      y1: second + 7,
+    });
+  return buildPdf([{ width: 650, height: 320, content: c, comments }]);
+}
+it('checks both competing runs including the one beyond an explicit reach', async () => {
+  const { dir, run, read } = accuracyCli();
+  writeFileSync(join(dir, 'p.pdf'), competing(126));
+  for (const reach of ['3', '6']) {
+    await run(
+      'measure',
+      'p.pdf',
+      '--group',
+      'A=ONE',
+      '--group',
+      'B=TWO',
+      '--reach',
+      reach,
+      '--save',
+      'm.json',
+    );
+    const m = read('m.json');
+    assert.deepEqual(
+      m.groups.map((g: { sized_m: number }) => g.sized_m),
+      [0, 0],
+    );
+    assert.deepEqual(
+      m.unplaced[0].runs.map((r: { group: string }) => r.group),
+      ['B', 'A'],
+    );
+  }
+});
+it('uses a sentence as contrary evidence only on its own run', async () => {
+  const { dir, run, read } = accuracyCli();
+  for (const near of [true, false]) {
+    writeFileSync(
+      join(dir, 'p.pdf'),
+      competing(near ? 126 : 142, 'service line 2" to rack'),
+    );
+    await run(
+      'measure',
+      'p.pdf',
+      '--group',
+      'A=ONE',
+      '--group',
+      'B=TWO',
+      '--reach',
+      '6',
+      '--save',
+      'm.json',
+    );
+    const m = read('m.json');
+    if (near) {
+      assert.equal(m.groups[1].sized_m, 0);
+      assert.equal(m.size_conflicts[0].outcome, 'unsized');
+      assert.deepEqual(m.size_conflicts[0].own, ['2"']);
+    } else assert.equal(m.groups[0].sized_m, 10);
+  }
+});
+it('uses the selected reach and chamber policy in summary and bill', async () => {
+  const { dir, run, read } = accuracyCli();
+  const s = reachSheet(first, [1, 5, 5, 5, 5, 5]);
+  writeFileSync(join(dir, 'p.pdf'), s.pdf);
+  await run(...summary);
+  assert.equal(
+    read('s.json').sizes.find((r: { size: string }) => r.size === s.size)
+      .length_m,
+    s.length * 6,
+  );
+  await run(...summary, '--reach', '1.5');
+  assert.equal(
+    read('s.json').sizes.find((r: { size: string }) => r.size === s.size)
+      .length_m,
+    s.length,
+  );
+  const a = chamberLegs(first, 'same');
+  writeFileSync(join(dir, 'p.pdf'), a.pdf);
+  for (const agree of [false, true]) {
+    await run(...summary, ...(agree ? ['--carry-chambers', 'agree'] : []));
+    const doc = read('s.json');
+    if (!agree) assert.equal(doc.size_proposals[0].length_m, a.middle);
+    const expected = 2 * a.width + (agree ? a.middle : 0);
+    assert.equal(
+      doc.sizes.find((r: { size: string }) => r.size === a.size).length_m,
+      expected,
+    );
+    await run('bill', '1=s.json', '--xlsx', 'b.xlsx', '--force');
+    const rows = records(
+      readWorkbook(readFileSync(join(dir, 'b.xlsx'))),
+      'Bill',
+    );
+    assert.ok(
+      rows.some((r) => r.quantity === expected),
+      JSON.stringify(rows).slice(0, 450),
+    );
+  }
+  writeFileSync(join(dir, 'p.pdf'), chamberLegs(first, 'same', true).pdf);
+  await run(...args, '--carry-chambers', 'agree');
+  assert.equal(read('m.json').size_proposals, undefined);
+  assert.equal(read('m.json').groups[0].unsized_m, a.middle);
+});
+
+it('keeps fixed reach and chamber choices through replay, and rejects invalid settings', async () => {
+  const { dir, run, read } = accuracyCli();
+  const s = chamberLegs(first, 'same', false, true);
+  writeFileSync(join(dir, 'p.pdf'), s.pdf);
+  await run(...args);
+  assert.equal(read('m.json').size_proposals[0].length_m, s.middle);
+  await run(
+    ...summary,
+    '--carry-chambers',
+    'agree',
+    '--reach-learn',
+    'off',
+    '--remember',
+  );
+  await run('summary', 'p.pdf', '--again', 's.json', '--save', 'again.json');
+  const saved = read('again.json');
+  assert.equal(
+    saved.sizes.find((r: { size: string }) => r.size === s.size).length_m,
+    2 * s.width + s.middle,
+  );
+  for (const [key, value] of Object.entries({
+    'reach-labels': '0',
+    'reach-max': '0',
+    'reach-learn': 'yes',
+    'carry-chambers': 'all',
+  })) {
+    for (const cmd of [summary, args])
+      await assert.rejects(run(...cmd, `--${key}`, value), /usage/);
+  }
+});
+it('learns only the agreed distances, and leaves two equally supported gaps open', async () => {
+  const { dir, run, read } = accuracyCli();
+  for (const gaps of [
+    [2.5, 5, 5.2, 5.4],
+    [2, 2, 2, 5, 5, 5],
+  ]) {
+    const s = reachSheet(first, gaps);
+    writeFileSync(join(dir, 'p.pdf'), s.pdf);
+    await run(...args);
+    assert.equal(
+      read('m.json').groups[0].sized_m,
+      gaps.length === 4 ? 3 * s.length : 0,
+    );
+  }
+});
+it('leaves a proposed size open when only a sentence disagrees, including on a learned placement', async () => {
+  const { dir, run, read } = accuracyCli();
+  for (const n of [1, 3]) {
+    const c = new Content().layer('ROUTE').pen(0x0040d9, 1);
+    const comments: Comment[] = [];
+    for (let i = 0; i < n; i++) {
+      const y = 100 + i * 95;
+      c.line(100, y, 100 + (10 * 720) / 25.4, y);
+      comments.push({
+        text: 'Q-Ø125',
+        x0: 140,
+        x1: 185,
+        y0: y + 11,
+        y1: y + 17,
+      });
+    }
+    c.end().grey(0).text('1:100', 440, 200, 8);
+    comments.push({
+      text: 'service line 2" to rack',
+      x0: 220,
+      x1: 310,
+      y0: 101,
+      y1: 107,
+    });
+    writeFileSync(
+      join(dir, 'p.pdf'),
+      buildPdf([{ width: 650, height: 380, content: c, comments }]),
+    );
+    await run(...args, ...(n === 1 ? ['--reach', '6'] : []));
+    const doc = read('m.json');
+    assert.equal(doc.groups[0].unsized_m, 10);
+    assert.equal(doc.size_conflicts[0].given, 'Ø125');
+    assert.equal(doc.size_conflicts[0].outcome, 'unsized');
+    assert.deepEqual(doc.size_conflicts[0].own, ['2"']);
+  }
+});

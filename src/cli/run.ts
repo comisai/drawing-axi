@@ -138,6 +138,26 @@ const FRAME_FLAGS = {
   },
 } as const;
 const SIZE_FLAGS = {
+  'reach-learn': {
+    type: 'string',
+    value: '<on|off>',
+    summary: 'Learn size gaps, default on',
+  },
+  'reach-labels': {
+    type: 'string',
+    value: '<n>',
+    summary: 'Matching labels, default 3',
+  },
+  'reach-max': {
+    type: 'string',
+    value: '<n>',
+    summary: 'Text heights, default 3',
+  },
+  'carry-chambers': {
+    type: 'string',
+    value: '<off|agree>',
+    summary: 'Apply agreed sizes, default off',
+  },
   'bend-angle': {
     type: 'string',
     value: '<deg>',
@@ -264,6 +284,10 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary: 'Skipped frame kinds, default 5. Use 0 for counts only',
       },
       ...ID_FLAGS,
+      reach: {
+        ...ID_FLAGS.reach,
+        summary: 'Fix size reach (default 1.5), tag and frame reach (5)',
+      },
       ...SIZE_FLAGS,
       'keep-drawn-text': {
         type: 'boolean',
@@ -530,7 +554,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       reach: {
         type: 'string',
         value: '<mm>',
-        summary: 'Gap from size label to run, default 1.5',
+        summary: 'Fix size reach, default 1.5 then learn',
       },
       ...SIZE_FLAGS,
       'why-unsized': { type: 'boolean', summary: 'Explain each unsized run' },
@@ -1211,6 +1235,10 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const {
       'size-same': _same,
       'size-margin': _margin,
+      'reach-learn': _learn,
+      'reach-labels': _reachLabels,
+      'reach-max': _reachMax,
+      'carry-chambers': _carry,
       'why-unsized': _why,
       'chamber-width': _chamber,
       'bend-angle': _bend,

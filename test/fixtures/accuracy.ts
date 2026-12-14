@@ -510,6 +510,81 @@ export function carrySheet(
   };
 }
 
+/** The distances are clear paper gaps, from the text box to a line. */
+export function reachSheet(
+  o: SheetOptions,
+  gaps: (number | null)[],
+  plain = false,
+) {
+  const { m, c, comments, words, random, legend, finish } = plan(o);
+  const region = legend(0x0040d9, words.legend[0]);
+  const size = o.units === 'metric' ? 'Ø125' : '5"';
+  const text = plain ? size : `${size}-2%`;
+  const length = 10;
+  c.layer('ROUTE').pen(0x0040d9, 1);
+  for (const [i, gap] of gaps.entries()) {
+    const x = 100 + Math.round(random() * 20),
+      y = 100 + 95 * i;
+    c.line(x, y, x + length * m, y);
+    if (gap === null) continue;
+    const y1 = y - (gap * 72) / 25.4;
+    comments.push({ text, x0: x + 60, x1: x + 104, y0: y1 - 6, y1 });
+  }
+  c.end();
+  return { pdf: finish(), legend: region, size, length };
+}
+
+export function chamberLegs(
+  o: SheetOptions,
+  last: 'same' | 'different' | 'absent',
+  note = false,
+  coded = false,
+) {
+  const { m, c, comments, words, random, legend, finish } = plan(o);
+  const region = legend(0x0040d9, words.legend[0]);
+  const x = 200 + Math.round(random() * 30),
+    y = 200;
+  const size = o.units === 'metric' ? 'Ø125' : '5"';
+  const width = 6,
+    middle = 4;
+  const turn = x + width * m,
+    end = y + middle * m;
+  c.layer('ROUTE')
+    .pen(0x0040d9, 1)
+    .line(x, y, turn, y)
+    .line(turn, y, turn, end)
+    .line(turn, end, turn + width * m, end)
+    .end();
+  circle(c.grey(0, 0.5), turn, y, 9);
+  circle(c, turn, end, 9);
+  comments.push({
+    text: coded ? `Q-${size}` : `${size}-2%`,
+    x0: x + 40,
+    x1: x + 80,
+    y0: y - 6,
+    y1: y,
+  });
+  if (last !== 'absent')
+    comments.push({
+      text: coded
+        ? `Q-${last === 'same' ? size : 'Ø200'}`
+        : `${last === 'same' ? size : 'Ø200'}-1%`,
+      x0: turn + 40,
+      x1: turn + 80,
+      y0: end - 6,
+      y1: end,
+    });
+  if (note)
+    comments.push({
+      text: 'line 2" to rack',
+      x0: turn + 1,
+      x1: turn + 7,
+      y0: y + 30,
+      y1: end - 30,
+    });
+  return { pdf: finish(), legend: region, size, width, middle };
+}
+
 export const channels = {
   pieces: [
     { lengthM: 5, angle: 0 },

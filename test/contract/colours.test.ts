@@ -346,6 +346,7 @@ describe('a band pipe sized by its width', () => {
         group: 'W',
         size: UNLISTED.blue.size,
         label: 'Ø2"',
+        off_mm: 0.709,
         labelled_m: UNLISTED.blue.metres,
         runs: 1,
       },
