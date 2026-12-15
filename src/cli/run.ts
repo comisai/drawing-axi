@@ -1251,6 +1251,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
     // Reading errors, including a locked PDF, keep the same usage with
     // the annotation filter on or off. Help always lists the full command.
     const {
+      'repeat-reach': _repeatReach,
+      'repeat-tolerance': _repeatTolerance,
       'size-same': _same,
       'size-margin': _margin,
       'reach-learn': _learn,
