@@ -133,7 +133,14 @@ function isNote(text: Label[], box: Box, minimum: number) {
   return lines >= minimum || (lines === 1 && wide);
 }
 
-function outline(path: number[]) {
+function outline(raw: number[]) {
+  // Ignore zero-length edges, including a redundant close-path point.
+  const path: number[] = [];
+  for (let i = 0; i < raw.length; i += 2) {
+    const x = raw[i] as number,
+      y = raw[i + 1] as number;
+    if (x !== path.at(-2) || y !== path.at(-1)) path.push(x, y);
+  }
   // Returning to a vertex or doubling back along an edge can hide an
   // open branch within a closed PDF path.
   const seen = new Set<string>();
