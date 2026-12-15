@@ -73,6 +73,9 @@ drawing-axi measure plan.pdf \
   All drawings count until you exclude one.
 - `summary` names pipe measured outside the main view, in the title strip or the margin, with its box: `A key plan or title area? Exclude it with --exclude <box>, or confirm it is drawing with --main-view <box>`, the view widened to take it in. Look at the box on `--out` and do one or the other before `bill`; `bill` repeats the line until then.
 - Use `--exclude` for a legend, key plan, title area or part of the floor billed separately. Splitting off part of a floor takes boxes at least 50 mm across both ways (`--part-mm`). Give `--main-view` when the summary reads no main view. `--empties` cannot remove all of a legend system's measured length. `--legend-style-m` can tighten the 0.5 m protection for runs in their legend style. Coverage and `bill --check` show an explicit setting. For every boxed-out unassigned colour or run with a size label, read its metres in Unassigned and ask the owner about it.
+- Check the fraction of the drawn plan removed by small boxes with `--cut-share`.
+  A box around one of two 4.5 m copies removes 25% of an 18 m plan, even if those copies make up a whole system.
+  The default limit is 50%, and the separate whole-system checks still apply.
 - `size_labels` says how many size labels found a run. Labels that found none belong to pipe you did not measure, or sit too far from any run.
 - When labels carry a system code (`F-Ø4"`, `CW1-Ø3"`: see `drawing-axi labels plan.pdf --sizes`), name each group by its code: `--group F=FIRE --group CW=WATER`. A coded label beside a line then sizes only the group of that code. A label written in a break of a line sizes that line whatever its group is called.
 - `sized_by` shows which label sized what. Check it: a label of another system there is a wrong pairing.

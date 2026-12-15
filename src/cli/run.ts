@@ -376,7 +376,7 @@ export const COMMANDS: readonly CommandSpec[] = [
       'cut-share': {
         type: 'string',
         value: '<percent>',
-        summary: 'Labelled % cut, default 50',
+        summary: 'Drawn length cut (%), default 50',
       },
       force: {
         type: 'boolean',
