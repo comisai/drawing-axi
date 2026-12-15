@@ -32,15 +32,15 @@ for (const ratio of [50, 100])
     const { dir, run, read } = accuracyCli();
     for (const name of ['site', 'part']) {
       const general = name === 'site';
-      writeFileSync(join(dir, name + '.pdf'), plan(general, ratio));
+      writeFileSync(join(dir, `${name}.pdf`), plan(general, ratio));
       await run(
         'summary',
-        name + '.pdf',
+        `${name}.pdf`,
         '--system',
         'R=Route',
         ...(general ? ['--exclude', box] : []),
         '--save',
-        name + '.json',
+        `${name}.json`,
       );
     }
     const overlap = [
