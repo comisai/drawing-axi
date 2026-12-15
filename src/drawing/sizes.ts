@@ -226,6 +226,28 @@ export function sizeOf(text: string): string | null {
 const CODE_AFTER =
   /^[\s-]*([A-Z][A-Za-z.]{0,5}\d*)(?=\s*(?:$|[,;(@]|\d+(?:\.\d+)?\s*%))/;
 
+// Blank a separately written rate so its number cannot be read as part
+// of a size. Keep the space between the size and any following code.
+const RATE =
+  /(^|[\s(=])\d+(?:[.,]\d+)?\s*(?:[cmk]?m[23²³]?|m?l|kg|g)\s*\/\s*(?:s|sec|min|h|hr)\b/giu;
+
+/** A question or an alternative cannot establish a single system.
+ * Numeric fractions, slopes and rates such as 2 L/s remain readable. */
+export function ambiguousLabel(text: string): boolean {
+  if (/[?\u061f\uff1f]|\s+or\s+/iu.test(text)) return true;
+  const words = text
+    .replace(RATE, ' ')
+    .replace(/\b(?:UP\s*\/\s*DN|DN\s*\/\s*UP)\b/giu, ' ')
+    .replace(/\d+\/\d+"\s*\/\s*\d+"/gu, ' ');
+  return /[\p{L}\p{N}"]\.?\s*[/|\u2044\uff0f]\s*\p{L}|"\s*[/|\u2044\uff0f]\s*\d/u.test(
+    words,
+  );
+}
+
+/** Joined fixture dimensions are an uncoded annotation, not two systems. */
+export const fixtureDimensions = (text: string): boolean =>
+  /^\p{L}+\d+"\/\d+"$/u.test(text.trim());
+
 export function sizeLabels(
   labels: readonly Label[],
   grammar: SizeGrammar = {},
@@ -235,7 +257,10 @@ export function sizeLabels(
   );
   const out: SizeLabel[] = [];
   for (const label of labels) {
-    const t = sizeText(label.text.trim());
+    // Without a dash, slope or separate code, joined fixture dimensions
+    // remain visible but cannot size a run.
+    if (ambiguousLabel(label.text) && !fixtureDimensions(label.text)) continue;
+    const t = sizeText(label.text.trim().replace(RATE, ' '));
     // One label that lists several sizes is a legend line, not a pipe's size.
     if ((t.match(/Ø/g)?.length ?? 0) > 1) continue;
     const found = sizeMatch(t);
