@@ -12,6 +12,7 @@ import {
   type Stroke,
 } from '../drawing/model.ts';
 import { PointGrid } from '../drawing/overlays.ts';
+import type { RepeatRun } from '../drawing/repeated-views.ts';
 import {
   buildRuns,
   collapseEdgePairs,
@@ -1012,7 +1013,11 @@ export function measure(
   input: CommandInput,
   page?: OpenedSheet,
   scaleSheet?: OpenedSheet['sheet'],
-  summary?: { countedLayers?: Set<number>; contested?: Set<Label> },
+  summary?: {
+    countedLayers?: Set<number>;
+    contested?: Set<Label>;
+    geometry?: RepeatRun[];
+  },
 ): string {
   const { countedLayers, contested } = summary ?? {};
   const { sheet, name } = page ?? openSheet(input);
@@ -1656,6 +1661,15 @@ export function measure(
       label: e.label,
       labels: e.n,
     }));
+  // Use measured positions for comparisons before rounding saved rows.
+  if (summary?.geometry)
+    for (const r of sized)
+      summary.geometry.push({
+        group: (groups[r.group] as Group).name,
+        from: [r.x0, r.y0],
+        to: [r.x1, r.y1],
+        length_m: round(m(r.length), 3),
+      });
   const total = sized.reduce((s, r) => s + r.length, 0);
   // The saved copy keeps a thousandth of a metre; the screen rounds to a tenth.
   const screen = (rows: Row[]): Row[] =>

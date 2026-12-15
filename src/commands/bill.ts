@@ -1502,6 +1502,23 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
       return s;
     };
     const g = find(general, 'general');
+    // Box order has no effect. An older overlap used the whole general
+    // sheet and cannot establish the shared length of a clipped summary.
+    const exclusions = (sheet: Json) =>
+      [
+        ...new Set(
+          (Array.isArray(sheet.excluded) ? sheet.excluded : []).map((b) =>
+            JSON.stringify(b),
+          ),
+        ),
+      ].sort();
+    if (
+      general.sheet_key !== g.doc.sheet_key ||
+      JSON.stringify(exclusions(general)) !== JSON.stringify(exclusions(g.doc))
+    )
+      throw usage(
+        `${what} and its general summary have different sheets or exclusions. Run overlap again with --general-summary <summary.json>.`,
+      );
     const outlines = outlineMatches(doc, g);
     const details = rows(doc, 'details').map((d) => {
       const sheet = find(d, 'detail');

@@ -21,6 +21,7 @@ import {
   conventions,
 } from '../test/fixtures/accuracy.ts';
 import { BANDS, PLAN } from '../test/fixtures/sample.ts';
+import { originalSummary } from '../test/fixtures/summary-identity.ts';
 import { fixtureFolder } from '../test/helpers.ts';
 
 const { main } = await import(
@@ -158,7 +159,12 @@ async function check(pdf, args, outputs = [], variant = '') {
         args.includes('--keep-drawn-text') && golden[keepKey] !== undefined
           ? keepKey
           : `${key}/${out}`,
-        readFileSync(path, out.endsWith('.xlsx') ? 'base64' : 'utf8'),
+        !record && args[0] === 'summary' && out.endsWith('.json')
+          ? originalSummary(
+              readFileSync(path, 'utf8'),
+              readFileSync(join(dir, pdf)),
+            )
+          : readFileSync(path, out.endsWith('.xlsx') ? 'base64' : 'utf8'),
       );
     else if (golden[`${key}/${out}`] !== undefined)
       throw Error(`Missing ${key}/${out}`);
@@ -190,7 +196,12 @@ async function checkFrames(pdf, summary) {
     }),
     0,
   );
-  const current = JSON.parse(readFileSync(join(dir, 'frames.json'), 'utf8'));
+  const current = JSON.parse(
+    originalSummary(
+      readFileSync(join(dir, 'frames.json'), 'utf8'),
+      readFileSync(join(dir, pdf)),
+    ),
+  );
   const original = JSON.parse(golden[`${pdf}/summary/plan.json`]);
   assert.deepEqual(
     current.framed_skipped.map((r) => [r.count, r.length_m]),

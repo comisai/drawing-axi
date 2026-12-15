@@ -300,6 +300,16 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary: 'Fix size reach (default 1.5), tag and frame reach (5)',
       },
       ...SIZE_FLAGS,
+      'repeat-reach': {
+        type: 'string',
+        value: '<mm>',
+        summary: 'Run and end ID reach, default 5',
+      },
+      'repeat-tolerance': {
+        type: 'string',
+        value: '<mm>',
+        summary: 'Repeated span difference, default 0.5',
+      },
       'main-view': {
         type: 'string',
         value: '<x0,y0,x1,y1>',
@@ -628,6 +638,15 @@ export const COMMANDS: readonly CommandSpec[] = [
           'Leave this box of the detail sheet out, such as its title block',
       },
       page: { ...PAGE_FLAG, summary: 'Page of the general sheet, default 1' },
+      'general-summary': {
+        type: 'string',
+        value: '<file.json>',
+        summary: 'Use the saved general summary’s excluded boxes',
+      },
+      'general-exclude': {
+        ...AREA_FLAGS.exclude,
+        summary: 'Exclude a general-sheet box in its own points',
+      },
       'detail-page': {
         ...PAGE_FLAG,
         summary: 'Page of the detail sheet, default 1',
@@ -1245,6 +1264,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
     // Reading errors, including a locked PDF, keep the same usage with
     // the annotation filter on or off. Help always lists the full command.
     const {
+      'repeat-reach': _repeatReach,
+      'repeat-tolerance': _repeatTolerance,
       'size-same': _same,
       'size-margin': _margin,
       'reach-learn': _learn,
