@@ -16,19 +16,19 @@ import { runBinary, tempDir } from '../helpers.ts';
 // and/or XLSX bytes, in flag order. Only the temporary folder varies.
 const hashes = {
   rooms: {
-    summary: '89b1ff0d1c3ae2e422d42813de23915b61a253fb89a3e606e0cf6f116339b0f2',
+    summary: 'e712fb3187aa95503d1807285f74ab73376cbf803bd7a2d7d4c46186fdc09653',
     area: 'f2f84c3894452a7c376f494c2a16ef99ecb4c912f70983c691496f96e0a24f59',
     symbols: '3cc35b0df0c996a14eaaac1bc84a79081ceb0c616b0926ee639d9e4cd9167e94',
     bill: '36a592fa29cd3db72de6883d0f986290196420eb7cfb910ceab7d8b29fd4500d',
   },
   english: {
-    summary: 'b494f5006ac35938952cfd9401f75097d9463373baefe3e0262b5c2c3846e09f',
+    summary: '14b1705765fe188301d473483a1056b355bd5f2adf685b00d056b14a21b2044d',
     area: 'c0ba87ab39a997d99659ec3c9f5c4b1a8539472781c5375abcd819a6b69e20c3',
     symbols: '385710c755f248100ec177d1a92f78d01dbe6588d2bdfe9202f96ca5cd080d21',
     bill: '45b295bf5b09a36769b991f1856a82a095283360f229dac99bca7f63855592a3',
   },
   hebrew: {
-    summary: 'e093bd197af4ef3ed44ea6e19ebf382edc0f54041d4ed25ec3b1c5f521d63491',
+    summary: 'd1cdf259c2e263c1781f395044f6a1f37f1b941d6a7e8a067548167da192ed22',
     area: '94dae4820a7a0ea6e17c8d269583401dc5b8c924f432552a98e09034561c6540',
     symbols: '075b7b3ab64d8b6c14f50c99c10ebad4527a395889dc1dfd39dcb60fa69bc6e0',
     bill: '117aa9f673069a70f9ec62d74443000dde2a6c2d1f3c1f62ae69dc1fa0e1936e',

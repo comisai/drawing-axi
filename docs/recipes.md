@@ -360,9 +360,9 @@ For note boxes, inspect the `note frame` rows in `set_aside`. Two lines of page 
 When a picture confirms the remaining outline is a border, record why.
 
 ```sh
-drawing-axi summary site.pdf --save site.json
-drawing-axi bill G=site.json --not-pipe 'BOX@#0040d9=Border around instructions' --xlsx site.xlsx
-drawing-axi bill --check site.xlsx
+drawing-axi summary outlines.pdf --system R=ROUTE --save outlines.json
+drawing-axi bill G=outlines.json --not-pipe 'BOX@#0040d9=Border around instructions' --xlsx outlines.xlsx
+drawing-axi bill --check outlines.xlsx
 ```
 
 Read `outline_proof` in each saved summary. The closed metres must cover at least 90% of the drawn length of this colour on every floor, across all layers. A size, system label or legend match rules it out. On refusal, leave the row unassigned and ask. On acceptance, check the reason on Unassigned and the `not_pipe` note in the answer. The bill totals stay the same.
