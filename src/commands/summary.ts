@@ -2153,7 +2153,15 @@ export async function summary(input: CommandInput): Promise<string> {
     const candidates = new Map<string, boolean>();
     for (const stroke of sheet.strokes) {
       if (sheet.layers[stroke.layer]?.hidden) continue;
-      const selector = `${sheet.layers[stroke.layer]?.name ?? NO_LAYER}@${colorHex(stroke.color)}`;
+      const colour = `${sheet.layers[stroke.layer]?.name ?? NO_LAYER}@${colorHex(stroke.color)}`;
+      // Split a partly assigned colour by style, or a wider audit would
+      // count the assigned runs again alongside the missing style.
+      const byStyle = narrow.some(
+        (p) =>
+          p.layer === stroke.layer &&
+          (p.color === null || p.color === stroke.color),
+      );
+      const selector = byStyle ? `${colour} ${styleText(stroke)}` : colour;
       if (candidates.get(selector)) continue;
       const pts = stroke.pts;
       for (let i = 0; i + 3 < pts.length; i += 2) {
@@ -4244,32 +4252,32 @@ export async function summary(input: CommandInput): Promise<string> {
     // without the boxes, whose middle is inside the main view and in no
     // legend or key. None there, and the boxes took only a key plan, title
     // strip, margin, legend or key, however far they reach.
-    const planBy = new Map<string, MeasuredRun[]>();
+    // Keep audit groups distinct even if a system is named for a selector.
+    const planBy = new Map<string | symbol, MeasuredRun[]>();
     const measuredSelectors = new Set(
       rows(wholeDoc, 'groups').map((r) => selectorOf(text(r.group))),
     );
-    const extra = [...auditRuns].flatMap(([selector, runs]) =>
-      measuredSelectors.has(selector)
-        ? []
-        : runs.map((r) => ({ ...r, group: selector }) as Json),
-    );
-    for (const r of [...rows(wholeDoc, 'runs'), ...extra]) {
+    const addRun = (g: string | symbol, r: Json) => {
       const from = r.from as number[] | undefined;
       const to = r.to as number[] | undefined;
-      if (!from || !to) continue;
+      if (!from || !to) return;
       const x = ((from[0] ?? 0) + (to[0] ?? 0)) / 2;
       const y = ((from[1] ?? 0) + (to[1] ?? 0)) / 2;
-      if (!inPlan(x, y) || num(r.length_m) <= 0) continue;
-      const g = text(r.group);
-      planBy.set(g, [
-        ...(planBy.get(g) ?? []),
-        {
-          from,
-          to,
-          length_m: num(r.length_m),
-          ...(num(r.edges) ? { edges: num(r.edges) } : {}),
-        },
-      ]);
+      if (!inPlan(x, y) || num(r.length_m) <= 0) return;
+      const plan = planBy.get(g) ?? [];
+      plan.push({
+        from,
+        to,
+        length_m: num(r.length_m),
+        ...(num(r.edges) ? { edges: num(r.edges) } : {}),
+      });
+      planBy.set(g, plan);
+    };
+    for (const r of rows(wholeDoc, 'runs')) addRun(text(r.group), r);
+    for (const [selector, runs] of auditRuns) {
+      if (measuredSelectors.has(selector)) continue;
+      const audit = Symbol(selector);
+      for (const r of runs) addRun(audit, r);
     }
     // A box at least --part-mm wide both ways on paper, within the main
     // view, splits off a part of the plan, such as the flats or a public
@@ -4501,10 +4509,13 @@ export async function summary(input: CommandInput): Promise<string> {
           const mm = Math.round(r.length_m * 1000);
           drawnMm += mm;
           outMm += mm * r.share;
-          if (r.share > 0) affected.add(group);
+          if (r.share > 0 && typeof group === 'string') affected.add(group);
         }
       }
-      if (drawnMm && outMm * 100 >= drawnMm * cutShare) {
+      // Intersecting a run can subtract two fractions (e.g. 0.7 - 0.2).
+      // Allow a few units of floating-point error at the cut boundary.
+      const share = drawnMm ? outMm / drawnMm : 0;
+      if (share + 8 * Number.EPSILON >= cutShare / 100) {
         const out = outMm / 1000;
         const drawn = drawnMm / 1000;
         for (const g of systemNames) {

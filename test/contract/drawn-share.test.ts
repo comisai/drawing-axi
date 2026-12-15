@@ -92,37 +92,102 @@ it('refuses exactly half despite fractional run lengths', async () => {
   assert.match(r.stdout, /50% of the drawn length \(7 of 14 m\)/);
 });
 
-it('includes a wholly excluded unassigned colour in the cut and drawn totals', async () => {
+for (const width of [false, true])
+  it(`counts a wholly excluded unassigned ${width ? 'width' : 'colour'} once`, async () => {
+    const dir = tempDir();
+    const c = new Content();
+    const m = 720 / 25.4;
+    c.layer('Routes')
+      .pen(0x0033bb)
+      .line(100, 100, 100 + 2 * m, 100)
+      .line(100, 200, 100 + 8 * m, 200)
+      .end();
+    c.layer(width ? 'Routes' : 'Extra')
+      .pen(width ? 0x0033bb : 0x008833, 2)
+      .line(100, 300, 100 + (width ? 10 : 12) * m, 300)
+      .end();
+    c.grey(0).text('R-7', 120, 99, 7).text('SCALE 1:100', 500, 650);
+    writeFileSync(
+      join(dir, 'plan.pdf'),
+      buildPdf([{ width: 800, height: 720, content: c }]),
+    );
+    const r = await runBinary(
+      [
+        'summary',
+        'plan.pdf',
+        '--system',
+        width ? 'R=Routes@#0033bb w1.00 solid' : 'R=Routes',
+        '--exclude',
+        '90,90,180,110',
+        '--exclude',
+        '90,290,460,310',
+      ],
+      dir,
+    );
+    assert.equal(r.code, 2, r.stdout);
+    if (width) assert.match(r.stdout, /60% of the drawn length \(12 of 20 m\)/);
+    else assert.match(r.stdout, /64% of the drawn length \(14 of 22 m\)/);
+  });
+
+it('refuses a half cut between 20% and 70% of a run', async () => {
   const dir = tempDir();
   const c = new Content();
-  const m = 720 / 25.4;
-  c.layer('Routes')
-    .pen(0x0033bb)
-    .line(100, 100, 100 + 2 * m, 100)
-    .line(100, 200, 100 + 8 * m, 200)
-    .end();
-  c.layer('Extra')
-    .pen(0x008833)
-    .line(100, 300, 100 + 12 * m, 300)
-    .end();
-  c.grey(0).text('R-7', 120, 99, 7).text('SCALE 1:100', 500, 650);
+  for (const y of [100, 200, 300]) {
+    c.layer('Routes')
+      .pen(0x0033bb)
+      .line(100, y, y === 100 ? 400 : 160, y)
+      .end();
+    c.grey(0).text(`R-${y}`, 110, y - 1, 7);
+  }
+  c.grey(0).text('SCALE 1:100', 500, 650);
   writeFileSync(
-    join(dir, 'plan.pdf'),
+    join(dir, 'partial.pdf'),
     buildPdf([{ width: 800, height: 720, content: c }]),
   );
   const r = await runBinary(
     [
       'summary',
-      'plan.pdf',
+      'partial.pdf',
       '--system',
       'R=Routes',
       '--exclude',
-      '90,90,180,110',
+      '160,90,310,110',
       '--exclude',
-      '90,290,460,310',
+      '90,190,170,210',
     ],
     dir,
   );
   assert.equal(r.code, 2, r.stdout);
-  assert.match(r.stdout, /64% of the drawn length \(14 of 22 m\)/);
+  assert.match(r.stdout, /50% of the drawn length/);
+});
+
+it('does not mistake an unassigned colour for a system of the same name', async () => {
+  const dir = tempDir();
+  const c = new Content();
+  const m = 720 / 25.4;
+  c.layer('Routes')
+    .pen(0x0033bb)
+    .line(100, 100, 100 + 4 * m, 100)
+    .end();
+  c.layer('Extra')
+    .pen(0x008833)
+    .line(100, 300, 100 + 6 * m, 300)
+    .end();
+  c.grey(0).text('Ø50', 120, 99, 7).text('SCALE 1:100', 500, 650);
+  writeFileSync(
+    join(dir, 'separate.pdf'),
+    buildPdf([{ width: 800, height: 720, content: c }]),
+  );
+  const r = await runBinary(
+    [
+      'summary',
+      'separate.pdf',
+      '--system',
+      'Extra@#008833=Routes',
+      '--exclude',
+      '90,290,280,310',
+    ],
+    dir,
+  );
+  assert.equal(r.code, 0, r.stdout);
 });
