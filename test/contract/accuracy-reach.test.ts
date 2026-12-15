@@ -536,18 +536,19 @@ it('uses the same fixed sizing reach for the whole plan in the exclusion share c
     join(dir, 'p.pdf'),
     buildPdf([{ width: 600, height: 420, content: c, comments }]),
   );
+  const cut = [
+    ...summary,
+    '--main-view',
+    '50,50,480,330',
+    '--exclude',
+    '90,95,450,105',
+  ];
   await assert.rejects(
-    run(
-      ...summary,
-      '--reach',
-      '4',
-      '--main-view',
-      '50,50,480,330',
-      '--exclude',
-      '90,95,450,105',
-    ),
-    /leave out 60% of G/,
+    run(...cut, '--reach', '4'),
+    /leave out 60% of the drawn length \(12 of 20 m\) in the plan, including G, which carries 1 of its own label/,
   );
+  // The only size label is 3 mm away. A shorter reach leaves G unlabelled.
+  await run(...cut, '--reach', '1.5');
 });
 
 it('replays the large tag reach accepted by earlier summaries', async () => {
