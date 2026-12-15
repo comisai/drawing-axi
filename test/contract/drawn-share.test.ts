@@ -61,3 +61,33 @@ for (const size of [false, true])
     assert.equal(whole.code, 2, whole.stdout);
     assert.match(whole.stdout, /all of R/);
   });
+
+it('refuses exactly half despite fractional run lengths', async () => {
+  const dir = tempDir();
+  const c = new Content();
+  const args = [
+    'summary',
+    'ten.pdf',
+    '--system',
+    'R=Routes',
+    '--system',
+    'Other=Other',
+  ];
+  for (let i = 0; i < 10; i++) {
+    const y = 100 + i * 50;
+    c.layer(i < 6 ? 'Routes' : 'Other')
+      .pen(i < 6 ? 0x0033bb : 0x008833)
+      .line(100, y, 100 + (1.4 * 720) / 25.4, y)
+      .end();
+    if (i < 6) c.grey(0).text(`R-${i + 1}`, 110, y - 1, 7);
+    if (i < 5) args.push('--exclude', `90,${y - 5},150,${y + 5}`);
+  }
+  c.grey(0).text('SCALE 1:100', 500, 650);
+  writeFileSync(
+    join(dir, 'ten.pdf'),
+    buildPdf([{ width: 800, height: 720, content: c }]),
+  );
+  const r = await runBinary(args, dir);
+  assert.equal(r.code, 2, r.stdout);
+  assert.match(r.stdout, /50% of the drawn length \(7 of 14 m\)/);
+});

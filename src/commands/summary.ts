@@ -4468,8 +4468,10 @@ export async function summary(input: CommandInput): Promise<string> {
           !(b.x1 - b.x0 >= part && b.y1 - b.y0 >= part),
       );
     if (cutBoxes.length) {
-      let drawn = 0;
-      let out = 0;
+      // measure saves thousandths of a metre. Add whole millimetres so
+      // equal shares stay equal at the refusal boundary.
+      let drawnMm = 0;
+      let outMm = 0;
       const affected = new Set<string>();
       for (const [group, plan] of planBy) {
         const cut = plan.map((r) => ({
@@ -4479,12 +4481,15 @@ export async function summary(input: CommandInput): Promise<string> {
         const fill = isFill(cut.filter((r) => r.share >= 0.5));
         for (const r of cut) {
           if (fill && r.share >= 0.5) continue;
-          drawn += r.length_m;
-          out += r.length_m * r.share;
+          const mm = Math.round(r.length_m * 1000);
+          drawnMm += mm;
+          outMm += mm * r.share;
           if (r.share > 0) affected.add(group);
         }
       }
-      if (drawn && out * 100 >= cutShare * drawn) {
+      if (drawnMm && round((outMm / drawnMm) * 100, 9) >= cutShare) {
+        const out = outMm / 1000;
+        const drawn = drawnMm / 1000;
         for (const g of systemNames) {
           if (!affected.has(g)) continue;
           const own = ownLabels(g);
