@@ -132,6 +132,13 @@ drawing-axi labels plan.pdf --count R1 --count 'R2|R-2' --count FD --save counts
 
 When the plan marks fixtures, boxes or riser tags by a written text, count the text, not the symbols, and never in a script. `--count` takes the label's whole text, with other spellings after `|`; case, quote marks and final letter forms do not matter (`--exact` makes them), digits and other letters do; a code of single letters such as `C` or `c1` keeps its case. Labels drawn twice at one place count once, and a tag's size comes from the frame round it. Labels in the legend box are left out by themselves (`legend_box` says how many; `--keep-legend` counts them). With `--region`, `outside_region` says how many more of each text lie outside it: count the whole sheet and leave a box out with `--exclude` rather than pick a region by hand. `near` lists labels that differ from a text only by digits or by one letter, such as `Station3''` beside `Station 3`: they are not counted. When one names the same item, add it as a variant; when unsure, ask. `by_variant` gives each variant its own count. A variant that shares no word with the first text, such as `TG4` beside `Floor Gully DN 50`, and is written on the sheet is refused with both counts, since it is often another item: count it with its own `--count`, or, when it is the same item written another way, such as an abbreviation or its name in another language, pass `--same-item`. A text with 0 is in `not_found`: find how the sheet writes it with `labels --match`, whose `near` lists such spellings too, and add that spelling as a variant. Then price the counts per floor with the summaries: `bill <floor>=<summary.json>... --counts <floor>=<counts.json> --xlsx bill.xlsx`, one `--counts` per sheet. `bill` leaves out the labels in the summary's legend box and `--exclude` boxes, nets two sheets of a floor through their `--overlap`, and counts a typical floor's storeys on its `Summary` sheet.
 
+## How far apart are two centres?
+
+Save the marks with `symbols plan.pdf --layer MARKS --save marks.json` and the runs with `runs plan.pdf --layer ROUTES --save runs.json`.
+Use the fractional points in `places` or a combined kind's `places`, or the saved run's `from` and `to`.
+Divide the distance in points by `scale.pt_per_m` from the runs file.
+Rounding each end to a whole point can turn 10.40 m into 10.407 m at 1:100.
+
 ## How many of this symbol?
 
 ```sh

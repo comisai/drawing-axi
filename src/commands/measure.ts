@@ -924,25 +924,36 @@ export function runs(input: CommandInput): string {
     notes,
     pipeWidthOf(labelsIn(sheet, settings.area), scale.ptPerM),
   ).sort((a, b) => b.length - a.length);
-  const rows: Row[] = found.map((r) => ({
+  const row = (r: NamedRun, at: typeof point): Row => ({
     group: (groups[r.group] as Group).name,
     length_m: round(r.length / scale.ptPerM, 2),
-    from: point(r.x0, r.y0),
-    to: point(r.x1, r.y1),
+    from: at(r.x0, r.y0),
+    to: at(r.x1, r.y1),
     pieces: r.parts,
     ...warning,
-  }));
-  const total = found.reduce((s, r) => s + r.length, 0) / scale.ptPerM;
-  const saved = save(input.io, str(input.values, 'save'), {
-    file: name,
-    scale: { ratio: scale.ratio, pt_per_m: scale.ptPerM, basis: scale.basis },
-    runs: rows,
   });
-  const shown = full ? rows : rows.slice(0, limit);
+  const total = found.reduce((s, r) => s + r.length, 0) / scale.ptPerM;
+  const file = str(input.values, 'save');
+  const coordinates = (x: number, y: number) => `${x},${y}`;
+  const saved =
+    file === undefined
+      ? null
+      : save(input.io, file, {
+          file: name,
+          scale: {
+            ratio: scale.ratio,
+            pt_per_m: scale.ptPerM,
+            basis: scale.basis,
+          },
+          runs: found.map((r) => row(r, coordinates)),
+        });
+  const shown = (full ? found : found.slice(0, limit)).map((r) =>
+    row(r, point),
+  );
   return listOutput({
     key: 'runs',
-    summary: rows.length
-      ? `${countLine(shown.length, rows.length, 'run')}, ${round(total, 1)} m in all, longest first`
+    summary: found.length
+      ? `${countLine(shown.length, found.length, 'run')}, ${round(total, 1)} m in all, longest first`
       : '0 runs: the layers hold no straight line long enough',
     head: {
       file: name,
@@ -962,7 +973,7 @@ export function runs(input: CommandInput): string {
     full,
     narrower:
       'drawing-axi runs <file.pdf> --layer <layer> --region <x0,y0,x1,y1>',
-    help: rows.length
+    help: found.length
       ? [
           'Run `drawing-axi measure <file.pdf> --group <name>=<layer> --group <name>=<layer>` for runs by pipe size, every system in one command',
           'Run `drawing-axi render <file.pdf> --layer <layer> --region <x0,y0,x1,y1> --out <file.png>` to see a run',
