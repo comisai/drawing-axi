@@ -920,6 +920,7 @@ async function filledSummary(
   input: CommandInput,
   sheet: Sheet,
   name: string,
+  sheetKey: string,
   { scale, knockouts, bands }: Filled,
   readArea: () => Promise<Json | null>,
   gaps: string[],
@@ -1049,6 +1050,7 @@ async function filledSummary(
     str(input.values, 'save'),
     seal({
       ...remembered(input),
+      sheet_key: sheetKey,
       summary: head,
       file: name,
       page,
@@ -1435,6 +1437,7 @@ export async function summary(input: CommandInput): Promise<string> {
       input,
       sheet,
       name,
+      sheetKey,
       filled,
       () => run(area, { exclude: excludeFlags }, 'area'),
       gaps,
@@ -1484,7 +1487,7 @@ export async function summary(input: CommandInput): Promise<string> {
     const saved = save(
       input.io,
       str(input.values, 'save'),
-      seal({ ...remembered(input), ...record }),
+      seal({ ...remembered(input), sheet_key: sheetKey, ...record }),
     );
     if (saved) record.saved = saved;
     return recordOutput(
@@ -4855,8 +4858,11 @@ export async function summary(input: CommandInput): Promise<string> {
           }
         : {}),
       ...(excluded.length
-        ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
+        ? {
+            excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]),
+          }
         : {}),
+      sheet_key: sheetKey,
       ...(excludedM ? { excluded_m: excludedM.out } : {}),
       ...(styleFlag === undefined ? {} : { legend_style_m: legendStyleM }),
       ...(excludedRuns.length ? { excluded_runs: excludedRuns } : {}),

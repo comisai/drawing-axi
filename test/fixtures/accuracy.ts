@@ -1,5 +1,6 @@
 // Entirely invented sheets. Expected lengths come from the geometry below.
 import { seal } from '../../src/commands/common.ts';
+import { sheetKeyOf } from '../../src/drawing/cache.ts';
 import { circle, disc } from './cut-key.ts';
 import { WORDED } from './label-filing.ts';
 import { buildPdf, type Comment, Content, turnPage } from './pdf.ts';
@@ -356,7 +357,11 @@ export function tagSet(o: SheetOptions, t: TagInput) {
           ? [-1, 0, width - dx, height - dy]
           : [1, 0, -dx, -dy];
   const overlap = seal({
-    general: { file: 'floor.pdf', page: 1 },
+    general: {
+      file: 'floor.pdf',
+      page: 1,
+      sheet_key: sheetKeyOf(floor.pdf, 1),
+    },
     details: [
       {
         file: 'ceiling.pdf',
