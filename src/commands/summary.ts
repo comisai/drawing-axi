@@ -2129,6 +2129,9 @@ export async function summary(input: CommandInput): Promise<string> {
         whole: round(wholeM, 2),
       };
   }
+  // A colour wholly inside the boxes may be absent from the groups chosen
+  // on the remaining plan. Retain its audited geometry for --cut-share.
+  const auditRuns = new Map<string, Json[]>();
   const excludedRuns: Array<{
     selector: string;
     length_m: number;
@@ -2202,6 +2205,12 @@ export async function summary(input: CommandInput): Promise<string> {
       const sizedRuns = new Map<string, Json[]>();
       for (const r of rows(before, 'runs')) {
         const g = text(r.group);
+        const selector = batch[Number(g.slice(3))];
+        if (selector && candidates.get(selector)) {
+          const list = auditRuns.get(selector) ?? [];
+          list.push(r);
+          auditRuns.set(selector, list);
+        }
         if (
           !Array.isArray(r.size_labels) ||
           keptRuns.has(JSON.stringify([g, r.from, r.to]))
@@ -4236,7 +4245,15 @@ export async function summary(input: CommandInput): Promise<string> {
     // legend or key. None there, and the boxes took only a key plan, title
     // strip, margin, legend or key, however far they reach.
     const planBy = new Map<string, MeasuredRun[]>();
-    for (const r of rows(wholeDoc, 'runs')) {
+    const measuredSelectors = new Set(
+      rows(wholeDoc, 'groups').map((r) => selectorOf(text(r.group))),
+    );
+    const extra = [...auditRuns].flatMap(([selector, runs]) =>
+      measuredSelectors.has(selector)
+        ? []
+        : runs.map((r) => ({ ...r, group: selector }) as Json),
+    );
+    for (const r of [...rows(wholeDoc, 'runs'), ...extra]) {
       const from = r.from as number[] | undefined;
       const to = r.to as number[] | undefined;
       if (!from || !to) continue;
@@ -4487,7 +4504,7 @@ export async function summary(input: CommandInput): Promise<string> {
           if (r.share > 0) affected.add(group);
         }
       }
-      if (drawnMm && round((outMm / drawnMm) * 100, 9) >= cutShare) {
+      if (drawnMm && outMm * 100 >= drawnMm * cutShare) {
         const out = outMm / 1000;
         const drawn = drawnMm / 1000;
         for (const g of systemNames) {

@@ -91,3 +91,38 @@ it('refuses exactly half despite fractional run lengths', async () => {
   assert.equal(r.code, 2, r.stdout);
   assert.match(r.stdout, /50% of the drawn length \(7 of 14 m\)/);
 });
+
+it('includes a wholly excluded unassigned colour in the cut and drawn totals', async () => {
+  const dir = tempDir();
+  const c = new Content();
+  const m = 720 / 25.4;
+  c.layer('Routes')
+    .pen(0x0033bb)
+    .line(100, 100, 100 + 2 * m, 100)
+    .line(100, 200, 100 + 8 * m, 200)
+    .end();
+  c.layer('Extra')
+    .pen(0x008833)
+    .line(100, 300, 100 + 12 * m, 300)
+    .end();
+  c.grey(0).text('R-7', 120, 99, 7).text('SCALE 1:100', 500, 650);
+  writeFileSync(
+    join(dir, 'plan.pdf'),
+    buildPdf([{ width: 800, height: 720, content: c }]),
+  );
+  const r = await runBinary(
+    [
+      'summary',
+      'plan.pdf',
+      '--system',
+      'R=Routes',
+      '--exclude',
+      '90,90,180,110',
+      '--exclude',
+      '90,290,460,310',
+    ],
+    dir,
+  );
+  assert.equal(r.code, 2, r.stdout);
+  assert.match(r.stdout, /64% of the drawn length \(14 of 22 m\)/);
+});
