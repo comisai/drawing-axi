@@ -76,7 +76,8 @@ for (const ratio of [50, 100])
       net_m: 13.5,
     });
     assert.deepEqual(fit.general.excluded, read('site.json').excluded);
-    await run(...bill);
+    const billed = await run(...bill);
+    assert.equal(billed.set_total_m, 13.5);
     await run(...overlap, '--general-exclude', box);
     assert.deepEqual(read('fit.json').totals, fit.totals);
     const wrong = await runBinary(
@@ -84,6 +85,13 @@ for (const ratio of [50, 100])
       dir,
     );
     assert.equal(wrong.code, 2);
+    writeFileSync(join(dir, 'site.pdf'), plan(false, ratio));
+    const replaced = await runBinary(
+      [...overlap, '--general-summary', 'site.json'],
+      dir,
+    );
+    assert.equal(replaced.code, 2);
+    writeFileSync(join(dir, 'site.pdf'), plan(true, ratio));
     const s = read('site.json');
     s.excluded = [];
     writeFileSync(join(dir, 'site.json'), JSON.stringify(s));

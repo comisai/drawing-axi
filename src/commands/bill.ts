@@ -1513,10 +1513,11 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
         ),
       ].sort();
     if (
+      general.sheet_key !== g.doc.sheet_key ||
       JSON.stringify(exclusions(general)) !== JSON.stringify(exclusions(g.doc))
     )
       throw usage(
-        `${what} and its general summary exclude different boxes. Run overlap again with --general-summary <summary.json>.`,
+        `${what} and its general summary have different sheets or exclusions. Run overlap again with --general-summary <summary.json>.`,
       );
     const outlines = outlineMatches(doc, g);
     const details = rows(doc, 'details').map((d) => {

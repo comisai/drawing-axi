@@ -628,6 +628,7 @@ sized_by[3]{group,size,label,off_mm,labelled_m,runs}:
 - **How sizes are written.** `1-1/4"` and `1¼"` read as `1 1/4"`; a feet-and-inches dimension such as `24'-0"`, or a width by a height such as `600mm W x 900mm H`, is never a size. `⌀`, `∅` and `ø` read as `Ø`, and `110mmØ`, `Ø110mm` and `110 mm` as `Ø110`. A code may follow the size (`4" CW`) when it ends the label or comes before a comma, bracket or slope; a word followed by more words (`Ø75 THROUGH WALL`) is a note, not a system; a status word before the size, such as `EX` in `EX-1" CW`, is not the system. The default words are `EX,EXIST,E,NEW,RELOC,R`; in `measure` a group named by one, such as `--group EX=<layer>`, makes it a system.
 - **General sheet exclusions.** Pass `--general-summary site.json` to `overlap` to use the excluded boxes in the saved summary of that sheet and page.
   These include boxes measured separately with `--open`.
+  Regenerate summaries with excluded boxes when the PDF or tool version changes so their sheet keys match.
   Alternatively repeat `--general-exclude x0,y0,x1,y1` in general sheet points.
   The default is the whole general sheet.
   `--exclude` and `--region` still refer only to the detail sheets.

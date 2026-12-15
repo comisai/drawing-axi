@@ -361,6 +361,7 @@ function generalExclusions(
   input: CommandInput,
   name: string,
   page: number,
+  sheetKey: string,
 ): Box[] {
   const file = str(input.values, 'general-summary');
   const given = list(input.values, 'general-exclude');
@@ -374,7 +375,8 @@ function generalExclusions(
     !Array.isArray(doc.systems) ||
     !sealedOk(doc) ||
     doc.file !== name ||
-    doc.page !== page
+    doc.page !== page ||
+    (doc.excluded !== undefined && doc.sheet_key !== sheetKey)
   )
     throw usage(
       '--general-summary needs the unchanged summary of this general sheet and page.',
@@ -382,8 +384,7 @@ function generalExclusions(
   if (doc.excluded === undefined) return [];
   const invalid = () =>
     usage('The general summary has invalid excluded boxes. Save it again.');
-  if (!Array.isArray(doc.excluded) || doc.excluded.length > 1000)
-    throw invalid();
+  if (!Array.isArray(doc.excluded)) throw invalid();
   return doc.excluded.map((b) => {
     if (
       !Array.isArray(b) ||
@@ -408,7 +409,12 @@ export function overlap(input: CommandInput): string {
   const nearMm = positiveNumber(input.values, 'near', 2, 50);
   const near = paperMm(nearMm);
   const settings: Settings = settingsOf(input);
-  const excluded = generalExclusions(input, general.name, general.sheet.page);
+  const excluded = generalExclusions(
+    input,
+    general.name,
+    general.sheet.page,
+    general.sheetKey,
+  );
   const generalSettings: Settings = {
     ...settings,
     area: { region: null, exclude: excluded },
@@ -790,7 +796,10 @@ export function overlap(input: CommandInput): string {
       general: {
         file: general.name,
         ...(excluded.length
-          ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
+          ? {
+              sheet_key: general.sheetKey,
+              excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]),
+            }
           : {}),
         page: general.sheet.page,
         scale: {
