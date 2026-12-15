@@ -147,3 +147,23 @@ it('distinguishes dotted alternatives from parenthesised rates', async () => {
     ['Ø100'],
   );
 });
+
+it('refuses inch alternatives while keeping riser directions and qualified rates', async () => {
+  const { dir, run } = accuracyCli();
+  writeFileSync(
+    join(dir, 'marks.pdf'),
+    sheet(['DR-2" / 3" SW', 'DR-Ø100 Q=2 L/s', 'P-7 Ø4" UP/DN']),
+  );
+  const found = await run('labels', 'marks.pdf', '--match', 'DR');
+  assert.equal(rowsOf(found, 'ambiguous')[0]?.text, 'DR-2" / 3" SW');
+  assert.equal(rowsOf(found, 'labels')[0]?.text, 'DR-Ø100 Q=2 L/s');
+  const riser = await run('labels', 'marks.pdf', '--match', 'P');
+  assert.equal(rowsOf(riser, 'labels')[0]?.text, 'P-7 Ø4" UP/DN');
+  const sizes = await run('labels', 'marks.pdf', '--sizes');
+  assert.deepEqual(
+    rowsOf(sizes, 'sizes')
+      .map((r) => r.size)
+      .sort(),
+    ['4"', 'Ø100'],
+  );
+});
