@@ -20,7 +20,7 @@ import {
   sequence,
   type PointTag as Tag,
 } from '../drawing/numbered.ts';
-import { sizeLabels, slopeOf } from '../drawing/sizes.ts';
+import { ambiguousLabel, sizeLabels, slopeOf } from '../drawing/sizes.ts';
 import {
   findRisers,
   findTags,
@@ -221,6 +221,8 @@ function pickLabels(
       : null;
   const byFold = new Set<Label>();
   const near: Label[] = [];
+  const ambiguous: Label[] = [];
+  const code = literal !== null && /^[\p{L}][\p{L}\p{N}_-]*$/u.test(literal);
   const picked = labels.filter((l) => {
     if (
       !sources.has(l.source) ||
@@ -228,6 +230,14 @@ function pickLabels(
       !inArea(area, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)
     )
       return false;
+    if (
+      code &&
+      ambiguousLabel(l.text) &&
+      (test?.(l.text) || folded?.(l.text))
+    ) {
+      ambiguous.push(l);
+      return false;
+    }
     if (!test || test(l.text)) return true;
     if (folded?.(l.text)) {
       byFold.add(l);
@@ -244,6 +254,7 @@ function pickLabels(
   return {
     picked,
     byFold,
+    ambiguous,
     near,
     area,
     filtered: test !== null || !wholeSheet(area),
@@ -263,7 +274,7 @@ export function labels(input: CommandInput): string {
   const { sheet, name } = openSheet(input);
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
-  const { picked, byFold, near, filtered, hiddenNote } = pickLabels(
+  const { picked, byFold, ambiguous, near, filtered, hiddenNote } = pickLabels(
     input,
     sheet.labels,
     input.values.sizes === true,
@@ -290,6 +301,8 @@ export function labels(input: CommandInput): string {
           b.count - a.count || String(a.text).localeCompare(String(b.text)),
       );
   };
+  const uncertain = byText(ambiguous);
+  const savedAmbiguous = uncertain.length ? { ambiguous: uncertain } : {};
   const variantRows = byText(byFold);
   const nearRows = byText(near);
   const cap = (rows: Row[]) => (full ? rows : rows.slice(0, NOTE_ROWS));
@@ -306,10 +319,19 @@ export function labels(input: CommandInput): string {
         ? `${nearRows.length - NOTE_ROWS} more near texts, use --full`
         : null,
   };
-  const nearLine = near.length
-    ? `; ${plural(near.length, 'near spelling')} not matched: widen --match to take one if it names the same item`
-    : '';
+  const nearLine =
+    (ambiguous.length
+      ? `; ${plural(ambiguous.length, 'ambiguous label')} listed separately, use --exact to search as written`
+      : '') +
+    (near.length
+      ? `; ${plural(near.length, 'near spelling')} not matched: widen --match to take one if it names the same item`
+      : '');
   const spellingTables = [
+    {
+      key: 'ambiguous',
+      rows: cap(uncertain),
+      columns: ['text', 'count', 'at'],
+    },
     {
       key: 'variants',
       rows: cap(variantRows),
@@ -392,6 +414,7 @@ export function labels(input: CommandInput): string {
       file: name,
       page: sheet.page,
       ...fontTextStatus,
+      ...savedAmbiguous,
       labels: rows,
     });
     const shown = full ? rows : rows.slice(0, limit);
@@ -437,6 +460,7 @@ export function labels(input: CommandInput): string {
     file: name,
     page: sheet.page,
     ...fontTextStatus,
+    ...savedAmbiguous,
     labels: rows,
   });
   const shown = full ? rows : rows.slice(0, limit);

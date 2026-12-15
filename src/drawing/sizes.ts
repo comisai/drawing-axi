@@ -226,6 +226,14 @@ export function sizeOf(text: string): string | null {
 const CODE_AFTER =
   /^[\s-]*([A-Z][A-Za-z.]{0,5}\d*)(?=\s*(?:$|[,;(@]|\d+(?:\.\d+)?\s*%))/;
 
+/** A question or an alternative cannot establish a single system.
+ * Require letters on both sides of a slash so fractions and slopes survive. */
+export function ambiguousLabel(text: string): boolean {
+  return /[?\u061f\uff1f]|\p{L}\p{N}*\s*[/|\u2044\uff0f]\s*\p{L}|\s+or\s+/iu.test(
+    text,
+  );
+}
+
 export function sizeLabels(
   labels: readonly Label[],
   grammar: SizeGrammar = {},
@@ -235,6 +243,7 @@ export function sizeLabels(
   );
   const out: SizeLabel[] = [];
   for (const label of labels) {
+    if (ambiguousLabel(label.text)) continue;
     const t = sizeText(label.text.trim());
     // One label that lists several sizes is a legend line, not a pipe's size.
     if ((t.match(/Ø/g)?.length ?? 0) > 1) continue;

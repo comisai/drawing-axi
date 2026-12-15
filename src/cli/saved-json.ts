@@ -27,6 +27,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'confirmed, confidence: over the whole sheet only; doubts when not confirmed. unread: rows whose caption is unreliable, unnamed; named_by_line: such rows named by the whole line under or over each caption.',
   ],
   labels: [
+    'A plain --match code can add ambiguous[] with text, count and at.',
     `Default: {${labelPage}, page: number, labels: {text: string, count: number, at: string}[]}; bill --labels takes it`,
     `--each: {${labelPage}, page: number, labels: {text: string, ${xy}, source: 'shx' | 'text' | 'note', stored?: string | null}[]}`,
     `--sizes (takes precedence over --each): {${labelPage}, sizes: {code: string, size: string, slope: string, labels: number}[]}`,

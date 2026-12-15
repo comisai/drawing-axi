@@ -124,6 +124,12 @@ These rules hold on any CAD plot; the numbers are defaults, chosen on real sheet
 | `labels --count` leaves the legend box out | the box `legend` finds, 10 points round it, when confirmed; a caption counts | a sample beside its caption is no fixture | `--keep-legend` |
 | A `--count` variant after `\|` is another spelling of its text | it equals the text with case, spaces and marks left out, or shares a word with it (a piece between spaces or slashes holding a letter and two characters or more; one letter off from four letters); one that shares none and is written on the sheet is refused | `\|` merges counts, and a different label joined by mistake doubles a row unseen | `--same-item` confirms an abbreviation or a name in another language |
 
+## Does this label name one system?
+
+Run `labels plan.pdf --match DR --save matches.json` and inspect `ambiguous` before assigning a system.
+Check the drawing for a question mark or alternatives such as `DR/SW`.
+Use `--exact` to search the original text and confirm the system before filing it.
+
 ## How many of this fixture, per floor?
 
 ```sh

@@ -454,7 +454,11 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'labels',
     args: FILE,
     flags: {
-      match: MATCH,
+      match: {
+        ...MATCH,
+        summary:
+          'Match text ignoring case. Plain codes list uncertain labels separately. Use --exact to search as written.',
+      },
       source: SOURCE,
       each: EACH,
       sizes: {

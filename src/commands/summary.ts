@@ -58,6 +58,7 @@ import {
   type ViewApart,
   viewsApart,
 } from '../drawing/scale.ts';
+import { ambiguousLabel } from '../drawing/sizes.ts';
 import {
   type SheetFloors,
   type StoreyGroup,
@@ -3970,7 +3971,11 @@ export async function summary(input: CommandInput): Promise<string> {
       Array<{ text: string; x: number; y: number }>
     >();
     for (const l of labels) {
-      if (!inPlan((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)) continue;
+      if (
+        ambiguousLabel(l.text) ||
+        !inPlan((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)
+      )
+        continue;
       let best = '';
       let reach = 0;
       for (const g of names) {
