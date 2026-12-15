@@ -167,3 +167,43 @@ it('refuses inch alternatives while keeping riser directions and qualified rates
     ['4"', 'Ø100'],
   );
 });
+
+it('keeps joined fixture dimensions as uncoded annotations only', async () => {
+  const { dir, run, read } = accuracyCli();
+  writeFileSync(
+    join(dir, 'fixtures.pdf'),
+    sheet(['FX4"/2"', 'AB6"/3"', 'FX4"/2"?', 'AB-6"/3" CD']),
+  );
+  const sizes = await run('labels', 'fixtures.pdf', '--sizes');
+  assert.deepEqual(
+    systemsNamed('FX4"/2"', [{ name: 'FX', code: 'FX', words: ['fx'] }]),
+    [],
+  );
+  const marks = {
+    selector: 'Routes@#0033bb',
+    labels: 'FX4"/2"; AB6"/3"',
+    length_m: 8,
+    labelled_m: 0,
+  };
+  const evidence = labelEvidence([{ unassigned: [marks] }], new Map());
+  assert.deepEqual(evidence.filings, []);
+  assert.deepEqual(evidence.questions, []);
+  assert.deepEqual(
+    rowsOf(sizes, 'sizes').map((r) => [r.code, r.size, r.labels]),
+    [
+      ['-', '4"', 1],
+      ['-', '6"', 1],
+    ],
+  );
+  await run(
+    'measure',
+    'fixtures.pdf',
+    '--layer',
+    'Routes',
+    '--save',
+    'runs.json',
+  );
+  assert.ok(
+    read('runs.json').runs.every((r: { size: string | null }) => !r.size),
+  );
+});

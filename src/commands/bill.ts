@@ -27,7 +27,7 @@ import { ASIDE_DEFAULTS } from '../drawing/annotations.ts';
 import { frameBudget } from '../drawing/items.ts';
 import { apply, type Transform } from '../drawing/register.ts';
 import type { GroupedRun } from '../drawing/sizes.ts';
-import { ambiguousLabel, sizeOf } from '../drawing/sizes.ts';
+import { ambiguousLabel, fixtureDimensions, sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { FIELD_LIMIT } from '../output/toon.ts';
 import { FEET_PER_M, feetDoc, feetTables, unitsOf } from '../output/units.ts';
@@ -2849,7 +2849,10 @@ export function labelEvidence(
     // Older saves and labels read from fills can still carry a questioned
     // code. Check the complete list before the shortcut for displayed labels.
     const uncertain = [...new Set([...e.shown.all, ...e.all])].filter(
-      (label) => !RISER_TAG.test(label) && ambiguousLabel(label),
+      (label) =>
+        !RISER_TAG.test(label) &&
+        ambiguousLabel(label) &&
+        !fixtureDimensions(label),
     );
     if (uncertain.length) {
       questions.push({

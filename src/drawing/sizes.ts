@@ -244,6 +244,10 @@ export function ambiguousLabel(text: string): boolean {
   );
 }
 
+/** Joined fixture dimensions are an uncoded annotation, not two systems. */
+export const fixtureDimensions = (text: string): boolean =>
+  /^\p{L}+\d+"\/\d+"$/u.test(text.trim());
+
 export function sizeLabels(
   labels: readonly Label[],
   grammar: SizeGrammar = {},
@@ -253,7 +257,9 @@ export function sizeLabels(
   );
   const out: SizeLabel[] = [];
   for (const label of labels) {
-    if (ambiguousLabel(label.text)) continue;
+    // Without a dash, slope or separate code, joined fixture dimensions
+    // remain visible but cannot size a run.
+    if (ambiguousLabel(label.text) && !fixtureDimensions(label.text)) continue;
     const t = sizeText(label.text.trim().replace(RATE, ' '));
     // One label that lists several sizes is a legend line, not a pipe's size.
     if ((t.match(/Ø/g)?.length ?? 0) > 1) continue;
