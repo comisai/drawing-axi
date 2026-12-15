@@ -7,16 +7,22 @@ import { body, rowsOf, runBinary, tempDir } from '../helpers.ts';
 
 function sheet(id: string, ends: [string, string], change = '') {
   const c = new Content();
-  for (const y of [100, 350]) {
+  for (const y of change.startsWith('third') ? [100, 350, 520] : [100, 350]) {
     const copy = y === 350;
-    const x = copy && change === 'longer' ? 420 : 400;
+    const x =
+      (copy && change === 'longer') || (y === 520 && change === 'third-long')
+        ? 420
+        : 400;
     const [a, b] = copy ? [ends[1], ends[0]] : ends;
     c.layer('Routes').pen(0x335577).line(100, y, x, y).end();
     c.grey(0)
       .text(a, 94, y - 3)
       .text(copy && change === 'end' ? 'Z90' : b, x - 6, y - 3);
     c.text(copy && change === 'id' ? 'R-99' : id, 217, y - 4);
-    if (copy && change === 'parallel')
+    if (
+      (copy && change === 'parallel') ||
+      (y === 520 && change === 'third-tie')
+    )
       c.layer('Routes')
         .pen(0x335577)
         .line(100, y - 12, x, y - 12)
@@ -24,7 +30,7 @@ function sheet(id: string, ends: [string, string], change = '') {
     if (copy && change === 'tie') c.text('V-02', 250, y + 6);
     c.text(copy ? 'SECTION 1:100' : 'PLAN 1:100', 150, y + 50);
   }
-  return buildPdf([{ width: 620, height: 520, content: c }]);
+  return buildPdf([{ width: 620, height: 690, content: c }]);
 }
 
 async function read(pdf: Buffer, ...flags: string[]) {
@@ -90,3 +96,9 @@ it('respects label reach and excludes a reviewed copy', async () => {
   assert.equal(saved.repeated_views, undefined);
   assert.equal(saved.systems[0].runs, 1);
 });
+
+for (const change of ['third-long', 'third-tie'])
+  it(`keeps an independent pair despite ${change}`, async () => {
+    const { saved } = await read(sheet('T5', ['A1', 'A2'], change));
+    assert.equal(saved.repeated_views[0].drawings, 2);
+  });

@@ -4510,7 +4510,7 @@ export async function summary(input: CommandInput): Promise<string> {
     ],
   };
   const repeated = repeatedViews(
-    rows(measureDoc, 'runs'),
+    assigned(rows(measureDoc, 'runs')),
     labels.filter((l) =>
       inArea(repeatArea, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
     ),

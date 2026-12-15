@@ -104,16 +104,23 @@ export function repeatedViews(
   }
   const span = (p: Place) =>
     Math.hypot(p.from[0] - p.to[0], p.from[1] - p.to[1]);
-  return [...groups.values()].filter(({ places }) => {
-    if (places.length < 2) return false;
-    let min = Infinity,
-      max = 0;
-    for (const p of places) {
-      if (ambiguous.has(claimed.get(p) as number)) return false;
-      const length = span(p);
-      min = Math.min(min, length);
-      max = Math.max(max, length);
+  const out: Match[] = [];
+  for (const group of groups.values()) {
+    // A third drawing with a different span or a disputed label cannot
+    // invalidate an independently identified pair.
+    const sorted = group.places
+      .filter((p) => !ambiguous.has(claimed.get(p) as number))
+      .sort((a, b) => span(a) - span(b));
+    let places: Place[] = [];
+    for (const p of sorted) {
+      const first = places[0];
+      if (first && span(p) - span(first) > tolerance) {
+        if (places.length >= 2) out.push({ ...group, places });
+        places = [];
+      }
+      places.push(p);
     }
-    return max - min <= tolerance;
-  });
+    if (places.length >= 2) out.push({ ...group, places });
+  }
+  return out;
 }
