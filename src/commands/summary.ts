@@ -919,6 +919,7 @@ async function filledSummary(
   input: CommandInput,
   sheet: Sheet,
   name: string,
+  sheetKey: string,
   { scale, knockouts, bands }: Filled,
   readArea: () => Promise<Json | null>,
   gaps: string[],
@@ -1048,6 +1049,7 @@ async function filledSummary(
     str(input.values, 'save'),
     seal({
       ...remembered(input),
+      sheet_key: sheetKey,
       summary: head,
       file: name,
       page,
@@ -1425,6 +1427,7 @@ export async function summary(input: CommandInput): Promise<string> {
       input,
       sheet,
       name,
+      sheetKey,
       filled,
       () => run(area, { exclude: excludeFlags }, 'area'),
       gaps,
@@ -1474,7 +1477,7 @@ export async function summary(input: CommandInput): Promise<string> {
     const saved = save(
       input.io,
       str(input.values, 'save'),
-      seal({ ...remembered(input), ...record }),
+      seal({ ...remembered(input), sheet_key: sheetKey, ...record }),
     );
     if (saved) record.saved = saved;
     return recordOutput(

@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { it } from 'node:test';
 import { accuracyCli } from '../accuracy-cli.ts';
+import { knockoutSheet } from '../fixtures/knockout.ts';
 import { buildPdf, Content } from '../fixtures/pdf.ts';
 import { runBinary } from '../helpers.ts';
 
@@ -132,3 +133,40 @@ for (const ratio of [50, 100])
     );
     assert.equal(changed.code, 2);
   });
+
+it('reads a filled-only general summary with a page count', async () => {
+  const { dir, run, read } = accuracyCli();
+  writeFileSync(join(dir, 'fill.pdf'), knockoutSheet());
+  writeFileSync(join(dir, 'detail.pdf'), plan(false, 100));
+  await run('summary', 'fill.pdf', '--exclude', box, '--save', 'fill.json');
+  await run(
+    'summary',
+    'detail.pdf',
+    '--system',
+    'R=Route',
+    '--save',
+    'detail.json',
+  );
+  await run(
+    'overlap',
+    'fill.pdf',
+    'detail.pdf',
+    '--general-summary',
+    'fill.json',
+    '--save',
+    'fit.json',
+  );
+  assert.deepEqual(
+    read('fit.json').general.excluded,
+    read('fill.json').excluded,
+  );
+  await run(
+    'bill',
+    'F=fill.json',
+    'F=detail.json',
+    '--overlap',
+    'fit.json',
+    '--xlsx',
+    'merged.xlsx',
+  );
+});

@@ -372,10 +372,11 @@ function generalExclusions(
   const doc = readJson(input, file, 'The general summary');
   if (
     !Array.isArray(doc.checks) ||
-    !Array.isArray(doc.systems) ||
     !sealedOk(doc) ||
     doc.file !== name ||
-    doc.page !== page ||
+    (typeof doc.page === 'string'
+      ? Number(/^(\d+) of \d+$/.exec(doc.page)?.[1])
+      : doc.page) !== page ||
     doc.sheet_key !== sheetKey
   )
     throw usage(

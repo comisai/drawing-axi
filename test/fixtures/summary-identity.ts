@@ -6,8 +6,8 @@ import { sheetKeyOf } from '../../src/drawing/cache.ts';
 
 export function originalSummary(raw: string, pdf: Buffer): string {
   const saved = JSON.parse(raw);
-  if (!Array.isArray(saved.systems)) return raw;
-  assert.equal(saved.sheet_key, sheetKeyOf(pdf, saved.page));
+  const page = Number.parseInt(String(saved.page), 10);
+  assert.equal(saved.sheet_key, sheetKeyOf(pdf, page));
   assert.ok(sealedOk(saved));
   const { sheet_key: _key, sealed: _seal, ...original } = saved;
   return `${JSON.stringify(seal(original), null, 1)}\n`;

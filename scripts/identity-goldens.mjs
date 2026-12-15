@@ -159,7 +159,7 @@ async function check(pdf, args, outputs = [], variant = '') {
         args.includes('--keep-drawn-text') && golden[keepKey] !== undefined
           ? keepKey
           : `${key}/${out}`,
-        args[0] === 'summary' && out.endsWith('.json')
+        !record && args[0] === 'summary' && out.endsWith('.json')
           ? originalSummary(
               readFileSync(path, 'utf8'),
               readFileSync(join(dir, pdf)),
