@@ -94,3 +94,32 @@ it('keeps fractional inches and numeric slopes as evidence', async () => {
   const out = await run('labels', 'marks.pdf', '--match', 'HW');
   assert.equal(rowsOf(out, 'labels').length, 2);
 });
+
+it('separates alternatives after a size while preserving flow rates', async () => {
+  const { dir, run } = accuracyCli();
+  writeFileSync(
+    join(dir, 'rates.pdf'),
+    sheet(['DR-DN 50 / SW-DN 75', 'DR-Ø100 2 L/s', 'DR-Ø125 15 m/s']),
+  );
+  const matches = await run('labels', 'rates.pdf', '--match', 'DR');
+  assert.equal(rowsOf(matches, 'ambiguous')[0]?.text, 'DR-DN 50 / SW-DN 75');
+  assert.equal(rowsOf(matches, 'labels').length, 2);
+  const sizes = await run('labels', 'rates.pdf', '--sizes');
+  assert.deepEqual(
+    rowsOf(sizes, 'sizes').map((r) => r.size),
+    ['Ø100', 'Ø125'],
+  );
+  const raw = await run('labels', 'rates.pdf', '--match', 'DR', '--exact');
+  assert.equal(rowsOf(raw, 'labels').length, 3);
+});
+it('leaves riser directions out of filing evidence', () => {
+  const u = {
+    selector: 'Routes@#0033bb',
+    labels: 'DR-Ø80; DR-Ø100; P-7 Ø4" UP/DN',
+    length_m: 10,
+    labelled_m: 10,
+  };
+  const e = labelEvidence([{ unassigned: [u] }], new Map());
+  assert.equal(e.filings[0]?.code, 'DR');
+  assert.deepEqual(e.questions, []);
+});

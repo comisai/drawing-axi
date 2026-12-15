@@ -2849,7 +2849,7 @@ export function labelEvidence(
     // Older saves and labels read from fills can still carry a questioned
     // code. Check the complete list before the shortcut for displayed labels.
     const uncertain = [...new Set([...e.shown.all, ...e.all])].filter(
-      ambiguousLabel,
+      (label) => !RISER_TAG.test(label) && ambiguousLabel(label),
     );
     if (uncertain.length) {
       questions.push({
