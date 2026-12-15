@@ -47,6 +47,7 @@ import {
   overlayText,
   PointGrid,
 } from '../drawing/overlays.ts';
+import { type RepeatRun, repeatedViews } from '../drawing/repeated-views.ts';
 import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
   asIndicated,
@@ -1241,6 +1242,13 @@ export async function summary(input: CommandInput): Promise<string> {
   const legendFlag = str(input.values, 'legend');
   const legendGiven =
     legendFlag === undefined ? null : boxText(parseBox(legendFlag, 'legend'));
+  const repeatReach = positiveNumber(input.values, 'repeat-reach', 5, 100);
+  const repeatTolerance = positiveNumber(
+    input.values,
+    'repeat-tolerance',
+    0.5,
+    100,
+  );
   // The main view as the caller gives it: the override for reading it from
   // the frame, and the way to confirm a part outside it is drawing.
   const viewFlag = str(input.values, 'main-view');
@@ -1358,6 +1366,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const gaps: string[] = [];
   const countedLayers = new Set<number>();
   const contested = new Set<Label>();
+  const geometry: RepeatRun[] = [];
   const run = async (
     command: (i: CommandInput) => string | Promise<string>,
     values: Values,
@@ -1389,6 +1398,7 @@ export async function summary(input: CommandInput): Promise<string> {
         measure(nested, pipePage, sheet, {
           ...(countLayers && skipped.length ? { countedLayers } : {}),
           ...(countLayers ? { contested } : {}),
+          ...(key === 'measure' ? { geometry } : {}),
         });
       else if (command === layers) layers(nested, pipePage, sheet, contested);
       else await command(nested);
@@ -4493,6 +4503,41 @@ export async function summary(input: CommandInput): Promise<string> {
       }
   }
 
+  // Only the runs measured together at the main scale. Other scales and
+  // detail views have already been set apart by viewsApart.
+  const repeatArea = {
+    region: null,
+    exclude: [
+      ...excluded,
+      ...legendAreas,
+      ...keyBoxes.map((k) => k.box),
+      ...apart.map((v) => v.box),
+    ],
+  };
+  const repeated = repeatedViews(
+    warning.scale_warning ? [] : geometry.filter((r) => isAssigned(r.group)),
+    labels.filter((l) =>
+      inArea(repeatArea, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
+    ),
+    paperMm(repeatReach),
+    paperMm(repeatTolerance),
+  );
+  const repeats = (repeated ?? []).map((r) => ({
+    system: r.system,
+    id: r.id,
+    ends: r.ends,
+    drawings: r.places.length,
+    places: r.places,
+  }));
+  if (repeats.length || !repeated)
+    checks.push({
+      check: 'repeated views',
+      result: repeated ? 'look' : 'unchecked',
+      detail: repeated
+        ? `${plural(repeats.length, 'run')} drawn more than once by ID and both ends (reach ${repeatReach} mm, span within ${repeatTolerance} mm on paper). All copies measured. Check repeated_views and exclude confirmed repeats before billing.`
+        : 'Too many nearby labels to check for repeated views.',
+      next: 'Run `drawing-axi render <file.pdf> --labels --grid --out <file.png>` to compare the runs',
+    });
   const shown = await picture({ labels: true, grid: true });
   // Last of the checks, so every other keeps its place.
   if (cutCheck) checks.push(cutCheck);
@@ -4718,6 +4763,14 @@ export async function summary(input: CommandInput): Promise<string> {
         ? `${unassigned.length - UNASSIGNED_ROWS} more, use --save or --full`
         : null,
     views: viewRows.length ? viewRows : null,
+    repeated_views: repeats.length
+      ? (full ? repeats : repeats.slice(0, 3)).map(({ places, ...r }) => ({
+          ...r,
+          at: (full ? places : places.slice(0, 3))
+            .map((p) => p.from.join(','))
+            .join(' / '),
+        }))
+      : null,
     symbols: symbolRows.length ? symbolRows.slice(0, symbolsShown) : null,
     symbols_more:
       symbolRows.length > symbolsShown
@@ -4889,6 +4942,7 @@ export async function summary(input: CommandInput): Promise<string> {
       ...(noteFrames ? { outline_proof: outlineProof } : {}),
       ...(outlineRuns.length ? { outline_runs: outlineRuns } : {}),
       views: viewRows,
+      ...(repeats.length ? { repeated_views: repeats } : {}),
       runs: assigned([...rows(measureDoc, 'runs'), ...planRuns]).map(qualified),
       symbols: kindList.map((k) => {
         const row = symbolRows.find(

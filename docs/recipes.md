@@ -67,6 +67,10 @@ drawing-axi measure plan.pdf \
 
 - Put every system in one command, so a label goes to its own pipe and not to a neighbour's.
 - Exclude the legend, and a title block or detail that holds lines on the pipe layers. `legend` prints its own `box`; read other boxes off a picture with `render --grid`.
+- Check `repeated_views` for a run shown twice at the same scale, such as R-17 between A1 and B2.
+  Compare the saved `places` with `render --labels --grid` before excluding a copy.
+  Use `--repeat-reach` to change the 5 mm label search and `--repeat-tolerance` for span differences over 0.5 mm on paper.
+  All drawings count until you exclude one.
 - `summary` names pipe measured outside the main view, in the title strip or the margin, with its box: `A key plan or title area? Exclude it with --exclude <box>, or confirm it is drawing with --main-view <box>`, the view widened to take it in. Look at the box on `--out` and do one or the other before `bill`; `bill` repeats the line until then.
 - Use `--exclude` for a legend, key plan, title area or part of the floor billed separately. Splitting off part of a floor takes boxes at least 50 mm across both ways (`--part-mm`). Give `--main-view` when the summary reads no main view. `--empties` cannot remove all of a legend system's measured length. `--legend-style-m` can tighten the 0.5 m protection for runs in their legend style. Coverage and `bill --check` show an explicit setting. For every boxed-out unassigned colour or run with a size label, read its metres in Unassigned and ask the owner about it.
 - `size_labels` says how many size labels found a run. Labels that found none belong to pipe you did not measure, or sit too far from any run.
