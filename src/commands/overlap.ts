@@ -376,7 +376,7 @@ function generalExclusions(
     !sealedOk(doc) ||
     doc.file !== name ||
     doc.page !== page ||
-    (doc.excluded !== undefined && doc.sheet_key !== sheetKey)
+    doc.sheet_key !== sheetKey
   )
     throw usage(
       '--general-summary needs the unchanged summary of this general sheet and page.',
@@ -795,9 +795,9 @@ export function overlap(input: CommandInput): string {
     seal({
       general: {
         file: general.name,
+        sheet_key: general.sheetKey,
         ...(excluded.length
           ? {
-              sheet_key: general.sheetKey,
               excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]),
             }
           : {}),

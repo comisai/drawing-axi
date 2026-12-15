@@ -85,7 +85,38 @@ for (const ratio of [50, 100])
       dir,
     );
     assert.equal(wrong.code, 2);
+    await run(
+      'summary',
+      'site.pdf',
+      '--system',
+      'R=Route',
+      '--save',
+      'whole.json',
+    );
     writeFileSync(join(dir, 'site.pdf'), plan(false, ratio));
+    const staleWhole = await runBinary(
+      [...overlap, '--general-summary', 'whole.json'],
+      dir,
+    );
+    assert.equal(staleWhole.code, 2);
+    await run(...overlap);
+    assert.equal(
+      (
+        await runBinary(
+          [
+            'bill',
+            'F=whole.json',
+            'F=part.json',
+            '--overlap',
+            'fit.json',
+            '--xlsx',
+            'stale.xlsx',
+          ],
+          dir,
+        )
+      ).code,
+      2,
+    );
     const replaced = await runBinary(
       [...overlap, '--general-summary', 'site.json'],
       dir,

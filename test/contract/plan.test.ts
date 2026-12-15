@@ -10,6 +10,7 @@ import {
 } from '../fixtures/font-encoding.ts';
 import { turnPage } from '../fixtures/pdf.ts';
 import { roomPlan } from '../fixtures/plan.ts';
+import { originalSummary } from '../fixtures/summary-identity.ts';
 import { runBinary, tempDir } from '../helpers.ts';
 
 // 0.4.1 inputs with the current bill answer. Digests cover stdout, saved JSON
@@ -53,7 +54,14 @@ for (const [name, pdf] of [
       const hash = createHash('sha256').update(
         result.stdout.replaceAll(dir, '<folder>'),
       );
-      for (const file of files) hash.update(readFileSync(join(dir, file)));
+      for (const file of files) {
+        const bytes = readFileSync(join(dir, file));
+        hash.update(
+          file === 'summary.json'
+            ? originalSummary(bytes.toString('utf8'), pdf)
+            : bytes,
+        );
+      }
       assert.equal(hash.digest('hex'), hashes[name][command], command);
     }
     await check(
