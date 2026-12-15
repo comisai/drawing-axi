@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.7.0
+
+### Drawing evidence
+
+- `symbols --save` retains fractional centre coordinates and `runs --save` retains fractional endpoints.
+  Use the saved values for distances.
+  Screen references still use whole PDF points.
+- `summary` lists possible same-scale copies in `repeated_views` when the system, run ID, both end labels and span agree.
+  The default reach for labels is 5 mm on paper and the span tolerance is 0.5 mm.
+  Set `--repeat-reach` and `--repeat-tolerance` to adjust them.
+  All copies stay in the totals until a reader confirms and excludes one.
+- `overlap --general-summary <file.json>` applies the general sheet's saved exclusions.
+  Use repeated `--general-exclude` boxes for explicit general-sheet coordinates.
+  `--exclude` still applies to the detail.
+  `bill` checks that the general sheet and exclusions agree.
+- Plain code searches with `labels --match` separate questioned labels and alternatives into `ambiguous`.
+  Use `--exact` to inspect the original text and confirm the code before assigning it.
+- When small boxes cut a labelled system, `summary --cut-share` compares the cut length with the drawn length across the plan.
+  The default threshold remains 50%.
+  Whole-system checks still apply.
+
+### Comis upgrade
+
+After publication, verify the package provenance and update the pinned version in a separate Comis change.
+Preserve fractional coordinates when reading saved geometry.
+Regenerate summaries and overlaps together because the sheet key depends on the PDF, page and reader version.
+Review `repeated_views` and `ambiguous` before billing.
+For a confirmed repeat, rerun `summary` with `--exclude`, pass that save to `overlap --general-summary` and rebuild the bill.
+Check that the net length agrees across both outputs.
+
 ## 0.6.0
 
 Regenerate saved summaries and overlaps before billing. Match the frame detection and annotation settings on both commands. Use `--frames-listed` only on `summary`. Fresh saves preserve selector boundaries and supply the evidence for checking outlines.
