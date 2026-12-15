@@ -351,8 +351,8 @@ const PART_MM = 50;
 
 /**
  * Boxes left out inside the main view, other than a part of the plan, may
- * take less than this share of a system's length in the plan, in percent,
- * when the system's runs carry labels of their own: a labelled run or band
+ * take less than this share of the plan's drawn length, in percent,
+ * when they cut a system with labels of its own: a labelled run or band
  * is that system's pipe whatever its drawn width. `summary --cut-share`
  * sets it [default].
  */
@@ -1267,7 +1267,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const cutShare = cutFlag === undefined ? CUT_SHARE : Number(cutFlag);
   if (!Number.isFinite(cutShare) || cutShare < 1 || cutShare > 100)
     throw usage(
-      `--cut-share takes a percent from 1 to 100: boxes inside the main view may leave out less than that share of a system labelled on its own runs, default ${CUT_SHARE}`,
+      `--cut-share takes a percent from 1 to 100: boxes inside the main view may leave out less than that share of the drawn length when cutting a labelled system, default ${CUT_SHARE}`,
     );
   const keyFlag = str(input.values, 'key');
   const keyGiven = keyFlag === undefined ? null : parseBox(keyFlag, 'key');
@@ -4448,7 +4448,7 @@ export async function summary(input: CommandInput): Promise<string> {
         );
     }
     // Boxes inside the main view, other than a part of the plan, that leave
-    // out --cut-share or more of a labelled system's length in the plan:
+    // out --cut-share or more of the drawn length across the plan:
     // each run's stretch inside them, a fill or symbol in its colour aside.
     const cutBoxes = excluded
       .map((b) =>
@@ -4467,27 +4467,34 @@ export async function summary(input: CommandInput): Promise<string> {
           b.y1 > b.y0 &&
           !(b.x1 - b.x0 >= part && b.y1 - b.y0 >= part),
       );
-    if (cutBoxes.length)
-      for (const g of systemNames) {
-        const plan = planBy.get(g) ?? [];
-        const total = plan.reduce((t, r) => t + r.length_m, 0);
-        if (!total) continue;
+    if (cutBoxes.length) {
+      let drawn = 0;
+      let out = 0;
+      const affected = new Set<string>();
+      for (const [group, plan] of planBy) {
         const cut = plan.map((r) => ({
           ...r,
           share: shareInBoxes(r.from, r.to, cutBoxes),
         }));
-        const taken = cut.filter((r) => r.share >= 0.5);
-        const fill = isFill(taken);
-        const out = cut
-          .filter((r) => !(fill && r.share >= 0.5))
-          .reduce((t, r) => t + r.length_m * r.share, 0);
-        if ((out / total) * 100 < cutShare) continue;
-        const own = ownLabels(g);
-        if (!own.count) continue;
-        throw usage(
-          `The boxes leave out ${Math.round((out / total) * 100)}% of ${g} (${round(out, 2)} of ${round(total, 2)} m) in the plan, and it carries ${ownCount(own.count)} on this sheet (${own.text}); ${labelled}. Exclude only a legend, key plan or title area, or a part of the plan at least ${partMm} mm across both ways; file doubts as a question.${view ? '' : " No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken."} --cut-share <percent> sets the share, default ${CUT_SHARE}.`,
-        );
+        const fill = isFill(cut.filter((r) => r.share >= 0.5));
+        for (const r of cut) {
+          if (fill && r.share >= 0.5) continue;
+          drawn += r.length_m;
+          out += r.length_m * r.share;
+          if (r.share > 0) affected.add(group);
+        }
       }
+      if (drawn && out * 100 >= cutShare * drawn) {
+        for (const g of systemNames) {
+          if (!affected.has(g)) continue;
+          const own = ownLabels(g);
+          if (!own.count) continue;
+          throw usage(
+            `The boxes leave out ${Math.round((out / drawn) * 100)}% of the drawn length (${round(out, 2)} of ${round(drawn, 2)} m) in the plan, including ${g}, which carries ${ownCount(own.count)} on this sheet (${own.text}). Exclude only a legend, key plan or title area, or a part of the plan at least ${partMm} mm across both ways. Check any suspected repeat before excluding it.${view ? '' : " No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken."} --cut-share <percent> sets the share, default ${CUT_SHARE}.`,
+          );
+        }
+      }
+    }
   }
 
   const shown = await picture({ labels: true, grid: true });

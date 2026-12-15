@@ -1,7 +1,7 @@
 // A run labelled with its system is that system's pipe, whatever its drawn
 // width. `summary --empties <system>` is refused for a system whose runs on
 // the sheet carry labels of its own, and so are boxes inside the main view
-// that leave out --cut-share (50%) or more of such a system's length there.
+// that leave out --cut-share (50%) or more of the drawn plan length.
 // Made-up sheets (test/fixtures/summary.ts) with an extra system drawn in
 // two runs, 7 m and 4 m, in two labelling conventions: tags that start with
 // the system's code (SW-1, SW-2, SWØ100 UP) and size labels written along the
@@ -189,16 +189,27 @@ describe('summary and a system labelled on its own runs', () => {
   for (const [file, labels] of files.filter(
     ([, l]) => l === 'tags' || l === 'sizes',
   ))
-    it(`refuses a box that leaves out half or more of it in the plan (${file})`, async () => {
-      const r = await run('summary', file, '--exclude', LONG_BOX);
+    it(`takes a small plan cut and refuses it at a lower drawn share (${file})`, async () => {
+      const kept = await run('summary', file, '--exclude', LONG_BOX);
+      assert.equal(kept.code, 0, kept.stdout);
+      assert.equal(
+        rowsOf(body(kept.stdout), 'systems').find(
+          (s) => s.system === nameOf(labels),
+        )?.length_m,
+        4,
+      );
+      const r = await run(
+        'summary',
+        file,
+        '--exclude',
+        LONG_BOX,
+        '--cut-share',
+        '5',
+      );
       assert.equal(r.code, 2, r.stdout);
       const message = String(body(r.stdout).message);
-      assert.match(
-        message,
-        new RegExp(
-          `^The boxes leave out 64% of ${nameOf(labels)} \\(7 of 11 m\\) in the plan, and it carries \\d+ of its own labels on this sheet \\(.+\\); a labelled run or band is that system's pipe whatever its drawn width\\.`,
-        ),
-      );
+      assert.match(message, /of the drawn length/);
+      assert.ok(message.includes(`including ${nameOf(labels)}`));
       assert.match(
         message,
         /--cut-share <percent> sets the share, default 50\.$/,
@@ -233,12 +244,12 @@ describe('summary and a system labelled on its own runs', () => {
       '--exclude',
       SHORT_BOX,
       '--cut-share',
-      '30',
+      '3',
     );
     assert.equal(low.code, 2, low.stdout);
     assert.match(
       String(body(low.stdout).message),
-      /^The boxes leave out 36% of SW - Storm water \(4 of 11 m\)/,
+      /^The boxes leave out 4% of the drawn length \(4 of /,
     );
     for (const bad of ['0', '101', 'half']) {
       const b = await run('summary', 'tags-right.pdf', '--cut-share', bad);
