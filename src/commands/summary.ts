@@ -47,7 +47,7 @@ import {
   overlayText,
   PointGrid,
 } from '../drawing/overlays.ts';
-import { repeatedViews } from '../drawing/repeated-views.ts';
+import { type RepeatRun, repeatedViews } from '../drawing/repeated-views.ts';
 import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
   asIndicated,
@@ -1364,6 +1364,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const gaps: string[] = [];
   const countedLayers = new Set<number>();
   const contested = new Set<Label>();
+  const geometry: RepeatRun[] = [];
   const run = async (
     command: (i: CommandInput) => string | Promise<string>,
     values: Values,
@@ -1395,6 +1396,7 @@ export async function summary(input: CommandInput): Promise<string> {
         measure(nested, pipePage, sheet, {
           ...(countLayers && skipped.length ? { countedLayers } : {}),
           ...(countLayers ? { contested } : {}),
+          ...(key === 'measure' ? { geometry } : {}),
         });
       else if (command === layers) layers(nested, pipePage, sheet, contested);
       else await command(nested);
@@ -4510,7 +4512,7 @@ export async function summary(input: CommandInput): Promise<string> {
     ],
   };
   const repeated = repeatedViews(
-    assigned(rows(measureDoc, 'runs')),
+    geometry.filter((r) => isAssigned(r.group)),
     labels.filter((l) =>
       inArea(repeatArea, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
     ),

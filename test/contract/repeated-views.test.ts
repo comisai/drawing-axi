@@ -102,3 +102,43 @@ for (const change of ['third-long', 'third-tie'])
     const { saved } = await read(sheet('T5', ['A1', 'A2'], change));
     assert.equal(saved.repeated_views[0].drawings, 2);
   });
+
+function spans(lengths: number[], shared = false) {
+  const c = new Content();
+  for (const [i, length] of lengths.entries()) {
+    const y = 100 + i * (shared ? 22 : 120);
+    c.layer('Routes')
+      .pen(0x335577)
+      .line(100, y, 100 + length, y)
+      .end();
+    c.grey(0).text('R42', 220, y + 3);
+    if (!shared || i === 0) {
+      const line = shared ? 114 : y + 3;
+      c.text('E1', 96, line).text('E2', 96 + length, line);
+    }
+  }
+  c.text('SCALE 1:100', 100, 480);
+  return buildPdf([{ width: 640, height: 550, content: c }]);
+}
+
+it('compares exact spans at the paper tolerance boundary', async () => {
+  const pdf = spans([300, 301.44]);
+  assert.equal((await read(pdf)).saved.repeated_views, undefined);
+  assert.equal(
+    (await read(pdf, '--repeat-tolerance', '0.51')).saved.repeated_views[0]
+      .drawings,
+    2,
+  );
+});
+it('keeps both overlapping pairs but never joins incompatible outer spans', async () => {
+  const { saved } = await read(spans([300, 301.1, 302.2]));
+  assert.deepEqual(
+    saved.repeated_views.map((r: { drawings: number }) => r.drawings),
+    [2, 2],
+  );
+});
+it('requires independent end labels for parallel runs', async () => {
+  const { saved } = await read(spans([300, 300], true));
+  assert.equal(saved.systems[0].runs, 2);
+  assert.equal(saved.repeated_views, undefined);
+});

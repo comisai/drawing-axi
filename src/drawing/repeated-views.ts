@@ -11,6 +11,10 @@ interface Place {
   length_m: number;
 }
 
+export interface RepeatRun extends Place {
+  group: string;
+}
+
 interface Match {
   system: string;
   id: string;
@@ -19,7 +23,7 @@ interface Match {
 }
 
 export function repeatedViews(
-  runs: readonly Record<string, unknown>[],
+  runs: readonly RepeatRun[],
   labels: readonly Label[],
   reach: number,
   tolerance: number,
@@ -44,8 +48,7 @@ export function repeatedViews(
   const groups = new Map<string, Match>();
   const claimed = new Map<Place, number>();
   for (const [i, run] of runs.entries()) {
-    const from = run.from as Point;
-    const to = run.to as Point;
+    const { from, to } = run;
     const [x, y] = from;
     const [u, v] = to;
     const length = Math.hypot(u - x, v - y);
@@ -68,28 +71,28 @@ export function repeatedViews(
         const off =
           Math.abs((p.x - x) * (v - y) - (p.y - y) * (u - x)) / length;
         if (
-          along > reach &&
-          along < length - reach &&
-          off <= reach &&
-          /\d/.test(p.id)
-        ) {
-          middle.add(p.id);
-          // A single ID between parallel runs cannot identify either one.
-          const other = owners.get(p);
-          if (other !== undefined) {
-            ambiguous.add(i);
-            ambiguous.add(other);
-          }
-          owners.set(p, i);
-        }
+          along <= reach ||
+          along >= length - reach ||
+          off > reach ||
+          !/\d/.test(p.id)
+        )
+          continue;
+        middle.add(p.id);
       }
+      // One mark between two runs cannot identify two separate drawings.
+      const other = owners.get(p);
+      if (other !== undefined) {
+        ambiguous.add(i);
+        ambiguous.add(other);
+      }
+      owners.set(p, i);
     }
     if (budget < 0) return null;
     if (start.size !== 1 || end.size !== 1 || middle.size !== 1) continue;
     const [id] = middle;
     const ends = [...start, ...end].sort();
     if (!id || new Set([...ends, id]).size !== 3) continue;
-    const system = String(run.group);
+    const system = run.group;
     const key = JSON.stringify([system, id, ...ends]);
     const match = groups.get(key) ?? {
       system,
@@ -97,7 +100,7 @@ export function repeatedViews(
       ends: ends.join(' / '),
       places: [],
     };
-    const place = { from, to, length_m: Number(run.length_m) };
+    const place = { from, to, length_m: run.length_m };
     claimed.set(place, i);
     match.places.push(place);
     groups.set(key, match);
@@ -111,16 +114,21 @@ export function repeatedViews(
     const sorted = group.places
       .filter((p) => !ambiguous.has(claimed.get(p) as number))
       .sort((a, b) => span(a) - span(b));
-    let places: Place[] = [];
-    for (const p of sorted) {
-      const first = places[0];
-      if (first && span(p) - span(first) > tolerance) {
-        if (places.length >= 2) out.push({ ...group, places });
-        places = [];
-      }
-      places.push(p);
+    // Report maximal groups within tolerance. A middle span can agree
+    // with both neighbours even when the outer two disagree.
+    let right = 0;
+    for (const [left, p] of sorted.entries()) {
+      const previous = right;
+      while (
+        right < sorted.length &&
+        span(sorted[right] as Place) - span(p) <= tolerance
+      )
+        right++;
+      if (right === previous || right - left < 2) continue;
+      budget -= right - left;
+      if (budget < 0) return null;
+      out.push({ ...group, places: sorted.slice(left, right) });
     }
-    if (places.length >= 2) out.push({ ...group, places });
   }
   return out;
 }
