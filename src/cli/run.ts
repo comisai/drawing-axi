@@ -624,6 +624,15 @@ export const COMMANDS: readonly CommandSpec[] = [
           'Leave this box of the detail sheet out, such as its title block',
       },
       page: { ...PAGE_FLAG, summary: 'Page of the general sheet, default 1' },
+      'general-summary': {
+        type: 'string',
+        value: '<file.json>',
+        summary: 'Use the saved general summary’s excluded boxes',
+      },
+      'general-exclude': {
+        ...AREA_FLAGS.exclude,
+        summary: 'Exclude a general-sheet box in its own points',
+      },
       'detail-page': {
         ...PAGE_FLAG,
         summary: 'Page of the detail sheet, default 1',

@@ -325,16 +325,21 @@ A band is as wide as its pipe, so its width at the sheet's scale is the pipe's o
 
 ```sh
 drawing-axi overlap site.pdf building.pdf
-drawing-axi overlap site.pdf building.pdf --save overlap.json
+drawing-axi summary site.pdf --exclude 120,465,420,500 --save site.json
+drawing-axi overlap site.pdf building.pdf --general-summary site.json --save overlap.json
 ```
 
-A set often has a general plan at 1:100 and each building again at 1:50, sometimes turned on its sheet. Measuring every sheet and adding them counts the shared pipe twice. `overlap` places each detail sheet on the general sheet from the lines they share, or, for an enlarged plan whose grid lines and pipes stop at its own edge, from where those lines cross, and states the fit: the scale found against the stated scales, the turn, the shift, the share of the detail's lines within 0.5 mm of a general line (`close`), and their RMS distance. A sheet is placed at a `close` of 20% or more, at a scale within 10% of the stated one, over a box of at least 1% of the detail sheet. A fit that `fits` calls collapsed places nothing: a sheet that is one long line, or one turned or scaled wrong, can fit everywhere along one general line. Then, per system, it gives the general sheet's length (`general_m`), the detail's (`detail_m`), the part drawn on both (`shared_m`), the part on the detail only (`only_m`) and the net (`net_m`). Name several detail sheets in one command: each nets against the general sheet and the detail sheets before it, so two buildings that meet count their shared corridor once. The takeoff is `net_m`: the general sheet whole, plus only what no earlier sheet draws. Systems are the band pipe colours, matched by colour at any width; on a sheet of lines, every layer and colour; or the groups you name with `--group` and `--layer`. `--save` writes every run with its ends on both sheets, and the transform that lays a detail point on the general sheet. A sheet that is not placed says so, and its pipe is left out of the net: check both scales with `scale`, and look at both sheets with `render`. Pass `--exclude` for a detail sheet's legend when its samples are pipe-coloured.
+Use `--general-summary` to reuse the saved exclusions or repeat `--general-exclude` in general sheet points.
+Check `general_excluded` before billing.
+
+A set often has a general plan at 1:100 and each building again at 1:50, sometimes turned on its sheet. Measuring every sheet and adding them counts the shared pipe twice. `overlap` places each detail sheet on the general sheet from the lines they share, or, for an enlarged plan whose grid lines and pipes stop at its own edge, from where those lines cross, and states the fit: the scale found against the stated scales, the turn, the shift, the share of the detail's lines within 0.5 mm of a general line (`close`), and their RMS distance. A sheet is placed at a `close` of 20% or more, at a scale within 10% of the stated one, over a box of at least 1% of the detail sheet. A fit that `fits` calls collapsed places nothing: a sheet that is one long line, or one turned or scaled wrong, can fit everywhere along one general line. Then, per system, it gives the general sheet's length (`general_m`), the detail's (`detail_m`), the part drawn on both (`shared_m`), the part on the detail only (`only_m`) and the net (`net_m`). Name several detail sheets in one command: each nets against the general sheet and the detail sheets before it, so two buildings that meet count their shared corridor once. The takeoff is `net_m`: the general sheet after exclusions, plus only what no earlier sheet draws. Systems are the band pipe colours, matched by colour at any width; on a sheet of lines, every layer and colour; or the groups you name with `--group` and `--layer`. `--save` writes every run with its ends on both sheets, and the transform that lays a detail point on the general sheet. A sheet that is not placed says so, and its pipe is left out of the net: check both scales with `scale`, and look at both sheets with `render`. Pass `--exclude` for a detail sheet's legend when its samples are pipe-coloured.
 
 ## One bill for a set of sheets
 
 ```sh
-drawing-axi summary site.pdf --save site.json
+drawing-axi summary site.pdf --exclude 120,465,420,500 --save site.json
 drawing-axi summary building.pdf --save building.json
+drawing-axi overlap site.pdf building.pdf --general-summary site.json --save overlap.json
 drawing-axi bill G=site.json G=building.json --overlap overlap.json --xlsx bill.xlsx
 drawing-axi bill --check bill.xlsx
 ```
