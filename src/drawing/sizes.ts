@@ -229,13 +229,13 @@ const CODE_AFTER =
 // Blank a separately written rate so its number cannot be read as part
 // of a size. Keep the space between the size and any following code.
 const RATE =
-  /(^|\s)\d+(?:[.,]\d+)?\s*(?:[cmk]?m[23²³]?|m?l|kg|g)\s*\/\s*(?:s|sec|min|h|hr)\b/giu;
+  /(^|[\s(])\d+(?:[.,]\d+)?\s*(?:[cmk]?m[23²³]?|m?l|kg|g)\s*\/\s*(?:s|sec|min|h|hr)\b/giu;
 
 /** A question or an alternative cannot establish a single system.
  * Numeric fractions, slopes and rates such as 2 L/s remain readable. */
 export function ambiguousLabel(text: string): boolean {
   if (/[?\u061f\uff1f]|\s+or\s+/iu.test(text)) return true;
-  return /[\p{L}\p{N}"]\s*[/|\u2044\uff0f]\s*\p{L}/u.test(
+  return /[\p{L}\p{N}"]\.?\s*[/|\u2044\uff0f]\s*\p{L}/u.test(
     text.replace(RATE, ' '),
   );
 }

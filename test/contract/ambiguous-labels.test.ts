@@ -123,3 +123,27 @@ it('leaves riser directions out of filing evidence', () => {
   assert.equal(e.filings[0]?.code, 'DR');
   assert.deepEqual(e.questions, []);
 });
+
+it('keeps nominal sizes followed by alternatives out of filing', () => {
+  const u = {
+    selector: 'Routes@#0033bb',
+    labels: 'DR-Ø80; DR-Ø100; DR-DN 50/SW-DN 75',
+    length_m: 10,
+    labelled_m: 10,
+  };
+  const e = labelEvidence([{ unassigned: [u] }], new Map());
+  assert.equal(e.filings.length, 0);
+  assert.equal(e.questions.length, 1);
+});
+it('distinguishes dotted alternatives from parenthesised rates', async () => {
+  const { dir, run } = accuracyCli();
+  writeFileSync(
+    join(dir, 'rates.pdf'),
+    sheet(['C.W./H.W.-Ø50', 'DR-Ø100 (2 L/s)']),
+  );
+  const sizes = await run('labels', 'rates.pdf', '--sizes');
+  assert.deepEqual(
+    rowsOf(sizes, 'sizes').map((r) => r.size),
+    ['Ø100'],
+  );
+});

@@ -2600,7 +2600,7 @@ const PIPE_LABEL = /^([A-Za-z][A-Za-z0-9-]*?)-?\s*(?:[Ø⌀]|[∅ø]\s*\d|DN\s*\
  * a nominal size after it, as DN 50, is a size, not "down"; DN 2" is still
  * down.
  */
-const RISER_TAG = /\bUP\b|\bDN\b(?!\s*\d{2,4}(?![\d"'./]))/i;
+const RISER_TAG = /\bUP\b|\bDN\b(?!\s*\d{2,4}(?![\d"'.]|\/\d))/i;
 /** The end of a list of labels a summary cut short. */
 const CUT_LIST = / and \d+ more$/;
 
