@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `summary` and `overlap` set closed note frames aside before counting framed items. `set_aside` gives the perimeter per selector, and the answer reports annotation metres.
+  - Generality comes from enclosed text lines, their coverage and contact with measured systems. Page text and drawing comments work alike. Adjust `--aside notelines=2` or compare with `--keep-drawn-text`.
+- `bill --not-pipe '<selector>=<reason>'` changes a proved outline's question to a note. The answer retains `not_pipe`, and Unassigned keeps the reason without changing totals.
+  - Generality comes from closed length across layers and sheets on every floor. A share below 90%, absent proof, a legend colour or a labelled run leaves the question open.
+
 - `bill` and `bill --check` report the answer's UTF-8 size and the size of the uncompressed workbook properties. Quotes in property text now take one byte. Existing workbook stamps still check.
   - **Output that changes** – Above 16 MiB of properties, `bill` exits 1 with `too_large` and leaves the destination untouched. Use `--answer-limit <MiB>` for a different reader, up to 256 MiB. A check over 16 MiB reports `answer_over_limit` on success. Above the reading limit it fails with `too_large` and both ZIP sizes.
 

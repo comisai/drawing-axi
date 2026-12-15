@@ -355,6 +355,7 @@ export interface AnswerInput extends ColourDisplay {
    * --assign or by its labels: the bill's own rule.
    */
   filed: (row: Json) => boolean;
+  notPipe?: ReadonlyMap<Json, string>;
   /** The key a row is filed by: its layer for a layer row, else its colour. */
   keyOf: (row: Json) => string;
   /**
@@ -602,7 +603,8 @@ export function answerOf(a: AnswerInput): Answer {
   const setM = r1(a.floors.reduce((t, f) => t + f.metres, 0));
 
   // Colours and layers in no system, per floor.
-  const fresh = (key: string) => ({
+  const fresh = (key: string, reason?: string) => ({
+    reason,
     floors: new Map<string, number>(),
     labels: [] as string[],
     key,
@@ -611,16 +613,25 @@ export function answerOf(a: AnswerInput): Answer {
   });
   const byCode = new Map<string, ReturnType<typeof fresh>>();
   for (const s of a.sheets)
-    for (const u of rows(s.doc, 'unassigned')) {
+    for (const u of [
+      ...rows(s.doc, 'unassigned'),
+      ...rows(s.doc, 'framed_unnamed').filter((r) => a.notPipe?.has(r)),
+    ]) {
       const selector = text(u.selector);
       if (!selector || a.filed(u)) continue;
       // A layer row is asked about by its layer, the key --assign takes.
       const layer = text(u.layer);
-      const code =
-        u.style_remainder === true || (layer && layer !== '-')
+      const reason = a.notPipe?.get(u);
+      const code = reason
+        ? selector
+        : u.style_remainder === true || (layer && layer !== '-')
           ? a.keyOf(u)
           : codeOf(selector);
-      const e = byCode.get(code) ?? fresh(a.keyOf(u));
+      const e = byCode.get(code) ?? fresh(a.keyOf(u), reason);
+      if (e.reason !== reason)
+        throw usage(
+          '--not-pipe must cover the whole question with one reason. Leave it unassigned and ask the owner.',
+        );
       byCode.set(code, e);
       for (const part of rowSelectors(u)) e.selectors.push(part);
       e.floors.set(s.floor, (e.floors.get(s.floor) ?? 0) + num(u.length_m));
@@ -646,6 +657,7 @@ export function answerOf(a: AnswerInput): Answer {
       floors: [...e.floors].filter(([, m]) => m > 0),
       labels: e.labels.slice(0, LABELS_NAMED),
       total: [...e.floors.values()].reduce((t, m) => t + m, 0),
+      reason: e.reason,
       question: questionOf.get(e.key) ?? null,
       leftOut: e.leftOut,
       selectors: e.selectors,
@@ -654,12 +666,14 @@ export function answerOf(a: AnswerInput): Answer {
     .sort((x, y) => y.total - x.total);
   // A colour labelled on too few runs is asked about whatever its share:
   // its labels name a system, and only the owner can say it is that one.
-  const asked = coloursAll.filter(
+  const notPipe = coloursAll.filter((c) => c.reason);
+  const pending = coloursAll.filter((c) => !c.reason);
+  const asked = pending.filter(
     (c) =>
       c.question?.reason === 'run' ||
       c.floors.some(([f, m]) => shareOf(f, m) > a.askOver),
   );
-  const rest = coloursAll.filter((c) => !asked.includes(c));
+  const rest = pending.filter((c) => !asked.includes(c));
   const where = (floors: Array<[string, number]>) =>
     floors.map(([f, m]) => w.metres(f, r1(m))).join(', ');
   // In a labelled answer only the measurements change units. Names may
@@ -714,6 +728,19 @@ export function answerOf(a: AnswerInput): Answer {
   }
   if (asked.length > MAX_LINES)
     line('note', null, w.more(asked.length - MAX_LINES, w.colours));
+  for (const [index, c] of notPipe.entries()) {
+    const name = describe(
+      c.code,
+      c.selectors,
+      { table: 'not_pipe', index },
+      lines.length + 1,
+    );
+    colourLine('note', c.code, c.floors, (amounts) =>
+      a.lang === 'he'
+        ? w.outside(name, amounts, c.reason as string)
+        : `${name} is not pipe: ${amounts}, in no total. ${c.reason}`,
+    );
+  }
   // Under the share asked about, a colour with labels along it is still
   // named, with its evidence: a note, not a question.
   const noted = rest.filter((c) => c.question);
@@ -1034,6 +1061,7 @@ export function answerOf(a: AnswerInput): Answer {
   >();
   for (const sheet of a.sheets)
     for (const r of rows(sheet.doc, 'framed_unnamed')) {
+      if (a.notPipe?.has(r)) continue;
       const selector = text(r.selector),
         inner = text(r.inner),
         style = text(r.style),
@@ -1283,6 +1311,15 @@ export function answerOf(a: AnswerInput): Answer {
             code: c.code,
             floors: floorsJson(c.floors),
             labels: c.labels,
+          })),
+        }
+      : {}),
+    ...(notPipe.length
+      ? {
+          not_pipe: notPipe.map((c) => ({
+            code: c.code,
+            floors: floorsJson(c.floors),
+            reason: c.reason,
           })),
         }
       : {}),

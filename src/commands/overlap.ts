@@ -49,7 +49,12 @@ import {
   wholeSheet,
 } from './common.ts';
 import { scaleLine } from './info.ts';
-import { readItems } from './item-geometry.ts';
+import {
+  asideSettings,
+  frameLegend,
+  readItems,
+  readNoteFrames,
+} from './item-geometry.ts';
 import {
   bandGroups,
   type Group,
@@ -413,22 +418,50 @@ export function overlap(input: CommandInput): string {
 
   // Keep all linework for registration. The length passes on both sides
   // must omit capped pieces just as summary does, before joining runs.
-  function plan(sheet: Sheet, scale: Scale, excluded: Box[] = []) {
+  const { notelines } = asideSettings(input.values);
+  function plan(
+    sheet: Sheet,
+    scale: Scale,
+    systems: Group[],
+    excluded: Box[] = [],
+  ) {
     const original = {
       sheet,
       metres: (run: GroupedRun) => run.length / scale.ptPerM,
       total: (runs: GroupedRun[]) =>
         runs.reduce((sum, r) => sum + r.length, 0) / scale.ptPerM,
     };
-    if (input.values['no-items']) return original;
     const apart = viewsApart(sheet, scale.ratio).filter(
       (v) =>
         !excluded.some((b) =>
           inBox(b, (v.box.x0 + v.box.x1) / 2, (v.box.y0 + v.box.y1) / 2),
         ),
     );
-    const { pipes } = readItems(input, sheet, scale, excluded, apart);
-    if (!apart.length) return { ...original, sheet: pipes };
+    const legend = frameLegend(input, sheet, excluded);
+    const notes = readNoteFrames(
+      input,
+      sheet,
+      scale,
+      apart,
+      [...excluded, ...legend.boxes],
+      notelines,
+      which === 'layers' ? [] : systems,
+      legend.rows,
+      which === 'layers',
+    );
+    const outlines = [...notes.removed];
+    if (input.values['no-items'])
+      return { ...original, sheet: notes.pipes, outlines };
+    const { pipes } = readItems(
+      input,
+      notes.pipes,
+      scale,
+      excluded,
+      apart,
+      legend.boxes,
+      notes.keep,
+    );
+    if (!apart.length) return { ...original, sheet: pipes, outlines };
     const metres = (run: GroupedRun) => {
       const view = apart.find((v) =>
         inBox(v.box, (run.x0 + run.x1) / 2, (run.y0 + run.y1) / 2),
@@ -449,17 +482,32 @@ export function overlap(input: CommandInput): string {
       : pipes;
     return {
       sheet: filtered,
+      outlines,
       metres,
       total: (runs: GroupedRun[]) =>
         runs.reduce((sum, r) => sum + metres(r), 0),
     };
   }
-  const generalPlan = plan(general.sheet, gScale);
+  const selected = details.map((d) => {
+    const groups = systemsOf(which, input, d.opened.sheet, d.strokes, settings);
+    const mapped: Group[] = groups.map((g) => ({
+      name: g.name,
+      picks: g.picks
+        .map((p) => counterpart(general.sheet, p))
+        .filter((p): p is LayerPick => p !== null),
+    }));
+    return { d, groups, mapped };
+  });
   // The general sheet's own systems, for its length and for pipe of another system.
   const gSystems =
     which === 'groups'
       ? []
       : systemsOf(which, input, general.sheet, general.sheet.strokes, whole);
+  const generalPlan = plan(
+    general.sheet,
+    gScale,
+    which === 'groups' ? selected.flatMap((s) => s.mapped) : gSystems,
+  );
   const gAll = centred(runsOf(generalPlan.sheet, gSystems, whole));
   const gByName = byName(gAll, gSystems);
 
@@ -480,17 +528,45 @@ export function overlap(input: CommandInput): string {
   const beforeAll: GroupedRun[] = [];
   const sheetRows: Row[] = [];
   const runRows: Row[] = [];
+  // Layer mode cannot see --system or --list-layer from a summary.
+  // Keep both joined geometries for affected selectors, on either sheet.
+  // Rebuilding the full run preserves short extensions joined to a side.
+  const noteRuns: Row[] = [];
+  const restore = (
+    name: string,
+    planSheet: ReturnType<typeof plan>,
+    groups: Group[],
+    options: Settings,
+  ) => {
+    if (which !== 'layers' || !planSheet.outlines.length) return;
+    const selectors = new Set(
+      planSheet.outlines.map(
+        (s) =>
+          `${planSheet.sheet.layers[s.layer]?.name ?? NO_LAYER}@${colorHex(s.color)}`,
+      ),
+    );
+    const affected = groups.filter((g) => selectors.has(g.name));
+    if (!affected.length) return;
+    const withNotes = {
+      ...planSheet.sheet,
+      strokes: [...planSheet.sheet.strokes, ...planSheet.outlines],
+    };
+    for (const r of runsOf(withNotes, affected, options)) {
+      noteRuns.push({
+        sheet: name,
+        page: planSheet.sheet.page,
+        system: (affected[r.group] as Group).name,
+        length_m: round(planSheet.metres(r), 3),
+        from: [round(r.x0, 1), round(r.y0, 1)],
+        to: [round(r.x1, 1), round(r.y1, 1)],
+      });
+    }
+  };
+  restore(general.name, generalPlan, gSystems, whole);
   const savedSheets: Row[] = [];
   let generalNamed = which !== 'groups';
-  for (const d of details) {
+  for (const { d, groups, mapped } of selected) {
     const sheet = d.opened.sheet;
-    const groups = systemsOf(which, input, sheet, d.strokes, settings);
-    const mapped: Group[] = groups.map((g) => ({
-      name: g.name,
-      picks: g.picks
-        .map((p) => counterpart(general.sheet, p))
-        .filter((p): p is LayerPick => p !== null),
-    }));
     // In groups mode, the general sheet's systems are the first detail's, mapped.
     const sameRuns = centred(runsOf(generalPlan.sheet, mapped, whole));
     const sameByGroup = new Map<number, GroupedRun[]>();
@@ -510,7 +586,8 @@ export function overlap(input: CommandInput): string {
     const fitted = reg !== null && reg.closeShare >= PLACED;
     const fell = fitted && collapsed(reg, prior, sheet);
     const placed = fitted && !fell;
-    const detailPlan = plan(sheet, d.scale, settings.area.exclude);
+    const detailPlan = plan(sheet, d.scale, groups, settings.area.exclude);
+    if (placed) restore(d.opened.name, detailPlan, groups, settings);
     const dRuns = runsOf(detailPlan.sheet, groups, settings);
     let sheetDetail = 0;
     let sheetShared = 0;
@@ -634,6 +711,22 @@ export function overlap(input: CommandInput): string {
     .filter((r) => r._t.detail > 0 && !r._t.onGeneral)
     .map((r) => r.system);
 
+  if (noteRuns.length) {
+    const affected = new Set(noteRuns.map((r) => r.system));
+    for (const r of gAll) {
+      const system = (gSystems[r.group] as Group).name;
+      if (affected.has(system))
+        noteRuns.push({
+          sheet: general.name,
+          page: general.sheet.page,
+          system,
+          filtered: true,
+          length_m: round(generalPlan.metres(r), 3),
+          from: [round(r.x0, 1), round(r.y0, 1)],
+          to: [round(r.x1, 1), round(r.y1, 1)],
+        });
+    }
+  }
   const settingsText = `runs within ${nearMm} mm of each other on the general sheet's paper (${round((nearMm * gScale.ratio) / 1000, 2)} m) and within 6° count as drawn on both; each detail sheet nets against the general sheet and the detail sheets before it; systems: ${systemsText[which]}; on each sheet pieces up to ${settings.gapMm} mm apart on paper are joined and runs under ${settings.minMm} mm are left out, as measure does; ${wholeSheet(settings.area) ? 'every detail sheet whole' : 'the detail sheets inside --region and outside --exclude'}`;
   const saved = save(
     input.io,
@@ -670,6 +763,7 @@ export function overlap(input: CommandInput): string {
         on_general: _t.onGeneral || _t.general > 0,
       })),
       runs: runRows,
+      ...(noteRuns.length ? { note_runs: noteRuns } : {}),
     }),
   );
 

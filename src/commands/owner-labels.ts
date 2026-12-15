@@ -264,6 +264,7 @@ export type AskSelector = {
   from?: {
     table:
       | 'unassigned'
+      | 'not_pipe'
       | 'unassigned_labelled'
       | 'legend_filed'
       | 'resembled'

@@ -150,9 +150,14 @@ async function check(pdf, args, outputs = [], variant = '') {
   );
   for (const out of outputs) {
     const path = join(dir, out);
+    // A few sheets retain scale-bar cells with --no-items. Their
+    // outline evidence and seals have separate, byte-exact snapshots.
+    const keepKey = `${key}-keep/${out}`;
     if (existsSync(path))
       compare(
-        `${key}/${out}`,
+        args.includes('--keep-drawn-text') && golden[keepKey] !== undefined
+          ? keepKey
+          : `${key}/${out}`,
         readFileSync(path, out.endsWith('.xlsx') ? 'base64' : 'utf8'),
       );
     else if (golden[`${key}/${out}`] !== undefined)

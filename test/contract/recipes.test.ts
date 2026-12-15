@@ -6,6 +6,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, it } from 'node:test';
 import { buildingSheet, generalPlan } from '../fixtures/overlap.ts';
+import { buildPdf, Content } from '../fixtures/pdf.ts';
 import { readWorkbook } from '../fixtures/xlsx.ts';
 import { body, fixtureFolder, runBinary } from '../helpers.ts';
 
@@ -37,6 +38,28 @@ before(() => {
   // The recipe for a building drawn again on its own sheet.
   writeFileSync(join(dir, 'site.pdf'), generalPlan());
   writeFileSync(join(dir, 'building.pdf'), buildingSheet());
+  // A short caption inside a closed border still needs a decision.
+  const c = new Content()
+    .layer('ROUTE')
+    .pen(0xbe0022, 1)
+    .line(100, 110, 790, 110)
+    .end();
+  c.layer('BOX')
+    .pen(0x0040d9, 0.75)
+    .polyline(
+      [
+        [100, 240],
+        [270, 240],
+        [270, 308],
+        [100, 308],
+      ],
+      's',
+    );
+  c.end().grey(0).text('Check', 120, 268, 8).text('1:100', 580, 450, 9);
+  writeFileSync(
+    join(dir, 'outlines.pdf'),
+    buildPdf([{ width: 970, height: 520, content: c }]),
+  );
   const readme = readFileSync(
     new URL('../../README.md', import.meta.url),
     'utf8',

@@ -38,7 +38,13 @@ export class PointGrid<T extends { x: number; y: number }> {
     else this.cells.set(key, [point]);
   }
 
-  *inBox(x0: number, y0: number, x1: number, y1: number): IterableIterator<T> {
+  *inBox(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    charge?: (n: number) => void,
+  ): IterableIterator<T> {
     const [left, top, right, bottom] = [x0, y0, x1, y1].map((v) =>
       Math.floor(v / CELL),
     ) as [number, number, number, number];
@@ -46,9 +52,11 @@ export class PointGrid<T extends { x: number; y: number }> {
       (right - left + 1) * (bottom - top + 1) > this.cells.size ||
       ![left, top, right, bottom].every(Number.isSafeInteger)
     ) {
-      for (const cell of this.cells.values())
+      for (const cell of this.cells.values()) {
+        charge?.(cell.length);
         for (const p of cell)
           if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) yield p;
+      }
       return;
     }
     for (let x = left; x <= right; x++)

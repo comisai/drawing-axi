@@ -21,6 +21,7 @@ export const ASIDE_DEFAULTS = {
   viewport: 20,
   arcs: 6,
   share: 90,
+  notelines: 2,
 };
 export type AsideOptions = typeof ASIDE_DEFAULTS;
 type Kind = 'drawn text' | 'frame' | 'cloud';
@@ -32,7 +33,7 @@ interface Piece extends Box {
 }
 export interface AsideRow {
   selector: string;
-  kind: Kind;
+  kind: Kind | 'note frame';
   length_m: number;
 }
 

@@ -23,7 +23,10 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { CommandInput } from '../cli/table.ts';
+import { ASIDE_DEFAULTS } from '../drawing/annotations.ts';
+import { frameBudget } from '../drawing/items.ts';
 import { apply, type Transform } from '../drawing/register.ts';
+import type { GroupedRun } from '../drawing/sizes.ts';
 import { sizeOf } from '../drawing/sizes.ts';
 import { AxiError, usage } from '../errors.ts';
 import { FIELD_LIMIT } from '../output/toon.ts';
@@ -72,8 +75,12 @@ import {
   unfiledKinds,
 } from './checks.ts';
 import {
+  type Area,
+  alongsideShare,
+  inArea,
   list,
   NO_LAYER,
+  paperMm,
   readJson,
   resolvePath,
   round,
@@ -1337,6 +1344,136 @@ function checkLowered(
   );
 }
 
+// Summaries know which layers --system protects, including a labelled
+// loop or one touched by another system. Replay just the affected layer
+// comparisons using the joined geometry that each summary retained.
+function outlineMatches(doc: Json, general: SheetIn) {
+  const notes = rows(doc, 'note_runs');
+  if (!notes.length) return null;
+  const charge = frameBudget(
+    'Too many overlap candidates around notes. Limit the detail region.',
+  );
+  const earlier = new Map<string, GroupedRun[]>();
+  const near = paperMm(num((doc.settings as Json).near_mm));
+  const updated = new Map<string, Json[]>();
+  const placedRun = (r: Json, transform?: Transform): GroupedRun => {
+    const point = (p: unknown) => {
+      const [x, y] = p as [number, number];
+      return transform ? apply(transform, x, y) : ([x, y] as const);
+    };
+    const [x0, y0] = point(r.from),
+      [x1, y1] = point(r.to);
+    return {
+      x0,
+      y0,
+      x1,
+      y1,
+      length: Math.hypot(x1 - x0, y1 - y0),
+      parts: 1,
+      group: 0,
+      edge: 0,
+      drawn: [],
+    };
+  };
+  const affected = new Set(notes.map((r) => text(r.system)));
+  const original = rows(doc, 'runs');
+  const choose = (sheet: SheetIn, filtered: Json[]): Json[] => {
+    const raw = notes.filter(
+      (n) =>
+        n.sheet === sheet.file && pageOf(n.page) === sheet.page && !n.filtered,
+    );
+    const restore = new Set<string>();
+    const mixed = rows(sheet.doc, 'outline_runs').filter((r) =>
+      affected.has(text(r.selector)),
+    );
+    const mixedKeys = new Set(mixed.map((r) => text(r.selector)));
+    const area = doc.settings as Area;
+    function included(r: Json) {
+      if (sheet === general) return true;
+      const { x0, x1, y0, y1 } = placedRun(r);
+      return inArea(area, (x0 + x1) / 2, (y0 + y1) / 2);
+    }
+    for (const selector of new Set(raw.map((n) => text(n.system)))) {
+      if (
+        rows(sheet.doc, 'set_aside').some(
+          (row) => row.kind === 'note frame' && row.selector === selector,
+        )
+      )
+        continue;
+      const listed = rows(sheet.doc, 'unassigned').some(
+        (r) => r.selector === selector,
+      );
+      const named = rows(sheet.doc, 'systems').some(
+        (r) =>
+          r.selector === selector ||
+          r.selector === layerOf(selector) ||
+          text(r.selector).startsWith(`${selector} `) ||
+          // A literal layer name can itself contain '+'. Identify members
+          // of combined systems from the layers the summary measured.
+          (text(r.selector).includes('+') &&
+            rows(sheet.doc, 'runs').some(
+              (run) =>
+                run.group === r.system && run.layer === layerOf(selector),
+            )),
+      );
+      if (listed || named) restore.add(selector);
+    }
+    return [
+      ...filtered.filter(
+        (r) => !mixedKeys.has(text(r.system)) && !restore.has(text(r.system)),
+      ),
+      ...raw.filter((r) => restore.has(text(r.system))),
+      ...mixed
+        .filter(included)
+        .map((r) => ({ ...r, system: r.selector, sheet: sheet.file })),
+    ];
+  };
+  function remember(runs: Json[], transform?: Transform) {
+    for (const r of runs) {
+      const key = text(r.system);
+      const list = earlier.get(key) ?? [];
+      list.push(placedRun(r, transform));
+      earlier.set(key, list);
+    }
+  }
+  remember(
+    choose(
+      general,
+      notes.filter((n) => n.filtered),
+    ),
+  );
+  return {
+    runs: () => [
+      ...original.filter(
+        (r) => !updated.has(text(r.sheet)) || !affected.has(text(r.system)),
+      ),
+      ...[...updated.values()].flat(),
+    ],
+    resolve: (sheet: SheetIn, fit: Json) => {
+      const before = original.filter(
+        (r) => r.sheet === sheet.file && affected.has(text(r.system)),
+      );
+      let detail = -before.reduce((t, r) => t + num(r.length_m), 0);
+      let shared = -before.reduce((t, r) => t + num(r.shared_m), 0);
+      const transform = fit.transform as Transform;
+      const current = choose(sheet, before);
+      const effective = current.map((r) => {
+        const cover = earlier.get(text(r.system)) ?? [];
+        charge(1 + cover.length);
+        const at = placedRun(r, transform);
+        const m = num(r.length_m),
+          same = m * alongsideShare([at], cover, near);
+        detail += m;
+        shared += same;
+        return { ...r, shared_m: same };
+      });
+      updated.set(sheet.file, effective);
+      remember(current, transform);
+      return { detail, shared };
+    },
+  };
+}
+
 function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
   const byKey = new Map(sheets.map((s) => [s.key, s] as const));
   const taken = new Map<string, number>();
@@ -1365,6 +1502,7 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
       return s;
     };
     const g = find(general, 'general');
+    const outlines = outlineMatches(doc, g);
     const details = rows(doc, 'details').map((d) => {
       const sheet = find(d, 'detail');
       const had = taken.get(sheet.key);
@@ -1374,8 +1512,9 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
         );
       taken.set(sheet.key, i + 1);
       const placed = d.placed === true;
-      const detailM = num(d.detail_m);
-      const sharedM = num(d.shared_m);
+      const extra = placed ? outlines?.resolve(sheet, d.fit as Json) : null;
+      const detailM = num(d.detail_m) + (extra?.detail ?? 0);
+      const sharedM = num(d.shared_m) + (extra?.shared ?? 0);
       const fitScale = (d.fit as Json | null | undefined)?.scale;
       // Two views of one floor at one scale, such as a floor and its
       // ceiling, share few runs, and each is drawn twice: net it, whatever
@@ -1394,7 +1533,8 @@ function readOverlaps(input: CommandInput, sheets: SheetIn[]): OverlapIn[] {
         sameScale: netted && !enough,
       };
     });
-    return { index: i + 1, doc, general: g, details };
+    const measured = outlines ? { ...doc, runs: outlines.runs() } : doc;
+    return { index: i + 1, doc: measured, general: g, details };
   });
 }
 
@@ -2348,6 +2488,107 @@ const filedRow = (assign: ReadonlyMap<string, string>, u: Json) => {
           : null))
     : filedFor(assign, text(u.selector));
 };
+
+// A selector chooses which question to settle. The evidence must cover
+// its whole colour, across layers and sheets, separately on every floor.
+function notPipeOf(
+  args: string[],
+  sheets: SheetIn[],
+  assign: ReadonlyMap<string, string>,
+) {
+  const accepted = new Map<Json, string>();
+  const colourOf = (s: string) =>
+    /^#[0-9a-f]{6}(?= |$)/i
+      .exec(s.slice(s.lastIndexOf('@') + 1))?.[0]
+      .toLowerCase();
+  for (const arg of args) {
+    const at = arg.indexOf('=');
+    const key = arg.slice(0, at).trim(),
+      reason = arg.slice(at + 1).trim();
+    const colour = colourOf(key);
+    const refuse = (why: string): never => {
+      throw usage(
+        `--not-pipe ${key}: ${why}. Leave it unassigned and ask the owner.`,
+      );
+    };
+    if (at <= 0 || !reason || !colour)
+      throw usage(
+        '--not-pipe takes <selector>=<reason>. Leave a colour without proof unassigned and ask the owner.',
+      );
+    const floors = new Map<string, { closed: number; drawn: number }>();
+    let matched = false;
+    for (const { floor, doc } of sheets) {
+      if (
+        rows(doc, 'legend').some(
+          (r) => text(r.color).toLowerCase() === colour,
+        ) ||
+        [...rows(doc, 'legend_left_out'), ...rows(doc, 'systems')].some(
+          (r) => colourOf(text(r.selector)) === colour,
+        )
+      )
+        refuse('the legend or a measured system uses this colour');
+      const same = [
+        ...rows(doc, 'unassigned'),
+        ...rows(doc, 'framed_unnamed'),
+      ].filter((u) => colourOf(text(u.selector)) === colour);
+      const otherLegend = (doc.named_systems as Json | undefined)?.legend_from;
+      if (
+        rows(otherLegend, 'rows').some(
+          (r) => r.color === Number.parseInt(colour.slice(1), 16),
+        )
+      )
+        refuse('the external legend uses this colour');
+      const proof = rows(doc, 'outline_proof').find((r) => r.colour === colour);
+      if (
+        !proof &&
+        !same.length &&
+        (Array.isArray(doc.outline_proof) || isPicture(doc))
+      )
+        continue;
+      if (proof?.system === true)
+        refuse('the legend or a measured system uses this colour');
+      if (
+        !proof ||
+        num(proof.drawn_m) <= 0 ||
+        num(proof.closed_m) < 0 ||
+        num(proof.closed_m) > num(proof.drawn_m)
+      )
+        return refuse(
+          `no closed-outline evidence on floor ${floor}, run summary again with a known scale`,
+        );
+      if (proof.labelled !== false || proof.system !== false)
+        refuse(
+          'the colour belongs to a system or carries a size or system label',
+        );
+      const m = floors.get(floor) ?? { closed: 0, drawn: 0 };
+      m.closed += num(proof.closed_m);
+      m.drawn += num(proof.drawn_m);
+      floors.set(floor, m);
+      for (const u of same) {
+        if (
+          filedRow(assign, u) ||
+          num(u.labelled_m) > 0 ||
+          rows(u, 'run_labels').length ||
+          [u.labels, u.labels_name, u.legend_colour_of].some(
+            (v) => text(v) && v !== '-',
+          )
+        )
+          refuse('the colour is filed, labelled or named by the legend');
+        if (key.toLowerCase() !== colour && key !== u.selector) continue;
+        if (accepted.has(u)) refuse('give one reason per selector');
+        matched = true;
+        accepted.set(u, reason);
+      }
+    }
+    if (!matched) refuse('no matching unassigned selector');
+    for (const [floor, m] of floors)
+      if (m.closed * 100 + 1e-7 < ASIDE_DEFAULTS.share * m.drawn)
+        refuse(
+          `less than ${ASIDE_DEFAULTS.share}% of this colour is closed outlines on floor ${floor}`,
+        );
+  }
+  return accepted;
+}
 
 /**
  * A pipe label: a system code, then a size, such as W1-Ø40, CW-P2 ⌀32 or
@@ -3627,6 +3868,7 @@ export async function bill(input: CommandInput): Promise<string> {
       });
     }
   const byLabels = labelled.lines;
+  const notPipe = notPipeOf(list(input.values, 'not-pipe'), sheets, assign);
 
   const floors: string[] = [];
   for (const s of sheets) if (!floors.includes(s.floor)) floors.push(s.floor);
@@ -4070,12 +4312,14 @@ export async function bill(input: CommandInput): Promise<string> {
   const floorRows: Row[] = [];
   const unsizedGaps: Array<{ floor: string; text: string }> = [];
   const r1 = (n: number) => round(n, 1);
-  const unassignedOf = (floor: string) =>
+  const unassignedOf = (floor: string, pendingOnly = false) =>
     sheetsOf(floor).reduce(
       (t, s) =>
         t +
         rows(s.doc, 'unassigned')
-          .filter((u) => !filedRow(assign, u))
+          .filter(
+            (u) => !filedRow(assign, u) && (!pendingOnly || !notPipe.has(u)),
+          )
           .reduce((a, u) => a + num(u.length_m), 0),
       0,
     );
@@ -5012,8 +5256,28 @@ export async function bill(input: CommandInput): Promise<string> {
         text(u.legend_colour_of) || null,
         once ? round(once, 1) : null,
         filed,
+        ...(notPipe.size ? [notPipe.get(u) ?? null] : []),
       ]);
     }
+  if (notPipe.size)
+    for (const s of sheets)
+      for (const r of rows(s.doc, 'framed_unnamed')) {
+        const reason = notPipe.get(r);
+        if (reason)
+          boxedUnassigned.push([
+            s.floor,
+            s.file,
+            text(r.selector),
+            num(r.length_m),
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            reason,
+          ]);
+      }
   for (const s of sheets)
     for (const r of rows(s.doc, 'excluded_runs'))
       boxedUnassigned.push([
@@ -5120,11 +5384,11 @@ export async function bill(input: CommandInput): Promise<string> {
     );
   for (const floor of floors) {
     const here = sheetsOf(floor);
-    const m = unassignedOf(floor);
+    const m = unassignedOf(floor, true);
     const n = new Set(
       here.flatMap((s) =>
         rows(s.doc, 'unassigned')
-          .filter((u) => !filedRow(assign, u))
+          .filter((u) => !filedRow(assign, u) && !notPipe.has(u))
           .map(rowKey),
       ),
     ).size;
@@ -5416,7 +5680,7 @@ export async function bill(input: CommandInput): Promise<string> {
       name: w.unassigned,
       columns: [
         ...w.unassignedColumns,
-        ...(boxedUnassigned.length ? [word('status')] : []),
+        ...(boxedUnassigned.length || notPipe.size ? [word('status')] : []),
       ],
       rows,
       rtl,
@@ -5431,7 +5695,7 @@ export async function bill(input: CommandInput): Promise<string> {
         'text',
         'length',
         'text',
-        ...(boxedUnassigned.length ? (['text'] as const) : []),
+        ...(boxedUnassigned.length || notPipe.size ? (['text'] as const) : []),
       ],
       rowKinds: rows.map((_, i) =>
         i === unassigned.length - 1 ? 'total' : 'body',
@@ -5515,6 +5779,7 @@ export async function bill(input: CommandInput): Promise<string> {
       times: timesOf(floor),
     })),
     sheets: sheets.map((s) => ({ floor: s.floor, file: s.file, doc: s.doc })),
+    notPipe,
     filed: (u) => filedRow(assign, u) !== null,
     keyOf: rowKey,
     askOver,
@@ -5635,7 +5900,8 @@ export async function bill(input: CommandInput): Promise<string> {
         );
         if (owner) {
           row[2] = selector;
-          if (i >= unassigned.length) row[10] = source.rows[i]?.[10] ?? null;
+          if (i >= unassigned.length || notPipe.size)
+            row[10] = source.rows[i]?.[10] ?? null;
         }
         for (const [j, key] of keys.entries()) {
           const values = fields.map((f) => f[key]);
@@ -5802,7 +6068,7 @@ export async function bill(input: CommandInput): Promise<string> {
     checks.push({
       check: 'unassigned',
       result: 'look',
-      detail: `${round(unassignedAll, 1)} m in ${unassignedStyles ? plural(colours.size, 'unassigned selector') : `${plural(colours.size, 'colour')} the legends do not name`}, on the ${seen.unassigned} sheet and in no total: ask the owner once, or file a colour its labels name with --assign`,
+      detail: `${round(unassignedAll, 1)} m in ${unassignedStyles ? plural(colours.size, 'unassigned selector') : `${plural(colours.size, 'colour')} the legends do not name`}, on the ${seen.unassigned} sheet and in no total: ${notPipe.size ? 'keep the reasons for --not-pipe and ask only about remaining colours' : 'ask the owner once, or file a colour its labels name with --assign'}`,
     });
   if (notMeasured.length)
     checks.push({
@@ -5864,7 +6130,7 @@ export async function bill(input: CommandInput): Promise<string> {
     help.push(
       'Run `drawing-axi overlap <general.pdf> <detail.pdf> --save overlap.json` with every sheet of the floor, then this command again with --overlap overlap.json',
     );
-  if (unassignedAll > 0)
+  if (unassignedAll > 0 && !notPipe.size)
     help.push(
       "Run `drawing-axi layers <file.pdf> --by fill --save fill.json` to name a colour from its labels, then file it with --assign '#rrggbb=<system>'",
     );
