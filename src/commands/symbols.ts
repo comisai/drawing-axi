@@ -702,7 +702,7 @@ function combinedOf(
     const key = sorted
       .map((p) => `${p.shape}|${p.w}|${p.h}|${p.layer}`)
       .join(' + ');
-    const place = { x: Math.round(outer.x), y: Math.round(outer.y) };
+    const place = { x: outer.x, y: outer.y };
     const at = symbol.map((p) => p.at);
     const kind = kinds.get(key);
     if (kind) {
@@ -717,7 +717,7 @@ function combinedOf(
       size: sizeText(largest.w, largest.h),
       parts: sorted.map((p) => `${p.shape} ${sizeText(p.w, p.h)}`).join(' + '),
       count: 1,
-      first_at: `${place.x},${place.y}`,
+      first_at: `${Math.round(place.x)},${Math.round(place.y)}`,
       layer: sorted.map((p) => p.layer).join(' + '),
       places: [place],
     };
@@ -1087,8 +1087,8 @@ export function symbols(input: CommandInput, keepParts = false): string {
       shape: g.shape,
       size: sizeText(w, h),
       parts: g.parts,
-      x: Math.round(x),
-      y: Math.round(y),
+      x,
+      y,
       ...(depth === undefined ? {} : { depth }),
       ...(overlays.has(part) ? { overlays: overlays.get(part) } : {}),
     });

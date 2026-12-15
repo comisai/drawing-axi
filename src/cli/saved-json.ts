@@ -41,7 +41,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   ],
   runs: [
     `{file: string, scale: {${scale}}, runs: {group: string, length_m: number, from: string, to: string, pieces: number}[]}`,
-    'The from and to strings hold x,y coordinates.',
+    'The from and to strings keep fractional points in x,y. Displayed ends round to whole points.',
     lengthWarning,
   ],
   measure: [
@@ -85,7 +85,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
   symbols: [
     '--for-bill adds page, bill_counts: {text, size, places: [x,y][] }[] and sealed. With --key only its samples are counted, outside the key.',
     `{file: string, symbols: {shape, size: string, parts, count, attached?, with_depth?: number, near_labels?, first_at, layer: string}[], candidates?: {shape, size: string, count: number, of, counted, first_at, layer: string}[], combined?: {shape, size, parts, near_labels?, first_at, layer: string, count: number, places: {x, y: number}[]}[], places: {layer, shape, size: string, parts: number, ${xy}, depth?: string}[], level_tags?: {levels: string, ${xy}}[]}`,
-    'Keys before a type share it. with_depth: how many a depth label (H=) names; depth is that label. level_tags: the T.L./I.L. tags, not in places.',
+    'Symbol centres in places keep fractional points. first_at rounds to whole points. Keys before a type share it. with_depth: how many a depth label (H=) names; depth is that label. level_tags: the T.L./I.L. tags, not in places.',
     "attached: how many of the count carry a tag, leader or fitting. candidates: other sizes of a kind's shape (of); counted says if in it.",
     'near_labels: labels within 10 mm, as text ×times (on n of count).',
     '--by style: layer is the line style, as --layer takes it.',

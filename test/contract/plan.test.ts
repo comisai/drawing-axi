@@ -18,7 +18,7 @@ const hashes = {
   rooms: {
     summary: 'e712fb3187aa95503d1807285f74ab73376cbf803bd7a2d7d4c46186fdc09653',
     area: 'f2f84c3894452a7c376f494c2a16ef99ecb4c912f70983c691496f96e0a24f59',
-    symbols: '3cc35b0df0c996a14eaaac1bc84a79081ceb0c616b0926ee639d9e4cd9167e94',
+    symbols: 'dc30d24d3e6443dda285ce59add51bc3a50f3f7c4a649e6a61cabfddf71a0f68',
     bill: '36a592fa29cd3db72de6883d0f986290196420eb7cfb910ceab7d8b29fd4500d',
   },
   english: {
@@ -30,7 +30,7 @@ const hashes = {
   hebrew: {
     summary: 'd1cdf259c2e263c1781f395044f6a1f37f1b941d6a7e8a067548167da192ed22',
     area: '94dae4820a7a0ea6e17c8d269583401dc5b8c924f432552a98e09034561c6540',
-    symbols: '075b7b3ab64d8b6c14f50c99c10ebad4527a395889dc1dfd39dcb60fa69bc6e0',
+    symbols: '43e6696acc057ddf08a788c2eca6abc453e428b37f900791a03563a82cbc0e7a',
     bill: '117aa9f673069a70f9ec62d74443000dde2a6c2d1f3c1f62ae69dc1fa0e1936e',
   },
 };
