@@ -1619,6 +1619,8 @@ export function symbols(input: CommandInput, keepParts = false): string {
             ...mark,
             layer: mark.style,
             drawing_layer: mark.layer,
+            x: Math.round(mark.x),
+            y: Math.round(mark.y),
             centre_x: mark.x,
             centre_y: mark.y,
             size: sizeText(mark.size, Math.round(g.short * MM_PER_PT * 2) / 2),

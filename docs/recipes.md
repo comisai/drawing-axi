@@ -135,7 +135,9 @@ When the plan marks fixtures, boxes or riser tags by a written text, count the t
 ## How far apart are two centres?
 
 Save the marks with `symbols plan.pdf --layer MARKS --save marks.json` and the runs with `runs plan.pdf --layer ROUTES --save runs.json`.
-Use the fractional points in `places` or a combined kind's `places`, or the saved run's `from` and `to`.
+Use the fractional points in `places` or the saved run's `from` and `to`.
+For combined kinds, run `symbols plan.pdf --by style --save kinds.json` and read `combined[].places`.
+On a sheet with several scales, first select one view with `--region` on both commands and set its `--scale`.
 Divide the distance in points by `scale.pt_per_m` from the runs file.
 Rounding each end to a whole point can turn 10.40 m into 10.407 m at 1:100.
 
