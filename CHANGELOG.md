@@ -1,11 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+Regenerate saved summaries and overlaps before billing. Match the frame detection and annotation settings on both commands. Use `--frames-listed` only on `summary`. Fresh saves preserve selector boundaries and supply the evidence for checking outlines.
+
+### Note frames and unassigned outlines
 
 - `summary` and `overlap` set closed note frames aside before counting framed items. `set_aside` gives the perimeter per selector, and the answer reports annotation metres.
   - Generality comes from enclosed text lines, their coverage and contact with measured systems. Page text and drawing comments work alike. Adjust `--aside notelines=2` or compare with `--keep-drawn-text`.
 - `bill --not-pipe '<selector>=<reason>'` changes a proved outline's question to a note. The answer retains `not_pipe`, and Unassigned keeps the reason without changing totals.
-  - Generality comes from closed length across layers and sheets on every floor. A share below 90%, absent proof, a legend colour or a labelled run leaves the question open.
+  - Check the picture first. The test covers the whole colour across layers and sheets on every floor. A closed share below 90%, missing proof, a legend colour, a measured system or a labelled run makes `bill` exit 2 without writing the workbook. Retry without that `--not-pipe` entry and ask the owner.
+
+### Workbooks and owner questions
 
 - `bill` and `bill --check` report the answer's UTF-8 size and the size of the uncompressed workbook properties. Quotes in property text now take one byte. Existing workbook stamps still check.
   - **Output that changes** – Above 16 MiB of properties, `bill` exits 1 with `too_large` and leaves the destination untouched. Use `--answer-limit <MiB>` for a different reader, up to 256 MiB. A check over 16 MiB reports `answer_over_limit` on success. Above the reading limit it fails with `too_large` and both ZIP sizes.
@@ -15,9 +21,14 @@
   - **Output that changes** – `ask_selectors` now includes notes without `--owner-labels`. Follow the one-based `answer_row` and read the line’s `kind` before asking a question. Beyond the displayed lines the link is null. Use `from.table` and zero-based `from.index` for metres. The questions and `must_ask` stay the same.
 - `--owner-labels` accepts a `palette` of replacement or additional swatches. Set `--colour-within` to control naming distance in 8-bit RGB.
   - **Output that changes** – Unassigned, selector records and owner wording can now name orange, brown, purple, pink and more shades of grey. Beyond the default distance of 128 the colour stays unnamed. Use 0 for exact swatches or 442 to always use the nearest.
+
+### Framed items
+
 - `summary` and `overlap` use the same evidence for capped frames, including black, grey and pale outlines. A close inner outline counts with its outer piece.
   - Generality comes from matching samples, catalogue codes, layers, styles and measured gaps. Use `--item` to supply a caption, `--frames-listed` to adjust the five-kind list and `--item-nested` to bill the outer length (default), inner length or both pieces.
-  - Affected summaries report skipped kinds and pieces for visual review. Skipped rows add no quantities or owner questions. Bills count matching double outlines once per placement by default.
+  - Inspect `framed_skipped` at `first_at` in the picture. Skipped rows add no quantities or owner questions. Keep the questions for `framed_unnamed`. Bills count matching double outlines once per placement by default.
+
+### Sizes
 
 - `measure` and `summary` learn the distance to repeated slope or system-code labels, report `off_mm` and refuse competing placements. A contrary size in a sentence can block a proposed size on its best-fitting run.
   - Generality comes from paper distances, text height and the two nearest eligible runs. Tune `--reach-labels 3`, `--reach-max 3` and `--size-margin 0.5`. A fixed `--reach` or `--reach-learn off` disables learning.
