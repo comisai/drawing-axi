@@ -18,7 +18,8 @@ function sheet(id: string, ends: [string, string], change = '') {
     c.grey(0)
       .text(a, 94, y - 3)
       .text(copy && change === 'end' ? 'Z90' : b, x - 6, y - 3);
-    c.text(copy && change === 'id' ? 'R-99' : id, 217, y - 4);
+    if (change === 'offset') c.text(id, 104, y - 9, 7);
+    else c.text(copy && change === 'id' ? 'R-99' : id, 217, y - 4);
     if (
       (copy && change === 'parallel') ||
       (y === 520 && change === 'third-tie')
@@ -28,7 +29,16 @@ function sheet(id: string, ends: [string, string], change = '') {
         .line(100, y - 12, x, y - 12)
         .end();
     if (copy && change === 'tie') c.text('V-02', 250, y + 6);
-    c.text(copy ? 'SECTION 1:100' : 'PLAN 1:100', 150, y + 50);
+    c.text(
+      copy
+        ? change === 'scales'
+          ? 'SECTION 1:50'
+          : 'SECTION 1:100'
+        : 'PLAN 1:100',
+      150,
+      y + 50,
+    );
+    if (change === 'scales' && copy) c.grey(0.7).line(150, 100, 150, 350);
   }
   return buildPdf([{ width: 620, height: 690, content: c }]);
 }
@@ -141,4 +151,14 @@ it('requires independent end labels for parallel runs', async () => {
   const { saved } = await read(spans([300, 300], true));
   assert.equal(saved.systems[0].runs, 2);
   assert.equal(saved.repeated_views, undefined);
+});
+
+it('does not compare unresolved scales', async () => {
+  const { saved } = await read(sheet('T5', ['A1', 'A2'], 'scales'));
+  assert.ok(saved.runs[0].scale_warning);
+  assert.equal(saved.repeated_views, undefined);
+});
+it('accepts an ID near one end but outside the end label radius', async () => {
+  const { saved } = await read(sheet('R-17', ['A1', 'A2'], 'offset'));
+  assert.equal(saved.repeated_views[0].drawings, 2);
 });

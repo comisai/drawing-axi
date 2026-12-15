@@ -4512,7 +4512,7 @@ export async function summary(input: CommandInput): Promise<string> {
     ],
   };
   const repeated = repeatedViews(
-    geometry.filter((r) => isAssigned(r.group)),
+    warning.scale_warning ? [] : geometry.filter((r) => isAssigned(r.group)),
     labels.filter((l) =>
       inArea(repeatArea, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
     ),

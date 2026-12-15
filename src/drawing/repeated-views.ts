@@ -71,10 +71,10 @@ export function repeatedViews(
         const off =
           Math.abs((p.x - x) * (v - y) - (p.y - y) * (u - x)) / length;
         if (
-          along <= reach ||
-          along >= length - reach ||
+          along <= 0 ||
+          along >= length ||
           off > reach ||
-          !/\d/.test(p.id)
+          !/\p{Nd}/u.test(p.id)
         )
           continue;
         middle.add(p.id);
