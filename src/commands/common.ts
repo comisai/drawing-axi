@@ -57,6 +57,7 @@ import {
 } from '../drawing/scale.ts';
 import {
   alongFit,
+  ambiguousLabel,
   followLeaders,
   type GroupedRun,
   type SizeLabel,
@@ -1388,6 +1389,7 @@ export function systemsNamed(
   text: string,
   systems: readonly LegendSystem[],
 ): LegendSystem[] {
+  if (ambiguousLabel(text)) return [];
   const upper = text.trim().toUpperCase();
   let best: LegendSystem[] = [];
   let top = 0;

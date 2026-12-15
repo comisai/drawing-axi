@@ -67,6 +67,10 @@ drawing-axi measure plan.pdf \
 
 - Put every system in one command, so a label goes to its own pipe and not to a neighbour's.
 - Exclude the legend, and a title block or detail that holds lines on the pipe layers. `legend` prints its own `box`; read other boxes off a picture with `render --grid`.
+- Check `repeated_views` for a run shown twice at the same scale, such as R-17 between A1 and B2.
+  Compare the saved `places` with `render --labels --grid` before excluding a copy.
+  Use `--repeat-reach` to change the 5 mm label search and `--repeat-tolerance` for span differences over 0.5 mm on paper.
+  All drawings count until you exclude one.
 - `summary` names pipe measured outside the main view, in the title strip or the margin, with its box: `A key plan or title area? Exclude it with --exclude <box>, or confirm it is drawing with --main-view <box>`, the view widened to take it in. Look at the box on `--out` and do one or the other before `bill`; `bill` repeats the line until then.
 - Use `--exclude` for a legend, key plan, title area or part of the floor billed separately. Splitting off part of a floor takes boxes at least 50 mm across both ways (`--part-mm`). Give `--main-view` when the summary reads no main view. `--empties` cannot remove all of a legend system's measured length. `--legend-style-m` can tighten the 0.5 m protection for runs in their legend style. Coverage and `bill --check` show an explicit setting. For every boxed-out unassigned colour or run with a size label, read its metres in Unassigned and ask the owner about it.
 - Check the fraction of the drawn plan removed by small boxes with `--cut-share`.
@@ -126,6 +130,12 @@ These rules hold on any CAD plot; the numbers are defaults, chosen on real sheet
 | Riser words | `UP`, `DN`, `DOWN`, alone or as `UP/DN`, outside the size (`DN 50` is a size); a label with two size pieces is set aside in `risers_unclear` | the words most plots write; right-to-left text can split a size, and a split size is never guessed | `--risers 'RISE|DROP'`, or `--risers none` |
 | `labels --count` leaves the legend box out | the box `legend` finds, 10 points round it, when confirmed; a caption counts | a sample beside its caption is no fixture | `--keep-legend` |
 | A `--count` variant after `\|` is another spelling of its text | it equals the text with case, spaces and marks left out, or shares a word with it (a piece between spaces or slashes holding a letter and two characters or more; one letter off from four letters); one that shares none and is written on the sheet is refused | `\|` merges counts, and a different label joined by mistake doubles a row unseen | `--same-item` confirms an abbreviation or a name in another language |
+
+## Does this label name one system?
+
+Run `labels plan.pdf --match DR --save matches.json` and inspect `ambiguous` before assigning a system.
+Check the drawing for a question mark or alternatives such as `DR/SW`.
+Use `--exact` to search the original text and confirm the system before filing it.
 
 ## How many of this fixture, per floor?
 
@@ -328,16 +338,21 @@ A band is as wide as its pipe, so its width at the sheet's scale is the pipe's o
 
 ```sh
 drawing-axi overlap site.pdf building.pdf
-drawing-axi overlap site.pdf building.pdf --save overlap.json
+drawing-axi summary site.pdf --exclude 120,465,420,500 --save site.json
+drawing-axi overlap site.pdf building.pdf --general-summary site.json --save overlap.json
 ```
 
-A set often has a general plan at 1:100 and each building again at 1:50, sometimes turned on its sheet. Measuring every sheet and adding them counts the shared pipe twice. `overlap` places each detail sheet on the general sheet from the lines they share, or, for an enlarged plan whose grid lines and pipes stop at its own edge, from where those lines cross, and states the fit: the scale found against the stated scales, the turn, the shift, the share of the detail's lines within 0.5 mm of a general line (`close`), and their RMS distance. A sheet is placed at a `close` of 20% or more, at a scale within 10% of the stated one, over a box of at least 1% of the detail sheet. A fit that `fits` calls collapsed places nothing: a sheet that is one long line, or one turned or scaled wrong, can fit everywhere along one general line. Then, per system, it gives the general sheet's length (`general_m`), the detail's (`detail_m`), the part drawn on both (`shared_m`), the part on the detail only (`only_m`) and the net (`net_m`). Name several detail sheets in one command: each nets against the general sheet and the detail sheets before it, so two buildings that meet count their shared corridor once. The takeoff is `net_m`: the general sheet whole, plus only what no earlier sheet draws. Systems are the band pipe colours, matched by colour at any width; on a sheet of lines, every layer and colour; or the groups you name with `--group` and `--layer`. `--save` writes every run with its ends on both sheets, and the transform that lays a detail point on the general sheet. A sheet that is not placed says so, and its pipe is left out of the net: check both scales with `scale`, and look at both sheets with `render`. Pass `--exclude` for a detail sheet's legend when its samples are pipe-coloured.
+Use `--general-summary` to reuse the saved exclusions or repeat `--general-exclude` in general sheet points.
+Check `general_excluded` before billing.
+
+A set often has a general plan at 1:100 and each building again at 1:50, sometimes turned on its sheet. Measuring every sheet and adding them counts the shared pipe twice. `overlap` places each detail sheet on the general sheet from the lines they share, or, for an enlarged plan whose grid lines and pipes stop at its own edge, from where those lines cross, and states the fit: the scale found against the stated scales, the turn, the shift, the share of the detail's lines within 0.5 mm of a general line (`close`), and their RMS distance. A sheet is placed at a `close` of 20% or more, at a scale within 10% of the stated one, over a box of at least 1% of the detail sheet. A fit that `fits` calls collapsed places nothing: a sheet that is one long line, or one turned or scaled wrong, can fit everywhere along one general line. Then, per system, it gives the general sheet's length (`general_m`), the detail's (`detail_m`), the part drawn on both (`shared_m`), the part on the detail only (`only_m`) and the net (`net_m`). Name several detail sheets in one command: each nets against the general sheet and the detail sheets before it, so two buildings that meet count their shared corridor once. The takeoff is `net_m`: the general sheet after exclusions, plus only what no earlier sheet draws. Systems are the band pipe colours, matched by colour at any width; on a sheet of lines, every layer and colour; or the groups you name with `--group` and `--layer`. `--save` writes every run with its ends on both sheets, and the transform that lays a detail point on the general sheet. A sheet that is not placed says so, and its pipe is left out of the net: check both scales with `scale`, and look at both sheets with `render`. Pass `--exclude` for a detail sheet's legend when its samples are pipe-coloured.
 
 ## One bill for a set of sheets
 
 ```sh
-drawing-axi summary site.pdf --save site.json
+drawing-axi summary site.pdf --exclude 120,465,420,500 --save site.json
 drawing-axi summary building.pdf --save building.json
+drawing-axi overlap site.pdf building.pdf --general-summary site.json --save overlap.json
 drawing-axi bill G=site.json G=building.json --overlap overlap.json --xlsx bill.xlsx
 drawing-axi bill --check bill.xlsx
 ```
