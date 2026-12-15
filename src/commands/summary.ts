@@ -47,6 +47,7 @@ import {
   overlayText,
   PointGrid,
 } from '../drawing/overlays.ts';
+import { type RepeatRun, repeatedViews } from '../drawing/repeated-views.ts';
 import { HATCH_FIELD } from '../drawing/runs.ts';
 import {
   asIndicated,
@@ -58,6 +59,7 @@ import {
   type ViewApart,
   viewsApart,
 } from '../drawing/scale.ts';
+import { ambiguousLabel } from '../drawing/sizes.ts';
 import {
   type SheetFloors,
   type StoreyGroup,
@@ -351,8 +353,8 @@ const PART_MM = 50;
 
 /**
  * Boxes left out inside the main view, other than a part of the plan, may
- * take less than this share of a system's length in the plan, in percent,
- * when the system's runs carry labels of their own: a labelled run or band
+ * take less than this share of the plan's drawn length, in percent,
+ * when they cut a system with labels of its own: a labelled run or band
  * is that system's pipe whatever its drawn width. `summary --cut-share`
  * sets it [default].
  */
@@ -919,6 +921,7 @@ async function filledSummary(
   input: CommandInput,
   sheet: Sheet,
   name: string,
+  sheetKey: string,
   { scale, knockouts, bands }: Filled,
   readArea: () => Promise<Json | null>,
   gaps: string[],
@@ -1048,6 +1051,7 @@ async function filledSummary(
     str(input.values, 'save'),
     seal({
       ...remembered(input),
+      sheet_key: sheetKey,
       summary: head,
       file: name,
       page,
@@ -1239,6 +1243,13 @@ export async function summary(input: CommandInput): Promise<string> {
   const legendFlag = str(input.values, 'legend');
   const legendGiven =
     legendFlag === undefined ? null : boxText(parseBox(legendFlag, 'legend'));
+  const repeatReach = positiveNumber(input.values, 'repeat-reach', 5, 100);
+  const repeatTolerance = positiveNumber(
+    input.values,
+    'repeat-tolerance',
+    0.5,
+    100,
+  );
   // The main view as the caller gives it: the override for reading it from
   // the frame, and the way to confirm a part outside it is drawing.
   const viewFlag = str(input.values, 'main-view');
@@ -1267,7 +1278,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const cutShare = cutFlag === undefined ? CUT_SHARE : Number(cutFlag);
   if (!Number.isFinite(cutShare) || cutShare < 1 || cutShare > 100)
     throw usage(
-      `--cut-share takes a percent from 1 to 100: boxes inside the main view may leave out less than that share of a system labelled on its own runs, default ${CUT_SHARE}`,
+      `--cut-share takes a percent from 1 to 100: boxes inside the main view may leave out less than that share of the drawn length when cutting a labelled system, default ${CUT_SHARE}`,
     );
   const keyFlag = str(input.values, 'key');
   const keyGiven = keyFlag === undefined ? null : parseBox(keyFlag, 'key');
@@ -1356,6 +1367,7 @@ export async function summary(input: CommandInput): Promise<string> {
   const gaps: string[] = [];
   const countedLayers = new Set<number>();
   const contested = new Set<Label>();
+  const geometry: RepeatRun[] = [];
   const run = async (
     command: (i: CommandInput) => string | Promise<string>,
     values: Values,
@@ -1387,6 +1399,7 @@ export async function summary(input: CommandInput): Promise<string> {
         measure(nested, pipePage, sheet, {
           ...(countLayers && skipped.length ? { countedLayers } : {}),
           ...(countLayers ? { contested } : {}),
+          ...(key === 'measure' ? { geometry } : {}),
         });
       else if (command === layers) layers(nested, pipePage, sheet, contested);
       else await command(nested);
@@ -1425,6 +1438,7 @@ export async function summary(input: CommandInput): Promise<string> {
       input,
       sheet,
       name,
+      sheetKey,
       filled,
       () => run(area, { exclude: excludeFlags }, 'area'),
       gaps,
@@ -1474,7 +1488,7 @@ export async function summary(input: CommandInput): Promise<string> {
     const saved = save(
       input.io,
       str(input.values, 'save'),
-      seal({ ...remembered(input), ...record }),
+      seal({ ...remembered(input), sheet_key: sheetKey, ...record }),
     );
     if (saved) record.saved = saved;
     return recordOutput(
@@ -2129,6 +2143,9 @@ export async function summary(input: CommandInput): Promise<string> {
         whole: round(wholeM, 2),
       };
   }
+  // A colour wholly inside the boxes may be absent from the groups chosen
+  // on the remaining plan. Retain its audited geometry for --cut-share.
+  const auditRuns = new Map<string, Json[]>();
   const excludedRuns: Array<{
     selector: string;
     length_m: number;
@@ -2150,7 +2167,15 @@ export async function summary(input: CommandInput): Promise<string> {
     const candidates = new Map<string, boolean>();
     for (const stroke of sheet.strokes) {
       if (sheet.layers[stroke.layer]?.hidden) continue;
-      const selector = `${sheet.layers[stroke.layer]?.name ?? NO_LAYER}@${colorHex(stroke.color)}`;
+      const colour = `${sheet.layers[stroke.layer]?.name ?? NO_LAYER}@${colorHex(stroke.color)}`;
+      // Split a partly assigned colour by style, or a wider audit would
+      // count the assigned runs again alongside the missing style.
+      const byStyle = narrow.some(
+        (p) =>
+          p.layer === stroke.layer &&
+          (p.color === null || p.color === stroke.color),
+      );
+      const selector = byStyle ? `${colour} ${styleText(stroke)}` : colour;
       if (candidates.get(selector)) continue;
       const pts = stroke.pts;
       for (let i = 0; i + 3 < pts.length; i += 2) {
@@ -2202,6 +2227,12 @@ export async function summary(input: CommandInput): Promise<string> {
       const sizedRuns = new Map<string, Json[]>();
       for (const r of rows(before, 'runs')) {
         const g = text(r.group);
+        const selector = batch[Number(g.slice(3))];
+        if (selector && candidates.get(selector)) {
+          const list = auditRuns.get(selector) ?? [];
+          list.push(r);
+          auditRuns.set(selector, list);
+        }
         if (
           !Array.isArray(r.size_labels) ||
           keptRuns.has(JSON.stringify([g, r.from, r.to]))
@@ -3970,7 +4001,11 @@ export async function summary(input: CommandInput): Promise<string> {
       Array<{ text: string; x: number; y: number }>
     >();
     for (const l of labels) {
-      if (!inPlan((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)) continue;
+      if (
+        ambiguousLabel(l.text) ||
+        !inPlan((l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)
+      )
+        continue;
       let best = '';
       let reach = 0;
       for (const g of names) {
@@ -4235,24 +4270,32 @@ export async function summary(input: CommandInput): Promise<string> {
     // without the boxes, whose middle is inside the main view and in no
     // legend or key. None there, and the boxes took only a key plan, title
     // strip, margin, legend or key, however far they reach.
-    const planBy = new Map<string, MeasuredRun[]>();
-    for (const r of rows(wholeDoc, 'runs')) {
+    // Keep audit groups distinct even if a system is named for a selector.
+    const planBy = new Map<string | symbol, MeasuredRun[]>();
+    const measuredSelectors = new Set(
+      rows(wholeDoc, 'groups').map((r) => selectorOf(text(r.group))),
+    );
+    const addRun = (g: string | symbol, r: Json) => {
       const from = r.from as number[] | undefined;
       const to = r.to as number[] | undefined;
-      if (!from || !to) continue;
+      if (!from || !to) return;
       const x = ((from[0] ?? 0) + (to[0] ?? 0)) / 2;
       const y = ((from[1] ?? 0) + (to[1] ?? 0)) / 2;
-      if (!inPlan(x, y) || num(r.length_m) <= 0) continue;
-      const g = text(r.group);
-      planBy.set(g, [
-        ...(planBy.get(g) ?? []),
-        {
-          from,
-          to,
-          length_m: num(r.length_m),
-          ...(num(r.edges) ? { edges: num(r.edges) } : {}),
-        },
-      ]);
+      if (!inPlan(x, y) || num(r.length_m) <= 0) return;
+      const plan = planBy.get(g) ?? [];
+      plan.push({
+        from,
+        to,
+        length_m: num(r.length_m),
+        ...(num(r.edges) ? { edges: num(r.edges) } : {}),
+      });
+      planBy.set(g, plan);
+    };
+    for (const r of rows(wholeDoc, 'runs')) addRun(text(r.group), r);
+    for (const [selector, runs] of auditRuns) {
+      if (measuredSelectors.has(selector)) continue;
+      const audit = Symbol(selector);
+      for (const r of runs) addRun(audit, r);
     }
     // A box at least --part-mm wide both ways on paper, within the main
     // view, splits off a part of the plan, such as the flats or a public
@@ -4448,7 +4491,7 @@ export async function summary(input: CommandInput): Promise<string> {
         );
     }
     // Boxes inside the main view, other than a part of the plan, that leave
-    // out --cut-share or more of a labelled system's length in the plan:
+    // out --cut-share or more of the drawn length across the plan:
     // each run's stretch inside them, a fill or symbol in its colour aside.
     const cutBoxes = excluded
       .map((b) =>
@@ -4467,29 +4510,79 @@ export async function summary(input: CommandInput): Promise<string> {
           b.y1 > b.y0 &&
           !(b.x1 - b.x0 >= part && b.y1 - b.y0 >= part),
       );
-    if (cutBoxes.length)
-      for (const g of systemNames) {
-        const plan = planBy.get(g) ?? [];
-        const total = plan.reduce((t, r) => t + r.length_m, 0);
-        if (!total) continue;
+    if (cutBoxes.length) {
+      // measure saves thousandths of a metre. Add whole millimetres so
+      // equal shares stay equal at the refusal boundary.
+      let drawnMm = 0;
+      let outMm = 0;
+      const affected = new Set<string>();
+      for (const [group, plan] of planBy) {
         const cut = plan.map((r) => ({
           ...r,
           share: shareInBoxes(r.from, r.to, cutBoxes),
         }));
-        const taken = cut.filter((r) => r.share >= 0.5);
-        const fill = isFill(taken);
-        const out = cut
-          .filter((r) => !(fill && r.share >= 0.5))
-          .reduce((t, r) => t + r.length_m * r.share, 0);
-        if ((out / total) * 100 < cutShare) continue;
-        const own = ownLabels(g);
-        if (!own.count) continue;
-        throw usage(
-          `The boxes leave out ${Math.round((out / total) * 100)}% of ${g} (${round(out, 2)} of ${round(total, 2)} m) in the plan, and it carries ${ownCount(own.count)} on this sheet (${own.text}); ${labelled}. Exclude only a legend, key plan or title area, or a part of the plan at least ${partMm} mm across both ways; file doubts as a question.${view ? '' : " No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken."} --cut-share <percent> sets the share, default ${CUT_SHARE}.`,
-        );
+        const fill = isFill(cut.filter((r) => r.share >= 0.5));
+        for (const r of cut) {
+          if (fill && r.share >= 0.5) continue;
+          const mm = Math.round(r.length_m * 1000);
+          drawnMm += mm;
+          outMm += mm * r.share;
+          if (r.share > 0 && typeof group === 'string') affected.add(group);
+        }
       }
+      // Intersecting a run can subtract two fractions (e.g. 0.7 - 0.2).
+      // Allow a few units of floating-point error at the cut boundary.
+      const share = drawnMm ? outMm / drawnMm : 0;
+      if (share + 8 * Number.EPSILON >= cutShare / 100) {
+        const out = outMm / 1000;
+        const drawn = drawnMm / 1000;
+        for (const g of systemNames) {
+          if (!affected.has(g)) continue;
+          const own = ownLabels(g);
+          if (!own.count) continue;
+          throw usage(
+            `The boxes leave out ${Math.round((out / drawn) * 100)}% of the drawn length (${round(out, 2)} of ${round(drawn, 2)} m) in the plan, including ${g}, which carries ${ownCount(own.count)} on this sheet (${own.text}). Exclude only a legend, key plan or title area, or a part of the plan at least ${partMm} mm across both ways. Check any suspected repeat before excluding it.${view ? '' : " No main view was read on this sheet: give the plan's field with --main-view, and a box outside it is taken."} --cut-share <percent> sets the share, default ${CUT_SHARE}.`,
+          );
+        }
+      }
+    }
   }
 
+  // Only the runs measured together at the main scale. Other scales and
+  // detail views have already been set apart by viewsApart.
+  const repeatArea = {
+    region: null,
+    exclude: [
+      ...excluded,
+      ...legendAreas,
+      ...keyBoxes.map((k) => k.box),
+      ...apart.map((v) => v.box),
+    ],
+  };
+  const repeated = repeatedViews(
+    warning.scale_warning ? [] : geometry.filter((r) => isAssigned(r.group)),
+    labels.filter((l) =>
+      inArea(repeatArea, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2),
+    ),
+    paperMm(repeatReach),
+    paperMm(repeatTolerance),
+  );
+  const repeats = (repeated ?? []).map((r) => ({
+    system: r.system,
+    id: r.id,
+    ends: r.ends,
+    drawings: r.places.length,
+    places: r.places,
+  }));
+  if (repeats.length || !repeated)
+    checks.push({
+      check: 'repeated views',
+      result: repeated ? 'look' : 'unchecked',
+      detail: repeated
+        ? `${plural(repeats.length, 'run')} drawn more than once by ID and both ends (reach ${repeatReach} mm, span within ${repeatTolerance} mm on paper). All copies measured. Check repeated_views and exclude confirmed repeats before billing.`
+        : 'Too many nearby labels to check for repeated views.',
+      next: 'Run `drawing-axi render <file.pdf> --labels --grid --out <file.png>` to compare the runs',
+    });
   const shown = await picture({ labels: true, grid: true });
   // Last of the checks, so every other keeps its place.
   if (cutCheck) checks.push(cutCheck);
@@ -4715,6 +4808,14 @@ export async function summary(input: CommandInput): Promise<string> {
         ? `${unassigned.length - UNASSIGNED_ROWS} more, use --save or --full`
         : null,
     views: viewRows.length ? viewRows : null,
+    repeated_views: repeats.length
+      ? (full ? repeats : repeats.slice(0, 3)).map(({ places, ...r }) => ({
+          ...r,
+          at: (full ? places : places.slice(0, 3))
+            .map((p) => p.from.join(','))
+            .join(' / '),
+        }))
+      : null,
     symbols: symbolRows.length ? symbolRows.slice(0, symbolsShown) : null,
     symbols_more:
       symbolRows.length > symbolsShown
@@ -4802,8 +4903,11 @@ export async function summary(input: CommandInput): Promise<string> {
           }
         : {}),
       ...(excluded.length
-        ? { excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]) }
+        ? {
+            excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]),
+          }
         : {}),
+      sheet_key: sheetKey,
       ...(excludedM ? { excluded_m: excludedM.out } : {}),
       ...(styleFlag === undefined ? {} : { legend_style_m: legendStyleM }),
       ...(excludedRuns.length ? { excluded_runs: excludedRuns } : {}),
@@ -4883,6 +4987,7 @@ export async function summary(input: CommandInput): Promise<string> {
       ...(noteFrames ? { outline_proof: outlineProof } : {}),
       ...(outlineRuns.length ? { outline_runs: outlineRuns } : {}),
       views: viewRows,
+      ...(repeats.length ? { repeated_views: repeats } : {}),
       runs: assigned([...rows(measureDoc, 'runs'), ...planRuns]).map(qualified),
       symbols: kindList.map((k) => {
         const row = symbolRows.find(

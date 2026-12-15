@@ -25,6 +25,8 @@ const allowed = {
     'risers',
     'exclude',
     'main-view',
+    'repeat-reach',
+    'repeat-tolerance',
     'no-items',
     'item',
     'item-nested',

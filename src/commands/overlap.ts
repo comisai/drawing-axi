@@ -22,7 +22,7 @@ import {
   viewsApart,
 } from '../drawing/scale.ts';
 import type { GroupedRun } from '../drawing/sizes.ts';
-import { AxiError } from '../errors.ts';
+import { AxiError, usage } from '../errors.ts';
 import { bounded, render } from '../output/toon.ts';
 import { compact, plural, type Row, tableRow } from '../output/views.ts';
 import {
@@ -37,13 +37,16 @@ import {
   NO_LAYER,
   openSheet,
   paperMm,
+  parseBox,
   percent,
   positiveInt,
   positiveNumber,
+  readJson,
   round,
   save,
   scaleOf,
   seal,
+  sealedOk,
   str,
   swatchesOf,
   wholeSheet,
@@ -353,6 +356,49 @@ function scaleFromFits(
   };
 }
 
+/** Read only explicit general-sheet exclusions. Detail boxes use different coordinates. */
+function generalExclusions(
+  input: CommandInput,
+  name: string,
+  page: number,
+  sheetKey: string,
+): Box[] {
+  const file = str(input.values, 'general-summary');
+  const given = list(input.values, 'general-exclude');
+  if (file === undefined)
+    return given.map((b) => parseBox(b, 'general-exclude'));
+  if (given.length)
+    throw usage('Give --general-summary or --general-exclude, not both.');
+  const doc = readJson(input, file, 'The general summary');
+  if (
+    !Array.isArray(doc.checks) ||
+    !sealedOk(doc) ||
+    doc.file !== name ||
+    (typeof doc.page === 'string'
+      ? Number(/^(\d+) of \d+$/.exec(doc.page)?.[1])
+      : doc.page) !== page ||
+    doc.sheet_key !== sheetKey
+  )
+    throw usage(
+      '--general-summary needs the unchanged summary of this general sheet and page.',
+    );
+  if (doc.excluded === undefined) return [];
+  const invalid = () =>
+    usage('The general summary has invalid excluded boxes. Save it again.');
+  if (!Array.isArray(doc.excluded)) throw invalid();
+  return doc.excluded.map((b) => {
+    if (
+      !Array.isArray(b) ||
+      b.length !== 4 ||
+      !b.every(Number.isFinite) ||
+      b[0] >= b[2] ||
+      b[1] >= b[3]
+    )
+      throw invalid();
+    return { x0: b[0], y0: b[1], x1: b[2], y1: b[3] };
+  });
+}
+
 export function overlap(input: CommandInput): string {
   const files = input.positionals.slice(1);
   if (files.length > MAX_DETAILS)
@@ -364,7 +410,20 @@ export function overlap(input: CommandInput): string {
   const nearMm = positiveNumber(input.values, 'near', 2, 50);
   const near = paperMm(nearMm);
   const settings: Settings = settingsOf(input);
-  const whole: Settings = { ...settings, area: { region: null, exclude: [] } };
+  const excluded = generalExclusions(
+    input,
+    general.name,
+    general.sheet.page,
+    general.sheetKey,
+  );
+  const generalSettings: Settings = {
+    ...settings,
+    area: { region: null, exclude: excluded },
+  };
+  const generalStrokes = clipStrokes(
+    general.sheet.strokes,
+    generalSettings.area,
+  );
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
   const deadline = deadlineOf(input.io);
@@ -375,7 +434,7 @@ export function overlap(input: CommandInput): string {
     const strokes = clipStrokes(opened.sheet.strokes, settings.area);
     return { opened, strokes, scale: detailScale(input, opened.sheet) };
   });
-  const lines = generalLines(segmentsOf(general.sheet.strokes), near);
+  const lines = generalLines(segmentsOf(generalStrokes), near);
   // Each placement tried, by detail and by the scale it started from, so a
   // fit made to read the general sheet's scale is not made twice.
   const tries = new Map<string, Registration | null>();
@@ -412,7 +471,7 @@ export function overlap(input: CommandInput): string {
     list(input.values, 'group').length || list(input.values, 'layer').length
       ? 'groups'
       : details.some((d) => bandsOf(d.strokes).length) ||
-          bandsOf(general.sheet.strokes).length
+          bandsOf(generalStrokes).length
         ? 'bands'
         : 'layers';
 
@@ -502,13 +561,14 @@ export function overlap(input: CommandInput): string {
   const gSystems =
     which === 'groups'
       ? []
-      : systemsOf(which, input, general.sheet, general.sheet.strokes, whole);
+      : systemsOf(which, input, general.sheet, generalStrokes, generalSettings);
   const generalPlan = plan(
     general.sheet,
     gScale,
     which === 'groups' ? selected.flatMap((s) => s.mapped) : gSystems,
+    excluded,
   );
-  const gAll = centred(runsOf(generalPlan.sheet, gSystems, whole));
+  const gAll = centred(runsOf(generalPlan.sheet, gSystems, generalSettings));
   const gByName = byName(gAll, gSystems);
 
   const tallies = new Map<string, Tally>();
@@ -562,13 +622,15 @@ export function overlap(input: CommandInput): string {
       });
     }
   };
-  restore(general.name, generalPlan, gSystems, whole);
+  restore(general.name, generalPlan, gSystems, generalSettings);
   const savedSheets: Row[] = [];
   let generalNamed = which !== 'groups';
   for (const { d, groups, mapped } of selected) {
     const sheet = d.opened.sheet;
     // In groups mode, the general sheet's systems are the first detail's, mapped.
-    const sameRuns = centred(runsOf(generalPlan.sheet, mapped, whole));
+    const sameRuns = centred(
+      runsOf(generalPlan.sheet, mapped, generalSettings),
+    );
     const sameByGroup = new Map<number, GroupedRun[]>();
     for (const r of sameRuns) {
       const l = sameByGroup.get(r.group);
@@ -734,6 +796,12 @@ export function overlap(input: CommandInput): string {
     seal({
       general: {
         file: general.name,
+        sheet_key: general.sheetKey,
+        ...(excluded.length
+          ? {
+              excluded: excluded.map((b) => [b.x0, b.y0, b.x1, b.y1]),
+            }
+          : {}),
         page: general.sheet.page,
         scale: {
           ratio: gScale.ratio,
@@ -823,9 +891,17 @@ export function overlap(input: CommandInput): string {
               general: fromFit
                 ? `${general.name}, ${fromFit}`
                 : `${general.name}, ${scaleLine(gScale)}`,
+              general_excluded: excluded.length
+                ? excluded
+                    .map((b) => [b.x0, b.y0, b.x1, b.y1].join(','))
+                    .join('; ')
+                : null,
               net:
                 placedNames && rows.length
-                  ? "count the general sheet whole and add from each detail sheet only only_m: net_m per system. close is the share of a sheet's lines within a quarter of --near of the general sheet's; a sheet is placed at 20% or more. place is the box it covers on the general sheet, in its points. other_m is detail-only pipe that lies on pipe of another system of the general sheet: check its colour"
+                  ? (excluded.length
+                      ? 'count the general sheet outside general_excluded'
+                      : 'count the general sheet whole') +
+                    " and add from each detail sheet only only_m: net_m per system. close is the share of a sheet's lines within a quarter of --near of the general sheet's; a sheet is placed at 20% or more. place is the box it covers on the general sheet, in its points. other_m is detail-only pipe that lies on pipe of another system of the general sheet: check its colour"
                   : null,
               not_on_general: missing.length
                 ? `${missing.join(', ')}: the general sheet has no layer of that name`
