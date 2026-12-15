@@ -300,6 +300,16 @@ export const COMMANDS: readonly CommandSpec[] = [
         summary: 'Fix size reach (default 1.5), tag and frame reach (5)',
       },
       ...SIZE_FLAGS,
+      'repeat-reach': {
+        type: 'string',
+        value: '<mm>',
+        summary: 'Run and end ID reach, default 5',
+      },
+      'repeat-tolerance': {
+        type: 'string',
+        value: '<mm>',
+        summary: 'Repeated span difference, default 0.5',
+      },
       'main-view': {
         type: 'string',
         value: '<x0,y0,x1,y1>',
