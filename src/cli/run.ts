@@ -736,7 +736,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<group>=<reason>'",
-        summary: 'Background or unverified only',
+        summary: 'Unverified or background lines only. No legend systems',
       },
       ...BILL_SCOPE_FLAGS,
       'in-total': {

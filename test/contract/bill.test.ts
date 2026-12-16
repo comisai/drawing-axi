@@ -1806,6 +1806,92 @@ it('files literal layers only for one fully supported run in the entire bill', a
   }
 });
 
+it('retains a competing printed legend colour after a system override', async () => {
+  const page = samplePages()[0] as PageSpec;
+  assert.ok(page.comments);
+  page.content
+    .layer('WATER')
+    .pen(0xabcdef, 1.5)
+    .line(1060, 210, 1120, 210)
+    .end();
+  page.comments.push({
+    text: 'HOT WATER',
+    x0: 1210,
+    y0: 204,
+    x1: 1350,
+    y1: 216,
+  });
+  page.content.layer('WATER').pen(0xabcdef, 1.5).line(300, 800, 600, 800).end();
+  writeFileSync(join(dir, 'competing.pdf'), buildPdf([page]));
+  await ok(
+    'summary',
+    'competing.pdf',
+    '--system',
+    'HOT=WATER@#abcdef',
+    '--save',
+    'competing.json',
+  );
+  await ok(
+    'bill',
+    'competing.json',
+    '--literal-layers',
+    '--save',
+    'competing-bill.json',
+    '--xlsx',
+    'competing.xlsx',
+  );
+  assert.equal(saved('competing-bill.json').literal_layers, undefined);
+  assert.equal(
+    records(book('competing.xlsx'), 'Bill').some(
+      (r) => r.description === 'WATER',
+    ),
+    false,
+  );
+});
+
+it('omits automatically billed runs from the numbered layer review', async () => {
+  const page = samplePages()[0] as PageSpec;
+  assert.ok(page.comments);
+  page.content
+    .layer('PIPE1')
+    .pen(0xabcdef, 1.5)
+    .line(1060, 210, 1120, 210)
+    .end();
+  page.comments.push({ text: 'Other', x0: 1210, y0: 204, x1: 1350, y1: 216 });
+  for (const [y, size] of [
+    [666, 30],
+    [735, 40],
+  ] as const) {
+    page.content
+      .layer('PIPE2')
+      .pen(0x996655, 1.5)
+      .line(300, y, 400, y)
+      .line(420, y, 520, y)
+      .end();
+    page.comments.push({
+      text: `CW-%%C${size}`,
+      x0: 401,
+      y0: y - 6,
+      x1: 419,
+      y1: y + 6,
+    });
+  }
+  writeFileSync(join(dir, 'automatic.pdf'), buildPdf([page]));
+  await ok('summary', 'automatic.pdf', '--save', 'automatic.json');
+  await ok(
+    'bill',
+    'automatic.json',
+    '--save',
+    'automatic-bill.json',
+    '--xlsx',
+    'automatic.xlsx',
+  );
+  assert.ok(
+    records(book('automatic.xlsx'), 'Bill').some((r) => r.description === 'CW'),
+  );
+  assert.equal(saved('automatic-bill.json').layer_review, undefined);
+});
+
 it('lists related numbered layers and contradictory labels by floor without filing them', () => {
   const uncertain = {
     selector: 'PIPE2@#bbbbbb',
@@ -1819,7 +1905,8 @@ it('lists related numbered layers and contradictory labels by floor without fili
     unassigned: [uncertain, { ...uncertain, selector: 'OTHER2@#bbbbbb' }],
   };
   const sheet = { file: 'floor.pdf', page: 2, floor: 'F2', doc };
-  const { review, literal } = layerEvidence([sheet], new Map());
+  const { pending, literal } = layerEvidence([sheet], new Map());
+  const review = pending(new Map(), new Map());
   assert.equal(literal.size, 0);
   assert.deepEqual(review, [
     {
@@ -1836,7 +1923,7 @@ it('lists related numbered layers and contradictory labels by floor without fili
     },
   ]);
   assert.equal(
-    layerEvidence([sheet], new Map([['PIPE2@#bbbbbb', 'Named']])).review.length,
+    pending(new Map([['PIPE2@#bbbbbb', 'Named']]), new Map()).length,
     0,
   );
 });

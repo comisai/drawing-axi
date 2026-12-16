@@ -3770,6 +3770,12 @@ export function layerEvidence(
     }
   };
   for (const s of sheets) {
+    // A system override can hide the original printed colour from systems.
+    for (const r of rows(s.doc, 'legend')) {
+      const colour = text(r.color);
+      if (hexOf(colour)) colours.add(colour.toLowerCase());
+      if (text(r.layer)) remember(`${text(r.layer)}@${colour}`, true);
+    }
     for (const system of rows(s.doc, 'systems')) {
       occupied.add(text(system.system).toUpperCase());
       for (const r of rowSelectors(system))
@@ -3785,7 +3791,7 @@ export function layerEvidence(
   }
   for (const system of assign.values()) occupied.add(system.toUpperCase());
   const literal = new Map<string, { layer: string; label: string }>();
-  const review: Json[] = [];
+  const candidates = new Map<Json, Json>();
   const initials = new Map<string, number>();
   for (const layer of layers) {
     const first = layer.charAt(0);
@@ -3811,7 +3817,7 @@ export function layerEvidence(
         (code === upper ||
           (code === upper.charAt(0) && initials.get(code) === 1));
       if (related.length)
-        review.push({
+        candidates.set(u, {
           file: s.file,
           page: s.page,
           floor: s.floor,
@@ -3855,7 +3861,16 @@ export function layerEvidence(
         continue;
       literal.set(selector, { layer, label });
     }
-  return { literal, review };
+  // Only rows still open after all colour and label filings need review.
+  function pending(
+    final: ReadonlyMap<string, string>,
+    notPipe: ReadonlyMap<Json, string>,
+  ) {
+    return [...candidates].flatMap(([row, evidence]) =>
+      filedRow(final, row) || notPipe.has(row) ? [] : [evidence],
+    );
+  }
+  return { literal, pending };
 }
 
 export async function bill(input: CommandInput): Promise<string> {
@@ -4043,6 +4058,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const byLabels = labelled.lines;
   const notPipe = notPipeOf(list(input.values, 'not-pipe'), sheets, assign);
 
+  const review = evidence.pending(assign, notPipe);
   const floors: string[] = [];
   for (const s of sheets) if (!floors.includes(s.floor)) floors.push(s.floor);
   for (const c of counts) if (!floors.includes(c.floor)) floors.push(c.floor);
@@ -6311,7 +6327,7 @@ export async function bill(input: CommandInput): Promise<string> {
               )
             : checks,
           not_filed: notFiled,
-          ...(evidence.review.length ? { layer_review: evidence.review } : {}),
+          ...(review.length ? { layer_review: review } : {}),
           ...(literal.size
             ? {
                 literal_layers: [...literal].map(([selector, v]) => ({
