@@ -5,7 +5,7 @@ import { AxiError } from '../errors.ts';
 import type { PdfDocument } from '../pdf/document.ts';
 import { Name, PdfString, Ref } from '../pdf/objects.ts';
 import type { Traced } from './apply.ts';
-import { segmentMeetsRegion, styleKey } from './select.ts';
+import { segKey, segmentMeetsRegion, styleKey } from './select.ts';
 
 interface Box {
   x0: number;
@@ -158,6 +158,24 @@ export function strokeLabel(
     ...s,
     pts: s.pts.map((v, i) => v + (i % 2 ? dy : dx)),
   }));
+  // Different comments with the same segments are not evidence of
+  // different letters, even when drawn in a different order.
+  function segments(group: Stroke[]) {
+    const keys = new Set<string>();
+    for (const { pts } of group)
+      for (let i = 2; i < pts.length; i += 2)
+        keys.add(
+          segKey(
+            pts[i - 2] as number,
+            pts[i - 1] as number,
+            pts[i] as number,
+            pts[i + 1] as number,
+          ),
+        );
+    return [...keys].sort().join(';');
+  }
+  if (segments(a.strokes) === segments(strokes))
+    refuse('Different comments have identical ink.');
   const moved = bounds({
     ...(strokes[0] as Stroke),
     pts: strokes.flatMap((s) => s.pts),

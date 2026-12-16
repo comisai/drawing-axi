@@ -692,7 +692,14 @@ export function plan(
         const l = found[0] as Label;
         if (
           op.region &&
-          !inRegion(op.region, (l.x0 + l.x1) / 2, (l.y0 + l.y1) / 2)
+          found.some(
+            (label) =>
+              !inRegion(
+                op.region,
+                (label.x0 + label.x1) / 2,
+                (label.y0 + label.y1) / 2,
+              ),
+          )
         )
           throw fail(
             index,

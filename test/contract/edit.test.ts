@@ -2218,13 +2218,13 @@ describe('edit: removing a label and markup', () => {
 });
 
 describe('revision-bound stroke-font changes', () => {
-  function drawing(cross = false) {
+  function drawing(cross = false, same = false) {
     const c = new Content();
     c.layer('LABELS').pen(0, 0.5);
     for (const x of [50, 100]) {
       c.line(x - 4, 47, x - 4, 53).line(x - 4, 47, x, 47);
       c.line(x + 2, 47, x + 2, 53);
-      if (x === 100) c.line(x + 2, 53, x + 4, 53);
+      if (x === 100 && !same) c.line(x + 2, 53, x + 4, 53);
     }
     if (cross) c.line(10, 50, 90, 50);
     c.end();
@@ -2250,8 +2250,8 @@ describe('revision-bound stroke-font changes', () => {
     value: 'L2',
     like: [100, 50],
   };
-  async function prepare(cross = false) {
-    writeFileSync(join(dir, 'glyphs.pdf'), drawing(cross));
+  async function prepare(cross = false, same = false) {
+    writeFileSync(join(dir, 'glyphs.pdf'), drawing(cross, same));
     const info = body((await run('info', 'glyphs.pdf', '--full')).stdout);
     return { source_sha256: info.source_sha256, page: 1, ops: [op] };
   }
@@ -2281,8 +2281,33 @@ describe('revision-bound stroke-font changes', () => {
       assert.notEqual(r.ran.code, 0);
       assert.ok(!existsSync(join(dir, r.out)));
     }
+    const identical = await edit(await prepare(false, true), 'glyphs.pdf');
+    assert.match(identical.ran.stdout, /identical ink/);
+    assert.ok(!existsSync(join(dir, identical.out)));
     const crossed = await edit(await prepare(true), 'glyphs.pdf');
     assert.match(crossed.ran.stdout, /intersects the label/);
     assert.ok(!existsSync(join(dir, crossed.out)));
   });
+});
+
+it('checks every duplicate label against the named region', async () => {
+  const content = new Content().text('L1', 47, 54).text('L1', 48, 54);
+  writeFileSync(
+    join(dir, 'duplicates.pdf'),
+    buildPdf([{ width: 120, height: 100, content }]),
+  );
+  const r = await edit(
+    [
+      {
+        op: 'set_text',
+        text: 'L1',
+        value: 'L2',
+        at: [51, 50],
+        region: [45, 46, 51.4, 54],
+      },
+    ],
+    'duplicates.pdf',
+  );
+  assert.match(r.ran.stdout, /outside the named region/);
+  assert.ok(!existsSync(join(dir, r.out)));
 });
