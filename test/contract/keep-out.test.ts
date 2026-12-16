@@ -93,7 +93,7 @@ describe('edit --check --keep-out', () => {
     for (const file of ['plan.pdf', 'turned.pdf']) {
       const { doc, ran } = await edit(
         [down],
-        ['--check', '--save', 'out.json'],
+        ['--check', '--save', `${file}.json`],
         areas,
         file,
       );
@@ -127,7 +127,7 @@ describe('edit --check --keep-out', () => {
       );
       assert.equal(crossed[0]?.at, '150,420 300,460');
       assert.match(String(report.summary), /crosses 2 unchanged runs/);
-      const saved = JSON.parse(readFileSync(join(dir, 'out.json'), 'utf8'));
+      const saved = JSON.parse(readFileSync(join(dir, `${file}.json`), 'utf8'));
       assert.deepEqual(saved.check.keep_out, {
         ...report,
         areas: rows,

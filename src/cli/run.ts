@@ -714,25 +714,29 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<floor>=<counts.json>'",
-        summary: 'Labels, tags or symbols',
+        summary: 'Labels/tags/symbols',
+      },
+      'literal-layers': {
+        type: 'boolean',
+        summary: 'File one matching labelled run per selector',
       },
       assign: {
         type: 'string',
         multiple: true,
         value: "'<#rrggbb|selector>=<system>'",
-        summary: 'File by system, keeping uniform direct sizes',
+        summary: 'File by system, retain direct sizes',
       },
       'not-pipe': {
         type: 'string',
         multiple: true,
         value: "'<selector>=<reason>'",
-        summary: 'Note unlabelled outlines ≥90% per floor',
+        summary: 'Unlabelled outlines ≥90% per floor',
       },
       outside: {
         type: 'string',
         multiple: true,
         value: "'<group>=<reason>'",
-        summary: 'Unverified or background lines only. No legend systems',
+        summary: 'Background or unverified only',
       },
       ...BILL_SCOPE_FLAGS,
       'in-total': {
@@ -786,12 +790,12 @@ export const COMMANDS: readonly CommandSpec[] = [
       'colour-within': {
         type: 'string',
         value: '<d>',
-        summary: 'RGB distance, default 128',
+        summary: 'Default 128',
       },
       'answer-limit': {
         type: 'string',
         value: '<MiB>',
-        summary: 'Properties, default 16, max 256',
+        summary: 'Default 16, max 256',
       },
       'ask-over': {
         type: 'string',
@@ -801,17 +805,17 @@ export const COMMANDS: readonly CommandSpec[] = [
       'labelled-share': {
         type: 'string',
         value: '<pct>',
-        summary: 'Min labelled %, default 10',
+        summary: 'Default 10',
       },
       'label-words': {
         type: 'string',
         value: '<on|off>',
-        summary: 'Legend words, default on',
+        summary: 'Default on',
       },
       'min-label-runs': {
         type: 'string',
         value: '<n>',
-        summary: 'Min labelled runs, default 2',
+        summary: 'Default 2',
       },
       confirm: {
         type: 'string',
@@ -851,12 +855,12 @@ export const COMMANDS: readonly CommandSpec[] = [
       'kind-labels': {
         type: 'string',
         value: '<n>',
-        summary: 'Kind threshold, default 2',
+        summary: 'Default 2',
       },
       heads: {
         type: 'string',
         value: "'<word>|<word>'",
-        summary: 'Head words, default head',
+        summary: 'Default head',
       },
       'head-range': {
         type: 'string',
@@ -1092,6 +1096,16 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'boolean',
         summary:
           'List labels, pipe gaps, lines and arrows changed in each region or cloud, and anything changed outside them',
+      },
+      preview: {
+        type: 'boolean',
+        summary:
+          'Verify a bound edit in memory. Report changes and the output digest without writing the proposed PDF',
+      },
+      'expect-sha256': {
+        type: 'string',
+        value: '<hash>',
+        summary: 'Write only if the verified PDF matches this preview digest',
       },
       'keep-out': {
         type: 'string',

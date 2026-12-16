@@ -2268,6 +2268,49 @@ describe('revision-bound stroke-font changes', () => {
       sheet.strokes.some((s) => Array.from(s.pts).join(',') === '52,53,54,53'),
     );
   });
+  it('previews verified bytes without a PDF and writes only the exact reviewed result', async () => {
+    const spec = await prepare();
+    const pre = await edit(spec, 'glyphs.pdf', [
+      '--preview',
+      '--save',
+      'preview.json',
+    ]);
+    assert.equal(pre.ran.code, 0, pre.ran.stdout);
+    assert.ok(!existsSync(join(dir, pre.out)));
+    assert.equal(pre.doc.written, undefined);
+    assert.ok(pre.doc.check);
+    const hash = String(pre.doc.sha256);
+    assert.match(hash, /^[a-f0-9]{64}$/);
+    const refused = await edit(spec, 'glyphs.pdf', [
+      '--expect-sha256',
+      '0'.repeat(64),
+    ]);
+    assert.match(refused.ran.stdout, /preview/i);
+    assert.ok(!existsSync(join(dir, refused.out)));
+    const approved = await done(spec, 'glyphs.pdf', ['--expect-sha256', hash]);
+    assert.equal(approved.doc.sha256, hash);
+    for (const flags of [['--preview'], ['--expect-sha256', hash]]) {
+      const x = await edit(
+        [{ op: 'set_text', at: [50, 50], value: 'X' }],
+        'glyphs.pdf',
+        flags,
+      );
+      assert.match(x.ran.stdout, /source_sha256/);
+      assert.ok(!existsSync(join(dir, x.out)));
+    }
+  });
+  it('refuses a report that would overwrite the source, the output or an earlier file', async () => {
+    const spec = await prepare();
+    const original = readFileSync(join(dir, 'glyphs.pdf'));
+    writeFileSync(join(dir, 'existing.json'), 'prior');
+    for (const path of ['glyphs.pdf', `new-${n + 2}.pdf`, 'existing.json']) {
+      const r = await edit(spec, 'glyphs.pdf', ['--save', path]);
+      assert.notEqual(r.ran.code, 0);
+      assert.ok(!existsSync(join(dir, r.out)));
+      assert.deepEqual(readFileSync(join(dir, 'glyphs.pdf')), original);
+      assert.equal(readFileSync(join(dir, 'existing.json'), 'utf8'), 'prior');
+    }
+  });
   it('refuses stale inputs, wrong pages, wrong donor, missing guard and crossed strokes', async () => {
     const spec = await prepare();
     for (const change of [

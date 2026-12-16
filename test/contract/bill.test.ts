@@ -11,6 +11,7 @@ import { before, describe, it } from 'node:test';
 import {
   assignByLabels,
   labelFilings,
+  layerEvidence,
   parseCsv,
   storeysFromNames,
 } from '../../src/commands/bill.ts';
@@ -1724,6 +1725,120 @@ it('keeps a directly labelled size when filing a selector and leaves its other b
   assert.equal(water?.size, '3"');
   assert.equal(water?.labelled_m, 9);
   assert.ok(lines.some((r) => r.size === 'unsized' && r.quantity === 3));
+});
+
+it('files literal layers only for one fully supported run in the entire bill', async () => {
+  writeFileSync(join(dir, 'literal.pdf'), buildPdf(samplePages()));
+  await ok('summary', 'literal.pdf', '--save', 'literal.json');
+  await ok(
+    'bill',
+    'literal.json',
+    '--literal-layers',
+    '--xlsx',
+    'literal.xlsx',
+    '--save',
+    'audit.json',
+  );
+  const lines = records(book('literal.xlsx'), 'Bill');
+  const row = lines.find((r) => r.description === 'WATER');
+  assert.equal(row?.quantity, 9);
+  assert.equal(row?.labelled_m, 9);
+  assert.equal(row?.size, '3"');
+  assert.match(String(row?.remarks), /W-3"/);
+  assert.ok(lines.some((r) => r.quantity === 3 && r.size === 'unsized'));
+  const result = saved('audit.json');
+  assert.deepEqual(
+    (result.replay as { flags: Record<string, unknown> }).flags[
+      'literal-layers'
+    ],
+    true,
+  );
+  const original = saved('literal.json');
+  const u = (original.unassigned as Record<string, unknown>[])[0];
+  assert.ok(u);
+  const page = { file: 'plan.pdf', page: 1, floor: 'F1', doc: original };
+  const second = { ...page, floor: 'F2', file: 'plan-b.pdf' };
+  assert.equal(layerEvidence([page, second], new Map()).literal.size, 0);
+  assert.equal(
+    layerEvidence([page], new Map([['#0000ff', 'Other']])).literal.size,
+    0,
+  );
+  for (const extra of ['WALL@#aaaaaa', 'OTHER@#0000ff', 'WATER@#abcdef']) {
+    const systems = [
+      ...(original.systems as unknown[]),
+      { selector: extra, legend: true },
+    ];
+    const doc = { ...original, systems };
+    assert.equal(
+      layerEvidence([{ ...page, doc }], new Map()).literal.size,
+      0,
+      extra,
+    );
+  }
+  for (const [i, change] of [
+    { runs: 2 },
+    { labelled_m: 8.9 },
+    { direct_size: null },
+    { label_runs: [[1]] },
+    { selector: 'WALL@#0000ff', labels: 'X-3"' },
+    {
+      run_labels: [
+        { label: 'W-3"', labels: 1 },
+        { label: 'X-3"', labels: 1 },
+      ],
+    },
+  ].entries()) {
+    const other = 'other-' + i;
+    const file = { ...original, unassigned: [{ ...u, ...change }] };
+    delete (file as Record<string, unknown>).sealed;
+    writeFileSync(join(dir, other + '.json'), JSON.stringify(seal(file)));
+    await ok(
+      'bill',
+      other + '.json',
+      '--literal-layers',
+      '--xlsx',
+      other + '.xlsx',
+    );
+    assert.equal(
+      records(book(other + '.xlsx'), 'Bill').some((r) => r.quantity === 9),
+      false,
+    );
+  }
+});
+
+it('lists related numbered layers and contradictory labels by floor without filing them', () => {
+  const uncertain = {
+    selector: 'PIPE2@#bbbbbb',
+    length_m: 10,
+    labelled_m: 4,
+    runs: 2,
+    run_labels: [{ label: 'PIPE3-50', labels: 1 }],
+  };
+  const doc = {
+    systems: [{ selector: 'pipe1@#aaaaaa', legend: true }],
+    unassigned: [uncertain, { ...uncertain, selector: 'OTHER2@#bbbbbb' }],
+  };
+  const sheet = { file: 'floor.pdf', page: 2, floor: 'F2', doc };
+  const { review, literal } = layerEvidence([sheet], new Map());
+  assert.equal(literal.size, 0);
+  assert.deepEqual(review, [
+    {
+      file: 'floor.pdf',
+      page: 2,
+      floor: 'F2',
+      selector: uncertain.selector,
+      gross_m: 10,
+      labelled_m: 4,
+      runs: 2,
+      related_layers: ['PIPE1'],
+      labels: uncertain.run_labels,
+      conflicting_codes: ['PIPE3-50'],
+    },
+  ]);
+  assert.equal(
+    layerEvidence([sheet], new Map([['PIPE2@#bbbbbb', 'Named']])).review.length,
+    0,
+  );
 });
 
 it('keeps a filed selector unsized if another run has no label or a different size', async () => {

@@ -62,9 +62,24 @@ export function edit(input: CommandInput): string {
     throw usage('--out <new.pdf> is required: edits always go to a new file.');
   if (!/\.pdf$/i.test(outArg)) throw usage('--out must end in .pdf.');
   const out = resolvePath(input.io, outArg);
+  const preview = input.values.preview === true;
+  const expected = str(input.values, 'expect-sha256');
+  if (expected !== undefined && (preview || !/^[a-f0-9]{64}$/.test(expected)))
+    throw usage(
+      'Use --expect-sha256 with a previous preview digest on the write step.',
+    );
+  const report = str(input.values, 'save');
+  if (report !== undefined) {
+    const path = resolvePath(input.io, report);
+    if (path === out || existsSync(path))
+      throw new AxiError(
+        'exists',
+        'Choose a new --save report separate from the source and output.',
+      );
+  }
 
   const areasPath = str(input.values, 'keep-out');
-  if (areasPath && input.values.check !== true)
+  if (areasPath && input.values.check !== true && !preview && !expected)
     throw usage('--keep-out adds to what --check reports: pass --check too.');
   const keep = areasPath
     ? readAreas(resolvePath(input.io, areasPath))
@@ -88,6 +103,11 @@ export function edit(input: CommandInput): string {
     pageNo,
   );
   let written: Uint8Array;
+  if ((preview || expected) && !bound)
+    throw invalid(
+      'file',
+      'preview and verified delivery require source_sha256 and page from info --full.',
+    );
   let result: ReturnType<typeof plan>;
   let checked: ReturnType<typeof verify>;
   let check: ReturnType<typeof editCheck> | undefined;
@@ -112,7 +132,7 @@ export function edit(input: CommandInput): string {
     result = plan(doc, page, traced, ops);
     written = rewrite(doc, result.changes).bytes;
     checked = verify(traced, written, pageNo - 1, result, pages.length);
-    if (input.values.check === true)
+    if (input.values.check === true || preview || expected)
       check = editCheck(
         traced.sheet,
         checked.sheet,
@@ -122,25 +142,33 @@ export function edit(input: CommandInput): string {
   } catch (error) {
     throw readerError(error);
   }
-  const dir = mkdtempSync(join(dirname(out), '.drawing-axi-'));
-  try {
-    const tmp = join(dir, 'out.pdf');
-    writeFileSync(tmp, written, { mode: 0o644 });
+  const sha256 = createHash('sha256').update(written).digest('hex');
+  if (expected && sha256 !== expected)
+    throw new AxiError(
+      'not_editable',
+      'The output differs from the reviewed preview. Check the operations and preview again.',
+    );
+  if (!preview) {
+    const dir = mkdtempSync(join(dirname(out), '.drawing-axi-'));
     try {
-      linkSync(tmp, out);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+      const tmp = join(dir, 'out.pdf');
+      writeFileSync(tmp, written, { mode: 0o644 });
+      try {
+        linkSync(tmp, out);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+          throw new AxiError(
+            'exists',
+            'The --out file appeared while writing. drawing-axi never replaces a file; name a new one.',
+          );
         throw new AxiError(
-          'exists',
-          'The --out file appeared while writing. drawing-axi never replaces a file; name a new one.',
+          'not_found',
+          `The --out file cannot be written (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
         );
-      throw new AxiError(
-        'not_found',
-        `The --out file cannot be written (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
-      );
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
   const name = out.split(/[\\/]/).at(-1) ?? outArg;
   const warnings: string[] = [];
@@ -149,12 +177,14 @@ export function edit(input: CommandInput): string {
       `the file is ${written.length} bytes, over the ${SEND_LIMIT}-byte limit for sending it back`,
     );
   const record: Record<string, unknown> = {
-    written: name,
+    ...(preview
+      ? { preview: 'verified in memory, no PDF written', proposed: name }
+      : { written: name }),
     source: opened.name,
     ...(bound ? { source_sha256 } : {}),
     page: pageNo,
     bytes: written.length,
-    sha256: createHash('sha256').update(written).digest('hex'),
+    sha256,
     operations: ops.length,
     changes: result.done.map((d) => ({
       op: d.op + 1,
@@ -165,8 +195,12 @@ export function edit(input: CommandInput): string {
     warnings,
   };
   if (check) record.check = check;
-  const saved = save(input.io, str(input.values, 'save'), record);
+  const saved = save(input.io, report, record, true);
   if (saved) record.saved = saved;
+  if (preview)
+    return recordOutput(record, true, 'drawing-axi edit', [
+      `Run \`drawing-axi edit <file.pdf> --ops <ops.json> --out <new.pdf> --expect-sha256 ${sha256}\` with the same page and operations after checking these changes`,
+    ]);
   return recordOutput(record, true, 'drawing-axi edit', [
     `Run \`drawing-axi edit <file.pdf> --ops <ops.json> --out <new.pdf> --check --save <check.json>\` to read what changed without a picture`,
     `Run \`drawing-axi render ${name} --region <x0,y0,x1,y1> --labels --out <check.png>\` to look at a change`,

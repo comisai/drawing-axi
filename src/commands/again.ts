@@ -61,6 +61,7 @@ const allowed = {
     'title',
     'note',
     'assign',
+    'literal-layers',
     'not-pipe',
     'tag-identity',
     'count-ids',

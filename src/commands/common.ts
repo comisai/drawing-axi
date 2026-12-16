@@ -883,6 +883,7 @@ export function save(
   io: Io,
   file: string | undefined,
   data: unknown,
+  exclusive = false,
 ): string | null {
   if (file === undefined) return null;
   if (io.kept) {
@@ -891,7 +892,11 @@ export function save(
   }
   const path = resolvePath(io, file);
   try {
-    writeFileSync(path, `${JSON.stringify(data, null, 1)}\n`);
+    writeFileSync(
+      path,
+      `${JSON.stringify(data, null, 1)}\n`,
+      exclusive ? { flag: 'wx', mode: 0o600 } : undefined,
+    );
   } catch (error) {
     throw new AxiError(
       'not_found',
