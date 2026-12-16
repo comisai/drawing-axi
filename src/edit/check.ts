@@ -161,7 +161,8 @@ function scopesOf(ops: readonly Op[]): Scope[] {
   for (const op of ops) {
     if (op.op === 'add_cloud') add('cloud', op.points);
     if (
-      (op.op === 'restyle_run' ||
+      (op.op === 'set_text' ||
+        op.op === 'restyle_run' ||
         op.op === 'delete_run' ||
         op.op === 'reroute' ||
         op.op === 'delete_markup' ||

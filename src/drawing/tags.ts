@@ -627,6 +627,18 @@ export function frameSamples(
       x <= legendBox[2] &&
       y >= legendBox[1] &&
       y <= legendBox[3]);
+  // A caption cannot jump across a panel border, even if a note on
+  // the far side is closer than the label in the sample's own panel.
+  const rules: [number, number, number][] = [];
+  for (const { pts } of sheet.strokes) {
+    for (let i = 2; i < pts.length; i += 2) {
+      const x = pts[i] as number,
+        a = pts[i - 1] as number,
+        b = pts[i + 1] as number;
+      if (Math.abs(x - (pts[i - 2] as number)) < 0.1 && Math.abs(a - b) > 12)
+        rules.push([x, Math.min(a, b), Math.max(a, b)]);
+    }
+  }
   const found: Array<Omit<FrameSample, 'column'> & { side: number }> = [];
   for (const stroke of sheet.strokes) {
     const p = stroke.pts;
@@ -656,7 +668,7 @@ export function frameSamples(
     if (Math.max(w, h) > most || w < 1 || h < 1) continue;
     // A sample is about as wide as tall: a sliver is a rule or a box edge.
     if (Math.min(w, h) < SAMPLE_ASPECT * Math.max(w, h)) continue;
-    if (!inLegend((x0 + x1) / 2, (y0 + y1) / 2)) continue;
+    if (!inLegend(x0, y0) || !inLegend(x1, y1)) continue;
     const shape = frameShape(p);
     if (shape === OTHER_OUTLINE) continue;
     const f = { x0, y0, x1, y1, shape };
@@ -672,6 +684,16 @@ export function frameSamples(
       const d = right ? l.x0 - x1 : l.x1 <= x0 ? x0 - l.x1 : -1;
       if (d < 0 || d > CAPTION_REACH * w) continue;
       if (d < gap) {
+        if (!inLegend(l.x0, l.y0) || !inLegend(l.x1, l.y1)) continue;
+        if (
+          rules.some(
+            ([x, a, b]) =>
+              a <= y0 &&
+              b >= y1 &&
+              (right ? x > x1 && x < l.x0 : x < x0 && x > l.x1),
+          )
+        )
+          continue;
         caption = l;
         gap = d;
         side = right ? 1 : -1;

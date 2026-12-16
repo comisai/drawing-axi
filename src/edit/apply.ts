@@ -96,6 +96,7 @@ import {
   segmentMeetsRegion,
   styleKey,
 } from './select.ts';
+import { strokeLabel } from './stroke-label.ts';
 
 // ---- reading with provenance -------------------------------------------------
 
@@ -110,6 +111,7 @@ export interface Traced {
   /** The paint that made each stroke and each fill. */
   strokePaint: Int32Array;
   fillPaint: Int32Array;
+  comments: Map<Label, Ref>;
   shows: Map<Label, Shown[]>;
   /**
    * Each colour on the sheet (0xRRGGBB) as the drawing writes it: the
@@ -131,6 +133,7 @@ export function readTraced(
   const where: Array<FormPlacement | null> = [];
   const strokeOf: number[] = [];
   const fillOf: number[] = [];
+  const comments = new Map<Label, Ref>();
   const shows = new Map<Label, Shown[]>();
   // How often each exact way of writing a colour is used.
   const ways = new Map<number, Map<string, number>>();
@@ -147,6 +150,9 @@ export function readTraced(
         where.push(w);
         for (let i = sf; i < st; i++) strokeOf[i] = index;
         for (let i = ff; i < ft; i++) fillOf[i] = index;
+      },
+      comment(label, ref) {
+        comments.set(label, ref);
       },
       show(label, shown) {
         const list = shows.get(label);
@@ -200,6 +206,7 @@ export function readTraced(
     strokePaint,
     fillPaint,
     shows,
+    comments,
     colors,
   };
 }
@@ -278,6 +285,7 @@ interface Expect {
     colors: Set<number>;
     region?: Region;
   }>;
+  glyphs: Stroke[];
   texts: Array<{ op: number; before: Label; value: string }>;
   newTexts: Array<{ op: number; at: Pt; value: string }>;
   removedKeys: Array<{ op: number; keys: Set<string> }>;
@@ -424,9 +432,12 @@ export function plan(
   const paths: NewPath[] = [];
   const edits: ByteEdit[] = [];
   const paints = new Map<number, PaintPlan>();
+  const glyphPaints = new Set<number>();
+  const changes = new Map<number, Written>();
   const expect: Expect = {
     runs: [],
     texts: [],
+    glyphs: [],
     newTexts: [],
     removedKeys: [],
     outside: [],
@@ -678,9 +689,77 @@ export function plan(
             'no_target',
             `${found.length} different labels are at ${pt(...op.at)}; add "text" with the one to change.`,
           );
-        for (const label of found)
-          rewriteLabel(index, label, op.value, pt(...op.at));
         const l = found[0] as Label;
+        if (
+          op.region &&
+          found.some(
+            (label) =>
+              !inRegion(
+                op.region,
+                (label.x0 + label.x1) / 2,
+                (label.y0 + label.y1) / 2,
+              ),
+          )
+        )
+          throw fail(
+            index,
+            'no_target',
+            'the label lies outside the named region.',
+          );
+        if (op.like) {
+          const donors = labelsAt(sheet, op.like, op.value).found;
+          const donor = donors[0];
+          if (
+            found.length !== 1 ||
+            donors.length !== 1 ||
+            !donor ||
+            edited.has(l)
+          )
+            throw fail(
+              index,
+              'no_target',
+              'name one unchanged target and one matching stroke-font example.',
+            );
+          const copy = strokeLabel(doc, traced, content, index, l, donor);
+          const matrix = invert(traced.ctm[copy.paints[0] as number] as Matrix);
+          if (!matrix.every(Number.isFinite))
+            throw fail(
+              index,
+              'not_editable',
+              'the label transform is singular.',
+            );
+          const path: string[] = [];
+          for (const s of copy.strokes) {
+            for (let j = 0; j < s.pts.length; j += 2) {
+              const x = s.pts[j] as number,
+                y = s.pts[j + 1] as number;
+              path.push(
+                numberText(matrix[0] * x + matrix[2] * y + matrix[4]),
+                numberText(matrix[1] * x + matrix[3] * y + matrix[5]),
+                j ? 'l' : 'm',
+              );
+            }
+            path.push('S');
+          }
+          copy.paints.forEach((p, j) => {
+            glyphPaints.add(p);
+            edits.push({
+              start: traced.start[p] as number,
+              end: traced.end[p] as number,
+              text: j ? ' ' : ` ${path.join(' ')} `,
+              op: index,
+              where: null,
+            });
+          });
+          changes.set(copy.ref, copy.annotation);
+          edited.add(l);
+          grow(l.x0, l.y0);
+          grow(l.x1, l.y1);
+          expect.glyphs.push(...copy.strokes);
+          expect.texts.push({ op: index, before: l, value: op.value });
+        } else
+          for (const label of found)
+            rewriteLabel(index, label, op.value, pt(...op.at));
         done.push({
           op: index,
           kind: op.op,
@@ -1523,7 +1602,7 @@ export function plan(
   }
 
   // Comments.
-  const changes = new Map<number, Written>();
+
   let pageDict: Dict | null = null;
   const annots = doc.array(page.dict.get('Annots'));
   expect.annotsBefore = annots.length;
@@ -1876,7 +1955,11 @@ export function plan(
   }
   // Everything a changed path draws counts as changed ink for the check.
   sheet.strokes.forEach((s, i) => {
-    if (!paints.has(traced.strokePaint[i] as number)) return;
+    if (
+      !paints.has(traced.strokePaint[i] as number) &&
+      !glyphPaints.has(traced.strokePaint[i] as number)
+    )
+      return;
     styles.add(styleKey(s));
     for (let k = 0; k + 1 < s.pts.length; k += 2)
       grow(s.pts[k] as number, s.pts[k + 1] as number, 1);
@@ -1887,7 +1970,7 @@ export function plan(
     done,
     paths,
     expect,
-    touched: new Set(paints.keys()),
+    touched: new Set([...paints.keys(), ...glyphPaints]),
     edited,
     area,
     styles,
@@ -2463,6 +2546,18 @@ export function verify(
     problems.push(
       `${lost} strokes that no operation touches are gone or moved`,
     );
+  const ink = new Map<number, number>();
+  for (const s of extra)
+    ink.set(strokeHash(s), (ink.get(strokeHash(s)) ?? 0) + 1);
+  for (const s of p.expect.glyphs) {
+    const key = strokeHash(s),
+      count = ink.get(key) ?? 0;
+    if (!count) {
+      problems.push('copied stroke-font ink did not match the example');
+      break;
+    }
+    ink.set(key, count - 1);
+  }
   const a = p.area;
   for (const s of extra) {
     const added = s.layer === -1 && p.addColors.has(s.color);
@@ -2530,7 +2625,7 @@ export function verify(
     const ok = take(
       t.value,
       (m) =>
-        m.source === 'text' &&
+        m.source === b.source &&
         [
           [m.x0, m.y0, b.x0, b.y0],
           [m.x1, m.y0, b.x1, b.y0],

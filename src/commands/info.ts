@@ -23,6 +23,7 @@ import {
   save,
   scaleOf,
   sheetSize,
+  sourceDigest,
   str,
   swatchesOf,
 } from './common.ts';
@@ -134,6 +135,9 @@ export function info(input: CommandInput): string {
   for (const s of sheet.skipped) notes.push(`Skipped: ${s}.`);
   const record: Row = {
     file: opened.name,
+    ...(input.values.full === true
+      ? { source_sha256: sourceDigest(doc.buf) }
+      : {}),
     page: `${sheet.page} of ${sheet.pages}`,
     sheet: sheetSize(sheet),
     made_by: [doc.text(meta?.get('Creator')), doc.text(meta?.get('Producer'))]
