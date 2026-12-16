@@ -112,7 +112,7 @@ For commands with `--save`, the `saved_json` section of help lists the fields an
 
 ### Editing a drawing
 
-Bind the operations to the `source_sha256` and page from `info --full`. Run `edit --preview` to rewrite and verify in memory. Inspect the changes, warnings and affected regions. Supply the preview's output `sha256` to `--expect-sha256` with the same operations to require byte-for-byte agreement before writing. Use a fresh report path at each step. The digest covers the PDF bytes only. Inspect the delivered copy independently.
+Bind the operations to the `source_sha256` and page from `info --full`. Run `edit --preview` to rewrite and verify in memory. Inspect the changes, warnings and affected regions. Supply the preview's output `sha256` to `--expect-sha256` with the same operations to require byte-for-byte agreement before writing. Use a fresh JSON report path at each step. A report cannot use a PDF extension. The digest covers the PDF bytes only. Inspect the delivered copy independently.
 
 Read `info <file.pdf> --full` first. Bind the operations file to that revision with
 `{"source_sha256":"<64 hex digits from info>","page":1,"ops":[...]}`.

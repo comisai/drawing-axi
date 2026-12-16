@@ -3,7 +3,7 @@
 // what cannot be done safely is refused before anything is written.
 
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { readSheet } from '../../src/drawing/extract.ts';
@@ -2309,6 +2309,21 @@ describe('revision-bound stroke-font changes', () => {
       assert.ok(!existsSync(join(dir, r.out)));
       assert.deepEqual(readFileSync(join(dir, 'glyphs.pdf')), original);
       assert.equal(readFileSync(join(dir, 'existing.json'), 'utf8'), 'prior');
+    }
+  });
+  it('does not publish a PDF or preview through a report alias or missing directory', async () => {
+    const spec = await prepare();
+    symlinkSync(dir, join(dir, 'through'), 'junction');
+    for (const mode of [[], ['--preview']]) {
+      for (const path of ['missing/info.json', `through/new-${n + 2}.pdf`]) {
+        const result = await edit(spec, 'glyphs.pdf', [
+          ...mode,
+          '--save',
+          path,
+        ]);
+        assert.notEqual(result.ran.code, 0);
+        assert.equal(existsSync(join(dir, result.out)), false);
+      }
     }
   });
   it('refuses stale inputs, wrong pages, wrong donor, missing guard and crossed strokes', async () => {
