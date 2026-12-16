@@ -1701,3 +1701,91 @@ describe('parseCsv', () => {
     ]);
   });
 });
+
+it('keeps a directly labelled size when filing a selector and leaves its other branch unsized', async () => {
+  writeFileSync(join(dir, 'filed-size.pdf'), buildPdf(samplePages()));
+  await ok('summary', 'filed-size.pdf', '--save', 'filed-size.json');
+  await ok('bill', 'filed-size.json', '--xlsx', 'before-filing.xlsx');
+  assert.equal(
+    records(book('before-filing.xlsx'), 'Bill').some((r) => r.quantity === 9),
+    false,
+  );
+  await ok(
+    'bill',
+    'filed-size.json',
+    '--assign',
+    '#0000ff=Water',
+    '--xlsx',
+    'filed-size.xlsx',
+  );
+  const lines = records(book('filed-size.xlsx'), 'Bill');
+  const water = lines.find((r) => r.description === 'Water');
+  assert.equal(water?.quantity, 9);
+  assert.equal(water?.size, '3"');
+  assert.equal(water?.labelled_m, 9);
+  assert.ok(lines.some((r) => r.size === 'unsized' && r.quantity === 3));
+});
+
+it('keeps a filed selector unsized if another run has no label or a different size', async () => {
+  for (const kind of ['missing', 'different']) {
+    const page = samplePages()[0] as PageSpec;
+    page.content
+      .layer('WATER')
+      .pen(0x0000ff, 1.5)
+      .line(420, 720, 473, 720)
+      .line(493, 720, 550, 720)
+      .end();
+    if (kind === 'different')
+      page.comments?.push({ text: 'W-4"', x0: 474, y0: 716, x1: 492, y1: 724 });
+    const file = `partial-${kind}`;
+    writeFileSync(join(dir, `${file}.pdf`), buildPdf([page]));
+    await ok('summary', `${file}.pdf`, '--save', `${file}.json`);
+    const rows = saved(`${file}.json`).unassigned as Record<string, unknown>[];
+    const water = rows.find((r) => r.selector === 'WATER@#0000ff');
+    assert.ok(water && Array.isArray(water.run_labels));
+    assert.equal(water.runs, 2);
+    assert.equal(water.direct_size, undefined);
+    assert.equal(water.run_labels.length, kind === 'missing' ? 1 : 2);
+    await ok(
+      'bill',
+      `${file}.json`,
+      '--assign',
+      '#0000ff=Water',
+      '--xlsx',
+      `${file}.xlsx`,
+    );
+    const line = records(book(`${file}.xlsx`), 'Bill').find(
+      (r) => r.description === 'Water',
+    );
+    assert.equal(line?.size, 'unsized');
+    assert.equal(line?.labelled_m, null);
+  }
+});
+
+it('keeps selector deductions together on a netted detail even when a direct size is saved', async () => {
+  save('labelled-detail.json', {
+    ...L1_CEILING,
+    unassigned: L1_CEILING.unassigned.map((u) => ({
+      ...u,
+      direct_size: 'Ø50',
+    })),
+  });
+  await ok(
+    'bill',
+    'L1=l1-floor.json',
+    'L1=labelled-detail.json',
+    '--overlap',
+    'l1-overlap.json',
+    '--assign',
+    '#888888=Grey water',
+    '--xlsx',
+    'deduct.xlsx',
+  );
+  const lines = records(book('deduct.xlsx'), 'Bill').filter(
+    (r) => r.description === 'Grey water',
+  );
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0]?.quantity, 12);
+  assert.equal(lines[0]?.counted_once_m, 6);
+  assert.equal(lines[0]?.size, 'unsized');
+});

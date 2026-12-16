@@ -4032,6 +4032,11 @@ export async function bill(input: CommandInput): Promise<string> {
     }
     if (Math.abs(sum - s.assigned) > SUM_SLACK)
       sumFails.push(`${nameOf(s)}: ${w.sumText(round(sum, 2), s.assigned)}`);
+    // A detail's overlap deductions carry a selector but no size. Keep
+    // those filed metres together so the shared part is subtracted once.
+    const nettedDetail = overlaps.some((o) =>
+      o.details.some((d) => d.netted && d.sheet.key === s.key),
+    );
     // Colours the owner's labels name, filed under their system.
     for (const u of rows(s.doc, 'unassigned')) {
       const filed = filedRow(assign, u);
@@ -4040,7 +4045,17 @@ export async function bill(input: CommandInput): Promise<string> {
       const selectors = filedSelectors.get(filed.key) ?? [];
       for (const part of rowSelectors(u)) selectors.push(part);
       filedSelectors.set(filed.key, selectors);
-      const line = lineOf(s.floor, filed.system, w.unsized, filed.key);
+      const direct = nettedDetail ? '' : text(u.direct_size);
+      const line = lineOf(
+        s.floor,
+        filed.system,
+        direct || w.unsized,
+        filed.key,
+      );
+      if (direct) {
+        line.labelled = (line.labelled ?? 0) + num(u.length_m);
+        line.byLabel += num(u.length_m);
+      }
       line.length += num(u.length_m);
       line.sheets.set(s.file, (line.sheets.get(s.file) ?? 0) + num(u.length_m));
     }

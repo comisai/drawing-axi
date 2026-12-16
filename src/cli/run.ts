@@ -720,7 +720,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         type: 'string',
         multiple: true,
         value: "'<#rrggbb|selector>=<system>'",
-        summary: 'File by system',
+        summary: 'File by system, keeping uniform direct sizes',
       },
       'not-pipe': {
         type: 'string',
