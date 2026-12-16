@@ -2216,3 +2216,73 @@ describe('edit: removing a label and markup', () => {
     assert.equal(existsSync(join(dir, none.out)), false);
   });
 });
+
+describe('revision-bound stroke-font changes', () => {
+  function drawing(cross = false) {
+    const c = new Content();
+    c.layer('LABELS').pen(0, 0.5);
+    for (const x of [50, 100]) {
+      c.line(x - 4, 47, x - 4, 53).line(x - 4, 47, x, 47);
+      c.line(x + 2, 47, x + 2, 53);
+      if (x === 100) c.line(x + 2, 53, x + 4, 53);
+    }
+    if (cross) c.line(10, 50, 90, 50);
+    c.end();
+    return buildPdf([
+      {
+        width: 150,
+        height: 100,
+        content: c,
+        comments: [50, 100].map((x, i) => ({
+          text: i ? 'L2' : 'L1',
+          x0: x - 6,
+          y0: 45,
+          x1: x + 6,
+          y1: 55,
+        })),
+      },
+    ]);
+  }
+  const op = {
+    op: 'set_text',
+    at: [50, 50],
+    text: 'L1',
+    value: 'L2',
+    like: [100, 50],
+  };
+  async function prepare(cross = false) {
+    writeFileSync(join(dir, 'glyphs.pdf'), drawing(cross));
+    const info = body((await run('info', 'glyphs.pdf', '--full')).stdout);
+    return { source_sha256: info.source_sha256, page: 1, ops: [op] };
+  }
+  it('copies the visible ink and matching comment at just the selected occurrence', async () => {
+    const spec = await prepare();
+    assert.match(String(spec.source_sha256), /^[a-f0-9]{64}$/);
+    const { sheet } = await done(spec, 'glyphs.pdf', ['--check']);
+    assert.deepEqual(
+      sheet.labels.map((l) => l.text),
+      ['L2', 'L2'],
+    );
+    assert.equal(sheet.strokes.length, 8);
+    assert.ok(
+      sheet.strokes.some((s) => Array.from(s.pts).join(',') === '52,53,54,53'),
+    );
+  });
+  it('refuses stale inputs, wrong pages, wrong donor, missing guard and crossed strokes', async () => {
+    const spec = await prepare();
+    for (const change of [
+      { source_sha256: '0'.repeat(64) },
+      { page: 2 },
+      { ops: [{ ...op, value: 'L3' }] },
+      { ops: [op], source_sha256: undefined },
+      { ops: [{ ...op, region: [65, 65, 85, 85] }] },
+    ]) {
+      const r = await edit({ ...spec, ...change }, 'glyphs.pdf');
+      assert.notEqual(r.ran.code, 0);
+      assert.ok(!existsSync(join(dir, r.out)));
+    }
+    const crossed = await edit(await prepare(true), 'glyphs.pdf');
+    assert.match(crossed.ran.stdout, /intersects the label/);
+    assert.ok(!existsSync(join(dir, crossed.out)));
+  });
+});

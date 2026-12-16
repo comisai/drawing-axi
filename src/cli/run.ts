@@ -510,6 +510,12 @@ export const COMMANDS: readonly CommandSpec[] = [
     name: 'tags',
     args: FILE,
     flags: {
+      key: {
+        type: 'string',
+        value: '<x0,y0,x1,y1>',
+        summary:
+          'Read frame samples and captions here and omit this box from counts',
+      },
       ...ID_FLAGS,
       loose: {
         type: 'boolean',
@@ -1074,7 +1080,7 @@ export const COMMANDS: readonly CommandSpec[] = [
         required: true,
         value: '<ops.json>',
         summary:
-          "The changes: set_text (an empty value removes the label), add_text, restyle_run, delete_run, reroute, add_polyline, add_arrow, add_cloud, delete_markup (a colour's clouds, notes and comments in a region), highlight_text, remove_annotations. like copies the run or the arrow at a point, colour exactly as the drawing writes it",
+          "Bind ops to source_sha256 from info --full and page. set_text (empty removes font text, like copies matching isolated SHX ink), add_text, restyle_run, delete_run, reroute, add_polyline, add_arrow, add_cloud, delete_markup (a colour's clouds, notes and comments in a region), highlight_text, remove_annotations. like copies the run or the arrow at a point, colour exactly as the drawing writes it",
       },
       out: {
         type: 'string',

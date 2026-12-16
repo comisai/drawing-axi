@@ -82,7 +82,7 @@ export const FRAMES_A = {
   ] as Point[],
 };
 
-export function framesA(): Buffer {
+export function framesA(trap = false, conflict = false): Buffer {
   const c = new Content();
   const comments: Comment[] = [];
   const F = FRAMES_A;
@@ -122,6 +122,16 @@ export function framesA(): Buffer {
   comments.push(at('WASTE STACK', 549, 100));
   circle(c, 480, 140, 11);
   comments.push(at('RAIN LEADER', 540, 140));
+  if (conflict) {
+    circle(c, 480, 180, 11);
+    comments.push(at('OTHER STACK', 540, 180));
+  }
+  if (trap) {
+    c.line(460, 20, 460, 200);
+    for (const y of [60, 100, 140]) comments.push(at('NOTE', 445, y));
+    circle(c, 480, 180, 12);
+    tag(comments, '7', 'Ø125', 480, 180);
+  }
   c.end();
   // Risers written as one label: one drawn twice at one place.
   comments.push(

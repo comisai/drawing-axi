@@ -44,11 +44,13 @@ import {
   NO_LAYER,
   openSheet,
   paperMm,
+  parseBox,
   positiveInt,
   positiveNumber,
   round,
   save,
   seal,
+  sourceDigest,
   str,
   wholeSheet,
 } from './common.ts';
@@ -1119,7 +1121,17 @@ const frameName = (t: Tag): string => t.frame?.shape ?? 'none';
 
 export function tags(input: CommandInput): string {
   const words = riserWords(input);
-  const { sheet, name } = openSheet(input);
+  const { sheet, name, doc, sheetKey } = openSheet(input);
+  const keyFlag = str(input.values, 'key');
+  const keyBox = keyFlag === undefined ? null : parseBox(keyFlag, 'key');
+  if (keyFlag)
+    input = {
+      ...input,
+      values: {
+        ...input.values,
+        exclude: [...list(input.values, 'exclude'), keyFlag],
+      },
+    };
   const limit = positiveInt(input.values, 'limit', 20);
   const full = input.values.full === true;
   const fontTextStatus = fontStatus(sheet);
@@ -1184,6 +1196,7 @@ export function tags(input: CommandInput): string {
   const samples = frameSamples(
     sheet,
     sheet.labels.filter((l) => l.text !== ''),
+    keyBox ? [keyBox.x0, keyBox.y0, keyBox.x1, keyBox.y1] : null,
   );
   // Level tags and depth labels look like tags with a number, and are not:
   // they give heights. Said, so they are never counted as fixtures.
@@ -1215,6 +1228,7 @@ export function tags(input: CommandInput): string {
     y: Math.round(r.y),
   }));
   const settings = {
+    ...(keyBox ? { key: keyBox } : {}),
     region: area.region,
     exclude: area.exclude,
     source: str(input.values, 'source') ?? 'all',
@@ -1255,6 +1269,8 @@ export function tags(input: CommandInput): string {
     const saved = save(input.io, str(input.values, 'save'), {
       file: name,
       ...fontTextStatus,
+      source_sha256: sourceDigest(doc.buf),
+      page: sheet.page,
       ...extra,
       tags: places,
       risers: riserPlaces,
@@ -1299,14 +1315,22 @@ export function tags(input: CommandInput): string {
   }
   // The legend line of each frame: the sample of the same shape and about
   // the same size, by its caption.
+  const conflicts = new Set<string>();
   const unmatched = new Set<string>();
   const legendOfGroup = (g: { frame: string; tags: Tag[] }): string | null => {
     const framed = g.tags.map((t) => t.frame).filter((f) => f !== null);
     const f = framed[Math.floor(framed.length / 2)];
     if (!f) return null;
-    const captions = [...new Set(samplesOf(f, samples).map((s) => s.caption))];
-    if (!captions.length) unmatched.add(g.frame);
-    return captions.length ? captions.join(' | ') : null;
+    const candidates = samplesOf(f, samples);
+    const captions = [
+      ...new Set(
+        samples.filter((s) => s.shape === f.shape).map((s) => s.caption),
+      ),
+    ];
+    if (!candidates.length) captions.length = 0;
+    if (captions.length > 1) conflicts.add(g.frame);
+    else if (!captions.length) unmatched.add(g.frame);
+    return captions.length === 1 ? (captions[0] ?? null) : null;
   };
   const numberText = (points: Tag[]) => {
     const { numbers, missing } = sequence(
@@ -1375,6 +1399,7 @@ export function tags(input: CommandInput): string {
       file: name,
       page: sheet.page,
       ...fontTextStatus,
+      sheet_key: sheetKey,
       counted: active.size
         ? `Numbered points with or without a size. ${TAGGED}`
         : TAGGED,
@@ -1411,6 +1436,11 @@ export function tags(input: CommandInput): string {
             .filter((v, i, all) => all.indexOf(v) === i)
             .join('; ')
         : null,
+      ...(conflicts.size
+        ? {
+            ambiguous_legend: `Several captions for ${[...conflicts].join(', ')}. The outline alone cannot name these tags.`,
+          }
+        : {}),
       no_legend: noLegend.length
         ? `no legend sample of a ${noLegend.join(', ')} frame of that size beside a caption: read the legend for what these tags are, never guess`
         : null,

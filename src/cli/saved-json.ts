@@ -35,8 +35,8 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'The stored key is present with --each --full. It is the stored text where decoding changed it, or unreliable when the text cannot be trusted. The text_status key is present when font text could not be decoded, comes from a broken character map, or lost letters.',
   ],
   tags: [
-    `Default: {${labelPage}, page: number, counted: string, settings: {region, exclude, source, risers, loose}, ids?: {id, series, number, size, places, joined_with}[], ambiguous_ids?[], legend_samples: {shape, caption, at: string}[], tags: {series, size, frame: string, count: number, legend: string | null, tags: string}[], places: ${tag}[], risers: {series, size: string, count: number, tags: string}[], riser_places: {text, series, size, direction: string, ${xy}}[], sealed: string}; bill --counts takes it unchanged`,
-    `--each: {${labelPage}, tags: ${tag}[], risers: {text, series, size, direction: string, ${xy}}[]}`,
+    `Default: {${labelPage}, page: number, sheet_key: string, counted: string, settings: {region, exclude, key?, source, risers, loose}, ids?: {id, series, number, size, places, joined_with}[], ambiguous_ids?[], legend_samples: {shape, caption, at: string}[], tags: {series, size, frame: string, count: number, legend: string | null, tags: string}[], places: ${tag}[], risers: {series, size: string, count: number, tags: string}[], riser_places: {text, series, size, direction: string, ${xy}}[], sealed: string}; bill --counts takes it unchanged`,
+    `--each: {${labelPage}, page: number, source_sha256: string, tags: ${tag}[], risers: {text, series, size, direction: string, ${xy}}[]}`,
     'frame: circle, N corners, N corners turned D degrees, other outline, or none (with --loose); risers tags: their directions.',
     'The output head also says level_tags (T.L./I.L. pipe levels, never fixtures) and depth_labels (H=) when the sheet has them; they are not saved here.',
   ],
@@ -58,7 +58,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     lengthWarning,
   ],
   edit: [
-    '{written, source: string, page, bytes, operations: number, sha256: string, changes: {op: number, kind, did: string}[], checked: string, warnings: string[], saved?: string}',
+    '{written, source: string, source_sha256?: string, page, bytes, operations: number, sha256: string, changes: {op: number, kind, did: string}[], checked: string, warnings: string[], saved?: string}',
     '--check adds check: {regions: {kind: "region" | "cloud", where, summary: string, labels?: {old, new, at: string}[], widths?: {old_gap, new_gap: number, at: string}[], added?: Line[], deleted?: Line[], arrows?: Arrow[]}[], outside: {summary: string, labels?, widths?, added?, deleted?, arrows?}}',
     'Line is {color, dash: string, width_pt: number, from, to: string, points: number}. Arrow is {color, from, to: string, length_pt, width_pt: number, filled: boolean}: to is the tip, and the head points from from to to. where is the box or the cloud polygon. summary is "none" when nothing in that place changed. A removed label has new "none"; an added label has old "none". outside holds changes that fall in no named region or cloud.',
     '--keep-out adds check.keep_out: {summary, settings: string, areas: {name, before_pt, after_pt, unchanged_pt: number, enters: string}[], paths: {op: number, kind: "reroute" | "add_polyline", runs_crossed, short_lines: number}[], crosses: {op: number, line: string, runs, crossed_before, along_pt: number, at: string}[]}',

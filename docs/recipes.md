@@ -115,6 +115,10 @@ A tag can pair an identifier with a size. Each row is a series, a size and the t
 
 For a series without sizes, look for three distinct numbers in frames, near symbols or at leader ends. For shorter series use `--id-series-min 2` or `tags --match V`. Read the `numbers` column. A joined label counts as one point unless you give `bill --count-ids numbers`. Render the area around a gap in the sequence. Count only the tags actually found.
 
+Keep a frame legend in the `tags --key` box, including both edges of each caption. For lengths, pass a separate `--exclude` around non-plan panels. The symbol key alone does not exclude linework from a summary. Keep line swatches in a tight `--legend` box. Where `ambiguous_legend` appears, list the series and count and check the legend before naming the service. Rebuild the tag save and summary together when a sheet changes.
+
+For revisions, get `source_sha256` from `info --full`, use the bound [edit format](../README.md#editing-a-drawing) and compare crops after the second read. A stroke-font change needs a named example already drawn at the same scale. If the strokes share space with other marks, ask for the native drawing.
+
 Price the tags per floor and storey with the summaries, never in a script: `bill <floor>=<summary.json>... --counts <floor>=<tags.json> --xlsx bill.xlsx`. Each series, size and frame is a row on its floor, and a range floor such as `3-7` counts each once per storey on the `Summary` sheet.
 
 ### The defaults, and why

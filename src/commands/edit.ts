@@ -62,7 +62,7 @@ export function edit(input: CommandInput): string {
     throw usage('--out <new.pdf> is required: edits always go to a new file.');
   if (!/\.pdf$/i.test(outArg)) throw usage('--out must end in .pdf.');
   const out = resolvePath(input.io, outArg);
-  const ops = readOps(resolvePath(input.io, opsPath));
+
   const areasPath = str(input.values, 'keep-out');
   if (areasPath && input.values.check !== true)
     throw usage('--keep-out adds to what --check reports: pass --check too.');
@@ -81,6 +81,12 @@ export function edit(input: CommandInput): string {
     throw usage('--out must be a new file, not the drawing itself.');
   const pageNo = positiveInt(input.values, 'page', 1, 100_000);
   const { doc } = opened;
+  const source_sha256 = createHash('sha256').update(doc.buf).digest('hex');
+  const { ops, bound } = readOps(
+    resolvePath(input.io, opsPath),
+    source_sha256,
+    pageNo,
+  );
   let written: Uint8Array;
   let result: ReturnType<typeof plan>;
   let checked: ReturnType<typeof verify>;
@@ -145,6 +151,7 @@ export function edit(input: CommandInput): string {
   const record: Record<string, unknown> = {
     written: name,
     source: opened.name,
+    ...(bound ? { source_sha256 } : {}),
     page: pageNo,
     bytes: written.length,
     sha256: createHash('sha256').update(written).digest('hex'),

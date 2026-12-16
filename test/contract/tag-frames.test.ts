@@ -318,3 +318,51 @@ describe('bill --counts with tags', () => {
     assert.match(edited.stdout, /was changed after `drawing-axi tags --save`/);
   });
 });
+
+it('keeps captions inside the panel and examples outside the count', async () => {
+  writeFileSync(join(dir, 'panel.pdf'), framesA(true));
+  for (const args of [[], ['--key', '461,20,599,200']]) {
+    const doc = await ok('tags', 'panel.pdf', ...args, '--save', 'panel.json');
+    const row = rowsOf(doc, 'tags').find((r) => r.series === '#');
+    assert.equal(row?.legend, 'RAIN LEADER');
+    assert.equal(row?.count, args.length ? 3 : 4);
+  }
+  const data = saved('panel.json');
+  assert.match(String(data.sheet_key), /^[a-f0-9]{64}$/);
+  const clipped = await ok('tags', 'panel.pdf', '--key', '461,20,500,200');
+  assert.ok(rowsOf(clipped, 'tags').every((r) => !r.legend));
+});
+
+it('refuses to price tags from a different revision at the same filename', async () => {
+  writeFileSync(join(dir, 'rev.pdf'), framesA());
+  await ok('summary', 'rev.pdf', '--scale', '1:100', '--save', 'rev.json');
+  writeFileSync(join(dir, 'rev.pdf'), framesA(true));
+  await ok('tags', 'rev.pdf', '--save', 'rev-tags.json');
+  const r = await run(
+    'bill',
+    '1=rev.json',
+    '--counts',
+    '1=rev-tags.json',
+    '--xlsx',
+    'mixed.xlsx',
+  );
+  assert.match(r.stdout, /different PDF revisions/);
+  assert.notEqual(r.code, 0);
+});
+
+it('retains competing captions without assigning either one to the count', async () => {
+  writeFileSync(join(dir, 'shared.pdf'), framesA(false, true));
+  const doc = await ok(
+    'tags',
+    'shared.pdf',
+    '--key',
+    '461,20,599,200',
+    '--save',
+    'shared.json',
+  );
+  assert.equal(rowsOf(doc, 'tags').find((r) => r.series === '#')?.legend, null);
+  assert.match(String(doc.ambiguous_legend), /circle/);
+  const examples = JSON.stringify(saved('shared.json').legend_samples);
+  assert.match(examples, /RAIN LEADER/);
+  assert.match(examples, /OTHER STACK/);
+});

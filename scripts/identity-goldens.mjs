@@ -147,6 +147,11 @@ async function check(pdf, args, outputs = [], variant = '') {
       '\n' +
       stdout
         .replaceAll(dir, '<folder>')
+        // Old errors print the synopsis before tags had --key.
+        .replace(
+          'usage: "drawing-axi tags <file.pdf> [--key <x0,y0,x1,y1>]',
+          'usage: "drawing-axi tags <file.pdf>',
+        )
         .replace(/^version: .*$/m, 'version: <version>'),
   );
   for (const out of outputs) {
@@ -159,7 +164,9 @@ async function check(pdf, args, outputs = [], variant = '') {
         args.includes('--keep-drawn-text') && golden[keepKey] !== undefined
           ? keepKey
           : `${key}/${out}`,
-        !record && args[0] === 'summary' && out.endsWith('.json')
+        !record &&
+          (args[0] === 'summary' || args[0] === 'tags') &&
+          out.endsWith('.json')
           ? originalSummary(
               readFileSync(path, 'utf8'),
               readFileSync(join(dir, pdf)),

@@ -44,7 +44,14 @@ export interface Filter {
 }
 
 export type Op =
-  | { op: 'set_text'; at: Pt; text?: string; value: string }
+  | {
+      op: 'set_text';
+      at: Pt;
+      text?: string;
+      value: string;
+      like?: Pt;
+      region?: Region;
+    }
   | { op: 'add_text'; at: Pt; value: string; like: Pt; text?: string }
   | ({
       op: 'restyle_run';
@@ -183,8 +190,12 @@ function readJson(path: string, what: 'ops' | 'areas'): unknown {
   }
 }
 
-export function readOps(path: string): Op[] {
-  return checkOps(readJson(path, 'ops'));
+export function readOps(path: string, source: string, page: number) {
+  const raw = readJson(path, 'ops');
+  return {
+    ops: checkOps(raw, { source, page }),
+    bound: isObj(raw) && 'source_sha256' in raw,
+  };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -298,15 +309,34 @@ function gapOf(o: Record<string, unknown>, field: string): number {
     : positive(o.gap_mm, `${field}.gap_mm`, 200) / MM_PER_PT;
 }
 
-export function checkOps(raw: unknown): Op[] {
+export function checkOps(
+  raw: unknown,
+  binding?: { source: string; page: number },
+): Op[] {
   const list = isObj(raw) ? raw.ops : raw;
-  if (isObj(raw)) only(raw, ['ops'], 'file');
+  const bound = isObj(raw) && ('source_sha256' in raw || 'page' in raw);
+  if (isObj(raw)) only(raw, ['ops', 'page', 'source_sha256'], 'file');
+  if (bound) {
+    if (!binding || raw.source_sha256 !== binding.source)
+      throw invalid(
+        'file.source_sha256',
+        'must match the PDF fingerprint from info --full. Read this revision again.',
+      );
+    if (raw.page !== binding.page)
+      throw invalid('file.page', 'must match the selected page.');
+  }
   if (!Array.isArray(list))
     throw invalid('ops', 'must be a list, or an object with an "ops" list.');
   if (!list.length) throw invalid('ops', 'is empty: there is nothing to do.');
   if (list.length > LIMITS.ops)
     throw invalid('ops', `holds more than ${LIMITS.ops} operations.`);
-  return list.map((item, i) => checkOp(item, `ops[${i}]`));
+  const ops = list.map((item, i) => checkOp(item, `ops[${i}]`));
+  if (!bound && ops.some((o) => o.op === 'set_text' && o.like))
+    throw invalid(
+      'file',
+      'set_text with like requires source_sha256 and page from info --full.',
+    );
+  return ops;
 }
 
 function checkOp(item: unknown, field: string): Op {
@@ -314,8 +344,19 @@ function checkOp(item: unknown, field: string): Op {
   const kind = item.op;
   switch (kind) {
     case 'set_text': {
-      only(item, ['op', 'at', 'text', 'value'], field);
+      only(item, ['op', 'at', 'text', 'value', 'like', 'region'], field);
+      if (item.like !== undefined && (item.text === undefined || !item.value))
+        throw invalid(
+          field,
+          'copying a stroke-font label needs text and value.',
+        );
       return {
+        ...(item.like === undefined
+          ? {}
+          : { like: point(item.like, `${field}.like`) }),
+        ...(item.region === undefined
+          ? {}
+          : { region: region(item.region, `${field}.region`) }),
         op: kind,
         at: point(item.at, `${field}.at`),
         ...(item.text === undefined

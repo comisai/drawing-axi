@@ -761,6 +761,7 @@ export interface Trace {
     where: FormPlacement | null,
   ): void;
   /** A string was shown as part of `label`. */
+  comment?(label: Label, ref: Ref): void;
   show(label: Label, shown: Shown): void;
   /**
    * A colour was set: `color` as the sheet keeps it (0xRRGGBB), and the
@@ -1888,7 +1889,7 @@ export function readSheet(
       outside++;
       continue;
     }
-    (onPage({ x0, y0, x1, y1 }) ? comments : offComments).push({
+    const comment: Label = {
       text: '',
       raw,
       source: shx ? 'shx' : 'note',
@@ -1898,7 +1899,9 @@ export function readSheet(
       x1,
       y1,
       vertical: raw.trim().length > 1 && y1 - y0 > (x1 - x0) * 1.2,
-    });
+    };
+    (onPage(comment) ? comments : offComments).push(comment);
+    if (entry instanceof Ref) options.trace?.comment?.(comment, entry);
   }
   // A page that frames its drawing has almost all its line work on it. When
   // much of the drawing runs off the page, as when the page box was cut

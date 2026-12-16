@@ -1775,6 +1775,14 @@ function readCounts(
       );
     seen.add(`${kind}|${key}`);
     const summary = byKey.get(key) ?? null;
+    if (
+      summary?.doc.sheet_key &&
+      doc.sheet_key &&
+      summary.doc.sheet_key !== doc.sheet_key
+    )
+      throw usage(
+        `${what} and its summary come from different PDF revisions. Read the same file again for both.`,
+      );
     const here = floor ?? summary?.floor ?? name.replace(/\.pdf$/i, '');
     if (summary && summary.floor !== here)
       throw usage(

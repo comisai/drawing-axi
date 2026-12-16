@@ -901,6 +901,9 @@ export function save(
   return path;
 }
 
+export const sourceDigest = (bytes: Uint8Array): string =>
+  createHash('sha256').update(bytes).digest('hex');
+
 /** Hex digits of a saved file's seal. */
 const SEAL_HEX = 32;
 
