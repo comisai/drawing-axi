@@ -97,6 +97,8 @@ drawing-axi render <file.pdf> --out f.png a PNG preview of chosen layers and are
 drawing-axi render <file.pdf> --region x0,y0,x1,y1 --zoom 2 --out f.png
                                           a sharp crop: 2 pixels a sheet point, to read part of a scanned schematic
 drawing-axi edit <file.pdf> --ops ops.json --out new.pdf --check
+drawing-axi edit <file.pdf> --ops ops.json --out new.pdf --preview --save preview.json
+drawing-axi edit <file.pdf> --ops ops.json --out new.pdf --expect-sha256 <sha256-from-preview>
                                           change labels, pipe widths, lines, arrows, clouds and comments
 drawing-axi help <command>                flags and saved JSON shape for one command
 drawing-axi help --all                    detailed help for every command in one call
@@ -109,6 +111,8 @@ PNG previews preserve the region's aspect ratio within 1568 pixels on the long s
 For commands with `--save`, the `saved_json` section of help lists the fields and types for each saved file. A `?` marks a field that can be absent.
 
 ### Editing a drawing
+
+Bind the operations to the `source_sha256` and page from `info --full`. Run `edit --preview` to rewrite and verify in memory. Inspect the changes, warnings and affected regions. Supply the preview's output `sha256` to `--expect-sha256` with the same operations to require byte-for-byte agreement before writing. Use a fresh JSON report path at each step. A report cannot use a PDF extension. The digest covers the PDF bytes only. Inspect the delivered copy independently.
 
 Read `info <file.pdf> --full` first. Bind the operations file to that revision with
 `{"source_sha256":"<64 hex digits from info>","page":1,"ops":[...]}`.
@@ -327,6 +331,10 @@ workbook_sheets: "Rooms 3, Symbols 2, Unassigned 1, Checks 2, Drawing 12"
 The first sheet is the systems, or the rooms when the legend names none. Lengths, areas and counts are number cells. A cell the summary shows as `-` is empty. `Rooms` gets a column for each of the first 12 symbol kinds found in rooms, most numerous first. Further kinds are added up in `other kinds`. Text is never written as a formula, so a label that starts with `=` stays text. `--xlsx` refuses a file that is already there; add `--force` to replace it. A picture page writes only `Checks` and `Drawing`. A sheet drawn only with filled shapes also writes `Rooms`, with `room`, `area_m2` and `centre_m2`, when `area` finds named rooms. The workbook carries the same stamp of its cells as a `bill` workbook, so `bill --check` tells it from one a script wrote.
 
 #### A bill for a set of sheets
+
+When a directly sized run uses a different colour from its layer in the legend, `--literal-layers` can file it under that layer's exact name. The selector must appear once in the unassigned set. One size label must cover the sole run and agree with the alphabetic layer name or its unique initial. A competing legend colour, another colour for that layer in the legend, or an explicit assignment prevents this inference. Review the evidence in `--save` under `literal_layers`. The flag never copies a more specific system name from the legend.
+
+The saved bill also lists unassigned numbered layers that share a prefix with a numbered legend layer in `layer_review`. Use each sheet's labels and conflicting codes to inspect these suggestions. Their gross lengths can overlap. They do not authorize any filing.
 
 `bill --save bill.json` keeps a sealed copy of the floor totals, checks, every unfiled label kind in `not_filed`, the workbook answer and reusable options. Use `bill F1=plan.json --again bill.json --xlsx revised.xlsx` to reuse those options. Repeat any file inputs such as `--counts`, `--labels`, `--rows` and `--overlap`. Replay checks the number of each file input to guard against losing rows. Give owner approvals (`--confirm`, `--in-total`) and row exceptions (`--not-repeat`) explicitly each time. Reasons from a `--not-quantity-file` are saved as individual decisions. Submitting a revised file on replay updates those decisions by label.
 

@@ -3736,6 +3736,143 @@ function sameFile(a: string, b: string): boolean {
   }
 }
 
+// A layer name is a literal identifier. A related numbered layer is a
+// lead for review, never permission to inherit a legend caption or size.
+export function layerEvidence(
+  sheets: readonly Pick<SheetIn, 'file' | 'page' | 'floor' | 'doc'>[],
+  assign: ReadonlyMap<string, string>,
+) {
+  const occupied = new Set<string>();
+  const families = new Map<string, Set<string>>();
+  const layers = new Set<string>();
+  const legends = new Map<string, Set<string>>();
+  const colours = new Set<string>();
+  const counts = new Map<string, number>();
+  const family = (layer: string) => /^([A-Z]{2,})[0-9]+$/.exec(layer)?.[1];
+  const remember = (selector: string, legend: boolean) => {
+    const layer = layerOf(selector)?.toUpperCase();
+    if (!layer) return;
+    layers.add(layer);
+    const root = family(layer);
+    if (legend) {
+      const colour = hexOf(selector);
+      if (colour) {
+        colours.add(colour);
+        const palette = legends.get(layer) ?? new Set<string>();
+        palette.add(colour);
+        legends.set(layer, palette);
+      }
+      if (root) {
+        const related = families.get(root) ?? new Set<string>();
+        related.add(layer);
+        families.set(root, related);
+      }
+    }
+  };
+  for (const s of sheets) {
+    // A system override can hide the original printed colour from systems.
+    for (const r of rows(s.doc, 'legend')) {
+      const colour = text(r.color);
+      if (hexOf(colour)) colours.add(colour.toLowerCase());
+      if (text(r.layer)) remember(`${text(r.layer)}@${colour}`, true);
+    }
+    for (const system of rows(s.doc, 'systems')) {
+      occupied.add(text(system.system).toUpperCase());
+      for (const r of rowSelectors(system))
+        remember(r.selector, system.legend === true);
+    }
+    for (const u of rows(s.doc, 'unassigned')) {
+      for (const r of rowSelectors(u)) {
+        const key = r.selector.toUpperCase().split(/\s/)[0] ?? '';
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        remember(r.selector, false);
+      }
+    }
+  }
+  for (const system of assign.values()) occupied.add(system.toUpperCase());
+  const literal = new Map<string, { layer: string; label: string }>();
+  const candidates = new Map<Json, Json>();
+  const initials = new Map<string, number>();
+  for (const layer of layers) {
+    const first = layer.charAt(0);
+    initials.set(first, (initials.get(first) ?? 0) + 1);
+  }
+  for (const s of sheets)
+    for (const u of rows(s.doc, 'unassigned')) {
+      const selector = text(u.selector);
+      const layer = layerOf(selector);
+      if (!layer || filedRow(assign, u)) continue;
+      const upper = layer.toUpperCase();
+      const root = family(upper);
+      const related = root
+        ? [...(families.get(root) ?? [])].filter((other) => other !== upper)
+        : [];
+      const labels = rows(u, 'run_labels');
+      const label = text(labels[0]?.label);
+      const size = text(u.direct_size);
+      const code = label.slice(0, label.length - size.length - 1).toUpperCase();
+      const exact =
+        !!size &&
+        label.endsWith('-' + size) &&
+        (code === upper ||
+          (code === upper.charAt(0) && initials.get(code) === 1));
+      if (related.length)
+        candidates.set(u, {
+          file: s.file,
+          page: s.page,
+          floor: s.floor,
+          selector,
+          related_layers: related,
+          gross_m: num(u.length_m),
+          labelled_m: num(u.labelled_m),
+          runs: num(u.runs),
+          labels,
+          conflicting_codes: labels
+            .filter((l) => {
+              const code = /^([A-Za-z]+[0-9]+)-/.exec(text(l.label))?.[1];
+              return code && code.toUpperCase() !== upper;
+            })
+            .map((l) => l.label),
+        });
+      if (
+        !exact ||
+        !/^([A-Za-z]{3,40})@#[0-9a-f]{6}$/i.test(selector) ||
+        legends.get(upper)?.size !== 1 ||
+        occupied.has(upper) ||
+        colours.has(hexOf(selector) ?? '') ||
+        counts.get(selector.toUpperCase()) !== 1 ||
+        u.runs !== 1 ||
+        u.labelled_m !== u.length_m ||
+        !(num(u.length_m) > 0) ||
+        labels.length !== 1 ||
+        labels[0]?.labels !== 1 ||
+        !Array.isArray(u.label_runs) ||
+        u.label_runs.length !== 1 ||
+        !Array.isArray(u.label_runs[0]) ||
+        u.label_runs[0].length !== 1 ||
+        u.label_runs[0][0] !== 0 ||
+        u.labels !== label ||
+        u.labels_name !== '-' ||
+        u.asked_as ||
+        u.style_remainder ||
+        (u.legend_colour_of && u.legend_colour_of !== '-') ||
+        u.legend !== false
+      )
+        continue;
+      literal.set(selector, { layer, label });
+    }
+  // Only rows still open after all colour and label filings need review.
+  function pending(
+    final: ReadonlyMap<string, string>,
+    notPipe: ReadonlyMap<Json, string>,
+  ) {
+    return [...candidates].flatMap(([row, evidence]) =>
+      filedRow(final, row) || notPipe.has(row) ? [] : [evidence],
+    );
+  }
+  return { literal, pending };
+}
+
 export async function bill(input: CommandInput): Promise<string> {
   const ownerFile = str(input.values, 'owner-labels');
   const owner =
@@ -3792,6 +3929,12 @@ export async function bill(input: CommandInput): Promise<string> {
   const askOver = askOverOf(input.values);
   const notSymbolWords = notSymbolWordsOf(input);
   const sheets = readSheets(input);
+  const evidence = layerEvidence(sheets, assign);
+  const literal =
+    input.values['literal-layers'] === true
+      ? evidence.literal
+      : new Map<string, { layer: string; label: string }>();
+  for (const [key, v] of literal) assign.set(key, v.layer);
   const rules = filingRulesOf(input);
   const heldTargets = heldAssigns(input, sheets, assign, rules);
   const outsideNames = new Set(
@@ -3915,6 +4058,7 @@ export async function bill(input: CommandInput): Promise<string> {
   const byLabels = labelled.lines;
   const notPipe = notPipeOf(list(input.values, 'not-pipe'), sheets, assign);
 
+  const review = evidence.pending(assign, notPipe);
   const floors: string[] = [];
   for (const s of sheets) if (!floors.includes(s.floor)) floors.push(s.floor);
   for (const c of counts) if (!floors.includes(c.floor)) floors.push(c.floor);
@@ -4485,6 +4629,8 @@ export async function bill(input: CommandInput): Promise<string> {
                 r1(Math.max(0, l.length - l.byLabel - l.byWidth - l.along)),
                 r1(l.along),
               ) || null;
+      const proof = l.filed ? literal.get(l.filed) : undefined;
+      if (proof) cells[C.remarks] = `${cells[C.remarks]} · ${proof.label}`;
       const reason = lineReasonOf(l);
       const override = overrideOf(l);
       if (override) overrideReasons.set(cells, override.reason);
@@ -6181,6 +6327,15 @@ export async function bill(input: CommandInput): Promise<string> {
               )
             : checks,
           not_filed: notFiled,
+          ...(review.length ? { layer_review: review } : {}),
+          ...(literal.size
+            ? {
+                literal_layers: [...literal].map(([selector, v]) => ({
+                  selector,
+                  ...v,
+                })),
+              }
+            : {}),
           answer: answer.doc,
         }),
       )
@@ -6242,6 +6397,11 @@ export async function bill(input: CommandInput): Promise<string> {
         ? { colour_within: colourWithin }
         : {}),
       set_total_m: setMetres,
+      ...(literal.size
+        ? {
+            literal_layers: `${literal.size} filed under their own layer names. Check the labelled rows before using the total.`,
+          }
+        : {}),
       ...(storeys.size ? { building_total_m: round(buildingM, 1) } : {}),
       ...(anyOutside
         ? {

@@ -58,6 +58,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     lengthWarning,
   ],
   edit: [
+    '--preview replaces written with proposed and preview. Both --preview and --expect-sha256 include check and require source_sha256 and page.',
     '{written, source: string, source_sha256?: string, page, bytes, operations: number, sha256: string, changes: {op: number, kind, did: string}[], checked: string, warnings: string[], saved?: string}',
     '--check adds check: {regions: {kind: "region" | "cloud", where, summary: string, labels?: {old, new, at: string}[], widths?: {old_gap, new_gap: number, at: string}[], added?: Line[], deleted?: Line[], arrows?: Arrow[]}[], outside: {summary: string, labels?, widths?, added?, deleted?, arrows?}}',
     'Line is {color, dash: string, width_pt: number, from, to: string, points: number}. Arrow is {color, from, to: string, length_pt, width_pt: number, filled: boolean}: to is the tip, and the head points from from to to. where is the box or the cloud polygon. summary is "none" when nothing in that place changed. A removed label has new "none"; an added label has old "none". outside holds changes that fall in no named region or cloud.',
@@ -73,7 +74,9 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     ' spaces: {room: string, area_m2, centre_m2: number | null, x, y: number, polygon: P}[], recesses, attached, others: {area_m2, x, y: number, with_m2?: number, polygon?: P}[], left_out, warnings: string[], candidates?: {layer, gross_m2, on_line}[]}',
     'P is [x, y][]. Keys before a type share it. scale, region, exclude: as in measure. net_m2: gross less voids; outline_m2: with attached spaces; with_m2: a recess closed. spaces: named rooms; centre_m2 to wall centres (one band thickness).',
   ],
-  bill: ['{replay, floors, checks, not_filed, answer, sealed}'],
+  bill: [
+    '{replay, floors, checks, not_filed, layer_review?, literal_layers?, answer, sealed}',
+  ],
   summary: [
     '{file, page, scale: {as in measure, text} | null, legend_box: B | null, excluded?: B[], excluded_m?, set_aside?[], outline_proof?[], outline_runs?[], items?[], framed_unnamed?[], item_nested?, framed_skipped?[], frames_listed?, framed_skipped_more?, excluded_runs?[], size_conflicts?[], size_proposals?[], settings?, sized_by?[], unplaced?[], size_options?, legend_style_m?, open?[], emptied?[], outside_view?[], legend, legend_candidates?[], totals?, systems[], sizes, runs: as in measure, runs with scale?, note?, unassigned[], unassigned_note?, views[], repeated_views?[], symbols[], legend_samples[], legend_placed?[], symbol_key?[], storeys[], storey_groups[], tag_series[], risers[], rooms[], area?, measured, size_labels, notes[], sheet_floors, checks[], not_read: string[], resembles?: as in layers, by selector, resemblance?, legend_left_out?, sealed}',
     'B is [x0,y0,x1,y1]. --remember adds replay.',

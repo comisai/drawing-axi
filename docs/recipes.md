@@ -353,6 +353,8 @@ A set often has a general plan at 1:100 and each building again at 1:50, sometim
 
 ## One bill for a set of sheets
 
+For a layer such as WATER with a single off-colour run labelled W-3", try `drawing-axi bill F1=first.json F2=second.json --literal-layers --save audit.json --xlsx draft.xlsx`. Check the `literal_layers` entries against the run labels before delivery. Keep the broad name WATER. A shared prefix in `layer_review` calls for inspection on that floor. Resolve conflicts and check overlap before assigning anything.
+
 ```sh
 drawing-axi summary site.pdf --exclude 120,465,420,500 --save site.json
 drawing-axi summary building.pdf --save building.json
@@ -488,7 +490,9 @@ Open `Overview`. West shows +2 and East shows 0. A figure reference uses a sheet
 `edit` writes a new PDF. It never replaces the file you name. Pass `--check` to read what changed, and `--save` to write that same record as JSON. Confirm from the check. Render only when the check is not enough.
 
 ```text
-drawing-axi edit plan.pdf --ops ops.json --out edited.pdf --check --save edit.json
+drawing-axi edit plan.pdf --ops ops.json --out edited.pdf --preview --save preview.json
+# Review the changes in preview.json. Use its output sha256 as DIGEST.
+drawing-axi edit plan.pdf --ops ops.json --out edited.pdf --expect-sha256 "$DIGEST" --save edit.json
 ```
 
 `ops.json` is a list of operations, or `{"ops": [...]}`. Places are sheet points. A region is a box or a polygon, such as a revision cloud's corners.

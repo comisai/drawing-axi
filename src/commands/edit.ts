@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import {
   existsSync,
   linkSync,
+  lstatSync,
   mkdtempSync,
   rmSync,
   writeFileSync,
@@ -62,14 +63,29 @@ export function edit(input: CommandInput): string {
     throw usage('--out <new.pdf> is required: edits always go to a new file.');
   if (!/\.pdf$/i.test(outArg)) throw usage('--out must end in .pdf.');
   const out = resolvePath(input.io, outArg);
+  const preview = input.values.preview === true;
+  const expected = str(input.values, 'expect-sha256');
+  if (expected !== undefined && (preview || !/^[a-f0-9]{64}$/.test(expected)))
+    throw usage(
+      'Use --expect-sha256 with a previous preview digest on the write step.',
+    );
+  const report = str(input.values, 'save');
+  if (report !== undefined) {
+    const path = resolvePath(input.io, report);
+    if (/\.pdf$/i.test(path) || lstatSync(path, { throwIfNoEntry: false }))
+      throw new AxiError(
+        'exists',
+        'Choose a new --save report path without a .pdf extension.',
+      );
+  }
 
   const areasPath = str(input.values, 'keep-out');
-  if (areasPath && input.values.check !== true)
+  if (areasPath && input.values.check !== true && !preview && !expected)
     throw usage('--keep-out adds to what --check reports: pass --check too.');
   const keep = areasPath
     ? readAreas(resolvePath(input.io, areasPath))
     : undefined;
-  if (existsSync(out))
+  if (lstatSync(out, { throwIfNoEntry: false }))
     throw new AxiError(
       'exists',
       'A file is already at the --out path. drawing-axi never replaces a file; name a new one.',
@@ -88,6 +104,11 @@ export function edit(input: CommandInput): string {
     pageNo,
   );
   let written: Uint8Array;
+  if ((preview || expected) && !bound)
+    throw invalid(
+      'file',
+      'preview and verified delivery require source_sha256 and page from info --full.',
+    );
   let result: ReturnType<typeof plan>;
   let checked: ReturnType<typeof verify>;
   let check: ReturnType<typeof editCheck> | undefined;
@@ -112,7 +133,7 @@ export function edit(input: CommandInput): string {
     result = plan(doc, page, traced, ops);
     written = rewrite(doc, result.changes).bytes;
     checked = verify(traced, written, pageNo - 1, result, pages.length);
-    if (input.values.check === true)
+    if (input.values.check === true || preview || expected)
       check = editCheck(
         traced.sheet,
         checked.sheet,
@@ -122,26 +143,12 @@ export function edit(input: CommandInput): string {
   } catch (error) {
     throw readerError(error);
   }
-  const dir = mkdtempSync(join(dirname(out), '.drawing-axi-'));
-  try {
-    const tmp = join(dir, 'out.pdf');
-    writeFileSync(tmp, written, { mode: 0o644 });
-    try {
-      linkSync(tmp, out);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST')
-        throw new AxiError(
-          'exists',
-          'The --out file appeared while writing. drawing-axi never replaces a file; name a new one.',
-        );
-      throw new AxiError(
-        'not_found',
-        `The --out file cannot be written (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`,
-      );
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const sha256 = createHash('sha256').update(written).digest('hex');
+  if (expected && sha256 !== expected)
+    throw new AxiError(
+      'not_editable',
+      'The output differs from the reviewed preview. Check the operations and preview again.',
+    );
   const name = out.split(/[\\/]/).at(-1) ?? outArg;
   const warnings: string[] = [];
   if (written.length > SEND_LIMIT)
@@ -149,12 +156,14 @@ export function edit(input: CommandInput): string {
       `the file is ${written.length} bytes, over the ${SEND_LIMIT}-byte limit for sending it back`,
     );
   const record: Record<string, unknown> = {
-    written: name,
+    ...(preview
+      ? { preview: 'verified in memory, no PDF written', proposed: name }
+      : { written: name }),
     source: opened.name,
     ...(bound ? { source_sha256 } : {}),
     page: pageNo,
     bytes: written.length,
-    sha256: createHash('sha256').update(written).digest('hex'),
+    sha256,
     operations: ops.length,
     changes: result.done.map((d) => ({
       op: d.op + 1,
@@ -165,11 +174,75 @@ export function edit(input: CommandInput): string {
     warnings,
   };
   if (check) record.check = check;
-  const saved = save(input.io, str(input.values, 'save'), record);
+  const path =
+    report !== undefined && !input.io.kept
+      ? resolvePath(input.io, report)
+      : undefined;
+  publish(preview ? undefined : written, out, path, record);
+  const saved = path ?? save(input.io, report, record);
   if (saved) record.saved = saved;
+  if (preview)
+    return recordOutput(record, true, 'drawing-axi edit', [
+      `Run \`drawing-axi edit <file.pdf> --ops <ops.json> --out <new.pdf> --expect-sha256 ${sha256}\` with the same page and operations after checking these changes`,
+    ]);
   return recordOutput(record, true, 'drawing-axi edit', [
     `Run \`drawing-axi edit <file.pdf> --ops <ops.json> --out <new.pdf> --check --save <check.json>\` to read what changed without a picture`,
     `Run \`drawing-axi render ${name} --region <x0,y0,x1,y1> --labels --out <check.png>\` to look at a change`,
     `Run \`drawing-axi labels ${name} --each --region <x0,y0,x1,y1>\` to read the labels there`,
   ]);
+}
+
+// Stage each file beside its destination. A report error must never leave
+// a PDF behind. On a failed PDF link, remove only our own report inode.
+function publish(
+  pdf: Uint8Array | undefined,
+  out: string,
+  report: string | undefined,
+  record: Record<string, unknown>,
+): void {
+  const directories: string[] = [];
+  const stage = (path: string, data: string | Uint8Array, mode: number) => {
+    const dir = mkdtempSync(join(dirname(path), '.drawing-axi-'));
+    directories.push(dir);
+    const tmp = join(dir, 'new');
+    writeFileSync(tmp, data, { mode });
+    return tmp;
+  };
+  let linked: string | undefined;
+  let flag = '--out';
+  try {
+    const tmp = pdf ? stage(out, pdf, 0o644) : undefined;
+    if (report !== undefined) {
+      flag = '--save';
+      const staged = stage(
+        report,
+        JSON.stringify(record, null, 1) + '\n',
+        0o600,
+      );
+      linkSync(staged, report);
+      linked = staged;
+    }
+    flag = '--out';
+    if (tmp) linkSync(tmp, out);
+  } catch (error) {
+    if (linked && report) {
+      const ours = lstatSync(linked);
+      const current = lstatSync(report, { throwIfNoEntry: false });
+      if (current && current.dev === ours.dev && current.ino === ours.ino)
+        rmSync(report);
+    }
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST')
+      throw new AxiError(
+        'exists',
+        `A file appeared at ${flag}. Choose a new path.`,
+      );
+    throw new AxiError(
+      'not_found',
+      `The file given to ${flag} cannot be written (${code ?? 'unknown error'}).`,
+    );
+  } finally {
+    for (const dir of directories)
+      rmSync(dir, { recursive: true, force: true });
+  }
 }
