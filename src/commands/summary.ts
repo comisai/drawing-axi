@@ -2630,6 +2630,16 @@ export async function summary(input: CommandInput): Promise<string> {
   };
   // Kept for the saved copy: bill files a colour by them.
   const evidence = new Map<Row, Json>();
+  // Filing a selector later must not turn a directly measured size into
+  // a guess about its other runs. A missing or different size vetoes it.
+  const directSizes = new Map<string, string | null>();
+  for (const run of [...rows(measureDoc, 'runs'), ...planRuns]) {
+    const group = text(run.group);
+    if (isAssigned(group)) continue;
+    const size = run.basis === 'label' && run.label ? text(run.size) : null;
+    const prior = directSizes.get(group);
+    directSizes.set(group, prior === undefined || prior === size ? size : null);
+  }
   // The system a band colour's own labels name, as `layers --by fill` gives
   // it in `named`: evidence for whoever files the colour, not an assignment.
   const labelsNameOf = (selector: string): string =>
@@ -2719,7 +2729,9 @@ export async function summary(input: CommandInput): Promise<string> {
         legend: false,
         ...warning,
       };
+      const direct = directSizes.get(text(g.group));
       evidence.set(row, {
+        ...(direct ? { direct_size: direct } : {}),
         ...(named.get(text(g.group))?.styleRemainder
           ? { style_remainder: true }
           : {}),

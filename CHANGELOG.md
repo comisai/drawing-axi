@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1
+
+- Keep directly labelled sizes when filing unlisted selectors. Mixed or incomplete evidence and netted detail deductions remain unsized.
+
 ## 0.7.0
 
 ### Drawing evidence
