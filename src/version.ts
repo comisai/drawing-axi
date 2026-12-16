@@ -1,2 +1,2 @@
 // Kept equal to package.json by test/unit/version.test.ts.
-export const VERSION = '0.8.1';
+export const VERSION = '0.9.0';
