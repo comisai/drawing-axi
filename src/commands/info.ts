@@ -91,6 +91,15 @@ export function info(input: CommandInput): string {
     notes.push(
       'This page is a picture, such as a scan: it holds no lines to measure. Ask for the PDF plotted from the CAD file.',
     );
+  // Real text over the pictures: no scan, but a plot that draws some of its
+  // lines, often the coloured ones, as tiles of pixels.
+  else if (
+    pictured &&
+    sheet.labels.filter((l) => l.source === 'text').length >= 20
+  )
+    notes.push(
+      `Pictures cover ${percent(sheet.pictureShare)} of this page under real text: it is a plot, not a scan, that draws some lines, such as coloured pipes, as pixels. \`render --region <x0,y0,x1,y1> --zoom <n>\` shows them sharply. To move or delete one, \`edit\` clears its colour from the pictures in a region with erase_ink and draws the new line over them. Lines of pixels are not measured: for their lengths, ask for the DWG.`,
+    );
   else if (pictured)
     notes.push(
       `Pictures cover ${percent(sheet.pictureShare)} of this page: the drawing is a picture. A pipe drawn in a picture is not a line, so it is not measured. \`render\` draws the pictures, and \`render --region <x0,y0,x1,y1> --zoom <n>\` reads part of one sharply. Ask for the PDF plotted from the CAD file, not a print of it.`,

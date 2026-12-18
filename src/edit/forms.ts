@@ -41,6 +41,45 @@ function isSpace(c: number | undefined): boolean {
 }
 
 /**
+ * The names an operator at `i` may be given. A comment may stand between the
+ * two, and a `%` can also be a letter of a string, so each way to read the
+ * bytes gives a name: one too many only makes a form look more shared.
+ */
+function namesBefore(data: Uint8Array, i: number): Set<string> {
+  const found = new Set<string>();
+  const starts = [i - 1];
+  const seen = new Set(starts);
+  for (let p = starts.pop(); p !== undefined; p = starts.pop()) {
+    let line = false;
+    while (p >= 0 && SPACE[data[p] as number]) {
+      if (data[p] === 10 || data[p] === 13) line = true;
+      p--;
+    }
+    if (p < 0) continue;
+    const end = p + 1;
+    let q = p;
+    while (q >= 0 && !SPACE[data[q] as number] && !DELIMITER[data[q] as number])
+      q--;
+    if (q >= 0 && data[q] === 0x2f && end < i) {
+      const raw = Buffer.from(data.subarray(q + 1, end)).toString('latin1');
+      found.add(
+        raw.replace(/#([0-9a-fA-F]{2})/g, (_, h: string) =>
+          String.fromCharCode(Number.parseInt(h, 16)),
+        ),
+      );
+    }
+    if (!line) continue;
+    // The line above may end in a comment that starts at any of its `%`.
+    for (let k = p; k >= 0 && data[k] !== 10 && data[k] !== 13; k--)
+      if (data[k] === 0x25 && !seen.has(k - 1)) {
+        seen.add(k - 1);
+        starts.push(k - 1);
+      }
+  }
+  return found;
+}
+
+/**
  * How often each name is drawn with `Do` in some content. A scan of the
  * bytes: a `Do` inside a string, a comment or an inline image counts too,
  * which only ever makes a form look more shared than it is, never less.
@@ -51,33 +90,29 @@ function doNames(data: Uint8Array): Map<string, number> {
     if (data[i + 1] !== 0x6f) continue;
     const after = data[i + 2];
     if (after !== undefined && !SPACE[after] && !DELIMITER[after]) continue;
-    let p = i - 1;
-    if (p < 0 || !SPACE[data[p] as number]) continue;
-    while (p >= 0 && SPACE[data[p] as number]) p--;
-    const end = p + 1;
-    while (p >= 0 && !SPACE[data[p] as number] && !DELIMITER[data[p] as number])
-      p--;
-    if (p < 0 || data[p] !== 0x2f) continue;
-    const raw = Buffer.from(data.subarray(p + 1, end)).toString('latin1');
-    const name = raw.replace(/#([0-9a-fA-F]{2})/g, (_, h: string) =>
-      String.fromCharCode(Number.parseInt(h, 16)),
-    );
-    names.set(name, (names.get(name) ?? 0) + 1);
+    for (const name of namesBefore(data, i))
+      names.set(name, (names.get(name) ?? 0) + 1);
   }
   return names;
 }
 
-const isForm = (s: Stream): boolean => {
-  const subtype = s.dict.get('Subtype');
-  return subtype instanceof Name && subtype.name === 'Form';
+const isA = (doc: PdfDocument, s: Stream, kind: 'Form' | 'Image'): boolean => {
+  const subtype = doc.resolve(s.dict.get('Subtype') ?? null);
+  return subtype instanceof Name && subtype.name === kind;
 };
 
 export interface FormUse {
-  /** How many times each form object is drawn in the whole file, at most 2. */
+  /** How many times each form or picture is drawn in the whole file, at most 2. */
   drawn: Map<number, number>;
   /** How many references to each object the file holds. */
   refs: Map<number, number>;
+  /** Objects named anywhere else than in resources whose drawings were followed. */
+  loose: Set<number>;
 }
+
+/** Whether a picture is drawn in one place alone, and used for nothing else. */
+export const drawnOnce = (uses: FormUse, object: number): boolean =>
+  !uses.loose.has(object) && (uses.drawn.get(object) ?? 0) === 1;
 
 /**
  * Where the file uses its forms: every page's content and every comment's
@@ -96,20 +131,59 @@ export function formUse(doc: PdfDocument): FormUse {
     }
     return found;
   };
+  const repeated = new Set<Stream>();
+  const followed = new Set<Dict>();
+  /** What lies deeper in forms than is followed, and what it is read with. */
+  const below: Obj[] = [];
+  /** What a pattern repeats, a font's letters draw and a soft mask shows. */
+  const visitUnnamed = (resources: Dict, depth: number): void => {
+    /** Each drawing, and the resources it is read with when it has none. */
+    const drawings: Array<[Obj, Dict]> = [];
+    for (const pattern of doc.dict(resources.get('Pattern'))?.values() ?? [])
+      drawings.push([pattern, resources]);
+    for (const entry of doc.dict(resources.get('Font'))?.values() ?? []) {
+      const font = doc.dict(entry);
+      const own = doc.dict(font?.get('Resources')) ?? resources;
+      for (const letter of doc.dict(font?.get('CharProcs'))?.values() ?? [])
+        drawings.push([letter, own]);
+    }
+    for (const state of doc.dict(resources.get('ExtGState'))?.values() ?? []) {
+      const group = doc.dict(doc.dict(state)?.get('SMask'))?.get('G');
+      if (group) drawings.push([group, resources]);
+    }
+    for (const [drawing, around] of drawings) {
+      const stream = doc.resolve(drawing);
+      if (!(stream instanceof Stream) || repeated.has(stream)) continue;
+      repeated.add(stream);
+      if (depth < MAX_DEPTH)
+        visit(
+          stream,
+          doc.dict(stream.dict.get('Resources')) ?? around,
+          2,
+          depth + 1,
+        );
+      else below.push(stream, around);
+    }
+  };
   const visit = (
     content: Stream | Uint8Array,
     resources: Dict,
     times: number,
     depth: number,
   ): void => {
+    visitUnnamed(resources, depth);
     const xobjects = doc.dict(resources.get('XObject'));
     if (!xobjects) return;
+    followed.add(xobjects);
     for (const [name, count] of namesIn(content)) {
       const named = xobjects.get(name);
       if (!(named instanceof Ref)) continue;
       const form = doc.resolve(named);
-      if (!(form instanceof Stream) || !isForm(form)) continue;
+      if (!(form instanceof Stream)) continue;
       const was = drawn.get(named.num) ?? 0;
+      if (isA(doc, form, 'Image'))
+        drawn.set(named.num, Math.min(2, was + times * count));
+      if (!isA(doc, form, 'Form')) continue;
       // Already drawn twice: its forms were counted at least twice as well.
       if (was >= 2) continue;
       const more = Math.min(2, times * count);
@@ -121,6 +195,7 @@ export function formUse(doc: PdfDocument): FormUse {
           more,
           depth + 1,
         );
+      else below.push(form, resources);
     }
   };
   for (const page of doc.pages()) {
@@ -148,15 +223,17 @@ export function formUse(doc: PdfDocument): FormUse {
   }
   // Every reference the reachable objects hold, as the writer walks them.
   const refs = new Map<number, number>();
+  const loose = new Set<number>();
   const seen = new Set<number>();
   const stack: number[] = [];
-  const count = (o: Obj): void => {
+  const count = (o: Obj, known = false): void => {
     if (o instanceof Ref) {
+      if (!known) loose.add(o.num);
       refs.set(o.num, (refs.get(o.num) ?? 0) + 1);
       if (!seen.has(o.num)) stack.push(o.num);
     } else if (Array.isArray(o)) for (const v of o) count(v);
     else if (o instanceof Stream) count(o.dict);
-    else if (isDict(o)) for (const v of o.values()) count(v);
+    else if (isDict(o)) for (const v of o.values()) count(v, followed.has(o));
   };
   for (const key of ['Root', 'Info']) {
     const r = doc.trailer.get(key);
@@ -168,7 +245,23 @@ export function formUse(doc: PdfDocument): FormUse {
     seen.add(num);
     count(doc.resolve(new Ref(num, 0)));
   }
-  return { drawn, refs };
+  // Whatever the forms not followed can reach may be drawn by them.
+  const reached = new Set<Obj>();
+  while (below.length) {
+    const o = below.pop() as Obj;
+    if (o instanceof Ref) {
+      if (loose.has(o.num) && reached.has(doc.resolve(o))) continue;
+      loose.add(o.num);
+      below.push(doc.resolve(o));
+      continue;
+    }
+    if (o === null || typeof o !== 'object' || reached.has(o)) continue;
+    reached.add(o);
+    if (Array.isArray(o)) below.push(...o);
+    else if (o instanceof Stream) below.push(o.dict);
+    else if (isDict(o)) below.push(...o.values());
+  }
+  return { drawn, refs, loose };
 }
 
 /** `resources` with more forms named, as a new direct dictionary. */

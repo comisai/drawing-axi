@@ -225,7 +225,10 @@ export function decodeStream(
   let out = data;
   filters.forEach((filter, i) => {
     const p = resolve(parmsList[i] ?? null);
-    const parms = isDict(p) ? p : null;
+    // Its values may be objects of their own.
+    const parms = isDict(p)
+      ? new Map([...p].map(([key, value]) => [key, resolve(value)]))
+      : null;
     switch (filter.name) {
       case 'FlateDecode':
       case 'Fl':

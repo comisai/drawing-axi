@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path';
 import type { CommandInput } from '../cli/table.ts';
 import { plan, readTraced, verify } from '../edit/apply.ts';
 import { editCheck } from '../edit/check.ts';
+import { pictureHint } from '../edit/ink.ts';
 import { type Area, invalid, readAreas, readOps } from '../edit/ops.ts';
 import { boundsOf } from '../edit/select.ts';
 import { AxiError, usage } from '../errors.ts';
@@ -130,9 +131,25 @@ export function edit(input: CommandInput): string {
       now,
     });
     if (keep) onSheet(keep.areas, traced.sheet);
-    result = plan(doc, page, traced, ops);
+    const remaining = () =>
+      deadline === undefined ? Number.POSITIVE_INFINITY : deadline - now();
+    try {
+      result = plan(doc, page, traced, ops, remaining);
+    } catch (error) {
+      if (!(error instanceof AxiError) || error.code !== 'no_target')
+        throw error;
+      const hint = pictureHint(traced.sheet, ops[Number(error.fields.op) - 1]);
+      throw new AxiError(error.code, `${error.message}${hint}`, error.fields);
+    }
     written = rewrite(doc, result.changes).bytes;
-    checked = verify(traced, written, pageNo - 1, result, pages.length);
+    checked = verify(
+      traced,
+      written,
+      pageNo - 1,
+      result,
+      pages.length,
+      remaining,
+    );
     if (input.values.check === true || preview || expected)
       check = editCheck(
         traced.sheet,

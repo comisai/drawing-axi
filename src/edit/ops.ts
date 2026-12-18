@@ -142,6 +142,17 @@ export type Op =
       region: Region;
     }
   | {
+      /**
+       * Every pixel of one colour inside a region, in the pictures the sheet
+       * draws: some exports draw a whole system as pictures, not lines.
+       */
+      op: 'erase_ink';
+      color: number;
+      region: Region;
+      /** How far a pixel's colour may be from `color`, 0 to 255. */
+      within: number;
+    }
+  | {
       op: 'remove_annotations';
       subtypes?: string[];
       color?: number;
@@ -159,6 +170,7 @@ export const OP_NAMES = [
   'add_arrow',
   'add_cloud',
   'delete_markup',
+  'erase_ink',
   'highlight_text',
   'remove_annotations',
 ] as const;
@@ -655,6 +667,29 @@ function checkOp(item: unknown, field: string): Op {
         op: kind,
         color: color(item.color, `${field}.color`),
         region: region(item.region, `${field}.region`),
+      };
+    }
+    case 'erase_ink': {
+      only(item, ['op', 'color', 'region', 'within'], field);
+      if (item.color === undefined || item.region === undefined)
+        throw invalid(
+          field,
+          'needs color (the ink, as a render shows it) and region [x0, y0, x1, y1] or points around it.',
+        );
+      const ink = color(item.color, `${field}.color`);
+      if ([16, 8, 0].every((sh) => ((ink >> sh) & 255) > 224))
+        throw invalid(`${field}.color`, 'is white or close to it, not ink.');
+      const where = region(item.region, `${field}.region`);
+      if (flat(where))
+        throw invalid(`${field}.region`, 'must enclose some area.');
+      return {
+        op: kind,
+        color: ink,
+        region: where,
+        within:
+          item.within === undefined
+            ? 60
+            : positive(item.within, `${field}.within`, 128),
       };
     }
     case 'highlight_text': {

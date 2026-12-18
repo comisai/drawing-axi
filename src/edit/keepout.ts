@@ -3,6 +3,7 @@
 // and areas only. What an area is (a wall, a door, a machine) is the caller's
 // to decide.
 
+import { MAX_PICTURES } from '../drawing/extract.ts';
 import {
   BAND,
   colorHex,
@@ -69,6 +70,8 @@ export interface CrossRow {
 
 export interface KeepOutReport {
   summary: string;
+  /** Only when a picture lies on an area: what this report cannot see. */
+  pictures?: string;
   /** What made an unchanged line one run, and a run. */
   settings: string;
   areas: AreaRow[];
@@ -942,8 +945,28 @@ export function keepOutReport(keep: KeepOut, changes: Changes): KeepOutReport {
         ),
       });
   }
+  const { pictures } = changes.after;
+  const under = keep.areas.filter((area) => {
+    const [x0, y0, x1, y1] = boundsOf(area.region);
+    return pictures.some(
+      (p) => p.x0 < x1 && p.x1 > x0 && p.y0 < y1 && p.y1 > y0,
+    );
+  });
   return {
     summary: summaryOf(areas, paths),
+    ...(pictures.length >= MAX_PICTURES
+      ? {
+          pictures: `the sheet draws ${MAX_PICTURES} pictures or more, and not all were read, so one may lie on any area: a pipe drawn in a picture is not a line, so it is not counted here. Render each area to see it`,
+        }
+      : under.length
+        ? {
+            pictures: `a picture lies on ${listed(
+              under.map((area) => area.name),
+              MOST_NAMES,
+              ', ',
+            )}: a pipe drawn in a picture is not a line, so it is not counted here. Render the area to see it`,
+          }
+        : {}),
     settings: `unchanged pieces up to ${mm(keep.gap)} mm apart on paper are one run; a line under ${mm(keep.min)} mm is counted in short_lines`,
     areas: areas.map(({ held: _, ...row }) => row),
     paths,

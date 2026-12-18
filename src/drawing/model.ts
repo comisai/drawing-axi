@@ -104,6 +104,12 @@ export interface Box {
   y1: number;
 }
 
+/** A clip's outline: each ring as x, y, x, y, and how its inside is told. */
+export interface ClipShape {
+  rings: ReadonlyArray<readonly number[]>;
+  evenOdd: boolean;
+}
+
 /** Where a picture is drawn, and what draws it. */
 export interface Picture extends Box {
   /**
@@ -113,6 +119,10 @@ export interface Picture extends Box {
    */
   object?: number;
   matrix?: number[];
+  /** The box it is cut to, by the sheet's edge or a clip, when one cuts it. */
+  clip?: readonly [number, number, number, number];
+  /** The clips it is drawn under that are no upright box. */
+  shapes?: readonly ClipShape[];
   /**
    * The one colour a picture the size of a legend sample is drawn in, as
    * 0xRRGGBB: some exports draw a legend's samples as pictures of a pipe.

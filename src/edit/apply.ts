@@ -32,7 +32,7 @@ import {
   type Obj,
   type PdfString,
   Ref,
-  type Stream,
+  Stream,
 } from '../pdf/objects.ts';
 import {
   NewStream,
@@ -66,12 +66,22 @@ import {
 } from './content.ts';
 import { type OffsetPoint, offsetTracks } from './curve.ts';
 import {
+  drawnOnce,
+  formUse,
   orderEdits,
   type PlacedEdit,
   splice,
   withForms,
   writeForms,
 } from './forms.ts';
+import {
+  alphaOf,
+  type InkChange,
+  MAX_INK_PIXELS,
+  PictureInk,
+  written as pictureObjects,
+  pixelsOf,
+} from './ink.ts';
 import type { Op, Pt, Region } from './ops.ts';
 import {
   across,
@@ -305,6 +315,8 @@ interface Expect {
   highlights: Array<{ op: number; num: number }>;
   /** Labels that came from removed comments. */
   goneLabels: Set<Label>;
+  /** Pictures an operation cleared ink from, and how they must read. */
+  ink: Array<InkChange & { op: number }>;
 }
 
 /** A line `add_polyline` or `reroute` draws, for the check. */
@@ -426,6 +438,7 @@ export function plan(
   page: Page,
   traced: Traced,
   ops: readonly Op[],
+  remaining: () => number = () => Number.POSITIVE_INFINITY,
 ): Plan {
   const { sheet } = traced;
   const done: Done[] = [];
@@ -447,6 +460,7 @@ export function plan(
     annotsBefore: 0,
     highlights: [],
     goneLabels: new Set(),
+    ink: [],
   };
   const edited = new Set<Label>();
   const styles = new Set<string>();
@@ -505,6 +519,10 @@ export function plan(
     pieces: number;
     labels: number;
   }> = [];
+  const ink = new PictureInk(doc, sheet, remaining);
+  /** The first operation that changes each picture. */
+  const inkOps = new Map<number, number>();
+  let uses: ReturnType<typeof formUse> | undefined;
 
   const removePieces = (
     index: number,
@@ -1508,6 +1526,59 @@ export function plan(
         });
         break;
       }
+      case 'erase_ink': {
+        const { pictures, pixels } = ink.inside(op.region);
+        if (pixels > MAX_INK_PIXELS)
+          throw fail(
+            index,
+            'not_editable',
+            `the region meets ${pictures.length} pictures with ${pixels} pixels together; the limit is ${MAX_INK_PIXELS}. Give a smaller region.`,
+          );
+        const before = new Set(ink.changes.keys());
+        const took = ink.erase(
+          op.region,
+          op.color,
+          op.within,
+          (object) => {
+            uses ??= formUse(doc);
+            return (
+              !drawnOnce(uses, object) ||
+              sheet.pictures.filter((p) => p.object === object).length > 1
+            );
+          },
+          (why) => fail(index, 'not_editable', why),
+        );
+        const unread = took.unread
+          ? ` ${took.unread} picture${took.unread === 1 ? '' : 's'} there could not be read.`
+          : '';
+        if (!took.pixels)
+          throw fail(
+            index,
+            'no_target',
+            `${pictures.length ? `the pictures in the region hold no ${colorHex(op.color)} ink` : 'no picture is drawn in the region'}.${took.seen.length ? ` They hold ${took.seen.map(colorHex).join(', ')}.` : ''}${unread} Ink drawn as lines is deleted with delete_run or delete_markup.`,
+          );
+        for (const object of ink.changes.keys())
+          if (!before.has(object)) inkOps.set(object, index);
+        const boxOf = (b: [number, number, number, number]) =>
+          b.map(Math.round).join(',');
+        const shown = took.pieces.slice(0, 8).map(boxOf).join(' and ');
+        const more = took.pieces.length - 8;
+        done.push({
+          op: index,
+          kind: op.op,
+          did: `cleared the ${colorHex(op.color)} ink in the region from ${took.pictures} picture${took.pictures === 1 ? '' : 's'}: ${took.pieces.length} piece${took.pieces.length === 1 ? '' : 's'} at ${shown}${more > 0 ? ` and ${more} smaller` : ''}, about ${took.width.toFixed(2)} pt wide; ${
+            took.cuts.length
+              ? `it goes on past the region at ${took.cuts
+                  .slice(0, 12)
+                  .map((c) => pt(...c))
+                  .join(
+                    ' and ',
+                  )}${took.cuts.length > 12 ? ` and ${took.cuts.length - 12} more places` : ''}`
+              : 'none of it goes on past the region'
+          }.${unread}`,
+        });
+        break;
+      }
       case 'reroute': {
         const like: Pt = op.like ??
           op.at ?? [
@@ -1754,6 +1825,13 @@ export function plan(
     pageDict ??= new Map(page.dict);
     pageDict.set('Resources', withForms(doc, page.resources, pageNames));
   }
+  // Pictures an operation cleared ink from, each under its own number.
+  for (const change of ink.changes.values()) {
+    const made = pictureObjects(doc, change, maxNum + 1);
+    if (made.mask) changes.set(++maxNum, made.mask);
+    changes.set(change.object, made.picture);
+    expect.ink.push({ ...change, op: inkOps.get(change.object) ?? 0 });
+  }
   // Content: byte edits, then the additions after everything else.
   orderEdits(content, 0, edits);
   const shared = otherPagesUsing(doc, page, parts);
@@ -1798,7 +1876,9 @@ export function plan(
         Buffer.from(`\nQ\n${additions.join('\n')}\n`, 'latin1'),
       ),
     );
-    const own = contents ?? parts.map((p) => new Ref(p.num, 0));
+    const own =
+      contents ??
+      parts.map((p) => new Ref(p.num, doc.verbatim(p.num)?.gen ?? 0));
     contents = [new Ref(before, 0), ...own, new Ref(after, 0)];
   }
   if (contents) {
@@ -2488,6 +2568,7 @@ export function verify(
   pageIndex: number,
   p: Plan,
   pagesBefore: number,
+  remaining: () => number = () => Number.POSITIVE_INFINITY,
 ): Checked {
   const problems: string[] = [];
   let doc: PdfDocument;
@@ -2770,6 +2851,29 @@ export function verify(
         `operation ${op + 1}: the added line is not on the sheet after writing`,
       );
   }
+  // Each changed picture reads as the plan left it, and every picture is
+  // drawn where it was.
+  for (const e of p.expect.ink) {
+    const stream = doc.resolve(new Ref(e.object, 0));
+    const now =
+      stream instanceof Stream ? pixelsOf(doc, stream, remaining()) : null;
+    const alpha =
+      stream instanceof Stream ? alphaOf(doc, stream, remaining()) : null;
+    if (
+      !now ||
+      now.width !== e.pixels.width ||
+      Buffer.compare(now.rgb, e.pixels.rgb) ||
+      !alpha ||
+      Buffer.compare(alpha, e.alpha)
+    )
+      problems.push(
+        `operation ${e.op + 1}: a picture does not read as the edit left it`,
+      );
+  }
+  const placed = (s: Sheet) =>
+    s.pictures.map((o) => `${o.object}|${o.matrix?.join(',')}`).join(' ');
+  if (placed(sheet) !== placed(was))
+    problems.push('a picture is gone or was moved');
   const annotsAfter = doc.array(doc.pages()[pageIndex]?.dict.get('Annots'));
   if (
     annotsAfter.length !==
