@@ -67,13 +67,13 @@ function doNames(data: Uint8Array): Map<string, number> {
   return names;
 }
 
-const isForm = (s: Stream): boolean => {
+const isA = (s: Stream, kind: 'Form' | 'Image'): boolean => {
   const subtype = s.dict.get('Subtype');
-  return subtype instanceof Name && subtype.name === 'Form';
+  return subtype instanceof Name && subtype.name === kind;
 };
 
 export interface FormUse {
-  /** How many times each form object is drawn in the whole file, at most 2. */
+  /** How many times each form or picture is drawn in the whole file, at most 2. */
   drawn: Map<number, number>;
   /** How many references to each object the file holds. */
   refs: Map<number, number>;
@@ -108,8 +108,11 @@ export function formUse(doc: PdfDocument): FormUse {
       const named = xobjects.get(name);
       if (!(named instanceof Ref)) continue;
       const form = doc.resolve(named);
-      if (!(form instanceof Stream) || !isForm(form)) continue;
+      if (!(form instanceof Stream)) continue;
       const was = drawn.get(named.num) ?? 0;
+      if (isA(form, 'Image'))
+        drawn.set(named.num, Math.min(2, was + times * count));
+      if (!isA(form, 'Form')) continue;
       // Already drawn twice: its forms were counted at least twice as well.
       if (was >= 2) continue;
       const more = Math.min(2, times * count);

@@ -94,6 +94,8 @@ interface Scope {
   added: Draft[];
   deleted: Draft[];
   arrows: ArrowChange[];
+  /** The colours cleared from the pictures inside it. */
+  ink: number[];
 }
 
 interface Draft {
@@ -141,13 +143,16 @@ function whereOf(region: Region): string {
 
 function scopesOf(ops: readonly Op[]): Scope[] {
   const out: Scope[] = [];
-  const seen = new Set<string>();
-  const add = (kind: Scope['kind'], region: Region) => {
+  const seen = new Map<string, Scope>();
+  const add = (kind: Scope['kind'], region: Region, ink?: number) => {
     const where = whereOf(region);
     const key = `${kind}|${where}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({
+    const known = seen.get(key);
+    if (known) {
+      if (ink !== undefined) known.ink.push(ink);
+      return;
+    }
+    const scope: Scope = {
       kind,
       region,
       where,
@@ -156,9 +161,13 @@ function scopesOf(ops: readonly Op[]): Scope[] {
       added: [],
       deleted: [],
       arrows: [],
-    });
+      ink: ink === undefined ? [] : [ink],
+    };
+    seen.set(key, scope);
+    out.push(scope);
   };
   for (const op of ops) {
+    if (op.op === 'erase_ink') add('region', op.region, op.color);
     if (op.op === 'add_cloud') add('cloud', op.points);
     if (
       (op.op === 'set_text' ||
@@ -631,6 +640,7 @@ function summaryOf(
   added: readonly unknown[],
   deleted: readonly unknown[],
   arrows: readonly unknown[],
+  ink: readonly number[],
 ): string {
   const parts: string[] = [];
   if (labels.length) parts.push(plural(labels.length, 'label'));
@@ -638,6 +648,8 @@ function summaryOf(
   if (added.length) parts.push(`${plural(added.length, 'line')} added`);
   if (deleted.length) parts.push(`${plural(deleted.length, 'line')} deleted`);
   if (arrows.length) parts.push(`${plural(arrows.length, 'arrow')} added`);
+  if (ink.length)
+    parts.push(`${ink.map(colorHex).join(' and ')} ink cleared from pictures`);
   return parts.join(', ') || 'none';
 }
 
@@ -647,6 +659,7 @@ function bucket(
   added: readonly Draft[],
   deleted: readonly Draft[],
   arrows: ArrowChange[],
+  ink: readonly number[] = [],
 ): CheckBucket {
   const addedLines = linesOf(added);
   const deletedLines = linesOf(deleted);
@@ -654,7 +667,7 @@ function bucket(
   widths.sort((a, b) => a.at.localeCompare(b.at));
   arrows.sort((a, b) => `${a.to}|${a.from}`.localeCompare(`${b.to}|${b.from}`));
   return {
-    summary: summaryOf(labels, widths, addedLines, deletedLines, arrows),
+    summary: summaryOf(labels, widths, addedLines, deletedLines, arrows, ink),
     labels,
     widths,
     added: addedLines,
@@ -779,6 +792,7 @@ export function editCheck(
         scope.added,
         scope.deleted,
         scope.arrows,
+        scope.ink,
       ),
     })),
     outside: bucket(

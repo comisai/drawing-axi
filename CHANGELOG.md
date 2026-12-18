@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0
+
+- `edit` has a new operation, `erase_ink`. It clears one colour inside a region from the pictures a sheet draws, for exports that draw a whole system as coloured pixels and not as lines. Every other pixel stays, a line of another colour that the ink crossed is closed again, and the re-read checks both.
+- `info` says when a page of pictures is a plot with real text, not a scan, and that `edit` can clear a line from it.
+- An operation that finds no line where a picture is drawn says so and names `erase_ink`. `--keep-out` says when a picture lies on an area, because it reads lines only.
+
 ## 0.8.1
 
 - Keep directly labelled sizes when filing unlisted selectors. Mixed or incomplete evidence and netted detail deductions remain unsized.

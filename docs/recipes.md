@@ -497,9 +497,20 @@ drawing-axi edit plan.pdf --ops ops.json --out edited.pdf --expect-sha256 "$DIGE
 
 `ops.json` is a list of operations, or `{"ops": [...]}`. Places are sheet points. A region is a box or a polygon, such as a revision cloud's corners.
 
-Name a region on `restyle_run`, `delete_run`, `reroute`, `delete_markup` or `remove_annotations`, or draw an `add_cloud`, so the check can group the work. For each of those places, `check.regions` lists labels whose text changed (`old` and `new`), pipes whose outline gap changed (`old_gap` and `new_gap`, in points), lines added and deleted, and flow arrows added. `check.outside` lists any of those that fall in no named region or cloud. `summary` is `none` when that place has nothing of the kind. A removed label has `new` `none`. An added label has `old` `none`. A curve is one line; `points` is how many vertices it has. A line that only crosses another does not count as that line, so a reroute still lists each outline it removed and each straight run it added. An arrow's `to` is its tip and `from` is the middle of its base.
+Name a region on `restyle_run`, `delete_run`, `reroute`, `delete_markup`, `erase_ink` or `remove_annotations`, or draw an `add_cloud`, so the check can group the work. For each of those places, `check.regions` lists labels whose text changed (`old` and `new`), pipes whose outline gap changed (`old_gap` and `new_gap`, in points), lines added and deleted, and flow arrows added. `check.outside` lists any of those that fall in no named region or cloud. `summary` is `none` when that place has nothing of the kind. A removed label has `new` `none`. An added label has `old` `none`. A curve is one line; `points` is how many vertices it has. A line that only crosses another does not count as that line, so a reroute still lists each outline it removed and each straight run it added. An arrow's `to` is its tip and `from` is the middle of its base.
 
 When the outside summary is not `none`, the edit changed the sheet beyond the regions and clouds you named. Fix that before treating the file as done.
+
+Some exports draw a whole system as pictures: `info` counts them under `pictures`, `render` shows the pipe, and `delete_run` finds no line there. Move such a pipe in one edit: clear its colour from the old route, then draw the new one.
+
+```json
+[
+  {"op": "erase_ink", "color": "#00c8ff", "region": [[300, 110], [520, 110], [520, 130], [300, 130]]},
+  {"op": "add_polyline", "points": [[300, 120], [300, 180], [520, 180], [520, 120]], "color": "#00c8ff", "width_pt": 0.5}
+]
+```
+
+Keep the region close around the old route: every pixel of that colour inside it goes, other pipes of the same system too. The result names each piece cleared, how wide the ink was, which is the width to draw the new line with, and where the ink goes on past the region, which is where the new line joins. The colour and places come from a sharp `render --region`; a wrong colour is refused with the colours that are there. `--keep-out` reads lines, not pictures, and says so when a picture lies on an area.
 
 To test a new path against walls, doors or fixtures, list them once as `[{"name": "shaft", "region": [300, 120, 340, 180]}]` (a box or points, with `holes` for a part such as a door) and pass `--keep-out areas.json` with `--check` on every try, in place of a script of your own. An area is clear when `after_pt` and `unchanged_pt` are 0 and `enters` is `none`; `crosses` names the unchanged runs the new path crosses that the old run did not.
 

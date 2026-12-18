@@ -71,14 +71,14 @@ const int = (o: Obj | undefined): number =>
   typeof o === 'number' && Number.isInteger(o) ? o : 0;
 
 /** How the samples of a picture make a colour. */
-type Colours =
+export type Colours =
   | { kind: 'grey' }
   | { kind: 'rgb' }
   | { kind: 'cmyk' }
   | { kind: 'palette'; base: 'grey' | 'rgb' | 'cmyk'; table: Uint8Array };
 
 /** The colour space a picture names, or null when it is not drawn here. */
-function coloursOf(doc: PdfDocument, space: Obj): Colours | null {
+export function coloursOf(doc: PdfDocument, space: Obj): Colours | null {
   const o = doc.resolve(space);
   if (o instanceof Name) {
     if (['DeviceGray', 'G', 'CalGray'].includes(o.name))
@@ -120,12 +120,122 @@ function coloursOf(doc: PdfDocument, space: Obj): Colours | null {
 }
 
 /** The filters a stream names, in order. */
-function filtersOf(doc: PdfDocument, dict: Dict): string[] {
+export function filtersOf(doc: PdfDocument, dict: Dict): string[] {
   const o = doc.resolve(dict.get('Filter') ?? dict.get('F') ?? null);
   return (Array.isArray(o) ? o : [o])
     .map((f) => doc.resolve(f))
     .filter((f): f is Name => f instanceof Name)
     .map((f) => f.name);
+}
+
+/**
+ * Reads a picture's plain samples: `sample` gives sample `k` of row `r`
+ * scaled to 0..255, a palette index as it is; `colour` writes the red, green
+ * and blue of one pixel. Null when the picture holds fewer than `rows` rows,
+ * or samples of a size no picture has.
+ */
+function samplesOf(
+  doc: PdfDocument,
+  stream: Stream,
+  space: Colours,
+  width: number,
+  rows: number,
+  bits: number,
+): {
+  sample: (r: number, k: number) => number;
+  colour: (r: number, col: number, to: Uint8Array, at: number) => void;
+  inverted: boolean;
+} | null {
+  if (![1, 2, 4, 8, 16].includes(bits)) return null;
+  const { dict } = stream;
+  const inks =
+    space.kind === 'palette' || space.kind === 'grey'
+      ? 1
+      : space.kind === 'rgb'
+        ? 3
+        : 4;
+  const stride = Math.ceil((width * inks * bits) / 8);
+  const data = doc.streamBytes(stream);
+  if (data.length < stride * rows) return null;
+  const decode = doc.numbers(dict.get('Decode') ?? dict.get('D'));
+  const inverted =
+    decode.length >= 2 && (decode[0] as number) > (decode[1] as number);
+  const top = (1 << bits) - 1;
+  const sample = (r: number, k: number): number => {
+    const at = r * stride;
+    if (bits === 8) return data[at + k] as number;
+    if (bits === 16) return data[at + k * 2] as number;
+    const bit = k * bits;
+    const byte = data[at + (bit >> 3)] as number;
+    const v = (byte >> (8 - bits - (bit & 7))) & top;
+    return space.kind === 'palette' ? v : Math.round((v * 255) / top);
+  };
+  const cmyk = (
+    c: number,
+    mm: number,
+    y: number,
+    k: number,
+    to: Uint8Array,
+    at: number,
+  ) => {
+    to[at] = 255 - Math.min(255, c + k);
+    to[at + 1] = 255 - Math.min(255, mm + k);
+    to[at + 2] = 255 - Math.min(255, y + k);
+  };
+  const colour = (r: number, col: number, to: Uint8Array, at: number) => {
+    if (space.kind === 'grey') {
+      const v = sample(r, col);
+      to.fill(inverted ? 255 - v : v, at, at + 3);
+    } else if (space.kind === 'rgb') {
+      for (let i = 0; i < 3; i++) to[at + i] = sample(r, col * 3 + i);
+    } else if (space.kind === 'cmyk') {
+      cmyk(
+        sample(r, col * 4),
+        sample(r, col * 4 + 1),
+        sample(r, col * 4 + 2),
+        sample(r, col * 4 + 3),
+        to,
+        at,
+      );
+    } else {
+      const n = space.base === 'grey' ? 1 : space.base === 'rgb' ? 3 : 4;
+      const from = sample(r, col) * n;
+      const t = space.table;
+      if (space.base === 'grey') to.fill(t[from] ?? 0, at, at + 3);
+      else if (space.base === 'rgb')
+        for (let i = 0; i < 3; i++) to[at + i] = t[from + i] ?? 0;
+      else
+        cmyk(
+          t[from] ?? 0,
+          t[from + 1] ?? 0,
+          t[from + 2] ?? 0,
+          t[from + 3] ?? 0,
+          to,
+          at,
+        );
+    }
+  };
+  return { sample, colour, inverted };
+}
+
+/** A whole picture of plain samples as red, green and blue, or null. */
+export function readSamples(
+  doc: PdfDocument,
+  stream: Stream,
+  space: Colours,
+  width: number,
+  height: number,
+): Uint8Array | null {
+  const { dict } = stream;
+  const bits = int(
+    doc.resolve(dict.get('BitsPerComponent') ?? dict.get('BPC') ?? null),
+  );
+  const read = samplesOf(doc, stream, space, width, height, bits);
+  if (!read) return null;
+  const rgb = new Uint8Array(width * height * 3);
+  for (let r = 0, at = 0; r < height; r++)
+    for (let col = 0; col < width; col++, at += 3) read.colour(r, col, rgb, at);
+  return rgb;
 }
 
 /** A PNG of 8-bit samples: grey (1), grey and alpha (2), or RGB (3). */
@@ -247,14 +357,6 @@ export function drawPicture(
       : int(
           doc.resolve(dict.get('BitsPerComponent') ?? dict.get('BPC') ?? null),
         );
-    if (![1, 2, 4, 8, 16].includes(bits)) return null;
-    const inks =
-      space.kind === 'palette' || space.kind === 'grey'
-        ? 1
-        : space.kind === 'rgb'
-          ? 3
-          : 4;
-    const stride = Math.ceil((width * inks * bits) / 8);
     const window = windowOf(m, width, height, region);
     if (!window) return null;
     const { c0, c1, r0, r1 } = window;
@@ -262,74 +364,21 @@ export function drawPicture(
     const h = r1 - r0;
     const out: 1 | 2 | 3 = stencil ? 2 : space.kind === 'grey' ? 1 : 3;
     if (w * h * out > MAX_PICTURE_BYTES) return null;
-    const data = doc.streamBytes(stream);
-    if (data.length < stride * r1) return null;
-    const decode = doc.numbers(dict.get('Decode') ?? dict.get('D'));
-    const inverted =
-      decode.length >= 2 && (decode[0] as number) > (decode[1] as number);
-    const top = (1 << bits) - 1;
-    /** Sample `k` of row `r`, scaled to 0..255; a palette index as it is. */
-    const sample = (r: number, k: number): number => {
-      const at = r * stride;
-      if (bits === 8) return data[at + k] as number;
-      if (bits === 16) return data[at + k * 2] as number;
-      const bit = k * bits;
-      const byte = data[at + (bit >> 3)] as number;
-      const v = (byte >> (8 - bits - (bit & 7))) & top;
-      return space.kind === 'palette' ? v : Math.round((v * 255) / top);
-    };
-    const cmyk = (
-      c: number,
-      mm: number,
-      y: number,
-      k: number,
-      to: Uint8Array,
-      at: number,
-    ) => {
-      to[at] = 255 - Math.min(255, c + k);
-      to[at + 1] = 255 - Math.min(255, mm + k);
-      to[at + 2] = 255 - Math.min(255, y + k);
-    };
+    const read = samplesOf(doc, stream, space, width, r1, bits);
+    if (!read) return null;
     const encoded = png(w, h, out, (row, line) => {
       const r = r0 + row;
       for (let x = 0; x < w; x++) {
         const col = c0 + x;
         if (stencil) {
           // A stencil paints where its sample is 0, unless decoded the other way.
-          const painted = (sample(r, col) === 0) !== inverted;
+          const painted = (read.sample(r, col) === 0) !== read.inverted;
           line[x * 2] = 0;
           line[x * 2 + 1] = painted ? 255 : 0;
         } else if (space.kind === 'grey') {
-          const v = sample(r, col);
-          line[x] = inverted ? 255 - v : v;
-        } else if (space.kind === 'rgb') {
-          for (let i = 0; i < 3; i++) line[x * 3 + i] = sample(r, col * 3 + i);
-        } else if (space.kind === 'cmyk') {
-          cmyk(
-            sample(r, col * 4),
-            sample(r, col * 4 + 1),
-            sample(r, col * 4 + 2),
-            sample(r, col * 4 + 3),
-            line,
-            x * 3,
-          );
-        } else {
-          const n = space.base === 'grey' ? 1 : space.base === 'rgb' ? 3 : 4;
-          const at = sample(r, col) * n;
-          const t = space.table;
-          if (space.base === 'grey') line.fill(t[at] ?? 0, x * 3, x * 3 + 3);
-          else if (space.base === 'rgb')
-            for (let i = 0; i < 3; i++) line[x * 3 + i] = t[at + i] ?? 0;
-          else
-            cmyk(
-              t[at] ?? 0,
-              t[at + 1] ?? 0,
-              t[at + 2] ?? 0,
-              t[at + 3] ?? 0,
-              line,
-              x * 3,
-            );
-        }
+          const v = read.sample(r, col);
+          line[x] = read.inverted ? 255 - v : v;
+        } else read.colour(r, col, line, x * 3);
       }
     });
     if (encoded.length * 4 > MAX_PICTURE_BYTES * 3) return null;

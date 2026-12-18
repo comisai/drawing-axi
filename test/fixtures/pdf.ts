@@ -31,9 +31,14 @@ export interface PageSpec {
   /**
    * Image objects the content can draw with `/<name> Do`: the stream's
    * dictionary entries after /Type /XObject /Subtype /Image /Length, and its
-   * bytes as stored.
+   * bytes as stored. `soft` is the picture's soft mask, written the same way.
    */
-  images?: Array<{ name: string; dict: string; data: Uint8Array }>;
+  images?: Array<{
+    name: string;
+    dict: string;
+    data: Uint8Array;
+    soft?: { dict: string; data: Uint8Array };
+  }>;
 }
 
 export interface PdfOptions {
@@ -367,8 +372,17 @@ export function buildPdf(pages: PageSpec[], options: PdfOptions = {}): Buffer {
     const xobjects: string[] = [];
     for (const image of page.images ?? []) {
       const n = next++;
+      let soft = '';
+      if (image.soft) {
+        const mask = next++;
+        objects.set(mask, {
+          dict: `<< /Type /XObject /Subtype /Image /Length ${image.soft.data.length} ${image.soft.dict} >>`,
+          data: image.soft.data,
+        });
+        soft = ` /SMask ${mask} 0 R`;
+      }
       objects.set(n, {
-        dict: `<< /Type /XObject /Subtype /Image /Length ${image.data.length} ${image.dict} >>`,
+        dict: `<< /Type /XObject /Subtype /Image /Length ${image.data.length} ${image.dict}${soft} >>`,
         data: image.data,
       });
       xobjects.push(`/${image.name} ${n} 0 R`);
