@@ -30,7 +30,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     'A plain --match code can add ambiguous[] with text, count and at.',
     `Default: {${labelPage}, page: number, labels: {text: string, count: number, at: string}[]}; bill --labels takes it`,
     `--each: {${labelPage}, page: number, labels: {text: string, ${xy}, source: 'shx' | 'text' | 'note', stored?: string | null}[]}`,
-    `--sizes (takes precedence over --each): {${labelPage}, sizes: {code: string, size: string, slope: string, labels: number}[]}`,
+    `--sizes (takes precedence over --each): {${labelPage}, sizes: {code: string, size: string, slope: string, labels: number}[], duct_sizes?: {size: string, labels: number}[]}`,
     `--count: {${labelPage}, page: number, counted: string, settings: {region, exclude, source, spelling, keep_legend, same_item}, legend_box: [x0, y0, x1, y1] | null, counts: {text: string, variants: string[], size: string | null, count: number, places: [x, y][], left_out: number, outside_region?: number}[], spellings?: {text, spelling: string, count: number}[], near?: {text, near: string, count: number, at, places}[], by_variant?: {text, variant: string, count: number, shares_word: boolean, places: [x, y][]}[], sealed: string}; bill --counts takes it unchanged`,
     'The stored key is present with --each --full. It is the stored text where decoding changed it, or unreliable when the text cannot be trusted. The text_status key is present when font text could not be decoded, comes from a broken character map, or lost letters.',
   ],
@@ -46,7 +46,7 @@ export const SAVED_JSON: Readonly<Record<string, string[]>> = {
     lengthWarning,
   ],
   measure: [
-    `{file: string, page: number, scale: {${scale}, text: string}, size_labels: string, pictures?, gaps?, colours?, band_widths?, bands_left_out?, bands_note?, settings_text: string,`,
+    `{file: string, page: number, scale: {${scale}, text: string}, size_labels: string, duct_sizes?: string, pictures?, gaps?, colours?, band_widths?, bands_left_out?, bands_note?, settings_text: string,`,
     ` settings: {gap_mm, min_mm, reach_mm, reach_labels?: number, carry_chambers?: 'agree', plain_size_labels, bands: boolean, region: ${box} | null, exclude: ${box}[]},`,
     ' groups: {group: string, length_m, runs, sized_m, unsized_m, along_m, edge_pairs: number, edge_pair_labels?: {none, one, several, each_edge, outlined: number}, layers: string[]}[],',
     ' size_proposals?: {group, size, at, length_m, labels, applied}[], unsized_why?[], size_conflicts?: {group, at, length_m, given, own, labels, outcome}[],',

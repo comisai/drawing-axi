@@ -84,7 +84,14 @@ export class Content {
     | { kind: 'path'; points: Point[]; paint: string }
     | { kind: 'layer'; name: string }
     | { kind: 'end' }
-    | { kind: 'text'; text: string; x: number; y: number; size: number }
+    | {
+        kind: 'text';
+        text: string;
+        x: number;
+        y: number;
+        size: number;
+        up: boolean;
+      }
     | {
         kind: 'bezier';
         x0: number;
@@ -214,7 +221,13 @@ export class Content {
 
   /** Text in a real font (Helvetica), left end on the baseline at x, y. */
   text(text: string, x: number, y: number, size = 8): this {
-    this.ops.push({ kind: 'text', text, x, y, size });
+    this.ops.push({ kind: 'text', text, x, y, size, up: false });
+    return this;
+  }
+
+  /** The same text turned to read up the sheet, its baseline along x. */
+  textUp(text: string, x: number, y: number, size = 8): this {
+    this.ops.push({ kind: 'text', text, x, y, size, up: true });
     return this;
   }
 }
@@ -341,8 +354,9 @@ export function buildPdf(pages: PageSpec[], options: PdfOptions = {}): Buffer {
         lines.push(`${parts.join(' ')} ${op.paint}`);
       } else {
         const [px, py] = toPdf(op.x, op.y);
-        // The text runs along the sheet's x axis whatever the rotation.
-        const [qx, qy] = toPdf(op.x + 1, op.y);
+        // The text runs along the sheet's x axis, or up it, whatever the
+        // rotation.
+        const [qx, qy] = op.up ? toPdf(op.x, op.y - 1) : toPdf(op.x + 1, op.y);
         const a = (qx - px) * unit;
         const b = (qy - py) * unit;
         lines.push(

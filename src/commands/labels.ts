@@ -2,6 +2,7 @@
 // paired with their sizes.
 
 import type { CommandInput } from '../cli/table.ts';
+import { namesDuct } from '../drawing/ducts.ts';
 import {
   LEGEND_CONFIDENCE,
   type LegendEntry,
@@ -366,10 +367,34 @@ export function labels(input: CommandInput): string {
         a.size.localeCompare(b.size) ||
         a.code.localeCompare(b.code),
     );
+    // A width by a height is a duct's size on a sheet that names a duct, in a
+    // layer or a text; on any other it is an opening's, a tile's or a room's.
+    const ductSizes = new Map<string, number>();
+    if (
+      sheet.layers.some((l) => namesDuct(l.name)) ||
+      sheet.labels.some((l) => namesDuct(l.text))
+    )
+      for (const s of sizeLabels(picked, { rectangular: true }))
+        if (s.rectangular === 'size')
+          ductSizes.set(s.size, (ductSizes.get(s.size) ?? 0) + 1);
+    const ductRows = [...ductSizes]
+      .map(([size, labels]) => ({ size, labels }))
+      .sort((a, b) => b.labels - a.labels || a.size.localeCompare(b.size));
+    const ducts = ductRows.length
+      ? {
+          duct_sizes: `${ductRows
+            .slice(0, 12)
+            .map((r) => `${r.size} (${plural(r.labels, 'label')})`)
+            .join(
+              ', ',
+            )}${ductRows.length > 12 ? `, and ${ductRows.length - 12} more` : ''}. Each sizes a run only in a group whose name or layer says duct`,
+        }
+      : {};
     const saved = save(input.io, str(input.values, 'save'), {
       file: name,
       ...fontTextStatus,
       sizes: rows,
+      ...(ductRows.length ? { duct_sizes: ductRows } : {}),
     });
     return listOutput({
       key: 'sizes',
@@ -379,7 +404,7 @@ export function labels(input: CommandInput): string {
             'label',
           )}`
         : '0 labels name a pipe size',
-      head: { ...head, saved },
+      head: { ...head, ...ducts, saved },
       rows: full ? rows : rows.slice(0, limit),
       columns: ['code', 'size', 'slope', 'labels'],
       full,

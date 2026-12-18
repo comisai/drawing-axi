@@ -219,7 +219,7 @@ A size label is one that states `Ø110`, `3"` or `DN100`. A **run label** also c
 
 **How sizes are written.** Offices write one size several ways, and each is read as one size:
 - Inch: `1 1/4"`, `1-1/4"` and `1¼"` are all `1 1/4"`. A number right after a letter is part of a code: `W1-3/4"` is `3/4"` of `W`.
-- A feet-and-inches dimension, such as `24'-0"` or `3' 6 1/2"`, is a length and never a pipe size; nor is `0"`, nor a width by a height in mm such as `600mm W x 900mm H`, which sizes an opening or a duct. An inch fraction is less than one; a label such as `6/4"` states no size the grammar can read, and is left out rather than guessed. Before, `24'-0"` was read as a `0"` pipe and `1-1/4"` as `1/4"`.
+- A feet-and-inches dimension, such as `24'-0"` or `3' 6 1/2"`, is a length and never a pipe size; nor is `0"`, nor a width by a height in mm such as `600mm W x 900mm H`, which sizes an opening or a duct (see rectangular ducts below). An inch fraction is less than one; a label such as `6/4"` states no size the grammar can read, and is left out rather than guessed. Before, `24'-0"` was read as a `0"` pipe and `1-1/4"` as `1/4"`.
 - Metric: `⌀`, `∅` and `ø` are read as `Ø`. `Ø110mm`, `110mmØ` and `110 mm` are `Ø110`, the number as written. A figure in mm with no sign counts only at the start of a label or after a code (`SW-100mm`), with two or three digits: `drawn to scale, 200 mm` is a note, and `1200 mm` a dimension. `DN 100` is `DN100`.
 - **Status words.** A label may start with a word that says what is done to the pipe, not which system it is: `EX-1" CW` is cold water, existing. The default words, `EX`, `EXIST`, `E`, `NEW`, `RELOC` and `R`, are the abbreviations common on US and Australian sheets. When a status word comes before the size and a code after it, the code after it is the system; with no code after the size, the first word stays the code, as before. In `measure` and `summary`, a word that names a group, such as a group called `EX` for exhaust, is that group's code and no status word.
 
@@ -231,6 +231,13 @@ Each label gives its size to one run, the one it fits best among all groups in t
 A run takes the size most of its labels state. A run with none takes the size of the sized runs of its own group that it touches, when they agree; crossing is not touching. A band pipe takes no size, from a label or a neighbour, when the band is more than twice as wide as that size's pipe, or under 45% as wide; one half of a pipe drawn in two halves still fits. The rest is `unsized` (F12). `labelled_m` shows how much of a size was labelled directly.
 
 Measure every system in one command. Labels then go to the right system's run and not to a neighbour's. `measure` prints how many size labels found a run.
+
+**Rectangular ducts.** Ducts are sized by a width and a height, `500x250`. On a plan the same two numbers size openings, ceiling tiles, rooms, plant and cables, so reading them everywhere would put false sizes on pipes. They count only in a system that is a duct by its name or its layers' (`src/drawing/ducts.ts`); every other sheet reads as before, word for word. Three rules differ from a pipe's, because a duct steps down at each branch and is often one straight line through several sizes:
+- It takes the size written on it alone, never a touching run's.
+- A label may stand off by its own text height, as a duct is drawn wide or thick. An explicit `--reach` sets the distance instead.
+- A run with different sizes is cut where its drawn lines meet, or in the middle of a break, between the two labels. A stretch that lies between two such places may be either size and stays unsized; so does a run that is one line.
+
+A bare size names no system. So one size on one run of a duct that `--system` names by colour raises no question about whose duct it is, as a pipe's coded label does.
 
 **F12 and slope labels.** Pressure labels retain the 3 pt connection limit. A written slope also follows a bend whose break continues a leg within 30 degrees, bounded by the group's dash and joining gap. Resolve end connections before a branch at the middle of a run. Stop at a chamber, an incompatible band or conflicting evidence. Preserve the slope label with basis `along` beyond a break and total these metres separately.
 

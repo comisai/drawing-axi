@@ -152,6 +152,8 @@ async function check(pdf, args, outputs = [], variant = '') {
           'usage: "drawing-axi tags <file.pdf> [--key <x0,y0,x1,y1>]',
           'usage: "drawing-axi tags <file.pdf>',
         )
+        // One line more, on a sheet that names a duct and writes its size.
+        .replace(/^duct_sizes: .*\n/m, '')
         .replace(/^version: .*$/m, 'version: <version>'),
   );
   for (const out of outputs) {

@@ -8,6 +8,7 @@ import { decode } from '@toon-format/toon';
 import type { CommandInput, Values } from '../cli/table.ts';
 import { type AsideRow, annotations } from '../drawing/annotations.ts';
 import { SheetCache } from '../drawing/cache.ts';
+import { ductSystem } from '../drawing/ducts.ts';
 import { isFill } from '../drawing/hatch.ts';
 import {
   captionBeside,
@@ -59,7 +60,7 @@ import {
   type ViewApart,
   viewsApart,
 } from '../drawing/scale.ts';
-import { ambiguousLabel } from '../drawing/sizes.ts';
+import { ambiguousLabel, bareSize } from '../drawing/sizes.ts';
 import {
   type SheetFloors,
   type StoreyGroup,
@@ -4088,7 +4089,13 @@ export async function summary(input: CommandInput): Promise<string> {
     )
       continue;
     const along = alongOf(group, selector);
-    const runs = labelRunsOf(group, along);
+    // A duct's size stands alone on each length of it. It names no system,
+    // so a run with nothing else on it raises no doubt about whose it is.
+    const runs = labelRunsOf(group, along).filter(
+      (set) =>
+        !ductSystem(group, [selector]) ||
+        set.some((i) => !bareSize(text(along[i]?.label))),
+    );
     if (!runs.length || runs.length >= LABEL_RUNS) continue;
     const tagRuns = new Set(
       (tagged.get(group) ?? [])

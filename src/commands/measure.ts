@@ -2,6 +2,7 @@
 // group and pipe size, the table a bill of quantities is built from.
 
 import type { CommandInput } from '../cli/table.ts';
+import { cutAtSizes, ductSystem, type SizeMark } from '../drawing/ducts.ts';
 import { isDepthLabel } from '../drawing/levels.ts';
 import {
   BAND,
@@ -32,12 +33,14 @@ import {
   DEFAULT_REACH_MM,
   followLeaders,
   type GroupedRun,
+  heightOf,
   learnReach,
   nominalSize,
   onOneRun,
   outsideGroups,
   pipeSize,
   type ReachMatch,
+  runsBeside,
   type SizedRun,
   type SizeGrammar,
   type SizeLabel,
@@ -112,6 +115,13 @@ export interface Group {
   name: string;
   picks: LayerPick[];
 }
+
+/** Whether a group is a duct, by its name or its layers'. */
+const isDuct = (group: Group): boolean =>
+  ductSystem(
+    group.name,
+    group.picks.map((p) => p.name),
+  );
 
 /** A group's name is the caller's own words: anything printable, up to 60 characters. */
 const GROUP_NAME = /^[^=\p{Cc}\p{Cf}]{1,60}$/u;
@@ -522,11 +532,13 @@ export function runsOf(
     segs: Float64Array,
     gapMm: number,
     letterGapMm = gapMm * LETTER_GAPS,
+    meets = false,
   ) => {
     const found = buildRuns(segs, {
       gap: paperMm(gapMm),
       letters,
       letterGap: paperMm(letterGapMm),
+      meets,
     });
     const all = found.filter((r) => r.length >= min);
     const shadows = dropShadows(all);
@@ -660,7 +672,7 @@ export function runsOf(
         if (notes && period !== null)
           notes.learned.push({ group: group.name, gapMm: ownGapMm });
         const letterGapMm = Math.max(gapMm * LETTER_GAPS, ownGapMm);
-        const built = build(segs, ownGapMm, letterGapMm);
+        const built = build(segs, ownGapMm, letterGapMm, isDuct(group));
         // A pipe drawn as a filled band is as wide as the pipe: a run is cut
         // where its width changes, and its labels sit beside its edge.
         const pieces = widePieces(subset);
@@ -1055,7 +1067,7 @@ export function measure(
   const families = sizeFamilies(sizeLabels(inside));
   const odMm = (width: number) => (width / scale.ptPerM) * 1000;
   const bandSize = (width: number) => nominalSize(odMm(width), families);
-  const found = runsOf(
+  let found = runsOf(
     sheet,
     groups,
     settings,
@@ -1096,8 +1108,84 @@ export function measure(
   };
   const labels: SizeLabel[] = [];
   let plainCount = 0;
+  // A duct's size is a width by a height, or a round one, written on it and
+  // on no other run. A duct is drawn wide or thick, so its size stands off by
+  // up to its own text height, unless --reach says how far.
+  const ducts = groups.map(isDuct);
+  const anyDuct = ducts.includes(true);
+  const marks = new Map<GroupedRun, SizeMark[]>();
+  const unnamed = new Map<number, string[]>();
+  const onDuct = new Set<Label>();
+  let index: ReturnType<typeof runsBeside<(typeof found)[number]>> | undefined;
+  const besideRuns = (label: SizeLabel, reach: number) => {
+    index ??= runsBeside(found);
+    return index(label, reach);
+  };
+  const written = inside.flatMap((label) => {
+    if (claimed.has(label)) return [];
+    const [sides] = sizeLabels([label], { ...grammar, rectangular: true });
+    const size = sides ?? (anyDuct ? sizeLabels([label], grammar)[0] : null);
+    if (!size || !(sides || (size.alone && pipeSize(size.size)))) return [];
+    const reach =
+      input.values.reach === undefined
+        ? Math.max(paperMm(reachMm), heightOf(size))
+        : paperMm(reachMm);
+    const beside = besideRuns(size, reach);
+    return [{ label, size, sides, reach, beside, mark: size }];
+  });
+  // With no run beside it, a leader line may lead from the size to its duct.
+  if (anyDuct)
+    for (const { of, ...end } of followLeaders(
+      written
+        .filter((w) => !w.beside.length)
+        .map((w) => ({ ...w.size, of: w })),
+      strokes,
+      found,
+      {
+        near: 2,
+        longest: paperMm(LEADER_MM),
+        reach: paperMm(reachMm),
+      },
+    )) {
+      of.mark = end;
+      of.beside = besideRuns(end, paperMm(reachMm));
+    }
+  for (const { label, size, sides, reach, beside, mark } of written) {
+    const [run] = beside;
+    if (!run) continue;
+    if (!beside.some((b) => ducts[b.group])) {
+      if (sides?.rectangular !== 'size' || beside.length > 1) continue;
+      const texts = unnamed.get(run.group);
+      if (texts) texts.push(size.text);
+      else unnamed.set(run.group, [size.text]);
+      continue;
+    }
+    if (beside.length > 1 || sides?.rectangular === 'doubt') {
+      if (!sides) continue;
+      extra.push(size);
+      onDuct.add(label);
+      continue;
+    }
+    onDuct.add(label);
+    labels.push({ ...size, reach, ...(size.alone ? { plain: true } : {}) });
+    if (size.alone) plainCount++;
+    const ux = (run.x1 - run.x0) / run.length;
+    const uy = (run.y1 - run.y0) / run.length;
+    const mine = marks.get(run) ?? [];
+    mine.push({
+      at:
+        ((mark.x0 + mark.x1) / 2 - run.x0) * ux +
+        ((mark.y0 + mark.y1) / 2 - run.y0) * uy,
+      half:
+        ((mark.x1 - mark.x0) * Math.abs(ux) +
+          (mark.y1 - mark.y0) * Math.abs(uy)) /
+        2,
+      size: size.size,
+    });
+    marks.set(run, mine);
+  }
   for (const label of inside) {
-    if (claimed.has(label)) continue;
+    if (claimed.has(label) || onDuct.has(label)) continue;
     const [size] = sizeLabels([label], grammar);
     if (!size) continue;
     // A metric size under 12 mm written alone is a piece of a broken label.
@@ -1116,6 +1204,10 @@ export function measure(
       labels.push({ ...size, bandOnly: true });
     else if (pipeSize(size.size)) extra.push(size);
   }
+  // Two sizes on one straight duct: it is cut where the drawing shows that
+  // it changes, before any run takes a size.
+  if (marks.size)
+    found = found.flatMap((run) => cutAtSizes(run, marks.get(run) ?? []));
   // The same long leader used to file a band colour also tells us a
   // worded caption beside a different band cannot veto that band's size.
   if (anyBand)
@@ -1231,7 +1323,7 @@ export function measure(
   let sized = sizeRuns(
     found,
     labels,
-    { reach: paperMm(reachMm), codes, bandSize, odMm, guard, carry },
+    { reach: paperMm(reachMm), codes, bandSize, odMm, guard, carry, ducts },
     placed,
   );
   // Leaders take precedence. A leader endpoint is not a sample of the
@@ -1261,6 +1353,7 @@ export function measure(
         odMm,
         guard,
         carry,
+        ducts,
         ...(learned ? { learned: learned.labels } : {}),
       },
       placed,
@@ -1288,10 +1381,19 @@ export function measure(
   const labelsLine = `${placed.count} of ${labels.length} size labels in the area sit on a measured run${byLeader > 0 ? ` (${byLeader} at the end of a leader line)` : ''}${plainCount > 0 ? ` (${plainCount} written alone, each within reach of exactly one run: basis plain${anyBand ? ', or label on a band' : ''})` : ''}${labels.length > placed.count ? '; the others belong to pipe that is not in these groups, or fit no run' : ''}${more > 0 ? `; ${more} more sit${more === 1 ? 's' : ''} ${distances} mm from a run. Try --reach ${Math.max(used, wideReach)} and check sized_by` : ''}`;
   const settingsText = settingsLine(
     settings,
-    `; a size label counts within ${used} mm of its run${learned ? `, learned from ${learned.labels.size} labels` : ''}${plain ? ', plain sizes no tag claims included' : plainCount > 0 ? ', a plain size no tag claims included when it lies on exactly one run' : ''}${boundCodes.length ? `; labels coded ${boundCodes.join(', ')} go only to the groups of those names` : ''}`,
+    `; a size label counts within ${used} mm of its run${learned ? `, learned from ${learned.labels.size} labels` : ''}${marks.size && input.values.reach === undefined ? ", or within its own text height of a duct's" : ''}${plain ? ', plain sizes no tag claims included' : plainCount > 0 ? ', a plain size no tag claims included when it lies on exactly one run' : ''}${boundCodes.length ? `; labels coded ${boundCodes.join(', ')} go only to the groups of those names` : ''}`,
     notes,
     (pt) => pt / scale.ptPerM,
   );
+  // A width by a height sizes no system that is not a duct. One beside a pipe
+  // is an opening or a tile; several may mean that the system is a duct.
+  const ductLine = [...unnamed]
+    .filter(([, texts]) => texts.length > 1)
+    .map(([group, texts]) => {
+      const name = (groups[group] as Group).name;
+      return `${texts.length} labels along ${name} write a width by a height, such as ${texts[0]}: that sizes only a duct. If ${name} is a duct, say so in its name, as in --group '${name} duct=...'; otherwise they are openings or fittings`;
+    })
+    .join('. ');
   const m = (pt: number) => pt / scale.ptPerM;
   const reasons = why
     ? sized.flatMap((r) =>
@@ -1622,7 +1724,13 @@ export function measure(
   const evidence = sizeRuns(
     found,
     otherLabels,
-    { reach: paperMm(reachMm), codes, odMm, guard: { ...guard, extra: [] } },
+    {
+      reach: paperMm(reachMm),
+      codes,
+      odMm,
+      guard: { ...guard, extra: [] },
+      ducts,
+    },
     other,
   );
   // A repeated spelling on another layer is not evidence for that layer.
@@ -1691,6 +1799,7 @@ export function measure(
       text: scaleLine(scale),
     },
     size_labels: labelsLine,
+    ...(ductLine ? { duct_sizes: ductLine } : {}),
     ...(picturesLine ? { pictures: picturesLine } : {}),
     ...(gapsLine ? { gaps: gapsLine } : {}),
     ...(coloursLine ? { colours: coloursLine } : {}),
@@ -1784,6 +1893,7 @@ export function measure(
           scale: scaleLine(scale),
           settings: settingsText,
           size_labels: labelsLine,
+          ...(ductLine ? { duct_sizes: ductLine } : {}),
           ...(picturesLine ? { pictures: picturesLine } : {}),
           ...(gapsLine ? { gaps: gapsLine } : {}),
           ...(coloursLine ? { colours: coloursLine } : {}),
