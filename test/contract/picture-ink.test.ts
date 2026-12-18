@@ -1042,6 +1042,31 @@ describe('edit: erase_ink where pictures meet, end and repeat', () => {
       );
     const page = (doc: PdfDocument) =>
       doc.pages()[0] as { resources: Dict; dict: Dict };
+    // Forms in forms, deeper than they are followed, each an object of its own.
+    const deeper = (doc: PdfDocument, inner: Dict) => {
+      const forms = new Map<number, Stream>();
+      const resolve = doc.resolve.bind(doc);
+      doc.resolve = (o: Obj) =>
+        (o instanceof Ref && forms.get(o.num)) || resolve(o);
+      let own = inner;
+      for (let k = 9000; k < 9014; k++) {
+        forms.set(
+          k,
+          drawing([
+            ['Subtype', new Name('Form')],
+            ['Resources', own],
+          ]),
+        );
+        own = named(k);
+      }
+      const nested = new Map<string, Obj>([['Resources', own]]);
+      page(doc).resources.set(
+        'Pattern',
+        new Map<string, Obj>([['PT9', drawing([...nested])]]),
+      );
+    };
+    assert.ok(shared((doc, picture) => deeper(doc, named(picture))));
+    assert.ok(!shared((doc) => deeper(doc, new Map())));
     const into = (doc: PdfDocument, name: string, o: Obj) =>
       (doc.dict(page(doc).resources.get('XObject')) as Dict).set(name, o);
     // A font whose letters draw it, named in the font's own resources.
@@ -1176,6 +1201,29 @@ describe('edit: erase_ink where pictures meet, end and repeat', () => {
     await ran([line(colours)], [erase(ALL, RED)], {
       first: '20 120 60 60 re 39 120 22 60 re W n',
     });
+  });
+
+  it('follows a clip round a curve, and looks at nothing a clip hides', async () => {
+    const curved = await ran(
+      [opaque([[[0, 43, 120, 44], RED]])],
+      [{ ...erase([30, 40, 34, 43], RED), within: 1 }],
+      { first: '20 120 m 20 180 80 180 80 120 c h W n' },
+    );
+    assert.equal(look(readFileSync(curved.after)).at(27, 43), WHITE);
+    const walled = await ran(
+      [
+        opaque([
+          [[38, 0, 40, 120], 0x000000],
+          [[40, 0, 44, 120], RED],
+          [[44, 0, 46, 120], 0x000000],
+        ]),
+      ],
+      [erase(ALL, RED)],
+      { first: '40 120 40 60 re W n' },
+    );
+    const { at } = look(readFileSync(walled.after));
+    assert.equal(at(44, 50), 0x000000);
+    assert.equal(at(42, 50), WHITE);
   });
 
   it('does not take ink past the edge of the sheet', async () => {

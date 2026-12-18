@@ -1050,12 +1050,14 @@ function outlines(
       if (!read.look(t, col, row)) return null;
       // Where the region cuts the pipe its other side lies past the region.
       const cut = !read.tile.inside(read.i);
+      if (read.tile.clipped(read.i)) return null;
       let n = 0;
       if (cut)
         while (
           n < MAX_CROSSED &&
           read.look(t, col + by * n, row + down * n) &&
-          read.tile.own(read.i)
+          read.tile.own(read.i) &&
+          !read.tile.clipped(read.i)
         )
           n++;
       const line: Array<[Tile, number]> = [];
@@ -1066,7 +1068,8 @@ function outlines(
           if (tile.marked[i]) return null;
           break;
         }
-        if (line.length === thin || tile.inside(i) === cut) return null;
+        if (line.length === thin || tile.inside(i) === cut || tile.clipped(i))
+          return null;
         line.push([tile, i]);
       }
       if (!line.length) return null;

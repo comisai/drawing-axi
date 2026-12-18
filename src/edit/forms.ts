@@ -108,13 +108,11 @@ export interface FormUse {
   refs: Map<number, number>;
   /** Objects named anywhere else than in resources whose drawings were followed. */
   loose: Set<number>;
-  /** Whether forms lie deeper in one another than was followed. */
-  deep: boolean;
 }
 
 /** Whether a picture is drawn in one place alone, and used for nothing else. */
 export const drawnOnce = (uses: FormUse, object: number): boolean =>
-  !uses.deep && !uses.loose.has(object) && (uses.drawn.get(object) ?? 0) === 1;
+  !uses.loose.has(object) && (uses.drawn.get(object) ?? 0) === 1;
 
 /**
  * Where the file uses its forms: every page's content and every comment's
@@ -135,7 +133,8 @@ export function formUse(doc: PdfDocument): FormUse {
   };
   const repeated = new Set<Stream>();
   const followed = new Set<Dict>();
-  let deep = false;
+  /** What lies deeper in forms than is followed, and what it is read with. */
+  const below: Obj[] = [];
   /** What a pattern repeats, a font's letters draw and a soft mask shows. */
   const visitUnnamed = (resources: Dict, depth: number): void => {
     /** Each drawing, and the resources it is read with when it has none. */
@@ -163,7 +162,7 @@ export function formUse(doc: PdfDocument): FormUse {
           2,
           depth + 1,
         );
-      else deep = true;
+      else below.push(stream, around);
     }
   };
   const visit = (
@@ -196,7 +195,7 @@ export function formUse(doc: PdfDocument): FormUse {
           more,
           depth + 1,
         );
-      else deep = true;
+      else below.push(form, resources);
     }
   };
   for (const page of doc.pages()) {
@@ -246,7 +245,23 @@ export function formUse(doc: PdfDocument): FormUse {
     seen.add(num);
     count(doc.resolve(new Ref(num, 0)));
   }
-  return { drawn, refs, loose, deep };
+  // Whatever the forms not followed can reach may be drawn by them.
+  const reached = new Set<Obj>();
+  while (below.length) {
+    const o = below.pop() as Obj;
+    if (o instanceof Ref) {
+      if (loose.has(o.num) && reached.has(doc.resolve(o))) continue;
+      loose.add(o.num);
+      below.push(doc.resolve(o));
+      continue;
+    }
+    if (o === null || typeof o !== 'object' || reached.has(o)) continue;
+    reached.add(o);
+    if (Array.isArray(o)) below.push(...o);
+    else if (o instanceof Stream) below.push(o.dict);
+    else if (isDict(o)) below.push(...o.values());
+  }
+  return { drawn, refs, loose };
 }
 
 /** `resources` with more forms named, as a new direct dictionary. */

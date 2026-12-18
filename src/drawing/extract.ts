@@ -203,6 +203,34 @@ function upright(rings: ReadonlyArray<readonly number[]>): boolean {
   );
 }
 
+/** How many steps a clip's outline takes for each step of a drawn curve. */
+const FINER = 8;
+
+/** A ring with each of its curves, given by where it starts, drawn finer. */
+function smooth(ring: readonly number[], curves: readonly number[]): number[] {
+  const out: number[] = [];
+  let from = 0;
+  // A cubic goes through four of its own points in one way alone.
+  const nodes = [0, 2, 5, CURVE_STEPS];
+  for (const at of curves) {
+    for (let i = from; i < at + 2; i++) out.push(ring[i] as number);
+    for (let step = 1; step < CURVE_STEPS * FINER; step++)
+      for (const axis of [0, 1]) {
+        const t = step / FINER;
+        let v = 0;
+        for (const p of nodes) {
+          let share = ring[at + p * 2 + axis] as number;
+          for (const q of nodes) if (q !== p) share *= (t - q) / (p - q);
+          v += share;
+        }
+        out.push(v);
+      }
+    from = at + CURVE_STEPS * 2;
+  }
+  for (let i = from; i < ring.length; i++) out.push(ring[i] as number);
+  return out;
+}
+
 /** The most clips of another outline than a box that are kept on one drawing. */
 const MAX_SHAPES = 256;
 
@@ -1267,6 +1295,8 @@ export function readSheet(
     const operands: Array<Obj | Keyword> = [];
     // The path under construction, already in sheet coordinates.
     let subpaths: number[][] = [];
+    // Where each curve of the path starts, for a clip that follows it closely.
+    let curves: Array<[number[], number]> = [];
     let current: number[] | null = null;
     let startX = 0;
     let startY = 0;
@@ -1330,6 +1360,7 @@ export function readSheet(
       if (!current) moveTo(x1, y1);
       const x0 = curX;
       const y0 = curY;
+      if (current) curves.push([current, (current as number[]).length - 2]);
       for (let i = 1; i <= CURVE_STEPS; i++) {
         const t = i / CURVE_STEPS;
         const u = 1 - t;
@@ -1453,6 +1484,7 @@ export function readSheet(
       );
       pathStart = -1;
       subpaths = [];
+      curves = [];
       current = null;
       reopen = false;
     };
@@ -1641,6 +1673,7 @@ export function readSheet(
           break;
         case 'n':
           subpaths = [];
+          curves = [];
           current = null;
           reopen = false;
           pathStart = -1;
@@ -1649,11 +1682,18 @@ export function readSheet(
         case 'W*': {
           const box = around(subpaths);
           if (box) gs.clip = clipTo(gs.clip, box);
-          if (box && !upright(subpaths))
+          if (box && !upright(subpaths)) {
+            const bent = new Map<readonly number[], number[]>();
+            for (const [ring, at] of curves) {
+              const own = bent.get(ring);
+              if (own) own.push(at);
+              else bent.set(ring, [at]);
+            }
             addShape(gs, {
-              rings: subpaths.map((ring) => ring.slice()),
+              rings: subpaths.map((ring) => smooth(ring, bent.get(ring) ?? [])),
               evenOdd: word === 'W*',
             });
+          }
           break;
         }
         case 'q':
