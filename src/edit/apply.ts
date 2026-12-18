@@ -1875,7 +1875,9 @@ export function plan(
         Buffer.from(`\nQ\n${additions.join('\n')}\n`, 'latin1'),
       ),
     );
-    const own = contents ?? parts.map((p) => new Ref(p.num, 0));
+    const own =
+      contents ??
+      parts.map((p) => new Ref(p.num, doc.verbatim(p.num)?.gen ?? 0));
     contents = [new Ref(before, 0), ...own, new Ref(after, 0)];
   }
   if (contents) {

@@ -75,7 +75,13 @@ export type Colours =
   | { kind: 'grey' }
   | { kind: 'rgb' }
   | { kind: 'cmyk' }
-  | { kind: 'palette'; base: 'grey' | 'rgb' | 'cmyk'; table: Uint8Array };
+  | {
+      kind: 'palette';
+      base: 'grey' | 'rgb' | 'cmyk';
+      table: Uint8Array;
+      /** The last index the picture may use. */
+      most: number;
+    };
 
 /** The colour space a picture names, or null when it is not drawn here. */
 export function coloursOf(doc: PdfDocument, space: Obj): Colours | null {
@@ -114,7 +120,7 @@ export function coloursOf(doc: PdfDocument, space: Obj): Colours | null {
           ? doc.streamBytes(lookup)
           : null;
     if (!table || hival < 0 || hival > 255) return null;
-    return { kind: 'palette', base: base.kind, table };
+    return { kind: 'palette', base: base.kind, table, most: hival };
   }
   return null;
 }

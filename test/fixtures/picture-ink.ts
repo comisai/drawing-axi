@@ -49,17 +49,19 @@ export function pictureSheet(
   options: PdfOptions & {
     twice?: boolean;
     side?: number;
+    /** Operators before each picture's own, such as a clip. */
+    first?: string;
     /** The operators of a second page that draws the same pictures. */
     again?: string;
   } = {},
 ): Buffer {
-  const { twice, side = TILE.pt, again, ...rest } = options;
+  const { twice, side = TILE.pt, again, first = '', ...rest } = options;
   const content = new Content();
   pictures.forEach(({ at }, i) => {
     const down = INK_SHEET.height - at[1] - side;
     content.ops.push({
       kind: 'raw',
-      text: `q ${side} 0 0 ${side} ${at[0]} ${down} cm /P${i} Do Q`,
+      text: `q ${first} ${side} 0 0 ${side} ${at[0]} ${down} cm /P${i} Do Q`,
     });
     if (twice)
       content.ops.push({

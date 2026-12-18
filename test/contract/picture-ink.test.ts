@@ -7,9 +7,11 @@ import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { deflateSync } from 'node:zlib';
 import { readSheet } from '../../src/drawing/extract.ts';
+import { formUse } from '../../src/edit/forms.ts';
 import { alphaOf, pixelsOf } from '../../src/edit/ink.ts';
 import { PdfDocument } from '../../src/pdf/document.ts';
-import { Ref, Stream } from '../../src/pdf/objects.ts';
+import { decodeStream } from '../../src/pdf/filters.ts';
+import { Name, type Obj, Ref, Stream } from '../../src/pdf/objects.ts';
 import { NewStream, rewrite } from '../../src/pdf/write.ts';
 import { turnPage } from '../fixtures/pdf.ts';
 import {
@@ -646,13 +648,398 @@ describe('edit: erase_ink changes nothing it does not name', () => {
   });
 
   it('refuses a picture another page draws with a comment before Do', async () => {
-    for (const draw of ['/P0 Do', '/P0 % again\nDo', '/P0%a\n%b % c\n Do']) {
+    for (const draw of [
+      '/P0 Do',
+      '/P0 % again\nDo',
+      '/P0%a\n%b % c\n Do',
+      'BT /F1 12 Tf (50%) Tj ET /P0 % again\nDo',
+    ]) {
       const r = await edit([strip([WHITE, RED, WHITE])], [erase(ALL, RED)], {
         again: draw,
       });
       assert.equal(r.ran.code, 1, draw);
       assert.match(r.ran.stdout, /drawn in more than one place/);
     }
+  });
+});
+
+describe('edit: erase_ink where pictures meet, end and repeat', () => {
+  const alone = (marks: readonly Mark[]) => opaque(marks);
+  const ran = async (
+    pictures: readonly Picture[],
+    ops: unknown,
+    options: Options = {},
+  ) => {
+    const r = await edit(pictures, ops, options);
+    assert.equal(r.ran.code, 0, r.ran.stdout);
+    return r;
+  };
+  const line = (
+    colours: readonly number[],
+    soft?: readonly number[],
+    extra = '',
+  ): Picture => ({
+    at: [20, 20],
+    dict: `/Width ${colours.length} /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB`,
+    data: row(...colours),
+    ...(soft
+      ? {
+          soft: {
+            dict: `/Width ${soft.length} /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray ${extra}`,
+            data: Uint8Array.from(soft),
+          },
+        }
+      : {}),
+  });
+
+  it('closes a line the ink crossed where two pictures meet', async () => {
+    const r = await ran(
+      [
+        opaque([
+          [[0, 60, 120, 64], WASTE],
+          [[118, 0, 120, 120], RED],
+        ]),
+        opaque(
+          [
+            [[0, 60, 120, 64], WASTE],
+            [[0, 0, 2, 120], RED],
+          ],
+          [80, 20],
+        ),
+      ],
+      [erase(ALL, RED)],
+    );
+    const file = readFileSync(r.after);
+    const [one, two] = [look(file), look(file, 1)];
+    for (const x of [116, 117, 118, 119]) assert.equal(one.at(x, 61), WASTE);
+    for (const x of [0, 1, 2, 3]) assert.equal(two.at(x, 61), WASTE);
+    assert.equal(one.at(119, 20), WHITE);
+    assert.equal(two.at(0, 20), WHITE);
+  });
+
+  it('takes the outline of a pipe drawn round that two pictures share', async () => {
+    const r = await ran(
+      [
+        opaque([
+          [[114, 0, 116, 120], 0x202020],
+          [[116, 0, 120, 120], RED],
+        ]),
+        opaque(
+          [
+            [[0, 0, 4, 120], RED],
+            [[4, 0, 6, 120], 0x202020],
+          ],
+          [80, 20],
+        ),
+      ],
+      [erase(ALL, RED)],
+    );
+    const file = readFileSync(r.after);
+    const [one, two] = [look(file), look(file, 1)];
+    for (const x of [112, 114, 115, 116, 119])
+      assert.equal(one.at(x, 9), WHITE);
+    for (const x of [0, 3, 4, 5, 6]) assert.equal(two.at(x, 9), WHITE);
+  });
+
+  it('keeps a wall on one side of ink that ends with the picture', async () => {
+    const r = await ran(
+      [
+        alone([
+          [[0, 0, 4, 120], RED],
+          [[4, 0, 6, 120], 0],
+        ]),
+      ],
+      [erase(ALL, RED)],
+    );
+    const now = look(readFileSync(r.after));
+    assert.deepEqual(
+      [3, 4, 5, 6].map((x) => now.at(x, 9)),
+      [WHITE, 0, 0, WHITE],
+    );
+  });
+
+  it('leaves paper between two walls the ink ran along', async () => {
+    const r = await ran(
+      [
+        alone([
+          [[34, 0, 40, 120], 0x202020],
+          [[40, 0, 46, 120], RED],
+          [[46, 0, 52, 120], 0x202020],
+        ]),
+      ],
+      [erase(ALL, RED)],
+    );
+    const now = look(readFileSync(r.after));
+    assert.deepEqual(
+      [33, 34, 39, 40, 43, 45, 46, 51, 52].map((x) => now.at(x, 60)),
+      [
+        WHITE,
+        0x202020,
+        0x202020,
+        WHITE,
+        WHITE,
+        WHITE,
+        0x202020,
+        0x202020,
+        WHITE,
+      ],
+    );
+  });
+
+  it('closes a line under ink of any width', async () => {
+    for (const wide of [40, 63, 64, 90]) {
+      const r = await ran(
+        [
+          alone([
+            [[0, 60, 120, 64], WASTE],
+            [[15, 0, 15 + wide, 120], RED],
+          ]),
+        ],
+        [erase(ALL, RED)],
+      );
+      const now = look(readFileSync(r.after));
+      for (const x of [14, 15, 40, 14 + wide, 15 + wide])
+        assert.equal(now.at(x, 61), WASTE, `${wide} px wide at ${x}`);
+      assert.equal(now.at(40, 20), WHITE);
+    }
+  });
+
+  it('keeps a lighter line it crossed under a tight tolerance', async () => {
+    const r = await ran(
+      [
+        alone([
+          [[0, 60, 120, 61], 0xff6464],
+          [[40, 0, 44, 120], RED],
+        ]),
+      ],
+      [{ ...erase(ALL, RED), within: 1 }],
+    );
+    const now = look(readFileSync(r.after));
+    for (let x = 0; x < 120; x++)
+      assert.equal(now.at(x, 60), 0xff6464, `at ${x}`);
+    assert.equal(now.at(41, 20), WHITE);
+  });
+
+  it('keeps faint grey ink beside the line', async () => {
+    const r = await ran(
+      [line([WHITE, RED, 0, WHITE], [0, 255, 60, 0])],
+      [erase(ALL, RED)],
+    );
+    assert.deepEqual([...look(readFileSync(r.after)).alpha], [0, 0, 60, 0]);
+  });
+
+  it('clears light ink to white, not to the same ink beside it', async () => {
+    const r = await ran(
+      [line([0xffdddd, 0xffdddd, 0xffdddd])],
+      [erase([41, 20, 59, 80], 0xffdddd)],
+    );
+    const now = look(readFileSync(r.after));
+    assert.deepEqual(
+      [0, 1, 2].map((x) => now.at(x, 0)),
+      [0xffdddd, WHITE, 0xffdddd],
+    );
+  });
+
+  it('says where ink one pixel wide goes on', async () => {
+    const r = await ran(
+      [
+        {
+          at: [20, 20],
+          dict: '/Width 1 /Height 7 /BitsPerComponent 8 /ColorSpace /DeviceRGB',
+          data: row(RED, RED, RED, RED, RED, RED, RED),
+        },
+      ],
+      [erase([20, 38, 80, 62], RED)],
+    );
+    assert.match(did(r), /goes on past the region at 50,33 and 50,67/);
+  });
+
+  it('does not take ink the sheet clips away', async () => {
+    const colours = [WHITE, RED, WHITE];
+    const clip = '20 120 19 60 re W n';
+    const r = await edit([line(colours)], [erase(ALL, RED)], { first: clip });
+    assert.equal(r.ran.code, 1, r.ran.stdout);
+    assert.match(r.ran.stdout, /hold no #ff0000 ink/);
+    await ran([line(colours)], [erase(ALL, RED)], {
+      first: '20 120 60 60 re W n',
+    });
+  });
+
+  it('keeps how the soft mask is drawn when it changes it', async () => {
+    const r = await ran(
+      [
+        line(
+          [WHITE, RED, WHITE, BLUE, WHITE],
+          [0, 255, 0, 255, 0],
+          '/Interpolate true',
+        ),
+      ],
+      [erase(ALL, RED)],
+    );
+    const file = readFileSync(r.after);
+    const mask = PdfDocument.open(file).resolve(
+      look(file).stream.dict.get('SMask') ?? null,
+    );
+    assert.ok(mask instanceof Stream);
+    assert.equal(mask.dict.get('Interpolate'), true);
+  });
+
+  it('joins many separate pieces in time', async () => {
+    const px = 400;
+    const data = new Uint8Array(px * px * 3).fill(255);
+    for (let y = 0; y < px; y += 2)
+      for (let x = 0; x < px; x += 2)
+        data.fill(0, (y * px + x) * 3 + 1, (y * px + x) * 3 + 3);
+    const from = Date.now();
+    await ran(
+      [
+        {
+          at: [0, -200],
+          dict: `/Width ${px} /Height ${px} /BitsPerComponent 8 /ColorSpace /DeviceRGB`,
+          data,
+        },
+      ],
+      [erase(ALL, RED)],
+      { side: 400 },
+    );
+    assert.ok(Date.now() - from < 3_000, `${Date.now() - from} ms`);
+  });
+
+  it('refuses a JPEG that names its own colour transform', async () => {
+    for (const way of [0, 1]) {
+      const r = await edit(
+        [
+          {
+            at: [20, 20],
+            dict: `/Width 96 /Height 96 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode /DecodeParms << /ColorTransform ${way} >>`,
+            data: JPEG_TILE,
+          },
+        ],
+        [erase(ALL)],
+      );
+      assert.equal(r.ran.code, 1, r.ran.stdout);
+      assert.match(r.ran.stdout, /1 picture there could not be read/);
+    }
+  });
+
+  it('refuses a palette index past the last one the picture declares', async () => {
+    const r = await edit(
+      [
+        {
+          at: [20, 20],
+          dict: '/Width 3 /Height 1 /BitsPerComponent 8 /ColorSpace [/Indexed /DeviceRGB 1 <ff00000000ff00ff00>]',
+          data: Uint8Array.from([0, 1, 2]),
+        },
+      ],
+      [erase(ALL, RED)],
+    );
+    assert.equal(r.ran.code, 1, r.ran.stdout);
+    assert.match(r.ran.stdout, /1 picture there could not be read/);
+  });
+
+  it('refuses a picture a pattern repeats', () => {
+    const doc = PdfDocument.open(pictureSheet([line([WHITE, RED, WHITE])]));
+    const page = doc.pages()[0];
+    assert.ok(page);
+    const picture = readSheet(doc, 0).pictures[0]?.object as number;
+    assert.equal(formUse(doc).drawn.get(picture), 1);
+    const own = new Map<string, Obj>([
+      ['XObject', new Map<string, Obj>([['P9', new Ref(picture, 0)]])],
+    ]);
+    const pattern = new Stream(
+      new Map<string, Obj>([
+        ['PatternType', 1],
+        ['Resources', own],
+        ['Length', 6],
+      ]),
+      0,
+      Buffer.from('/P9 Do'),
+    );
+    page.resources.set('Pattern', new Map<string, Obj>([['PT0', pattern]]));
+    assert.equal(formUse(doc).drawn.get(picture), 2);
+  });
+
+  it('keeps the references to content of a later generation', async () => {
+    const flat = pictureSheet([line([WHITE, RED, WHITE])]);
+    const num = Number(
+      /\/Contents (\d+) 0 R/.exec(flat.toString('latin1'))?.[1],
+    );
+    assert.ok(num);
+    writeFileSync(join(dir, 'later.pdf'), laterGeneration(flat, num));
+    writeFileSync(
+      join(dir, 'later.json'),
+      JSON.stringify([
+        erase(ALL, RED),
+        { op: 'set_text', at: [212, 176], text: 'ROOM 4', value: 'ROOM 5' },
+        {
+          op: 'add_polyline',
+          points: [
+            [100, 100],
+            [150, 100],
+          ],
+          color: '#ff0000',
+          width_pt: 1,
+        },
+      ]),
+    );
+    const r = await runBinary(
+      ['edit', 'later.pdf', '--ops', 'later.json', '--out', 'later-out.pdf'],
+      dir,
+    );
+    assert.equal(r.code, 0, r.stdout);
+    const out = readFileSync(join(dir, 'later-out.pdf')).toString('latin1');
+    const contents = /\/Contents \[([^\]]+)\]/.exec(out)?.[1] ?? '';
+    const refs = [...contents.matchAll(/(\d+) (\d+) R/g)];
+    assert.equal(refs.length, 3, contents);
+    for (const [, n, gen] of refs)
+      assert.match(out, new RegExp(`\\n${n} ${gen} obj`));
+  });
+
+  it('reads a predictor whose values are objects of their own', () => {
+    const data = deflateSync(
+      Uint8Array.from([255, 0, 0, 0, 255, 255, 1, 1, 0]),
+    );
+    const dict = new Map<string, Obj>([
+      ['Filter', new Name('FlateDecode')],
+      [
+        'DecodeParms',
+        new Map<string, Obj>([
+          ['Predictor', new Ref(9, 0)],
+          ['Colors', 3],
+          ['Columns', new Ref(10, 0)],
+        ]),
+      ],
+    ]);
+    const out = decodeStream(data, dict, (o) =>
+      o instanceof Ref ? (o.num === 9 ? 2 : 3) : o,
+    );
+    assert.deepEqual([...out], [255, 0, 0, 255, 255, 255, 0, 0, 255]);
+  });
+
+  it('says when a sheet draws too many pictures to check the areas', async () => {
+    const areas = join(dir, 'far.json');
+    writeFileSync(
+      areas,
+      JSON.stringify([{ name: 'shaft', region: [200, 100, 280, 140] }]),
+    );
+    const r = await edit(
+      [line([WHITE, BLUE, WHITE])],
+      [
+        {
+          op: 'add_polyline',
+          points: [
+            [100, 100],
+            [150, 100],
+          ],
+          color: '#ff0000',
+          width_pt: 1,
+        },
+      ],
+      { first: '/P0 Do '.repeat(5_000) },
+      ['--keep-out', areas, '--check'],
+    );
+    assert.equal(r.ran.code, 0, r.ran.stdout);
+    assert.match(r.ran.stdout, /5000 pictures or more, and not all were read/);
   });
 });
 

@@ -146,6 +146,36 @@ interface GState {
   width: number;
   /** The dash array in user space; empty for a solid line. */
   dash: readonly number[];
+  /** The box around what is drawn, in sheet coordinates, or null for all. */
+  clip: Clip | null;
+}
+
+type Clip = readonly [number, number, number, number];
+
+/** What two clips leave: the box both hold. */
+const clipTo = (was: Clip | null, next: Clip): Clip =>
+  was
+    ? [
+        Math.max(was[0], next[0]),
+        Math.max(was[1], next[1]),
+        Math.min(was[2], next[2]),
+        Math.min(was[3], next[3]),
+      ]
+    : next;
+
+/** The box around some points, or null when there is none. */
+function around(paths: ReadonlyArray<readonly number[]>): Clip | null {
+  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const pts of paths)
+    for (let i = 0; i + 1 < pts.length; i += 2) {
+      const x = pts[i] as number;
+      const y = pts[i + 1] as number;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+  return Number.isFinite(x0 + y0 + x1 + y1) ? [x0, y0, x1, y1] : null;
 }
 
 /** The most entries of a dash array that are kept; real linetypes use few. */
@@ -1051,7 +1081,7 @@ export function readSheet(
   let images = 0;
   const pictures: Picture[] = [];
   // A picture fills the unit square of its transform.
-  const picture = (ctm: Matrix, object?: number) => {
+  const picture = (ctm: Matrix, clip: Clip | null, object?: number) => {
     images++;
     if (pictures.length >= MAX_PICTURES) return;
     const xs = [
@@ -1077,6 +1107,10 @@ export function readSheet(
         x1,
         y1,
         ...(object === undefined ? {} : { object, matrix: [...ctm] }),
+        ...(clip &&
+        (clip[0] > x0 || clip[1] > y0 || clip[2] < x1 || clip[3] < y1)
+          ? { clip }
+          : {}),
       });
   };
   let coords = 0;
@@ -1565,6 +1599,12 @@ export function readSheet(
           reopen = false;
           pathStart = -1;
           break;
+        case 'W':
+        case 'W*': {
+          const box = around(subpaths);
+          if (box) gs.clip = clipTo(gs.clip, box);
+          break;
+        }
         case 'q':
           stack.push({ ...gs });
           break;
@@ -1747,7 +1787,11 @@ export function readSheet(
             break;
           const subtype = target.dict.get('Subtype');
           if (subtype instanceof Name && subtype.name === 'Image') {
-            picture(gs.ctm, named instanceof Ref ? named.num : undefined);
+            picture(
+              gs.ctm,
+              gs.clip,
+              named instanceof Ref ? named.num : undefined,
+            );
             break;
           }
           if (!(subtype instanceof Name && subtype.name === 'Form')) break;
@@ -1768,6 +1812,16 @@ export function readSheet(
                 ? mul(m as unknown as Matrix, gs.ctm)
                 : ([...gs.ctm] as Matrix),
           };
+          const bounds = doc.numbers(target.dict.get('BBox'));
+          if (bounds.length === 4) {
+            const [x0, y0, x1, y1] = bounds as unknown as Clip;
+            const [a, b, c, d, e, f] = inner.ctm;
+            const corners = [x0, x1].flatMap((x) =>
+              [y0, y1].map((y) => [a * x + c * y + e, b * x + d * y + f]),
+            );
+            const box = around(corners);
+            if (box) inner.clip = clipTo(gs.clip, box);
+          }
           const own = ocLayer(target.dict.get('OC'));
           const formResources =
             doc.dict(target.dict.get('Resources')) ?? resources;
@@ -1818,7 +1872,7 @@ export function readSheet(
             p++;
           }
           lex.pos = Math.min(end, p + 2);
-          if (!hidden) picture(gs.ctm);
+          if (!hidden) picture(gs.ctm, gs.clip);
           break;
         }
         default:
@@ -1834,6 +1888,7 @@ export function readSheet(
     fill: 0,
     width: 1,
     dash: SOLID,
+    clip: null,
   };
   run(doc.pageContent(page), page.resources, start, -1, 0, null);
   for (const piece of joinBaselineRuns(textRuns)) {

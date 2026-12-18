@@ -5,7 +5,7 @@
 // loss, so every other pixel keeps the colour it was read with.
 
 import { DeadlinePassed, MAX_PICTURES } from '../drawing/extract.ts';
-import type { Picture, Sheet } from '../drawing/model.ts';
+import type { Box, Picture, Sheet } from '../drawing/model.ts';
 import {
   type Colours,
   coloursOf,
@@ -52,7 +52,10 @@ const EDGE = 2;
 const PAPER = 200;
 
 /** The widest ink whose shades are followed and whose crossings are closed, in pixels. */
-const MAX_CROSSED = 64;
+const MAX_CROSSED = 1024;
+
+/** A line is followed this many pixels to see which way it runs. */
+const FOLLOWED = 64;
 
 /** How many pixels are read between two looks at the time left. */
 const TICK = 1 << 16;
@@ -106,7 +109,10 @@ function plain(doc: PdfDocument, dict: Dict, space: Colours): boolean {
   const parms = doc.resolve(dict.get('DecodeParms') ?? dict.get('DP') ?? null);
   return (Array.isArray(parms) ? parms : [parms]).every((entry) => {
     const own = doc.dict(entry);
-    return !own || whole(doc, own, 'Predictor') !== 2 || bits === 8;
+    if (!own) return true;
+    // A JPEG may name how its colours are mixed; they are read one way here.
+    if (own.get('ColorTransform') !== undefined) return false;
+    return whole(doc, own, 'Predictor') !== 2 || bits === 8;
   });
 }
 
@@ -120,7 +126,10 @@ function known(
 ): boolean {
   if (space.kind !== 'palette') return true;
   const bits = whole(doc, stream.dict, 'BitsPerComponent', 'BPC');
-  const colours = Math.floor(space.table.length / 3);
+  const colours = Math.min(
+    space.most + 1,
+    Math.floor(space.table.length / (space.base === 'grey' ? 1 : 3)),
+  );
   if (colours >= 2 ** bits) return true;
   const data = doc.streamBytes(stream);
   const stride = Math.ceil((width * bits) / 8);
@@ -282,13 +291,13 @@ export class PictureInk {
   }
 
   /**
-   * The pictures an operation on this region reads, and the pixels they hold
-   * together.
+   * The pictures an operation on this region reads, those that touch it
+   * included, and the pixels they hold together.
    */
   inside(region: Region): { pictures: Picture[]; pixels: number } {
     const [x0, y0, x1, y1] = boundsOf(region);
-    const pictures = this.sheet.pictures.filter(
-      (p) => p.x1 > x0 && p.x0 < x1 && p.y1 > y0 && p.y0 < y1,
+    const pictures = this.sheet.pictures.filter((p) =>
+      meet(p, { x0, y0, x1, y1 }, BESIDE),
     );
     let pixels = 0;
     for (const object of new Set(pictures.map((p) => p.object))) {
@@ -312,15 +321,6 @@ export class PictureInk {
     shared: (object: number) => boolean,
     refuse: (why: string) => Error,
   ): Erased {
-    const out: Erased = {
-      pictures: 0,
-      pixels: 0,
-      pieces: [],
-      width: 0,
-      cuts: [],
-      unread: 0,
-      seen: [],
-    };
     const tick = () => {
       if (this.remaining() <= 0) throw new DeadlinePassed();
     };
@@ -328,69 +328,202 @@ export class PictureInk {
       throw refuse(
         `the sheet draws ${MAX_PICTURES} pictures or more, and not all of them were read.`,
       );
-    const tally = new Map<number, number>();
-    const runs: number[] = [];
-    const taken = new Set<number>();
+    const [x0, y0, x1, y1] = boundsOf(region);
+    let unread = 0;
+    const tiles: Tile[] = [];
     for (const picture of this.inside(region).pictures) {
-      const { object, matrix } = picture;
-      const stream = object === undefined ? null : imageOf(this.doc, object);
-      if (object === undefined || !stream || matrix?.length !== 6) {
-        out.unread++;
-        continue;
-      }
-      const was = this.changes.get(object);
-      let pixels = was?.pixels ?? this.pixels.get(object);
-      if (pixels === undefined) {
-        pixels = colourful(this.doc, stream)
-          ? pixelsOf(this.doc, stream, this.remaining())
-          : null;
-        this.pixels.set(object, pixels);
-      }
-      const alpha =
-        was?.alpha ?? (pixels && alphaOf(this.doc, stream, this.remaining()));
-      if (!pixels || !alpha) {
-        out.unread++;
-        continue;
-      }
-      const found = findInk(
-        pixels,
-        alpha,
-        matrix,
-        region,
-        color,
-        within,
-        tally,
-        tick,
-      );
-      if (!found.count) continue;
-      if (taken.has(object) || shared(object))
-        throw refuse(
-          'the picture that holds this ink is drawn in more than one place, so clearing it here would clear it everywhere.',
-        );
-      taken.add(object);
-      const next = cleared(pixels, alpha, found.marked, found, tick);
-      this.changes.set(object, {
-        object,
-        stream,
-        pixels: next.pixels,
-        alpha: next.alpha,
-        masked: next.masked || was?.masked === true,
-      });
-      out.pictures++;
-      out.pixels += found.count;
-      // Copied one by one: a picture can hold more pieces than a call takes.
-      for (const piece of found.pieces) out.pieces.push(piece);
-      for (const cut of found.cuts) out.cuts.push(cut);
-      for (const run of found.runs) runs.push(run);
+      const tile = this.tile(picture);
+      if (tile) tiles.push(tile);
+      else if (meet(picture, { x0, y0, x1, y1 }, 0)) unread++;
     }
-    out.pieces = joined(out.pieces);
-    out.width = median(runs);
-    out.cuts = clustered(out.cuts, Math.max(3, out.width * 2));
-    out.seen = [...tally.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([c]) => c);
-    return out;
+    for (const [k, one] of tiles.entries()) {
+      if (k % 64 === 0) tick();
+      for (const other of tiles)
+        if (other !== one && meet(one.box, other.box, BESIDE))
+          one.beside.push(other);
+    }
+    const found = findInk(tiles, region, color, within, tick);
+    const taken = tiles.filter((t) => t.queue.length);
+    if (taken.some((t) => shared(t.object)))
+      throw refuse(
+        'the picture that holds this ink is drawn in more than one place, so clearing it here would clear it everywhere.',
+      );
+    clear(taken, tick);
+    for (const t of taken)
+      this.changes.set(t.object, {
+        object: t.object,
+        stream: t.stream,
+        pixels: { width: t.width, height: t.height, rgb: t.next },
+        alpha: t.opaque,
+        masked:
+          t.opaque.some((v, i) => v !== t.alpha[i]) ||
+          this.changes.get(t.object)?.masked === true,
+      });
+    const width = median(found.runs);
+    return {
+      pictures: taken.length,
+      pixels: found.count,
+      pieces: joined(found.pieces, tick),
+      width,
+      cuts: clustered(found.cuts, Math.max(3, width * 2), tick),
+      unread,
+      seen: [...found.tally.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([c]) => c),
+    };
+  }
+
+  /** A picture as this edit leaves it so far, or null when it cannot be read. */
+  private tile(picture: Picture): Tile | null {
+    const { object, matrix } = picture;
+    const stream = object === undefined ? null : imageOf(this.doc, object);
+    if (object === undefined || !stream || matrix?.length !== 6) return null;
+    const was = this.changes.get(object);
+    let pixels = was?.pixels ?? this.pixels.get(object);
+    if (pixels === undefined) {
+      pixels = colourful(this.doc, stream)
+        ? pixelsOf(this.doc, stream, this.remaining())
+        : null;
+      this.pixels.set(object, pixels);
+    }
+    const alpha =
+      was?.alpha ?? (pixels && alphaOf(this.doc, stream, this.remaining()));
+    return pixels && alpha
+      ? new Tile(object, stream, pixels, alpha, picture)
+      : null;
+  }
+}
+
+/** Pictures this close, in sheet points, are one beside the other. */
+const BESIDE = 1;
+
+const meet = (p: Box, q: Box, by: number): boolean =>
+  p.x1 + by > q.x0 && q.x1 + by > p.x0 && p.y1 + by > q.y0 && q.y1 + by > p.y0;
+
+/** Right, down, left and up of a pixel. */
+const STEPS: ReadonlyArray<readonly [number, number]> = [
+  [1, 0],
+  [0, 1],
+  [-1, 0],
+  [0, -1],
+];
+
+/** One picture as the sheet draws it: its pixels, and where they lie. */
+class Tile {
+  readonly object: number;
+  readonly stream: Stream;
+  readonly width: number;
+  readonly height: number;
+  readonly rgb: Uint8Array;
+  readonly alpha: Uint8Array;
+  readonly box: Picture;
+  /** The pictures beside this one. */
+  readonly beside: Tile[] = [];
+  /** The pixels that go, first the ink itself in the order it was found. */
+  readonly marked: Uint8Array;
+  readonly queue: number[] = [];
+  /** How many pixels across the ink is here. */
+  across = 0;
+  /** What the pixels and their opacity become. */
+  next: Uint8Array;
+  opaque: Uint8Array;
+  /** How long the run is that closed a line through each pixel. */
+  closed: Uint16Array | null = null;
+  /** Whether a pixel is the ink itself, also past the region. */
+  own: (i: number) => boolean = () => false;
+  /** Whether a pixel lies in the region and is not clipped away. */
+  inside: (i: number) => boolean = () => false;
+  private readonly m: readonly number[];
+  private readonly det: number;
+
+  constructor(
+    object: number,
+    stream: Stream,
+    pixels: Pixels,
+    alpha: Uint8Array,
+    picture: Picture,
+  ) {
+    this.object = object;
+    this.stream = stream;
+    this.width = pixels.width;
+    this.height = pixels.height;
+    this.rgb = pixels.rgb;
+    this.alpha = alpha;
+    this.box = picture;
+    this.marked = new Uint8Array(alpha.length);
+    this.next = pixels.rgb;
+    this.opaque = alpha;
+    const m = picture.matrix as number[];
+    this.m = m;
+    this.det =
+      (m[0] as number) * (m[3] as number) - (m[1] as number) * (m[2] as number);
+  }
+
+  /** Where the middle of a pixel lies on the sheet, also past the picture. */
+  at(col: number, row: number): Pt {
+    const [a, b, c, d, e, f] = this.m as Matrix;
+    const u = (col + 0.5) / this.width;
+    const v = 1 - (row + 0.5) / this.height;
+    return [a * u + c * v + e, b * u + d * v + f];
+  }
+
+  /** The pixel drawn at a place on the sheet, or -1 beside the picture. */
+  pixel([x, y]: Pt): number {
+    const [a, b, c, d, e, f] = this.m as Matrix;
+    const u = (d * (x - e) - c * (y - f)) / this.det;
+    const v = (a * (y - f) - b * (x - e)) / this.det;
+    const col = Math.floor(u * this.width + 1e-6);
+    const row = Math.floor((1 - v) * this.height + 1e-6);
+    return col >= 0 && row >= 0 && col < this.width && row < this.height
+      ? row * this.width + col
+      : -1;
+  }
+
+  clipped(i: number): boolean {
+    const { clip } = this.box;
+    if (!clip) return false;
+    const [x, y] = this.at(i % this.width, Math.floor(i / this.width));
+    return x < clip[0] || y < clip[1] || x > clip[2] || y > clip[3];
+  }
+
+  /** How many pixels of this picture make a sheet point. */
+  scale(): number {
+    const [a, b, c, d] = this.m as Matrix;
+    return Math.max(
+      this.width / (Math.hypot(a, b) || 1),
+      this.height / (Math.hypot(c, d) || 1),
+    );
+  }
+}
+
+type Matrix = [number, number, number, number, number, number];
+
+/**
+ * Reads one pixel after another from a picture, and from the one beside it
+ * where the first one ends.
+ */
+class Reader {
+  tile!: Tile;
+  i = 0;
+
+  /** Whether a pixel is drawn there: `tile` and `i` say which. */
+  look(from: Tile, col: number, row: number): boolean {
+    if (col >= 0 && row >= 0 && col < from.width && row < from.height) {
+      this.tile = from;
+      this.i = row * from.width + col;
+      return true;
+    }
+    if (!from.beside.length) return false;
+    const place = from.at(col, row);
+    for (const other of from.beside) {
+      const i = other.pixel(place);
+      if (i < 0) continue;
+      this.tile = other;
+      this.i = i;
+      return true;
+    }
+    return false;
   }
 }
 
@@ -423,185 +556,229 @@ function coloured(rgb: Uint8Array, i: number): boolean {
   return Math.max(r, g, b) - Math.min(r, g, b) > 60;
 }
 
+/** A pixel with nothing on it but the sheet's paper. */
+const paper = (t: Tile, i: number): boolean =>
+  (t.alpha[i] as number) < 8 ||
+  Math.min(
+    t.rgb[i * 3] as number,
+    t.rgb[i * 3 + 1] as number,
+    t.rgb[i * 3 + 2] as number,
+  ) >= PAPER;
+
+/** A pixel of a dark line, not of a ground the ink is drawn on. */
+const dark = (t: Tile, i: number): boolean =>
+  Math.max(
+    t.rgb[i * 3] as number,
+    t.rgb[i * 3 + 1] as number,
+    t.rgb[i * 3 + 2] as number,
+  ) < DARK;
+
+/** How far apart two pixels are in colour. */
+function apart(p: Tile, i: number, q: Tile, j: number): number {
+  let most = 0;
+  for (let k = 0; k < 3; k++)
+    most = Math.max(
+      most,
+      Math.abs((p.rgb[i * 3 + k] as number) - (q.rgb[j * 3 + k] as number)),
+    );
+  return most;
+}
+
 /**
- * The picture with its marked pixels cleared. Each takes the paper nearest
- * to it, or, where the ink crossed a line of another colour, that line.
+ * Clears the marked pixels. Each takes the paper nearest to it, or, where
+ * the ink crossed a line of another colour, that line.
  */
-function cleared(
-  pixels: Pixels,
-  alpha: Uint8Array,
-  marked: Uint8Array,
-  { across, inside, own }: Around,
-  tick: () => void,
-): { pixels: Pixels; alpha: Uint8Array; masked: boolean } {
-  const { width, height } = pixels;
-  const rgb = Uint8Array.from(pixels.rgb);
-  const opaque = Uint8Array.from(alpha);
-  const paper = (i: number): boolean =>
-    (alpha[i] as number) < SOLID
-      ? (alpha[i] as number) < 8 || !coloured(pixels.rgb, i)
-      : Math.min(
-          pixels.rgb[i * 3] as number,
-          pixels.rgb[i * 3 + 1] as number,
-          pixels.rgb[i * 3 + 2] as number,
-        ) >= PAPER;
-  const copy = (from: number, to: number) => {
-    for (let k = 0; k < 3; k++) rgb[to * 3 + k] = rgb[from * 3 + k] as number;
-    opaque[to] = opaque[from] as number;
-  };
-  /** The pixel `by` across and `down` from `i`, or -1 off the picture. */
-  const step = (i: number, by: number, down: number): number => {
-    const col = (i % width) + by;
-    const j = i + by + down * width;
-    return col < 0 || col >= width || j < 0 || j >= marked.length ? -1 : j;
-  };
+function clear(tiles: readonly Tile[], tick: () => void): void {
+  const read = new Reader();
+  for (const t of tiles) {
+    tick();
+    t.next = Uint8Array.from(t.rgb);
+    t.opaque = Uint8Array.from(t.alpha);
+    fill(t, read, tick);
+  }
+  for (const t of tiles) close(t, read, tick);
+}
+
+/**
+ * The nearest pixel that stays, from each marked one. Paper comes first: ink
+ * beside the line must not run into its place.
+ */
+function fill(t: Tile, read: Reader, tick: () => void): void {
+  const { marked, width } = t;
+  const filled = new Uint8Array(marked.length);
   /** Paper beside a line in a JPEG is tinted by it: take the mean of a few pixels. */
-  const smooth = (i: number, j: number): void => {
+  const smooth = (i: number, by: number, down: number): void => {
+    const col = i % width;
+    const row = Math.floor(i / width);
+    const j = (row + down) * width + col + by;
     const total = [0, 0, 0];
     let n = 0;
-    for (let k = j; n < 8; k += j - i) {
-      const across = Math.abs((k % width) - (i % width));
-      if (k < 0 || k >= marked.length || across > 8) break;
-      if (marked[k] || !paper(k) || apart(j, k) > SAME / 2) break;
-      for (const c of [0, 1, 2])
-        total[c] = (total[c] as number) + (pixels.rgb[k * 3 + c] as number);
-      n++;
+    for (; n < 8; n++) {
+      const x = col + by * (n + 1);
+      const y = row + down * (n + 1);
+      if (x < 0 || y < 0 || x >= width || y >= t.height) break;
+      const k = y * width + x;
+      if (marked[k] || !paper(t, k) || t.own(k)) break;
+      if (apart(t, j, t, k) > SAME / 2) break;
+      for (let c = 0; c < 3; c++)
+        total[c] = (total[c] as number) + (t.rgb[k * 3 + c] as number);
     }
     if (n)
-      for (const c of [0, 1, 2])
-        rgb[i * 3 + c] = Math.round((total[c] as number) / n);
+      for (let c = 0; c < 3; c++)
+        t.next[i * 3 + c] = Math.round((total[c] as number) / n);
   };
-  const apart = (p: number, q: number): number =>
-    Math.max(
-      ...[0, 1, 2].map((k) =>
-        Math.abs(
-          (pixels.rgb[p * 3 + k] as number) - (pixels.rgb[q * 3 + k] as number),
-        ),
-      ),
-    );
-  const sides: Array<[number, number]> = [
-    [1, 0],
-    [0, 1],
-    [1, 1],
-    [1, -1],
-  ];
-  // The nearest pixel that stays, from each marked one. Paper comes first:
-  // ink beside the line must not run into its place.
-  const filled = new Uint8Array(marked.length);
   for (const pass of [true, false]) {
     let front: number[] = [];
     for (let i = 0; i < marked.length; i++) {
       if (i % TICK === 0) tick();
       if (!marked[i] || filled[i]) continue;
-      for (const [by, down] of sides.slice(0, 2)) {
-        const j = [step(i, by, down), step(i, -by, -down)].find(
-          (n) => n >= 0 && !marked[n] && (pass ? paper(n) : !own(n)),
-        );
-        if (j === undefined) continue;
-        copy(j, i);
-        if (pass) smooth(i, j);
+      const col = i % width;
+      const row = Math.floor(i / width);
+      for (const [by, down] of STEPS) {
+        if (!read.look(t, col + by, row + down)) continue;
+        const { tile, i: j } = read;
+        if (tile.marked[j] || tile.own(j)) continue;
+        if (!paper(tile, j) && (pass || dark(tile, j))) continue;
+        for (let k = 0; k < 3; k++)
+          t.next[i * 3 + k] = tile.rgb[j * 3 + k] as number;
+        t.opaque[i] = tile.alpha[j] as number;
+        if (pass && tile === t) smooth(i, by, down);
         filled[i] = 1;
         front.push(i);
         break;
       }
     }
     while (front.length) {
+      tick();
       const next: number[] = [];
-      for (const i of front)
-        for (const [by, down] of sides.slice(0, 2))
-          for (const j of [step(i, by, down), step(i, -by, -down)]) {
-            if (j < 0 || !marked[j] || filled[j]) continue;
-            copy(i, j);
-            filled[j] = 1;
-            next.push(j);
-          }
+      for (const i of front) {
+        const col = i % width;
+        const row = Math.floor(i / width);
+        for (const [by, down] of STEPS) {
+          const x = col + by;
+          const y = row + down;
+          if (x < 0 || y < 0 || x >= width || y >= t.height) continue;
+          const j = y * width + x;
+          if (!marked[j] || filled[j]) continue;
+          for (let k = 0; k < 3; k++)
+            t.next[j * 3 + k] = t.next[i * 3 + k] as number;
+          t.opaque[j] = t.opaque[i] as number;
+          filled[j] = 1;
+          next.push(j);
+        }
+      }
       front = next;
     }
   }
-  // A line of another colour that the ink crossed is closed again.
-  const reach = Math.min(MAX_CROSSED, 2 * across + 2 * EDGE + 6);
-  const line = (j: number, far: number): boolean =>
-    !paper(j) && !own(j) && (inside(j) || far <= across + 2 * EDGE + 2);
   for (let i = 0; i < marked.length; i++)
     if (marked[i] && !filled[i]) {
       // Nothing but the ink is left beside it to take the paper from.
-      rgb.fill(255, i * 3, i * 3 + 3);
+      t.next.fill(255, i * 3, i * 3 + 3);
     }
-  // Each straight run of cleared pixels is walked once in each direction; the
-  // shortest one between two ends of one line closes it.
-  const least = new Uint8Array(marked.length).fill(reach);
+}
+
+/**
+ * Closes each line of another colour that the ink crossed. A straight run of
+ * cleared pixels, also one that goes on in the picture beside it, is walked
+ * once in each direction; the shortest one between two ends of one line
+ * closes it.
+ */
+function close(t: Tile, read: Reader, tick: () => void): void {
+  const { marked, width } = t;
+  const reach = Math.min(MAX_CROSSED, 2 * t.across + 2 * EDGE + 6);
+  const line = (tile: Tile, i: number, far: number): boolean =>
+    !paper(tile, i) &&
+    !tile.own(i) &&
+    (tile.inside(i) || far <= t.across + 2 * EDGE + 2);
+  /** How far one line goes on from a pixel of it. */
+  const follow = (tile: Tile, i: number, by: number, down: number): number => {
+    const col = i % tile.width;
+    const row = Math.floor(i / tile.width);
+    let n = 1;
+    while (
+      n < FOLLOWED &&
+      read.look(tile, col + by * n, row + down * n) &&
+      !read.tile.marked[read.i] &&
+      !paper(read.tile, read.i) &&
+      apart(tile, i, read.tile, read.i) <= SAME
+    )
+      n++;
+    return n;
+  };
+  const sides = [
+    [1, 0],
+    [0, 1],
+    [1, 1],
+    [1, -1],
+  ] as const;
+  /** How thick the line at a pixel is: its shortest way through. */
+  const thick = (tile: Tile, i: number): number =>
+    Math.min(
+      ...sides.map(
+        ([by, down]) =>
+          follow(tile, i, by, down) + follow(tile, i, -by, -down) - 1,
+      ),
+    );
   for (const [by, down] of sides)
     for (let i = 0; i < marked.length; i++) {
       if (i % TICK === 0) tick();
       if (!marked[i]) continue;
-      const p = step(i, -by, -down);
-      if (p < 0 || marked[p]) continue;
-      let n = 0;
-      let q = i;
-      while (q >= 0 && marked[q]) {
-        q = step(q, by, down);
+      const col = i % width;
+      const row = Math.floor(i / width);
+      if (!read.look(t, col - by, row - down)) continue;
+      const { tile: first, i: p } = read;
+      if (first.marked[p]) continue;
+      let n = 1;
+      while (
+        n < reach &&
+        read.look(t, col + by * n, row + down * n) &&
+        read.tile.marked[read.i]
+      )
         n++;
-      }
-      if (n >= reach || q < 0 || !line(p, n) || !line(q, n)) continue;
-      if (apart(p, q) > SAME) continue;
-      for (let j = i; j !== q; j = step(j, by, down)) {
-        if (n >= (least[j] as number)) continue;
-        least[j] = n;
-        for (let k = 0; k < 3; k++)
-          rgb[j * 3 + k] =
-            ((pixels.rgb[p * 3 + k] as number) +
-              (pixels.rgb[q * 3 + k] as number)) >>
+      if (n >= reach || !read.look(t, col + by * n, row + down * n)) continue;
+      const { tile: last, i: q } = read;
+      if (!line(first, p, n) || !line(last, q, n)) continue;
+      if (apart(first, p, last, q) > SAME) continue;
+      // Two walls the ink runs between are lines along it, not one across it.
+      if (
+        follow(first, p, -by, -down) + follow(last, q, by, down) <=
+        thick(first, p) + thick(last, q)
+      )
+        continue;
+      for (let k = 0; k < n; k++) {
+        if (!read.look(t, col + by * k, row + down * k)) break;
+        const { tile, i: j } = read;
+        tile.closed ??= new Uint16Array(tile.marked.length).fill(0xffff);
+        if (n >= (tile.closed[j] as number)) continue;
+        tile.closed[j] = n;
+        for (let c = 0; c < 3; c++)
+          tile.next[j * 3 + c] =
+            ((first.rgb[p * 3 + c] as number) +
+              (last.rgb[q * 3 + c] as number)) >>
             1;
-        opaque[j] = Math.min(alpha[p] as number, alpha[q] as number);
+        tile.opaque[j] = Math.min(
+          first.alpha[p] as number,
+          last.alpha[q] as number,
+        );
       }
     }
-  return {
-    pixels: { width, height, rgb },
-    alpha: opaque,
-    masked: opaque.some((v, i) => v !== alpha[i]),
-  };
 }
 
-/** What tells a line the ink crossed from the ink itself. */
-interface Around {
-  /** How many pixels across the ink is. */
-  across: number;
-  inside: (i: number) => boolean;
-  /** Whether a pixel is the ink itself, also past the region. */
-  own: (i: number) => boolean;
-}
-
-/** The pixels of one colour a picture shows inside a region. */
+/** Marks the pixels of one colour the pictures show inside a region. */
 function findInk(
-  pixels: Pixels,
-  alpha: Uint8Array,
-  m: readonly number[],
+  tiles: readonly Tile[],
   region: Region,
   color: number,
   within: number,
-  tally: Map<number, number>,
   tick: () => void,
 ): {
   count: number;
-  marked: Uint8Array;
   pieces: Erased['pieces'];
   cuts: Pt[];
   runs: number[];
-} & Around {
-  const { width, height, rgb } = pixels;
-  const [a, b, c, d, e, f] = m as [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ];
-  const at = (col: number, row: number): Pt => {
-    const u = (col + 0.5) / width;
-    const v = 1 - (row + 0.5) / height;
-    return [a * u + c * v + e, b * u + d * v + f];
-  };
+  /** How often each colour is seen there. */
+  tally: Map<number, number>;
+} {
   // The colour as what it takes away from white paper: a soft edge is the
   // same colour, less of it.
   const dr = 255 - ((color >> 16) & 255);
@@ -609,7 +786,6 @@ function findInk(
   const db = 255 - (color & 255);
   const size = dr * dr + dg * dg + db * db;
   const sum = dr + dg + db;
-  const opaque = (i: number): number => alpha[i] as number;
   // A tight tolerance takes no lighter colour for a thin line of the ink.
   const least = Math.max(CORE, 1 - within / 150);
   /**
@@ -617,7 +793,7 @@ function findInk(
    * it is another colour. Black has the share 0, except under a grey ink,
    * whose darker shade is another grey.
    */
-  const shares = (i: number): [number, number] => {
+  const shares = (rgb: Uint8Array, i: number): [number, number] => {
     const r = 255 - (rgb[i * 3] as number);
     const g = 255 - (rgb[i * 3 + 1] as number);
     const bl = 255 - (rgb[i * 3 + 2] as number);
@@ -625,10 +801,10 @@ function findInk(
     const all = r + g + bl;
     let ink = dot / size;
     let black = 0;
-    const apart = 3 * size - sum * sum;
+    const gap = 3 * size - sum * sum;
     if (Math.max(dr, dg, db) - Math.min(dr, dg, db) > 60) {
-      const u = (3 * dot - sum * all) / apart;
-      const v = (size * all - sum * dot) / apart / 255;
+      const u = (3 * dot - sum * all) / gap;
+      const v = (size * all - sum * dot) / gap / 255;
       if (v > 0) {
         ink = u;
         black = v;
@@ -643,7 +819,7 @@ function findInk(
     return off <= within ? [ink, black] : [0, 0];
   };
   /** The share of the ink's strength at a pixel, or 0 when it is another colour. */
-  const share = (i: number): number => {
+  const share = (rgb: Uint8Array, i: number): number => {
     const r = 255 - (rgb[i * 3] as number);
     const g = 255 - (rgb[i * 3 + 1] as number);
     const bl = 255 - (rgb[i * 3 + 2] as number);
@@ -656,166 +832,181 @@ function findInk(
     );
     return off <= within ? t : 0;
   };
-  const shaded = (i: number): boolean => {
-    if (opaque(i) < SOLID) return false;
-    const [ink, black] = shares(i);
-    return ink >= SHADE && ink + black >= CORE;
+  const shaded = (t: Tile, i: number): boolean => {
+    if ((t.alpha[i] as number) < SOLID) return false;
+    const [ink, black] = shares(t.rgb, i);
+    return ink >= SHADE && ink + black >= least;
   };
-  const core = (i: number): boolean => opaque(i) >= SOLID && share(i) >= least;
-  const marked = new Uint8Array(width * height);
-  const queue: number[] = [];
+  const core = (t: Tile, i: number): boolean =>
+    (t.alpha[i] as number) >= SOLID && share(t.rgb, i) >= least;
+  const read = new Reader();
+  const tally = new Map<number, number>();
   const cuts: Pt[] = [];
-  const steps = [-1, 1, -width, width];
-  const near = (i: number, step: number): number => {
-    const j = i + step;
-    if (j < 0 || j >= marked.length) return -1;
-    if (Math.abs(step) === 1 && Math.floor(j / width) !== Math.floor(i / width))
-      return -1;
-    return j;
-  };
-  const inside = (i: number): boolean =>
-    inRegion(region, ...at(i % width, Math.floor(i / width)));
-  for (let i = 0; i < marked.length; i++) {
-    if (i % TICK === 0) tick();
-    if (opaque(i) < SOLID) continue;
-    if (!inside(i)) continue;
-    const r = rgb[i * 3] as number;
-    const g = rgb[i * 3 + 1] as number;
-    const bl = rgb[i * 3 + 2] as number;
-    if (coloured(rgb, i)) {
-      const key =
-        ((r & 0xf0) << 16) | ((g & 0xf0) << 8) | (bl & 0xf0) | 0x080808;
-      tally.set(key, (tally.get(key) ?? 0) + 1);
-    }
-    if (share(i) < least) continue;
-    marked[i] = 1;
-    queue.push(i);
-    for (const step of steps) {
-      const j = near(i, step);
-      if (j >= 0 && !inside(j) && core(j)) {
-        cuts.push(at(j % width, Math.floor(j / width)));
-        break;
-      }
-    }
+  for (const t of tiles) {
+    t.own = (i) => core(t, i) || shaded(t, i);
+    t.inside = (i) =>
+      inRegion(region, ...t.at(i % t.width, Math.floor(i / t.width))) &&
+      !t.clipped(i);
   }
-  const own = (i: number): boolean => core(i) || shaded(i);
-  /**
-   * The thin dark line a pipe's sides are drawn with: dark on both sides of
-   * the ink, or on one where the region cuts the other, and paper beyond. A
-   * wall that only touches one side of the pipe stays.
-   */
-  const outlines = (): void => {
-    const thin = Math.min(
-      4,
-      Math.max(2, Math.ceil(median(spans(marked, width, queue)) / 4)),
-    );
-    const dark = (i: number): boolean =>
-      opaque(i) >= SOLID &&
-      !marked[i] &&
-      Math.max(
-        rgb[i * 3] as number,
-        rgb[i * 3 + 1] as number,
-        rgb[i * 3 + 2] as number,
-      ) < DARK;
-    const found: number[] = [];
-    const side = (from: number, step: number): number[] | 'cut' | null => {
-      const line: number[] = [];
-      let j = near(from, step);
-      if (j < 0) return 'cut';
-      if (!inside(j)) return own(j) ? 'cut' : null;
-      for (; j >= 0 && dark(j); j = near(j, step)) {
-        if (line.length === thin || !inside(j)) return null;
-        line.push(j);
+  for (const t of tiles)
+    for (let i = 0; i < t.marked.length; i++) {
+      if (i % TICK === 0) tick();
+      if ((t.alpha[i] as number) < SOLID || !t.inside(i)) continue;
+      if (coloured(t.rgb, i)) {
+        const key =
+          (((t.rgb[i * 3] as number) & 0xf0) << 16) |
+          (((t.rgb[i * 3 + 1] as number) & 0xf0) << 8) |
+          ((t.rgb[i * 3 + 2] as number) & 0xf0) |
+          0x080808;
+        tally.set(key, (tally.get(key) ?? 0) + 1);
       }
-      return line.length && (j < 0 || !marked[j]) ? line : null;
-    };
-    for (const step of [1, width])
-      for (const i of queue) {
-        const before = near(i, -step);
-        if (before >= 0 && marked[before]) continue;
-        let last = i;
-        for (let j = near(i, step); j >= 0 && marked[j]; j = near(j, step))
-          last = j;
-        const ends = [side(i, -step), side(last, step)];
-        if (ends.includes(null) || ends.every((e) => e === 'cut')) continue;
-        for (const e of ends) if (Array.isArray(e)) found.push(...e);
+      if (share(t.rgb, i) < least) continue;
+      t.marked[i] = 1;
+      t.queue.push(i);
+      const col = i % t.width;
+      const row = Math.floor(i / t.width);
+      for (const [by, down] of STEPS) {
+        if (!read.look(t, col + by, row + down)) continue;
+        const { tile, i: j } = read;
+        if (tile.inside(j) || tile.clipped(j) || !core(tile, j)) continue;
+        cuts.push(tile.at(j % tile.width, Math.floor(j / tile.width)));
       }
-    for (const i of found) {
-      if (marked[i]) continue;
-      marked[i] = 1;
-      queue.push(i);
     }
+  const count = tiles.reduce((n, t) => n + t.queue.length, 0);
+  if (!count) return { count, pieces: [], cuts, runs: [], tally };
+  /** One pixel out from the ink, in every picture, where `takes` says so. */
+  const grow = (
+    fronts: Map<Tile, number[]>,
+    takes: (t: Tile, i: number) => boolean,
+  ): Map<Tile, number[]> => {
+    tick();
+    const out = new Map<Tile, number[]>();
+    for (const [t, front] of fronts)
+      for (const i of front) {
+        const col = i % t.width;
+        const row = Math.floor(i / t.width);
+        for (const [by, down] of STEPS) {
+          if (!read.look(t, col + by, row + down)) continue;
+          const { tile, i: j } = read;
+          if (tile.marked[j] || !takes(tile, j) || !tile.inside(j)) continue;
+          tile.marked[j] = 1;
+          const own = out.get(tile);
+          if (own) own.push(j);
+          else out.set(tile, [j]);
+        }
+      }
+    return out;
   };
-  const count = queue.length;
-  if (!count)
-    return {
-      count,
-      marked,
-      pieces: [],
-      cuts,
-      runs: [],
-      across: 0,
-      inside,
-      own,
-    };
-  const pxPerPt = Math.max(
-    width / (Math.hypot(a, b) || 1),
-    height / (Math.hypot(c, d) || 1),
-  );
+  const every = (): Map<Tile, number[]> =>
+    new Map(tiles.filter((t) => t.queue.length).map((t) => [t, t.queue]));
   // A pipe drawn round gets darker toward its sides, so its shades go with it:
   // those that touch the ink, no farther out than the ink is wide.
-  const core0 = Math.min(MAX_CROSSED, median(spans(marked, width, queue)));
-  let front = queue.slice();
-  for (let step = 0; step < core0; step++) {
-    const next: number[] = [];
-    for (const i of front)
-      for (const by of steps) {
-        const j = near(i, by);
-        if (j < 0 || marked[j] || !shaded(j) || !inside(j)) continue;
-        marked[j] = 1;
-        next.push(j);
-      }
-    for (const i of next) queue.push(i);
-    front = next;
+  const limits = new Map<Tile, number>();
+  for (const t of every().keys())
+    limits.set(t, Math.min(MAX_CROSSED, median(spans(t))));
+  let fronts = new Map([...every()].map(([t, q]) => [t, q.slice()]));
+  for (let step = 0; fronts.size; step++) {
+    for (const t of [...fronts.keys()]) {
+      const limit =
+        limits.get(t) ??
+        Math.max(0, ...t.beside.map((o) => limits.get(o) ?? 0));
+      if (step >= limit) fronts.delete(t);
+    }
+    fronts = grow(fronts, shaded);
+    for (const [t, front] of fronts) for (const i of front) t.queue.push(i);
   }
-  outlines();
-  const across = spans(marked, width, queue);
-  const runs = across.map((n) => n / pxPerPt);
-  const pieces = boxes(marked, width, height, queue, at);
+  outlines(tiles, read, tick);
+  const runs: number[] = [];
+  const pieces: Erased['pieces'] = [];
+  for (const t of every().keys()) {
+    tick();
+    const across = spans(t);
+    const scale = t.scale();
+    for (const n of across) runs.push(n / scale);
+    // Copied one by one: a picture can hold more pieces than a call takes.
+    for (const piece of boxes(t)) pieces.push(piece);
+    t.across = median(across);
+  }
   // The soft edge beside the ink goes with it, inside the region only.
-  let rim = queue;
-  for (let step = 1; step <= EDGE; step++) {
-    const next: number[] = [];
-    for (const i of rim)
-      for (const by of steps) {
-        const j = near(i, by);
-        if (j < 0 || marked[j] || !opaque(j) || !inside(j)) continue;
-        // A nearly clear pixel is the line's edge, unless it has a colour of
-        // its own.
-        if (!share(j) && (opaque(j) >= SOLID || coloured(rgb, j))) continue;
-        marked[j] = 1;
-        next.push(j);
+  let rim = every();
+  for (let step = 1; step <= EDGE; step++)
+    rim = grow(
+      rim,
+      (t, i) => (t.alpha[i] as number) > 0 && share(t.rgb, i) > 0,
+    );
+  return { count, pieces, cuts, runs, tally };
+}
+
+/**
+ * Marks the thin dark line a pipe's sides are drawn with: dark on both sides
+ * of the ink, or on one where the region cuts the other, and paper beyond. A
+ * wall that only touches one side of the pipe stays.
+ */
+function outlines(
+  tiles: readonly Tile[],
+  read: Reader,
+  tick: () => void,
+): void {
+  const edge = (t: Tile, i: number): boolean =>
+    (t.alpha[i] as number) >= SOLID && !t.marked[i] && dark(t, i);
+  const found: Array<[Tile, number]> = [];
+  for (const t of tiles) {
+    if (!t.queue.length) continue;
+    const thin = Math.min(4, Math.max(2, Math.ceil(median(spans(t)) / 4)));
+    /** The dark line from one pixel out, where the region cuts it, or null. */
+    const side = (
+      col: number,
+      row: number,
+      by: number,
+      down: number,
+    ): Array<[Tile, number]> | 'cut' | null => {
+      if (!read.look(t, col, row)) return null;
+      if (!read.tile.inside(read.i))
+        return read.tile.own(read.i) ? 'cut' : null;
+      const line: Array<[Tile, number]> = [];
+      for (let n = 0; ; n++) {
+        if (!read.look(t, col + by * n, row + down * n)) break;
+        const { tile, i } = read;
+        if (!edge(tile, i)) {
+          if (tile.marked[i]) return null;
+          break;
+        }
+        if (line.length === thin || !tile.inside(i)) return null;
+        line.push([tile, i]);
       }
-    rim = next;
+      return line.length ? line : null;
+    };
+    for (const [by, down] of STEPS.slice(0, 2) as Array<[number, number]>) {
+      tick();
+      for (const i of t.queue) {
+        const col = i % t.width;
+        const row = Math.floor(i / t.width);
+        if (read.look(t, col - by, row - down) && read.tile.marked[read.i])
+          continue;
+        let n = 1;
+        while (
+          read.look(t, col + by * n, row + down * n) &&
+          read.tile.marked[read.i]
+        )
+          n++;
+        const one = side(col - by, row - down, -by, -down);
+        if (!one) continue;
+        const two = side(col + by * n, row + down * n, by, down);
+        if (!two || (one === 'cut' && two === 'cut')) continue;
+        for (const end of [one, two])
+          if (end !== 'cut') for (const spot of end) found.push(spot);
+      }
+    }
   }
-  return {
-    count,
-    marked,
-    pieces,
-    cuts,
-    runs,
-    across: median(across),
-    inside,
-    own,
-  };
+  for (const [t, i] of found) {
+    if (t.marked[i]) continue;
+    t.marked[i] = 1;
+    t.queue.push(i);
+  }
 }
 
 /** How many pixels across the ink is, at a sample of its pixels. */
-function spans(
-  marked: Uint8Array,
-  width: number,
-  queue: readonly number[],
-): number[] {
+function spans({ marked, width, queue }: Tile): number[] {
   const out: number[] = [];
   const every = Math.max(1, Math.floor(queue.length / 400));
   for (let k = 0; k < queue.length; k += every) {
@@ -833,13 +1024,8 @@ function spans(
 }
 
 /** Each connected piece of ink, as its box on the sheet. */
-function boxes(
-  marked: Uint8Array,
-  width: number,
-  height: number,
-  queue: readonly number[],
-  at: (col: number, row: number) => Pt,
-): Erased['pieces'] {
+function boxes(t: Tile): Erased['pieces'] {
+  const { marked, width, height, queue } = t;
   const seen = new Uint8Array(marked.length);
   const out: Erased['pieces'] = [];
   for (const first of queue) {
@@ -866,8 +1052,8 @@ function boxes(
           stack.push(j);
         }
     }
-    const [ax, ay] = at(c0, r0);
-    const [bx, by] = at(c1, r1);
+    const [ax, ay] = t.at(c0, r0);
+    const [bx, by] = t.at(c1, r1);
     out.push([
       Math.min(ax, bx),
       Math.min(ay, by),
@@ -879,40 +1065,40 @@ function boxes(
 }
 
 /** Pieces that meet, such as one pipe across two pictures, as one; the largest first. */
-function joined(pieces: Erased['pieces']): Erased['pieces'] {
+function joined(pieces: Erased['pieces'], tick: () => void): Erased['pieces'] {
   const by = 1.5;
-  const out: Erased['pieces'] = [];
-  for (const piece of pieces) {
-    let [x0, y0, x1, y1] = piece;
-    for (let k = 0; k < out.length; ) {
-      const o = out[k] as Erased['pieces'][number];
-      if (
-        o[0] > x1 + by ||
-        o[2] < x0 - by ||
-        o[1] > y1 + by ||
-        o[3] < y0 - by
-      ) {
-        k++;
+  type Piece = Erased['pieces'][number];
+  let all = pieces.map((p): Piece => [...p]);
+  for (;;) {
+    all.sort((p, q) => p[0] - q[0]);
+    const out: Piece[] = [];
+    // Those a piece farther right can still meet.
+    let open: Piece[] = [];
+    for (const [k, p] of all.entries()) {
+      if (k % 256 === 0) tick();
+      open = open.filter((o) => o[2] >= p[0] - by);
+      const o = open.find((q) => q[1] <= p[3] + by && q[3] >= p[1] - by);
+      if (!o) {
+        open.push(p);
+        out.push(p);
         continue;
       }
-      x0 = Math.min(x0, o[0]);
-      y0 = Math.min(y0, o[1]);
-      x1 = Math.max(x1, o[2]);
-      y1 = Math.max(y1, o[3]);
-      out.splice(k, 1);
-      k = 0;
+      o[1] = Math.min(o[1], p[1]);
+      o[2] = Math.max(o[2], p[2]);
+      o[3] = Math.max(o[3], p[3]);
     }
-    out.push([x0, y0, x1, y1]);
+    if (out.length === all.length) break;
+    all = out;
   }
-  const long = (p: Erased['pieces'][number]) =>
-    Math.hypot(p[2] - p[0], p[3] - p[1]);
-  return out.sort((p, q) => long(q) - long(p));
+  const long = (p: Piece) => Math.hypot(p[2] - p[0], p[3] - p[1]);
+  return all.sort((p, q) => long(q) - long(p));
 }
 
 /** One point for each group of points within `by` of one another. */
-function clustered(points: readonly Pt[], by: number): Pt[] {
+function clustered(points: readonly Pt[], by: number, tick: () => void): Pt[] {
   const groups: Array<{ x: number; y: number; n: number }> = [];
-  for (const [x, y] of points) {
+  for (const [k, [x, y]] of points.entries()) {
+    if (k % 256 === 0) tick();
     const g = groups.find(
       (o) => Math.hypot(o.x / o.n - x, o.y / o.n - y) <= by,
     );
@@ -955,6 +1141,8 @@ export function written(
   dict.set('Height', pixels.height);
   dict.set('BitsPerComponent', 8);
   if (!masked) return { picture: new NewStream(dict, pixels.rgb), mask: null };
+  const soft = doc.resolve(stream.dict.get('SMask') ?? null);
+  const smoothly = soft instanceof Stream && soft.dict.get('Interpolate');
   dict.set('SMask', new Ref(mask, 0));
   return {
     picture: new NewStream(dict, pixels.rgb),
@@ -966,6 +1154,7 @@ export function written(
         ['Height', pixels.height],
         ['ColorSpace', new Name('DeviceGray')],
         ['BitsPerComponent', 8],
+        ...(smoothly ? [['Interpolate', smoothly] as [string, Obj]] : []),
       ]),
       alpha,
     ),

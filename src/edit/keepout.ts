@@ -3,6 +3,7 @@
 // and areas only. What an area is (a wall, a door, a machine) is the caller's
 // to decide.
 
+import { MAX_PICTURES } from '../drawing/extract.ts';
 import {
   BAND,
   colorHex,
@@ -953,15 +954,19 @@ export function keepOutReport(keep: KeepOut, changes: Changes): KeepOutReport {
   });
   return {
     summary: summaryOf(areas, paths),
-    ...(under.length
+    ...(pictures.length >= MAX_PICTURES
       ? {
-          pictures: `a picture lies on ${listed(
-            under.map((area) => area.name),
-            MOST_NAMES,
-            ', ',
-          )}: a pipe drawn in a picture is not a line, so it is not counted here. Render the area to see it`,
+          pictures: `the sheet draws ${MAX_PICTURES} pictures or more, and not all were read, so one may lie on any area: a pipe drawn in a picture is not a line, so it is not counted here. Render each area to see it`,
         }
-      : {}),
+      : under.length
+        ? {
+            pictures: `a picture lies on ${listed(
+              under.map((area) => area.name),
+              MOST_NAMES,
+              ', ',
+            )}: a pipe drawn in a picture is not a line, so it is not counted here. Render the area to see it`,
+          }
+        : {}),
     settings: `unchanged pieces up to ${mm(keep.gap)} mm apart on paper are one run; a line under ${mm(keep.min)} mm is counted in short_lines`,
     areas: areas.map(({ held: _, ...row }) => row),
     paths,

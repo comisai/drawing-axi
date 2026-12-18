@@ -42,26 +42,25 @@ function isSpace(c: number | undefined): boolean {
 
 /**
  * The names an operator at `i` may be given. A comment may stand between the
- * two; a `%` can also be a letter of a string, so the bytes are read both ways.
+ * two, and a `%` can also be a letter of a string, so each way to read the
+ * bytes gives a name: one too many only makes a form look more shared.
  */
 function namesBefore(data: Uint8Array, i: number): Set<string> {
   const found = new Set<string>();
-  let p = i - 1;
-  let first = true;
-  while (p >= 0) {
+  const starts = [i - 1];
+  const seen = new Set(starts);
+  for (let p = starts.pop(); p !== undefined; p = starts.pop()) {
     let line = false;
-    const from = p;
     while (p >= 0 && SPACE[data[p] as number]) {
       if (data[p] === 10 || data[p] === 13) line = true;
       p--;
     }
-    if (p < 0 || (first && p === from)) break;
-    first = false;
+    if (p < 0) continue;
     const end = p + 1;
     let q = p;
     while (q >= 0 && !SPACE[data[q] as number] && !DELIMITER[data[q] as number])
       q--;
-    if (q >= 0 && data[q] === 0x2f) {
+    if (q >= 0 && data[q] === 0x2f && end < i) {
       const raw = Buffer.from(data.subarray(q + 1, end)).toString('latin1');
       found.add(
         raw.replace(/#([0-9a-fA-F]{2})/g, (_, h: string) =>
@@ -69,12 +68,13 @@ function namesBefore(data: Uint8Array, i: number): Set<string> {
         ),
       );
     }
-    if (!line) break;
-    let mark = -1;
+    if (!line) continue;
+    // The line above may end in a comment that starts at any of its `%`.
     for (let k = p; k >= 0 && data[k] !== 10 && data[k] !== 13; k--)
-      if (data[k] === 0x25) mark = k;
-    if (mark < 0) break;
-    p = mark - 1;
+      if (data[k] === 0x25 && !seen.has(k - 1)) {
+        seen.add(k - 1);
+        starts.push(k - 1);
+      }
   }
   return found;
 }
@@ -125,12 +125,41 @@ export function formUse(doc: PdfDocument): FormUse {
     }
     return found;
   };
+  const repeated = new Set<Stream>();
+  /** What a pattern repeats, a font's letters draw and a soft mask shows. */
+  const visitUnnamed = (resources: Dict, depth: number): void => {
+    const drawings: Obj[] = [];
+    for (const pattern of doc.dict(resources.get('Pattern'))?.values() ?? [])
+      drawings.push(pattern);
+    for (const font of doc.dict(resources.get('Font'))?.values() ?? [])
+      for (const letter of doc
+        .dict(doc.dict(font)?.get('CharProcs'))
+        ?.values() ?? [])
+        drawings.push(letter);
+    for (const state of doc.dict(resources.get('ExtGState'))?.values() ?? []) {
+      const group = doc.dict(doc.dict(state)?.get('SMask'))?.get('G');
+      if (group) drawings.push(group);
+    }
+    for (const drawing of drawings) {
+      const stream = doc.resolve(drawing);
+      if (!(stream instanceof Stream) || repeated.has(stream)) continue;
+      repeated.add(stream);
+      if (depth < MAX_DEPTH)
+        visit(
+          stream,
+          doc.dict(stream.dict.get('Resources')) ?? resources,
+          2,
+          depth + 1,
+        );
+    }
+  };
   const visit = (
     content: Stream | Uint8Array,
     resources: Dict,
     times: number,
     depth: number,
   ): void => {
+    visitUnnamed(resources, depth);
     const xobjects = doc.dict(resources.get('XObject'));
     if (!xobjects) return;
     for (const [name, count] of namesIn(content)) {

@@ -113,6 +113,8 @@ export interface Picture extends Box {
    */
   object?: number;
   matrix?: number[];
+  /** What the sheet clips it to, as a box, when that is less than all of it. */
+  clip?: readonly [number, number, number, number];
   /**
    * The one colour a picture the size of a legend sample is drawn in, as
    * 0xRRGGBB: some exports draw a legend's samples as pictures of a pipe.
