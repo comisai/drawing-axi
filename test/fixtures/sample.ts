@@ -307,9 +307,10 @@ export function oddDrawing(): Buffer {
 /**
  * A sheet whose drawing is a picture, as a print through a PDF printer makes
  * it: four picture tiles cover the page, and only the column grid and one
- * label are drawn as lines and text over them. It keeps no layers.
+ * label are drawn as lines and text over them. It keeps no layers. With
+ * `rooms` it is a plot that kept its text: that many room names lie over them.
  */
-export function pictureDrawing(): Buffer {
+export function pictureDrawing(rooms = 0): Buffer {
   const c = new Content();
   const tile = (x: number, y: number) =>
     c.ops.push({
@@ -324,6 +325,13 @@ export function pictureDrawing(): Buffer {
   for (const x of [100, 300, 500, 700]) c.line(x, 50, x, 550);
   for (const y of [100, 300, 500]) c.line(50, y, 750, y);
   c.text('SCALE 1:100', 600, 560, 10);
+  for (let k = 0; k < rooms; k++)
+    c.text(
+      `ROOM ${k + 1}`,
+      110 + (k % 6) * 100,
+      60 + Math.floor(k / 6) * 90,
+      8,
+    );
   return buildPdf([{ width: 800, height: 600, content: c }]);
 }
 

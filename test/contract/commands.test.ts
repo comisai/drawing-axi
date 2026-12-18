@@ -7,7 +7,12 @@ import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
 import { withinImageBounds } from '../../src/drawing/png.ts';
 import { buildPdf, Content } from '../fixtures/pdf.ts';
-import { EXPECT, PLAN, REVIEW_NOTE } from '../fixtures/sample.ts';
+import {
+  EXPECT,
+  PLAN,
+  pictureDrawing,
+  REVIEW_NOTE,
+} from '../fixtures/sample.ts';
 import {
   body,
   fixtureFolder,
@@ -2141,6 +2146,19 @@ describe('a sheet whose drawing is a picture', () => {
     // The plan sheet has no pictures and no such line.
     const plan = await ok('info', 'plan.pdf');
     assert.equal(plan.pictures, undefined);
+  });
+
+  it('says one thing of a plot that draws some lines as pixels', async () => {
+    const file = join(tempDir(), 'plotted.pdf');
+    writeFileSync(file, pictureDrawing(24));
+    const notes = (await ok('info', file)).notes as string[];
+    assert.equal(notes.length, 1);
+    const note = notes[0] as string;
+    assert.match(note, /^Pictures cover 100% of this page under real text/);
+    assert.match(note, /it is a plot, not a scan/);
+    assert.match(note, /in a region with erase_ink/);
+    // It is the plot already: another one would draw the same pixels.
+    assert.doesNotMatch(note, /[Aa]sk for the PDF/);
   });
 
   it('warns when lengths are measured on it', async () => {
