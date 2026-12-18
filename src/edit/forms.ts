@@ -41,6 +41,45 @@ function isSpace(c: number | undefined): boolean {
 }
 
 /**
+ * The names an operator at `i` may be given. A comment may stand between the
+ * two; a `%` can also be a letter of a string, so the bytes are read both ways.
+ */
+function namesBefore(data: Uint8Array, i: number): Set<string> {
+  const found = new Set<string>();
+  let p = i - 1;
+  let first = true;
+  while (p >= 0) {
+    let line = false;
+    const from = p;
+    while (p >= 0 && SPACE[data[p] as number]) {
+      if (data[p] === 10 || data[p] === 13) line = true;
+      p--;
+    }
+    if (p < 0 || (first && p === from)) break;
+    first = false;
+    const end = p + 1;
+    let q = p;
+    while (q >= 0 && !SPACE[data[q] as number] && !DELIMITER[data[q] as number])
+      q--;
+    if (q >= 0 && data[q] === 0x2f) {
+      const raw = Buffer.from(data.subarray(q + 1, end)).toString('latin1');
+      found.add(
+        raw.replace(/#([0-9a-fA-F]{2})/g, (_, h: string) =>
+          String.fromCharCode(Number.parseInt(h, 16)),
+        ),
+      );
+    }
+    if (!line) break;
+    let mark = -1;
+    for (let k = p; k >= 0 && data[k] !== 10 && data[k] !== 13; k--)
+      if (data[k] === 0x25) mark = k;
+    if (mark < 0) break;
+    p = mark - 1;
+  }
+  return found;
+}
+
+/**
  * How often each name is drawn with `Do` in some content. A scan of the
  * bytes: a `Do` inside a string, a comment or an inline image counts too,
  * which only ever makes a form look more shared than it is, never less.
@@ -51,18 +90,8 @@ function doNames(data: Uint8Array): Map<string, number> {
     if (data[i + 1] !== 0x6f) continue;
     const after = data[i + 2];
     if (after !== undefined && !SPACE[after] && !DELIMITER[after]) continue;
-    let p = i - 1;
-    if (p < 0 || !SPACE[data[p] as number]) continue;
-    while (p >= 0 && SPACE[data[p] as number]) p--;
-    const end = p + 1;
-    while (p >= 0 && !SPACE[data[p] as number] && !DELIMITER[data[p] as number])
-      p--;
-    if (p < 0 || data[p] !== 0x2f) continue;
-    const raw = Buffer.from(data.subarray(p + 1, end)).toString('latin1');
-    const name = raw.replace(/#([0-9a-fA-F]{2})/g, (_, h: string) =>
-      String.fromCharCode(Number.parseInt(h, 16)),
-    );
-    names.set(name, (names.get(name) ?? 0) + 1);
+    for (const name of namesBefore(data, i))
+      names.set(name, (names.get(name) ?? 0) + 1);
   }
   return names;
 }

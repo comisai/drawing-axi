@@ -4,8 +4,14 @@
 // pixels takes the paper beside it. The picture is written again without
 // loss, so every other pixel keeps the colour it was read with.
 
+import { DeadlinePassed, MAX_PICTURES } from '../drawing/extract.ts';
 import type { Picture, Sheet } from '../drawing/model.ts';
-import { coloursOf, filtersOf, readSamples } from '../drawing/pictures.ts';
+import {
+  type Colours,
+  coloursOf,
+  filtersOf,
+  readSamples,
+} from '../drawing/pictures.ts';
 import { renderPixels } from '../drawing/png.ts';
 import type { PdfDocument } from '../pdf/document.ts';
 import { UnsupportedFilter } from '../pdf/filters.ts';
@@ -45,6 +51,12 @@ const EDGE = 2;
 /** A pixel with every channel this light is paper, not ink. */
 const PAPER = 200;
 
+/** The widest ink whose shades are followed and whose crossings are closed, in pixels. */
+const MAX_CROSSED = 64;
+
+/** How many pixels are read between two looks at the time left. */
+const TICK = 1 << 16;
+
 /** Ink on both sides of a cleared line is one line when this close in colour. */
 const SAME = 60;
 
@@ -80,6 +92,47 @@ function imageOf(doc: PdfDocument, object: number): Stream | null {
 const isJpeg = (filters: readonly string[]): boolean =>
   filters.length === 1 && (filters[0] === 'DCTDecode' || filters[0] === 'DCT');
 
+/**
+ * Whether a picture's samples mean what they say: 8 bits or fewer, with no
+ * `Decode` of its own and no predictor this reader leaves undone. Only such a
+ * picture is written again with every other pixel unchanged.
+ */
+function plain(doc: PdfDocument, dict: Dict, space: Colours): boolean {
+  const bits = whole(doc, dict, 'BitsPerComponent', 'BPC');
+  if (![1, 2, 4, 8].includes(bits)) return false;
+  const top = space.kind === 'palette' ? 2 ** bits - 1 : 1;
+  const decode = doc.numbers(dict.get('Decode') ?? dict.get('D'));
+  if (decode.some((v, i) => v !== (i % 2 ? top : 0))) return false;
+  const parms = doc.resolve(dict.get('DecodeParms') ?? dict.get('DP') ?? null);
+  return (Array.isArray(parms) ? parms : [parms]).every((entry) => {
+    const own = doc.dict(entry);
+    return !own || whole(doc, own, 'Predictor') !== 2 || bits === 8;
+  });
+}
+
+/** Whether every sample of a palette picture names a colour of its table. */
+function known(
+  doc: PdfDocument,
+  stream: Stream,
+  space: Colours,
+  width: number,
+  height: number,
+): boolean {
+  if (space.kind !== 'palette') return true;
+  const bits = whole(doc, stream.dict, 'BitsPerComponent', 'BPC');
+  const colours = Math.floor(space.table.length / 3);
+  if (colours >= 2 ** bits) return true;
+  const data = doc.streamBytes(stream);
+  const stride = Math.ceil((width * bits) / 8);
+  for (let r = 0; r < height; r++)
+    for (let c = 0; c < width; c++) {
+      const byte = data[r * stride + ((c * bits) >> 3)] as number;
+      const index = (byte >> (8 - bits - ((c * bits) & 7))) & (2 ** bits - 1);
+      if (index >= colours) return false;
+    }
+  return true;
+}
+
 /** A picture's pixels, or null for a format this reader does not decode. */
 export function pixelsOf(
   doc: PdfDocument,
@@ -89,20 +142,14 @@ export function pixelsOf(
   const { dict } = stream;
   const width = whole(doc, dict, 'Width', 'W');
   const height = whole(doc, dict, 'Height', 'H');
-  if (width <= 0 || height <= 0) return null;
+  if (width <= 0 || height <= 0 || width * height > MAX_INK_PIXELS) return null;
   if (doc.resolve(dict.get('ImageMask') ?? dict.get('IM') ?? null) === true)
     return null;
   const space = coloursOf(
     doc,
     dict.get('ColorSpace') ?? dict.get('CS') ?? null,
   );
-  if (!space) return null;
-  const decode = doc.numbers(dict.get('Decode') ?? dict.get('D'));
-  if (
-    space.kind !== 'grey' &&
-    decode.some((v, i) => i % 2 === 1 && v <= (decode[i - 1] as number))
-  )
-    return null;
+  if (!space || !plain(doc, dict, space)) return null;
   try {
     if (isJpeg(filtersOf(doc, dict))) {
       if (space.kind !== 'grey' && space.kind !== 'rgb') return null;
@@ -122,6 +169,7 @@ export function pixelsOf(
       }
       return { width, height, rgb };
     }
+    if (!known(doc, stream, space, width, height)) return null;
     const rgb = readSamples(doc, stream, space, width, height);
     return rgb && { width, height, rgb };
   } catch (error) {
@@ -133,26 +181,34 @@ export function pixelsOf(
 
 /**
  * How opaque a picture is drawn: its soft mask, or solid when it has none.
- * Null when another kind of mask cuts it, or its mask cannot be read.
+ * Null when another kind of mask cuts it, or when its mask does not give each
+ * pixel a value of its own, so that clearing one pixel would change another.
  */
 export function alphaOf(
   doc: PdfDocument,
   stream: Stream,
   remainingMs: number,
-): Alpha | null {
+): Uint8Array | null {
   const { dict } = stream;
   const width = whole(doc, dict, 'Width', 'W');
   const height = whole(doc, dict, 'Height', 'H');
   const soft = doc.resolve(dict.get('SMask') ?? null);
   if (!(soft instanceof Stream)) {
     if (doc.resolve(dict.get('Mask') ?? null) !== null) return null;
-    return { width, height, values: new Uint8Array(width * height).fill(255) };
+    return new Uint8Array(width * height).fill(255);
   }
+  // Under a matte the colours are already mixed with another one.
+  if (soft.dict.get('Matte') !== undefined) return null;
+  if (
+    whole(doc, soft.dict, 'Width', 'W') !== width ||
+    whole(doc, soft.dict, 'Height', 'H') !== height
+  )
+    return null;
   const mask = pixelsOf(doc, soft, remainingMs);
   if (!mask) return null;
-  const values = new Uint8Array(mask.width * mask.height);
+  const values = new Uint8Array(width * height);
   for (let i = 0; i < values.length; i++) values[i] = mask.rgb[i * 3] as number;
-  return { width: mask.width, height: mask.height, values };
+  return values;
 }
 
 /** A picture this edit changes, and what it reads as afterwards. */
@@ -160,8 +216,10 @@ export interface InkChange {
   object: number;
   stream: Stream;
   pixels: Pixels;
-  /** The soft mask it needs, or null when the one it has stays. */
-  alpha: Alpha | null;
+  /** How opaque each pixel is drawn. */
+  alpha: Uint8Array;
+  /** Whether that is another soft mask than the one it has. */
+  masked: boolean;
 }
 
 /**
@@ -263,6 +321,13 @@ export class PictureInk {
       unread: 0,
       seen: [],
     };
+    const tick = () => {
+      if (this.remaining() <= 0) throw new DeadlinePassed();
+    };
+    if (this.sheet.pictures.length >= MAX_PICTURES)
+      throw refuse(
+        `the sheet draws ${MAX_PICTURES} pictures or more, and not all of them were read.`,
+      );
     const tally = new Map<number, number>();
     const runs: number[] = [];
     const taken = new Set<number>();
@@ -295,6 +360,7 @@ export class PictureInk {
         color,
         within,
         tally,
+        tick,
       );
       if (!found.count) continue;
       if (taken.has(object) || shared(object))
@@ -302,18 +368,20 @@ export class PictureInk {
           'the picture that holds this ink is drawn in more than one place, so clearing it here would clear it everywhere.',
         );
       taken.add(object);
-      const next = cleared(pixels, alpha, found.marked, found);
+      const next = cleared(pixels, alpha, found.marked, found, tick);
       this.changes.set(object, {
         object,
         stream,
         pixels: next.pixels,
-        alpha: next.alpha ?? was?.alpha ?? null,
+        alpha: next.alpha,
+        masked: next.masked || was?.masked === true,
       });
       out.pictures++;
       out.pixels += found.count;
-      out.pieces.push(...found.pieces);
-      out.cuts.push(...found.cuts);
-      runs.push(...found.runs);
+      // Copied one by one: a picture can hold more pieces than a call takes.
+      for (const piece of found.pieces) out.pieces.push(piece);
+      for (const cut of found.cuts) out.cuts.push(cut);
+      for (const run of found.runs) runs.push(run);
     }
     out.pieces = joined(out.pieces);
     out.width = median(runs);
@@ -347,14 +415,12 @@ function colourful(doc: PdfDocument, stream: Stream): boolean {
   );
 }
 
-/** The value of a mask at pixel `i` of a picture. */
-function opaqueAt(alpha: Alpha, width: number, height: number, i: number) {
-  if (alpha.width === width && alpha.height === height)
-    return alpha.values[i] as number;
-  const r = Math.floor(i / width);
-  const row = Math.floor(((r + 0.5) * alpha.height) / height);
-  const col = Math.floor((((i % width) + 0.5) * alpha.width) / width);
-  return alpha.values[row * alpha.width + col] as number;
+/** Whether a pixel has a colour of its own, not a grey. */
+function coloured(rgb: Uint8Array, i: number): boolean {
+  const r = rgb[i * 3] as number;
+  const g = rgb[i * 3 + 1] as number;
+  const b = rgb[i * 3 + 2] as number;
+  return Math.max(r, g, b) - Math.min(r, g, b) > 60;
 }
 
 /**
@@ -363,22 +429,22 @@ function opaqueAt(alpha: Alpha, width: number, height: number, i: number) {
  */
 function cleared(
   pixels: Pixels,
-  alpha: Alpha,
+  alpha: Uint8Array,
   marked: Uint8Array,
   { across, inside, own }: Around,
-): { pixels: Pixels; alpha: Alpha | null } {
+  tick: () => void,
+): { pixels: Pixels; alpha: Uint8Array; masked: boolean } {
   const { width, height } = pixels;
   const rgb = Uint8Array.from(pixels.rgb);
-  const opaque = new Uint8Array(marked.length);
-  for (let i = 0; i < marked.length; i++)
-    opaque[i] = opaqueAt(alpha, width, height, i);
+  const opaque = Uint8Array.from(alpha);
   const paper = (i: number): boolean =>
-    (opaque[i] as number) < SOLID ||
-    Math.min(
-      pixels.rgb[i * 3] as number,
-      pixels.rgb[i * 3 + 1] as number,
-      pixels.rgb[i * 3 + 2] as number,
-    ) >= PAPER;
+    (alpha[i] as number) < SOLID
+      ? (alpha[i] as number) < 8 || !coloured(pixels.rgb, i)
+      : Math.min(
+          pixels.rgb[i * 3] as number,
+          pixels.rgb[i * 3 + 1] as number,
+          pixels.rgb[i * 3 + 2] as number,
+        ) >= PAPER;
   const copy = (from: number, to: number) => {
     for (let k = 0; k < 3; k++) rgb[to * 3 + k] = rgb[from * 3 + k] as number;
     opaque[to] = opaque[from] as number;
@@ -425,10 +491,11 @@ function cleared(
   for (const pass of [true, false]) {
     let front: number[] = [];
     for (let i = 0; i < marked.length; i++) {
+      if (i % TICK === 0) tick();
       if (!marked[i] || filled[i]) continue;
       for (const [by, down] of sides.slice(0, 2)) {
         const j = [step(i, by, down), step(i, -by, -down)].find(
-          (n) => n >= 0 && !marked[n] && (!pass || paper(n)),
+          (n) => n >= 0 && !marked[n] && (pass ? paper(n) : !own(n)),
         );
         if (j === undefined) continue;
         copy(j, i);
@@ -452,58 +519,46 @@ function cleared(
     }
   }
   // A line of another colour that the ink crossed is closed again.
-  const reach = 2 * across + 2 * EDGE + 6;
+  const reach = Math.min(MAX_CROSSED, 2 * across + 2 * EDGE + 6);
   const line = (j: number, far: number): boolean =>
     !paper(j) && !own(j) && (inside(j) || far <= across + 2 * EDGE + 2);
-  for (let i = 0; i < marked.length; i++) {
-    if (!marked[i]) continue;
-    if (!filled[i]) {
-      // Nothing of the picture is left to take the paper from.
+  for (let i = 0; i < marked.length; i++)
+    if (marked[i] && !filled[i]) {
+      // Nothing but the ink is left beside it to take the paper from.
       rgb.fill(255, i * 3, i * 3 + 3);
-      continue;
     }
-    let best: [number, number] | null = null;
-    let least = reach;
-    for (const [by, down] of sides) {
-      let [p, q, n] = [i, i, 0];
-      while (p >= 0 && marked[p] && n < least) {
-        p = step(p, by, down);
+  // Each straight run of cleared pixels is walked once in each direction; the
+  // shortest one between two ends of one line closes it.
+  const least = new Uint8Array(marked.length).fill(reach);
+  for (const [by, down] of sides)
+    for (let i = 0; i < marked.length; i++) {
+      if (i % TICK === 0) tick();
+      if (!marked[i]) continue;
+      const p = step(i, -by, -down);
+      if (p < 0 || marked[p]) continue;
+      let n = 0;
+      let q = i;
+      while (q >= 0 && marked[q]) {
+        q = step(q, by, down);
         n++;
       }
-      while (q >= 0 && marked[q] && n < least) {
-        q = step(q, -by, -down);
-        n++;
-      }
-      if (n >= least || p < 0 || q < 0 || !line(p, n) || !line(q, n)) continue;
+      if (n >= reach || q < 0 || !line(p, n) || !line(q, n)) continue;
       if (apart(p, q) > SAME) continue;
-      least = n;
-      best = [p, q];
+      for (let j = i; j !== q; j = step(j, by, down)) {
+        if (n >= (least[j] as number)) continue;
+        least[j] = n;
+        for (let k = 0; k < 3; k++)
+          rgb[j * 3 + k] =
+            ((pixels.rgb[p * 3 + k] as number) +
+              (pixels.rgb[q * 3 + k] as number)) >>
+            1;
+        opaque[j] = Math.min(alpha[p] as number, alpha[q] as number);
+      }
     }
-    if (!best) continue;
-    const [p, q] = best;
-    for (let k = 0; k < 3; k++)
-      rgb[i * 3 + k] =
-        ((pixels.rgb[p * 3 + k] as number) +
-          (pixels.rgb[q * 3 + k] as number)) >>
-        1;
-    opaque[i] = Math.min(opaque[p] as number, opaque[q] as number);
-  }
-  const values = Uint8Array.from(alpha.values);
-  let changed = false;
-  for (let r = 0; r < alpha.height; r++) {
-    const pr = Math.floor(((r + 0.5) * height) / alpha.height) * width;
-    for (let c = 0; c < alpha.width; c++) {
-      const i = pr + Math.floor(((c + 0.5) * width) / alpha.width);
-      if (!marked[i] || values[r * alpha.width + c] === opaque[i]) continue;
-      values[r * alpha.width + c] = opaque[i] as number;
-      changed = true;
-    }
-  }
   return {
     pixels: { width, height, rgb },
-    alpha: changed
-      ? { width: alpha.width, height: alpha.height, values }
-      : null,
+    alpha: opaque,
+    masked: opaque.some((v, i) => v !== alpha[i]),
   };
 }
 
@@ -519,12 +574,13 @@ interface Around {
 /** The pixels of one colour a picture shows inside a region. */
 function findInk(
   pixels: Pixels,
-  alpha: Alpha,
+  alpha: Uint8Array,
   m: readonly number[],
   region: Region,
   color: number,
   within: number,
   tally: Map<number, number>,
+  tick: () => void,
 ): {
   count: number;
   marked: Uint8Array;
@@ -553,7 +609,9 @@ function findInk(
   const db = 255 - (color & 255);
   const size = dr * dr + dg * dg + db * db;
   const sum = dr + dg + db;
-  const opaque = (i: number): number => opaqueAt(alpha, width, height, i);
+  const opaque = (i: number): number => alpha[i] as number;
+  // A tight tolerance takes no lighter colour for a thin line of the ink.
+  const least = Math.max(CORE, 1 - within / 150);
   /**
    * How much of the ink a pixel shows, and how much black with it; none when
    * it is another colour. Black has the share 0, except under a grey ink,
@@ -603,7 +661,7 @@ function findInk(
     const [ink, black] = shares(i);
     return ink >= SHADE && ink + black >= CORE;
   };
-  const core = (i: number): boolean => opaque(i) >= SOLID && share(i) >= CORE;
+  const core = (i: number): boolean => opaque(i) >= SOLID && share(i) >= least;
   const marked = new Uint8Array(width * height);
   const queue: number[] = [];
   const cuts: Pt[] = [];
@@ -618,17 +676,18 @@ function findInk(
   const inside = (i: number): boolean =>
     inRegion(region, ...at(i % width, Math.floor(i / width)));
   for (let i = 0; i < marked.length; i++) {
+    if (i % TICK === 0) tick();
     if (opaque(i) < SOLID) continue;
     if (!inside(i)) continue;
     const r = rgb[i * 3] as number;
     const g = rgb[i * 3 + 1] as number;
     const bl = rgb[i * 3 + 2] as number;
-    if (Math.max(r, g, bl) - Math.min(r, g, bl) > 60) {
+    if (coloured(rgb, i)) {
       const key =
         ((r & 0xf0) << 16) | ((g & 0xf0) << 8) | (bl & 0xf0) | 0x080808;
       tally.set(key, (tally.get(key) ?? 0) + 1);
     }
-    if (share(i) < CORE) continue;
+    if (share(i) < least) continue;
     marked[i] = 1;
     queue.push(i);
     for (const step of steps) {
@@ -646,9 +705,9 @@ function findInk(
    * wall that only touches one side of the pipe stays.
    */
   const outlines = (): void => {
-    const thin = Math.max(
-      2,
-      Math.ceil(median(spans(marked, width, queue)) / 4),
+    const thin = Math.min(
+      4,
+      Math.max(2, Math.ceil(median(spans(marked, width, queue)) / 4)),
     );
     const dark = (i: number): boolean =>
       opaque(i) >= SOLID &&
@@ -662,7 +721,8 @@ function findInk(
     const side = (from: number, step: number): number[] | 'cut' | null => {
       const line: number[] = [];
       let j = near(from, step);
-      if (j < 0 || !inside(j)) return 'cut';
+      if (j < 0) return 'cut';
+      if (!inside(j)) return own(j) ? 'cut' : null;
       for (; j >= 0 && dark(j); j = near(j, step)) {
         if (line.length === thin || !inside(j)) return null;
         line.push(j);
@@ -704,7 +764,7 @@ function findInk(
   );
   // A pipe drawn round gets darker toward its sides, so its shades go with it:
   // those that touch the ink, no farther out than the ink is wide.
-  const core0 = median(spans(marked, width, queue));
+  const core0 = Math.min(MAX_CROSSED, median(spans(marked, width, queue)));
   let front = queue.slice();
   for (let step = 0; step < core0; step++) {
     const next: number[] = [];
@@ -715,7 +775,7 @@ function findInk(
         marked[j] = 1;
         next.push(j);
       }
-    queue.push(...next);
+    for (const i of next) queue.push(i);
     front = next;
   }
   outlines();
@@ -730,8 +790,9 @@ function findInk(
       for (const by of steps) {
         const j = near(i, by);
         if (j < 0 || marked[j] || !opaque(j) || !inside(j)) continue;
-        // A nearly clear pixel's colour says nothing: it is the line's edge.
-        if (opaque(j) >= SOLID && !share(j)) continue;
+        // A nearly clear pixel is the line's edge, unless it has a colour of
+        // its own.
+        if (!share(j) && (opaque(j) >= SOLID || coloured(rgb, j))) continue;
         marked[j] = 1;
         next.push(j);
       }
@@ -871,7 +932,7 @@ export function written(
   change: InkChange,
   mask: number,
 ): { picture: NewStream; mask: NewStream | null } {
-  const { stream, pixels, alpha } = change;
+  const { stream, pixels, alpha, masked } = change;
   const dict = new Map(stream.dict);
   for (const k of ['W', 'H', 'CS', 'BPC', 'F', 'DP', 'D', 'Decode'])
     dict.delete(k);
@@ -893,9 +954,7 @@ export function written(
   dict.set('Width', pixels.width);
   dict.set('Height', pixels.height);
   dict.set('BitsPerComponent', 8);
-  if (!alpha) return { picture: new NewStream(dict, pixels.rgb), mask: null };
-  const was = doc.resolve(dict.get('SMask') ?? null);
-  const matte = was instanceof Stream ? was.dict.get('Matte') : undefined;
+  if (!masked) return { picture: new NewStream(dict, pixels.rgb), mask: null };
   dict.set('SMask', new Ref(mask, 0));
   return {
     picture: new NewStream(dict, pixels.rgb),
@@ -903,13 +962,12 @@ export function written(
       new Map<string, Obj>([
         ['Type', new Name('XObject')],
         ['Subtype', new Name('Image')],
-        ['Width', alpha.width],
-        ['Height', alpha.height],
+        ['Width', pixels.width],
+        ['Height', pixels.height],
         ['ColorSpace', new Name('DeviceGray')],
         ['BitsPerComponent', 8],
-        ...(matte === undefined ? [] : [['Matte', matte] as [string, Obj]]),
       ]),
-      alpha.values,
+      alpha,
     ),
   };
 }

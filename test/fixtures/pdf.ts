@@ -39,6 +39,8 @@ export interface PageSpec {
     data: Uint8Array;
     soft?: { dict: string; data: Uint8Array };
   }>;
+  /** Use the first page's images, the same objects, under the same names. */
+  sameImages?: boolean;
 }
 
 export interface PdfOptions {
@@ -293,6 +295,7 @@ export function buildPdf(pages: PageSpec[], options: PdfOptions = {}): Buffer {
   for (const [name, n] of layerObj)
     objects.set(n, `<< /Type /OCG /Name ${utf16Hex(name)} >>`);
 
+  let firstImages: string[] = [];
   const pageRefs: number[] = [];
   for (const page of pages) {
     const w = page.width / unit;
@@ -369,7 +372,7 @@ export function buildPdf(pages: PageSpec[], options: PdfOptions = {}): Buffer {
     const properties = layerNames
       .map((name, i) => `/L${i} ${layerObj.get(name)} 0 R`)
       .join(' ');
-    const xobjects: string[] = [];
+    const xobjects: string[] = page.sameImages ? [...firstImages] : [];
     for (const image of page.images ?? []) {
       const n = next++;
       let soft = '';
@@ -387,6 +390,7 @@ export function buildPdf(pages: PageSpec[], options: PdfOptions = {}): Buffer {
       });
       xobjects.push(`/${image.name} ${n} 0 R`);
     }
+    if (!pageRefs.length) firstImages = xobjects;
     objects.set(
       pageNum,
       `<< /Type /Page /Parent 2 0 R /MediaBox [${box.map(num).join(' ')}]${rotate ? ` /Rotate ${rotate}` : ''}${unit !== 1 ? ` /UserUnit ${num(unit)}` : ''} /Resources << /Font << /F1 3 0 R >>${layerNames.length ? ` /Properties << ${properties} >>` : ''}${xobjects.length ? ` /XObject << ${xobjects.join(' ')} >>` : ''} >> /Contents ${contentNum} 0 R${annots.length ? ` /Annots [${annots.map((n) => `${n} 0 R`).join(' ')}]` : ''} >>`,

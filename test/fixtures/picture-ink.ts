@@ -46,9 +46,14 @@ type Image = NonNullable<PageSpec['images']>[number];
 /** A sheet that draws each picture with its corner at [x, y], and one wall. */
 export function pictureSheet(
   pictures: ReadonlyArray<Omit<Image, 'name'> & { at: [number, number] }>,
-  options: PdfOptions & { twice?: boolean; side?: number } = {},
+  options: PdfOptions & {
+    twice?: boolean;
+    side?: number;
+    /** The operators of a second page that draws the same pictures. */
+    again?: string;
+  } = {},
 ): Buffer {
-  const { twice, side = TILE.pt, ...rest } = options;
+  const { twice, side = TILE.pt, again, ...rest } = options;
   const content = new Content();
   pictures.forEach(({ at }, i) => {
     const down = INK_SHEET.height - at[1] - side;
@@ -74,9 +79,24 @@ export function pictureSheet(
           name: `P${i}`,
         })),
       },
+      ...(again === undefined
+        ? []
+        : [
+            {
+              ...INK_SHEET,
+              sameImages: true,
+              content: drawn(`q 60 0 0 60 20 20 cm ${again} Q`),
+            },
+          ]),
     ],
     rest,
   );
+}
+
+function drawn(text: string): Content {
+  const content = new Content();
+  content.ops.push({ kind: 'raw', text });
+  return content;
 }
 
 /**

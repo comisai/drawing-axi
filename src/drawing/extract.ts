@@ -51,7 +51,7 @@ const MAX_SHEET = 288_000;
 /** The most layers a sheet learns from its pages when the catalog lists none. */
 const MAX_LAYERS = 10_000;
 /** The most picture boxes a sheet keeps; the count goes on past it. */
-const MAX_PICTURES = 5000;
+export const MAX_PICTURES = 5000;
 /**
  * A picture the size of a legend sample, on paper: 4 to 60 mm long, at most
  * 15 mm across, and at least twice as long as it is across.

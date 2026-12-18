@@ -2854,15 +2854,14 @@ export function verify(
     const stream = doc.resolve(new Ref(e.object, 0));
     const now =
       stream instanceof Stream ? pixelsOf(doc, stream, remaining()) : null;
-    const mask =
-      e.alpha && stream instanceof Stream
-        ? alphaOf(doc, stream, remaining())
-        : null;
+    const alpha =
+      stream instanceof Stream ? alphaOf(doc, stream, remaining()) : null;
     if (
       !now ||
       now.width !== e.pixels.width ||
       Buffer.compare(now.rgb, e.pixels.rgb) ||
-      (e.alpha && (!mask || Buffer.compare(mask.values, e.alpha.values)))
+      !alpha ||
+      Buffer.compare(alpha, e.alpha)
     )
       problems.push(
         `operation ${e.op + 1}: a picture does not read as the edit left it`,

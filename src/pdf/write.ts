@@ -126,6 +126,8 @@ export function rewrite(
     const changed = changes.get(num);
     const at = length;
     if (changed !== undefined) {
+      // Its references name it by generation too.
+      const gen = doc.verbatim(num)?.gen ?? 0;
       if (changed instanceof NewStream) {
         const data = deflateSync(changed.data);
         const dict = new Map(changed.dict);
@@ -133,13 +135,13 @@ export function rewrite(
           dict.delete(k);
         dict.set('Filter', new Name('FlateDecode'));
         dict.set('Length', data.length);
-        put(`${num} 0 obj\n${serialize(dict)}\nstream\n`);
+        put(`${num} ${gen} obj\n${serialize(dict)}\nstream\n`);
         put(data);
         put('\nendstream\nendobj\n');
       } else if (changed instanceof Stream) {
         throw new TypeError('a changed stream is written as a NewStream');
-      } else put(`${num} 0 obj\n${serialize(changed)}\nendobj\n`);
-      offsets.set(num, { at, gen: 0 });
+      } else put(`${num} ${gen} obj\n${serialize(changed)}\nendobj\n`);
+      offsets.set(num, { at, gen });
       continue;
     }
     const v = doc.verbatim(num);

@@ -5,10 +5,12 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, it } from 'node:test';
+import { deflateSync } from 'node:zlib';
 import { readSheet } from '../../src/drawing/extract.ts';
 import { alphaOf, pixelsOf } from '../../src/edit/ink.ts';
 import { PdfDocument } from '../../src/pdf/document.ts';
-import { Ref, type Stream } from '../../src/pdf/objects.ts';
+import { Ref, Stream } from '../../src/pdf/objects.ts';
+import { NewStream, rewrite } from '../../src/pdf/write.ts';
 import { turnPage } from '../fixtures/pdf.ts';
 import {
   COLD,
@@ -229,7 +231,7 @@ describe('edit: erase_ink', () => {
     );
     assert.equal(r.ran.code, 0, r.ran.stdout);
     const now = look(readFileSync(r.after));
-    const { values } = now.alpha;
+    const values = now.alpha;
     assert.equal(values[10 * TILE.px + 41], 0, 'the cold pipe is gone');
     assert.equal(values[81 * TILE.px + 100], 255, 'the hot pipe stays');
     assert.deepEqual(
@@ -461,3 +463,210 @@ describe('edit: what erase_ink refuses', () => {
       await refused([opaque(PIPES)], op, 'invalid_ops', why);
   });
 });
+
+/** Colours as one row of pixels. */
+const row = (...colours: number[]): Uint8Array =>
+  Uint8Array.from(
+    colours.flatMap((c) => [(c >> 16) & 255, (c >> 8) & 255, c & 255]),
+  );
+const RED = 0xff0000;
+const BLUE = 0x0000ff;
+const WHITE = 0xffffff;
+
+describe('edit: erase_ink changes nothing it does not name', () => {
+  /** One row of pixels across x 20 to 80, 60 points high. */
+  const strip = (
+    colours: readonly number[],
+    soft?: readonly number[],
+    extra = '',
+  ): Picture => ({
+    at: [20, 20],
+    dict: `/Width ${colours.length} /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB ${extra}`,
+    data: row(...colours),
+    ...(soft
+      ? {
+          soft: {
+            dict: `/Width ${soft.length} /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray`,
+            data: Uint8Array.from(soft),
+          },
+        }
+      : {}),
+  });
+  const across = (n: number, from: number, to: number) => [
+    20 + (60 / n) * from + 1,
+    20,
+    20 + (60 / n) * to - 1,
+    80,
+  ];
+  const left = async (picture: Picture, region: unknown, color = RED) => {
+    const r = await edit([picture], [erase(region, color)]);
+    assert.equal(r.ran.code, 0, r.ran.stdout);
+    return look(readFileSync(r.after));
+  };
+  const unread = async (picture: Picture, region: unknown = ALL) => {
+    const r = await edit([picture], [erase(region, RED)]);
+    assert.equal(r.ran.code, 1, r.ran.stdout);
+    assert.match(r.ran.stdout, /1 picture there could not be read/);
+  };
+
+  it('refuses a soft mask that covers several pixels with one value', () =>
+    unread(strip([BLUE, RED, 0, WHITE], [255, 0])));
+
+  it('refuses a Decode of its own, in the picture and in its mask', async () => {
+    const colours = [WHITE, RED, RED, BLUE];
+    await unread(strip(colours, undefined, '/Decode [0 .5 0 1 0 1]'));
+    const masked = strip(colours, [255, 255, 255, 255]);
+    assert.ok(masked.soft);
+    masked.soft.dict += ' /Decode [0 .5]';
+    await unread(masked);
+    const same = strip(colours, undefined, '/Decode [0 1 0 1 0 1]');
+    assert.equal((await left(same, across(4, 1, 3))).at(3, 0), BLUE);
+  });
+
+  it('refuses a palette index past its table, 16-bit samples and a matte', async () => {
+    await unread({
+      at: [20, 20],
+      dict: '/Width 3 /Height 1 /BitsPerComponent 8 /ColorSpace [/Indexed /DeviceRGB 1 <ff00000000ff>]',
+      data: Uint8Array.from([0, 255, 255]),
+    });
+    await unread({
+      at: [20, 20],
+      dict: '/Width 2 /Height 1 /BitsPerComponent 16 /ColorSpace /DeviceRGB',
+      data: Uint8Array.from([255, 255, 0, 0, 0, 0, 0, 255, 0, 1, 254, 0]),
+    });
+    const matte = strip([RED, WHITE], [128, 255]);
+    assert.ok(matte.soft);
+    matte.soft.dict += ' /Matte [0 0 1]';
+    await unread(matte);
+  });
+
+  it('refuses a predictor this reader leaves undone', () =>
+    unread({
+      at: [20, 20],
+      dict: '/Width 3 /Height 1 /BitsPerComponent 4 /ColorSpace /DeviceRGB /Filter /FlateDecode /DecodeParms << /Predictor 2 /Colors 3 /Columns 3 /BitsPerComponent 4 >>',
+      data: deflateSync(Uint8Array.from([0xf0, 0x00, 0xff, 0x11, 0x00])),
+    }));
+
+  it('keeps faint ink of another colour beside the line', async () => {
+    const now = await left(
+      strip([WHITE, RED, BLUE, WHITE], [0, 255, 60, 0]),
+      ALL,
+    );
+    assert.equal(now.alpha[1], 0);
+    assert.equal(now.alpha[2], 60);
+    assert.equal(now.at(2, 0), BLUE);
+  });
+
+  it('keeps a wall on one side when the region ends at the pipe', async () => {
+    const now = await left(
+      strip([WHITE, RED, RED, 0, WHITE]),
+      [32, 20, 80, 80],
+    );
+    assert.equal(now.at(3, 0), 0);
+    assert.equal(now.at(1, 0), WHITE);
+  });
+
+  it('keeps a lighter colour under a tight tolerance', async () => {
+    const r = await edit(
+      [strip([WHITE, RED, WHITE, 0xff6464, WHITE])],
+      [{ ...erase(ALL, RED), within: 1 }],
+    );
+    const now = look(readFileSync(r.after));
+    assert.equal(now.at(1, 0), WHITE);
+    assert.equal(now.at(3, 0), 0xff6464);
+  });
+
+  it('clears to white where only the same ink is left beside it', async () => {
+    const now = await left(strip([RED, RED, RED, RED]), across(4, 1, 2));
+    assert.deepEqual(
+      [0, 1, 2, 3].map((x) => now.at(x, 0)),
+      [RED, WHITE, RED, RED],
+    );
+  });
+
+  it('keeps the soft mask it did not need to change', async () => {
+    const now = await left(
+      strip([WHITE, RED, WHITE, BLUE], [255, 255, 255, 0]),
+      ALL,
+    );
+    assert.deepEqual([...now.alpha], [255, 255, 255, 0]);
+  });
+
+  it('clears a picture of many separate pixels', async () => {
+    const px = 800;
+    const data = new Uint8Array(px * px * 3).fill(255);
+    for (let y = 0; y < px; y += 2)
+      for (let x = 0; x < px; x += 2)
+        data.fill(0, (y * px + x) * 3 + 1, (y * px + x) * 3 + 3);
+    const now = await left(
+      {
+        at: [20, 20],
+        dict: `/Width ${px} /Height ${px} /BitsPerComponent 8 /ColorSpace /DeviceRGB`,
+        data,
+      },
+      ALL,
+    );
+    assert.ok(now.pixels.rgb.every((v) => v === 255));
+  });
+
+  it('clears a broad area in time', async () => {
+    const px = 1500;
+    const data = new Uint8Array(px * px * 3).fill(255);
+    for (let i = 3; i < data.length - 3; i += 3) data.fill(0, i + 1, i + 3);
+    const from = Date.now();
+    await left(
+      {
+        at: [20, 20],
+        dict: `/Width ${px} /Height ${px} /BitsPerComponent 8 /ColorSpace /DeviceRGB`,
+        data,
+      },
+      ALL,
+    );
+    assert.ok(Date.now() - from < 20_000, `${Date.now() - from} ms`);
+  });
+
+  it('keeps every reference to an object of a later generation', async () => {
+    const r = await edit([strip([WHITE, RED, WHITE])], [erase(ALL, RED)]);
+    assert.equal(r.ran.code, 0, r.ran.stdout);
+    const file = r.before.toString('latin1');
+    const num = /\/XObject << \/P0 (\d+) 0 R/.exec(file)?.[1];
+    assert.ok(num);
+    const doc = PdfDocument.open(laterGeneration(r.before, Number(num)));
+    const picture = doc.resolve(new Ref(Number(num), 1));
+    assert.ok(picture instanceof Stream);
+    const { bytes } = rewrite(
+      doc,
+      new Map([
+        [Number(num), new NewStream(picture.dict, row(WHITE, WHITE, WHITE))],
+      ]),
+    );
+    const out = Buffer.from(bytes).toString('latin1');
+    assert.match(out, new RegExp(`/P0 ${num} 1 R`));
+    assert.match(out, new RegExp(`\\n${num} 1 obj`));
+  });
+
+  it('refuses a picture another page draws with a comment before Do', async () => {
+    for (const draw of ['/P0 Do', '/P0 % again\nDo', '/P0%a\n%b % c\n Do']) {
+      const r = await edit([strip([WHITE, RED, WHITE])], [erase(ALL, RED)], {
+        again: draw,
+      });
+      assert.equal(r.ran.code, 1, draw);
+      assert.match(r.ran.stdout, /drawn in more than one place/);
+    }
+  });
+});
+
+/** The file with object `num` and its references moved to generation 1. */
+function laterGeneration(pdf: Buffer, num: number): Buffer {
+  const text = pdf.toString('latin1');
+  const at = text.indexOf(`\n${num} 0 obj`) + 1;
+  const entry = `${String(at).padStart(10, '0')} 00000 n`;
+  assert.ok(at > 0 && text.includes(entry));
+  return Buffer.from(
+    text
+      .replace(entry, entry.replace('00000 n', '00001 n'))
+      .replace(`\n${num} 0 obj`, `\n${num} 1 obj`)
+      .replaceAll(` ${num} 0 R`, ` ${num} 1 R`),
+    'latin1',
+  );
+}
