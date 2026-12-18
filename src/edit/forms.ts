@@ -96,8 +96,8 @@ function doNames(data: Uint8Array): Map<string, number> {
   return names;
 }
 
-const isA = (s: Stream, kind: 'Form' | 'Image'): boolean => {
-  const subtype = s.dict.get('Subtype');
+const isA = (doc: PdfDocument, s: Stream, kind: 'Form' | 'Image'): boolean => {
+  const subtype = doc.resolve(s.dict.get('Subtype') ?? null);
   return subtype instanceof Name && subtype.name === kind;
 };
 
@@ -106,7 +106,15 @@ export interface FormUse {
   drawn: Map<number, number>;
   /** How many references to each object the file holds. */
   refs: Map<number, number>;
+  /** Objects named anywhere else than in resources whose drawings were followed. */
+  loose: Set<number>;
+  /** Whether forms lie deeper in one another than was followed. */
+  deep: boolean;
 }
+
+/** Whether a picture is drawn in one place alone, and used for nothing else. */
+export const drawnOnce = (uses: FormUse, object: number): boolean =>
+  !uses.deep && !uses.loose.has(object) && (uses.drawn.get(object) ?? 0) === 1;
 
 /**
  * Where the file uses its forms: every page's content and every comment's
@@ -126,31 +134,36 @@ export function formUse(doc: PdfDocument): FormUse {
     return found;
   };
   const repeated = new Set<Stream>();
+  const followed = new Set<Dict>();
+  let deep = false;
   /** What a pattern repeats, a font's letters draw and a soft mask shows. */
   const visitUnnamed = (resources: Dict, depth: number): void => {
-    const drawings: Obj[] = [];
+    /** Each drawing, and the resources it is read with when it has none. */
+    const drawings: Array<[Obj, Dict]> = [];
     for (const pattern of doc.dict(resources.get('Pattern'))?.values() ?? [])
-      drawings.push(pattern);
-    for (const font of doc.dict(resources.get('Font'))?.values() ?? [])
-      for (const letter of doc
-        .dict(doc.dict(font)?.get('CharProcs'))
-        ?.values() ?? [])
-        drawings.push(letter);
+      drawings.push([pattern, resources]);
+    for (const entry of doc.dict(resources.get('Font'))?.values() ?? []) {
+      const font = doc.dict(entry);
+      const own = doc.dict(font?.get('Resources')) ?? resources;
+      for (const letter of doc.dict(font?.get('CharProcs'))?.values() ?? [])
+        drawings.push([letter, own]);
+    }
     for (const state of doc.dict(resources.get('ExtGState'))?.values() ?? []) {
       const group = doc.dict(doc.dict(state)?.get('SMask'))?.get('G');
-      if (group) drawings.push(group);
+      if (group) drawings.push([group, resources]);
     }
-    for (const drawing of drawings) {
+    for (const [drawing, around] of drawings) {
       const stream = doc.resolve(drawing);
       if (!(stream instanceof Stream) || repeated.has(stream)) continue;
       repeated.add(stream);
       if (depth < MAX_DEPTH)
         visit(
           stream,
-          doc.dict(stream.dict.get('Resources')) ?? resources,
+          doc.dict(stream.dict.get('Resources')) ?? around,
           2,
           depth + 1,
         );
+      else deep = true;
     }
   };
   const visit = (
@@ -162,15 +175,16 @@ export function formUse(doc: PdfDocument): FormUse {
     visitUnnamed(resources, depth);
     const xobjects = doc.dict(resources.get('XObject'));
     if (!xobjects) return;
+    followed.add(xobjects);
     for (const [name, count] of namesIn(content)) {
       const named = xobjects.get(name);
       if (!(named instanceof Ref)) continue;
       const form = doc.resolve(named);
       if (!(form instanceof Stream)) continue;
       const was = drawn.get(named.num) ?? 0;
-      if (isA(form, 'Image'))
+      if (isA(doc, form, 'Image'))
         drawn.set(named.num, Math.min(2, was + times * count));
-      if (!isA(form, 'Form')) continue;
+      if (!isA(doc, form, 'Form')) continue;
       // Already drawn twice: its forms were counted at least twice as well.
       if (was >= 2) continue;
       const more = Math.min(2, times * count);
@@ -182,6 +196,7 @@ export function formUse(doc: PdfDocument): FormUse {
           more,
           depth + 1,
         );
+      else deep = true;
     }
   };
   for (const page of doc.pages()) {
@@ -209,15 +224,17 @@ export function formUse(doc: PdfDocument): FormUse {
   }
   // Every reference the reachable objects hold, as the writer walks them.
   const refs = new Map<number, number>();
+  const loose = new Set<number>();
   const seen = new Set<number>();
   const stack: number[] = [];
-  const count = (o: Obj): void => {
+  const count = (o: Obj, known = false): void => {
     if (o instanceof Ref) {
+      if (!known) loose.add(o.num);
       refs.set(o.num, (refs.get(o.num) ?? 0) + 1);
       if (!seen.has(o.num)) stack.push(o.num);
     } else if (Array.isArray(o)) for (const v of o) count(v);
     else if (o instanceof Stream) count(o.dict);
-    else if (isDict(o)) for (const v of o.values()) count(v);
+    else if (isDict(o)) for (const v of o.values()) count(v, followed.has(o));
   };
   for (const key of ['Root', 'Info']) {
     const r = doc.trailer.get(key);
@@ -229,7 +246,7 @@ export function formUse(doc: PdfDocument): FormUse {
     seen.add(num);
     count(doc.resolve(new Ref(num, 0)));
   }
-  return { drawn, refs };
+  return { drawn, refs, loose, deep };
 }
 
 /** `resources` with more forms named, as a new direct dictionary. */

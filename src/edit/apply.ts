@@ -66,6 +66,7 @@ import {
 } from './content.ts';
 import { type OffsetPoint, offsetTracks } from './curve.ts';
 import {
+  drawnOnce,
   formUse,
   orderEdits,
   type PlacedEdit,
@@ -1541,7 +1542,7 @@ export function plan(
           (object) => {
             uses ??= formUse(doc);
             return (
-              (uses.drawn.get(object) ?? 1) > 1 ||
+              !drawnOnce(uses, object) ||
               sheet.pictures.filter((p) => p.object === object).length > 1
             );
           },

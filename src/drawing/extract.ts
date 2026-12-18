@@ -18,6 +18,7 @@ import {
 import {
   BAND,
   type Box,
+  type ClipShape,
   type Fill,
   isGrey,
   isPale,
@@ -148,6 +149,8 @@ interface GState {
   dash: readonly number[];
   /** The box around what is drawn, in sheet coordinates, or null for all. */
   clip: Clip | null;
+  /** The clips on it that are no upright box. */
+  shapes: readonly ClipShape[];
 }
 
 type Clip = readonly [number, number, number, number];
@@ -176,6 +179,37 @@ function around(paths: ReadonlyArray<readonly number[]>): Clip | null {
       if (y > y1) y1 = y;
     }
   return Number.isFinite(x0 + y0 + x1 + y1) ? [x0, y0, x1, y1] : null;
+}
+
+/** Whether a clip's outline is one upright box, which the box around it is. */
+function upright(rings: ReadonlyArray<readonly number[]>): boolean {
+  const [ring] = rings;
+  if (rings.length !== 1 || !ring) return false;
+  const box = around(rings);
+  if (!box) return false;
+  let corners = ring.length / 2;
+  if (
+    corners === 5 &&
+    Math.abs((ring[0] as number) - (ring[8] as number)) < 0.01 &&
+    Math.abs((ring[1] as number) - (ring[9] as number)) < 0.01
+  )
+    corners = 4;
+  if (corners !== 4) return false;
+  const near = (v: number, w: number) => Math.abs(v - w) < 0.01;
+  const at = (i: number): string =>
+    `${near(ring[i * 2] as number, box[0]) ? 0 : near(ring[i * 2] as number, box[2]) ? 1 : 2}${near(ring[i * 2 + 1] as number, box[1]) ? 0 : near(ring[i * 2 + 1] as number, box[3]) ? 1 : 2}`;
+  return ['00011110', '00101101'].some((turn) =>
+    (turn + turn).includes([0, 1, 2, 3].map(at).join('')),
+  );
+}
+
+/** The most clips of another outline than a box that are kept on one drawing. */
+const MAX_SHAPES = 256;
+
+/** One more clip; past the most that are kept nothing counts as shown. */
+function addShape(gs: GState, shape: ClipShape): void {
+  if (gs.shapes.length < MAX_SHAPES) gs.shapes = [...gs.shapes, shape];
+  else gs.clip = [0, 0, 0, 0];
 }
 
 /** The most entries of a dash array that are kept; real linetypes use few. */
@@ -1081,7 +1115,12 @@ export function readSheet(
   let images = 0;
   const pictures: Picture[] = [];
   // A picture fills the unit square of its transform.
-  const picture = (ctm: Matrix, clip: Clip | null, object?: number) => {
+  const picture = (
+    ctm: Matrix,
+    cut: Clip | null,
+    shapes: readonly ClipShape[],
+    object?: number,
+  ) => {
     images++;
     if (pictures.length >= MAX_PICTURES) return;
     const xs = [
@@ -1096,10 +1135,14 @@ export function readSheet(
       ctm[3] + ctm[5],
       ctm[1] + ctm[3] + ctm[5],
     ];
-    const x0 = Math.max(0, Math.min(...xs));
-    const x1 = Math.min(width, Math.max(...xs));
-    const y0 = Math.max(0, Math.min(...ys));
-    const y1 = Math.min(height, Math.max(...ys));
+    const all: Clip = [
+      Math.min(...xs),
+      Math.min(...ys),
+      Math.max(...xs),
+      Math.max(...ys),
+    ];
+    const [x0, y0, x1, y1] = clipTo(all, [0, 0, width, height]);
+    const clip = clipTo(cut, [0, 0, width, height]);
     if (x1 > x0 && y1 > y0 && Number.isFinite(x0 + x1 + y0 + y1))
       pictures.push({
         x0,
@@ -1107,10 +1150,13 @@ export function readSheet(
         x1,
         y1,
         ...(object === undefined ? {} : { object, matrix: [...ctm] }),
-        ...(clip &&
-        (clip[0] > x0 || clip[1] > y0 || clip[2] < x1 || clip[3] < y1)
+        ...(clip[0] > all[0] ||
+        clip[1] > all[1] ||
+        clip[2] < all[2] ||
+        clip[3] < all[3]
           ? { clip }
           : {}),
+        ...(shapes.length ? { shapes } : {}),
       });
   };
   let coords = 0;
@@ -1603,6 +1649,11 @@ export function readSheet(
         case 'W*': {
           const box = around(subpaths);
           if (box) gs.clip = clipTo(gs.clip, box);
+          if (box && !upright(subpaths))
+            addShape(gs, {
+              rings: subpaths.map((ring) => ring.slice()),
+              evenOdd: word === 'W*',
+            });
           break;
         }
         case 'q':
@@ -1790,6 +1841,7 @@ export function readSheet(
             picture(
               gs.ctm,
               gs.clip,
+              gs.shapes,
               named instanceof Ref ? named.num : undefined,
             );
             break;
@@ -1816,11 +1868,17 @@ export function readSheet(
           if (bounds.length === 4) {
             const [x0, y0, x1, y1] = bounds as unknown as Clip;
             const [a, b, c, d, e, f] = inner.ctm;
-            const corners = [x0, x1].flatMap((x) =>
-              [y0, y1].map((y) => [a * x + c * y + e, b * x + d * y + f]),
-            );
-            const box = around(corners);
+            const rings = [
+              [x0, y0, x1, y0, x1, y1, x0, y1].map((v, i, all) =>
+                i % 2
+                  ? b * (all[i - 1] as number) + d * v + f
+                  : a * v + c * (all[i + 1] as number) + e,
+              ),
+            ];
+            const box = around(rings);
             if (box) inner.clip = clipTo(gs.clip, box);
+            if (box && !upright(rings))
+              addShape(inner, { rings, evenOdd: false });
           }
           const own = ocLayer(target.dict.get('OC'));
           const formResources =
@@ -1872,7 +1930,7 @@ export function readSheet(
             p++;
           }
           lex.pos = Math.min(end, p + 2);
-          if (!hidden) picture(gs.ctm, gs.clip);
+          if (!hidden) picture(gs.ctm, gs.clip, gs.shapes);
           break;
         }
         default:
@@ -1889,6 +1947,7 @@ export function readSheet(
     width: 1,
     dash: SOLID,
     clip: null,
+    shapes: [],
   };
   run(doc.pageContent(page), page.resources, start, -1, 0, null);
   for (const piece of joinBaselineRuns(textRuns)) {

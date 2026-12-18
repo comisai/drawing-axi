@@ -5,7 +5,7 @@
 // loss, so every other pixel keeps the colour it was read with.
 
 import { DeadlinePassed, MAX_PICTURES } from '../drawing/extract.ts';
-import type { Box, Picture, Sheet } from '../drawing/model.ts';
+import type { Box, ClipShape, Picture, Sheet } from '../drawing/model.ts';
 import {
   type Colours,
   coloursOf,
@@ -41,6 +41,9 @@ const FAINT = 0.06;
 
 /** A darker shade of the ink, as on a pipe drawn round, keeps this much colour. */
 const SHADE = 0.25;
+
+/** A lighter line beside the ink shows at least this share of its colour. */
+const LINE = 0.15;
 
 /** A pixel with every channel under this is a dark outline, not paper. */
 const DARK = 130;
@@ -112,7 +115,8 @@ function plain(doc: PdfDocument, dict: Dict, space: Colours): boolean {
     if (!own) return true;
     // A JPEG may name how its colours are mixed; they are read one way here.
     if (own.get('ColorTransform') !== undefined) return false;
-    return whole(doc, own, 'Predictor') !== 2 || bits === 8;
+    if (whole(doc, own, 'Predictor') !== 2) return true;
+    return bits === 8 && (whole(doc, own, 'BitsPerComponent') || 8) === 8;
   });
 }
 
@@ -434,6 +438,9 @@ class Tile {
   own: (i: number) => boolean = () => false;
   /** Whether a pixel lies in the region and is not clipped away. */
   inside: (i: number) => boolean = () => false;
+  /** Whether a colour is the ink's own. */
+  ink: (rgb: Uint8Array) => boolean = () => false;
+  private hidden: Uint8Array | null = null;
   private readonly m: readonly number[];
   private readonly det: number;
 
@@ -481,10 +488,61 @@ class Tile {
   }
 
   clipped(i: number): boolean {
-    const { clip } = this.box;
+    const { clip, shapes } = this.box;
+    if (shapes) {
+      this.hidden ??= this.outside(shapes);
+      if (this.hidden[i]) return true;
+    }
     if (!clip) return false;
     const [x, y] = this.at(i % this.width, Math.floor(i / this.width));
     return x < clip[0] || y < clip[1] || x > clip[2] || y > clip[3];
+  }
+
+  /** The pixels whose middle lies outside one of some outlines. */
+  private outside(shapes: readonly ClipShape[]): Uint8Array {
+    const { width, height, alpha } = this;
+    const [a, b, c, d, e, f] = this.m as Matrix;
+    const out = new Uint8Array(alpha.length);
+    for (const { rings, evenOdd } of shapes) {
+      /** Where each row's middle meets the outline, and which way it goes. */
+      const meets: Array<Array<[number, number]>> = [];
+      for (const ring of rings) {
+        const at = (k: number): Pt => {
+          const x = (ring[(k * 2) % ring.length] as number) - e;
+          const y = (ring[(k * 2 + 1) % ring.length] as number) - f;
+          return [
+            ((d * x - c * y) / this.det) * width,
+            (1 - (a * y - b * x) / this.det) * height,
+          ];
+        };
+        for (let k = 0; k * 2 < ring.length; k++) {
+          const [x0, y0] = at(k);
+          const [x1, y1] = at(k + 1);
+          if (!Number.isFinite(x0 + y0 + x1 + y1) || y0 === y1) continue;
+          const first = Math.max(0, Math.ceil(Math.min(y0, y1) - 0.5));
+          const last = Math.min(height, Math.ceil(Math.max(y0, y1) - 0.5));
+          for (let row = first; row < last; row++) {
+            const x = x0 + ((row + 0.5 - y0) / (y1 - y0)) * (x1 - x0);
+            meets[row] ??= [];
+            (meets[row] as Array<[number, number]>).push([x, y1 > y0 ? 1 : -1]);
+          }
+        }
+      }
+      for (let row = 0; row < height; row++) {
+        const on = (meets[row] ?? []).sort((p, q) => p[0] - q[0]);
+        let col = 0;
+        let wound = 0;
+        for (const [k, [x, way]] of [...on, [width, 0] as const].entries()) {
+          const shown = evenOdd ? k % 2 === 1 : wound !== 0;
+          const to = Math.min(width, Math.max(0, Math.ceil(x - 0.5)));
+          if (!shown && to > col)
+            out.fill(1, row * width + col, row * width + to);
+          col = Math.max(col, to);
+          wound += way;
+        }
+      }
+    }
+    return out;
   }
 
   /** How many pixels of this picture make a sheet point. */
@@ -745,17 +803,21 @@ function close(t: Tile, read: Reader, tick: () => void): void {
         thick(first, p) + thick(last, q)
       )
         continue;
+      const between = Uint8Array.from(
+        [0, 1, 2],
+        (c) =>
+          ((first.rgb[p * 3 + c] as number) +
+            (last.rgb[q * 3 + c] as number)) >>
+          1,
+      );
+      if (t.ink(between)) continue;
       for (let k = 0; k < n; k++) {
         if (!read.look(t, col + by * k, row + down * k)) break;
         const { tile, i: j } = read;
         tile.closed ??= new Uint16Array(tile.marked.length).fill(0xffff);
         if (n >= (tile.closed[j] as number)) continue;
         tile.closed[j] = n;
-        for (let c = 0; c < 3; c++)
-          tile.next[j * 3 + c] =
-            ((first.rgb[p * 3 + c] as number) +
-              (last.rgb[q * 3 + c] as number)) >>
-            1;
+        tile.next.set(between, j * 3);
         tile.opaque[j] = Math.min(
           first.alpha[p] as number,
           last.alpha[q] as number,
@@ -832,6 +894,22 @@ function findInk(
     );
     return off <= within ? t : 0;
   };
+  const tint = Math.max(dr, dg, db) - Math.min(dr, dg, db);
+  /** How strong the ink's colour shows at a pixel of its edge; 0 for a grey. */
+  const faded = (t: Tile, i: number): number => {
+    const { rgb, alpha } = t;
+    const strong = alpha[i] ? share(rgb, i) : 0;
+    if (!strong) return 0;
+    const r = rgb[i * 3] as number;
+    const g = rgb[i * 3 + 1] as number;
+    const bl = rgb[i * 3 + 2] as number;
+    if (
+      tint > 60 &&
+      Math.max(r, g, bl) - Math.min(r, g, bl) < (strong * tint) / 4
+    )
+      return 0;
+    return (strong * (alpha[i] as number)) / 255;
+  };
   const shaded = (t: Tile, i: number): boolean => {
     if ((t.alpha[i] as number) < SOLID) return false;
     const [ink, black] = shares(t.rgb, i);
@@ -844,6 +922,7 @@ function findInk(
   const cuts: Pt[] = [];
   for (const t of tiles) {
     t.own = (i) => core(t, i) || shaded(t, i);
+    t.ink = (rgb) => share(rgb, 0) >= least;
     t.inside = (i) =>
       inRegion(region, ...t.at(i % t.width, Math.floor(i / t.width))) &&
       !t.clipped(i);
@@ -877,7 +956,7 @@ function findInk(
   /** One pixel out from the ink, in every picture, where `takes` says so. */
   const grow = (
     fronts: Map<Tile, number[]>,
-    takes: (t: Tile, i: number) => boolean,
+    takes: (t: Tile, i: number, by: number, down: number) => boolean,
   ): Map<Tile, number[]> => {
     tick();
     const out = new Map<Tile, number[]>();
@@ -888,7 +967,8 @@ function findInk(
         for (const [by, down] of STEPS) {
           if (!read.look(t, col + by, row + down)) continue;
           const { tile, i: j } = read;
-          if (tile.marked[j] || !takes(tile, j) || !tile.inside(j)) continue;
+          if (tile.marked[j] || !tile.inside(j)) continue;
+          if (!takes(tile, j, by, down)) continue;
           tile.marked[j] = 1;
           const own = out.get(tile);
           if (own) own.push(j);
@@ -930,17 +1010,24 @@ function findInk(
   // The soft edge beside the ink goes with it, inside the region only.
   let rim = every();
   for (let step = 1; step <= EDGE; step++)
-    rim = grow(
-      rim,
-      (t, i) => (t.alpha[i] as number) > 0 && share(t.rgb, i) > 0,
-    );
+    rim = grow(rim, (t, i, by, down) => {
+      const here = faded(t, i);
+      if (!here) return false;
+      // An edge fades. What goes on as strong past it is a line of its own.
+      const past = EDGE + 1 - step;
+      const col = (i % t.width) + by * past;
+      const row = Math.floor(i / t.width) + down * past;
+      if (!read.look(t, col, row)) return true;
+      const there = faded(read.tile, read.i);
+      return there < LINE || there < here * CORE || read.tile.own(read.i);
+    });
   return { count, pieces, cuts, runs, tally };
 }
 
 /**
  * Marks the thin dark line a pipe's sides are drawn with: dark on both sides
- * of the ink, or on one where the region cuts the other, and paper beyond. A
- * wall that only touches one side of the pipe stays.
+ * of the ink, the side past the region included, and paper beyond. A wall
+ * that only touches one side of the pipe stays.
  */
 function outlines(
   tiles: readonly Tile[],
@@ -961,20 +1048,29 @@ function outlines(
       down: number,
     ): Array<[Tile, number]> | 'cut' | null => {
       if (!read.look(t, col, row)) return null;
-      if (!read.tile.inside(read.i))
-        return read.tile.own(read.i) ? 'cut' : null;
+      // Where the region cuts the pipe its other side lies past the region.
+      const cut = !read.tile.inside(read.i);
+      let n = 0;
+      if (cut)
+        while (
+          n < MAX_CROSSED &&
+          read.look(t, col + by * n, row + down * n) &&
+          read.tile.own(read.i)
+        )
+          n++;
       const line: Array<[Tile, number]> = [];
-      for (let n = 0; ; n++) {
+      for (; ; n++) {
         if (!read.look(t, col + by * n, row + down * n)) break;
         const { tile, i } = read;
         if (!edge(tile, i)) {
           if (tile.marked[i]) return null;
           break;
         }
-        if (line.length === thin || !tile.inside(i)) return null;
+        if (line.length === thin || tile.inside(i) === cut) return null;
         line.push([tile, i]);
       }
-      return line.length ? line : null;
+      if (!line.length) return null;
+      return cut ? 'cut' : line;
     };
     for (const [by, down] of STEPS.slice(0, 2) as Array<[number, number]>) {
       tick();
