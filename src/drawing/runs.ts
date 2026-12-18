@@ -18,6 +18,11 @@ export interface Run {
    * points from (x0, y0), sorted and merged.
    */
   drawn: number[];
+  /**
+   * Where one drawn line ends and the next begins with no break between
+   * them, in points from (x0, y0). Given on request; see `RunOptions.meets`.
+   */
+  meets?: number[];
 }
 
 export interface RunOptions {
@@ -36,10 +41,15 @@ export interface RunOptions {
   letterGap?: number;
   /** A letter may sit this far off the line, in points. */
   letterOffset?: number;
+  /** Give each run the places where its drawn lines meet. */
+  meets?: boolean;
 }
 
 /** Pieces at most this long, in points, are dots: they are not joined. */
 const MIN_PIECE = 0.3;
+
+/** Two pieces meet when the one starts this close to the other's end, in points. */
+const PIECE_MEETS = 0.05;
 
 /** The most line ends and pairs looked at when joining across letters. */
 const LETTER_WORK = 20_000_000;
@@ -786,13 +796,26 @@ export function buildRuns(segs: Float64Array, options: RunOptions): Run[] {
     }
     spans.sort((a, b) => a[0] - b[0]);
     const drawn: number[] = [];
+    const meets: number[] = [];
     for (const [from, to] of spans) {
       const last = drawn.length - 1;
-      if (last >= 0 && from <= (drawn[last] as number) + 0.05)
+      if (last >= 0 && from <= (drawn[last] as number) + PIECE_MEETS) {
+        // A line drawn on past this place has moved the end beyond it.
+        if (options.meets && from >= (drawn[last] as number) - PIECE_MEETS)
+          meets.push(from);
         drawn[last] = Math.max(drawn[last] as number, to);
-      else drawn.push(from, to);
+      } else drawn.push(from, to);
     }
-    runs.push({ x0, y0, x1, y1, length: hi - lo, parts: list.length, drawn });
+    runs.push({
+      x0,
+      y0,
+      x1,
+      y1,
+      length: hi - lo,
+      parts: list.length,
+      drawn,
+      ...(meets.length ? { meets } : {}),
+    });
   }
   runs.sort((a, b) => b.length - a.length || a.x0 - b.x0 || a.y0 - b.y0);
   return runs;

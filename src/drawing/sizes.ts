@@ -46,6 +46,14 @@ export interface SizeLabel {
    * sizes that run, which reports its basis as plain.
    */
   plain?: boolean;
+  /**
+   * A width by a height, which sizes a duct and never a pipe. In doubt, as a
+   * room's size or a note on a size is, it sizes nothing, and keeps another
+   * size off the duct it is written on.
+   */
+  rectangular?: 'size' | 'doubt';
+  /** How far this label may stand from its run, in points, in place of `reach`. */
+  reach?: number;
 }
 
 const METRIC = /Ø\s*(\d{1,4}(?:\.\d+)?)(?!\s*["\d./])(?:\s*mm\b)?/i;
@@ -98,6 +106,8 @@ export const STATUS_WORDS: readonly string[] = [
 export interface SizeGrammar {
   /** Status words, upper case; see `STATUS_WORDS`. */
   status?: readonly string[];
+  /** Read a width by a height, and no pipe size; see `rectangularSize`. */
+  rectangular?: boolean;
 }
 
 /** Fractions written as one character: 1½" is 1 1/2". */
@@ -215,6 +225,54 @@ export function sizeOf(text: string): string | null {
 }
 
 /**
+ * A rectangular duct's size, its width by its height: 500x250, 500 x 250,
+ * 500X250, 500×250, each side with or without mm; or 12"x8" and 12x8". Two
+ * whole numbers and no third: 2x500x250 counts ducts and 500x250x1200 is a
+ * box. A letter before it makes it part of a code; a letter after it, as in
+ * 720 W x 1550 H, names the sides of an opening; a unit other than mm, a
+ * decimal or an angle is no duct's size either.
+ */
+const RECTANGULAR =
+  /(?<![\p{L}\d.,/\u00d8\u00d7]|[x\u00d7]\s+)([1-9]\d{0,3})(?:\s*mm)?(\s*["\u201d\u2033])?\s*[x\u00d7]\s*([1-9]\d{0,3})(\s*["\u201d\u2033]|\s*mm\b)?(?![.,]?\d|\s*[x\u00d7/%\u00b0'\u2019\u2032]|\s*(?:[a-z]|cm|in|ft)(?!\p{L}))/giu;
+/** The sides of a duct in millimetres, or centimetres, as two to four digits. */
+const DUCT_SIDE_LEAST = 10;
+const DUCT_SIDE_MOST = 3000;
+/** The same limits in inches. */
+const DUCT_INCH_LEAST = 3;
+const DUCT_INCH_MOST = 120;
+
+/** The one width by height in a label's text, in inches or as written. */
+function rectangularMatch(t: string): (SizeMatch & { doubt: boolean }) | null {
+  const all = [...t.matchAll(RECTANGULAR)];
+  const m = all[0];
+  if (!m || all.length > 1) return null;
+  const [text, w, first, h, last] = m as unknown as [
+    string,
+    string,
+    string | undefined,
+    string,
+    string | undefined,
+  ];
+  const inch = last !== undefined && !/mm/i.test(last);
+  if (first !== undefined && !inch) return null;
+  const least = inch ? DUCT_INCH_LEAST : DUCT_SIDE_LEAST;
+  const most = inch ? DUCT_INCH_MOST : DUCT_SIDE_MOST;
+  return {
+    size: inch ? `${w}"x${h}"` : `${w}x${h}`,
+    index: m.index,
+    end: m.index + text.length,
+    // One digit may be a cable's cores; a long side, a room's or a panel's.
+    doubt: [Number(w), Number(h)].some((side) => side < least || side > most),
+  };
+}
+
+/** The width by height a label states, such as 500x250, or null. */
+export function rectangularSize(text: string): string | null {
+  if (ambiguousLabel(text)) return null;
+  return rectangularMatch(text.trim())?.size ?? null;
+}
+
+/**
  * A system code written after the size, as in 4" CW or Ø150 SD: a word of
  * capitals that ends the label, or is followed by a comma, a semicolon, a
  * bracket or a slope, as in 3" ST (1/8" / 12") or 2" SAN, TYP. A word
@@ -248,6 +306,17 @@ export function ambiguousLabel(text: string): boolean {
 export const fixtureDimensions = (text: string): boolean =>
   /^\p{L}+\d+"\/\d+"$/u.test(text.trim());
 
+/** Whether a label is a size and nothing else, so that it names no system. */
+export function bareSize(text: string): boolean {
+  const t = text.trim();
+  if (ALONE.test(sizeText(t))) return true;
+  const sides = rectangularMatch(t);
+  return sides !== null && sides.end - sides.index === t.length;
+}
+
+/** What may stand beside a duct's size: nothing, or a code of one to three letters. */
+const CODE_ONLY = /^[\s-]*(?:[A-Z]{1,3}\d{0,2}[\s-]*)?$/;
+
 export function sizeLabels(
   labels: readonly Label[],
   grammar: SizeGrammar = {},
@@ -260,10 +329,12 @@ export function sizeLabels(
     // Without a dash, slope or separate code, joined fixture dimensions
     // remain visible but cannot size a run.
     if (ambiguousLabel(label.text) && !fixtureDimensions(label.text)) continue;
-    const t = sizeText(label.text.trim().replace(RATE, ' '));
+    const written = label.text.trim().replace(RATE, ' ');
+    const t = grammar.rectangular ? written : sizeText(written);
     // One label that lists several sizes is a legend line, not a pipe's size.
     if ((t.match(/Ø/g)?.length ?? 0) > 1) continue;
-    const found = sizeMatch(t);
+    const sides = grammar.rectangular ? rectangularMatch(t) : null;
+    const found = grammar.rectangular ? sides : sizeMatch(t);
     if (!found) continue;
     const prefix = PREFIX.exec(t);
     let code = prefix ? codeOf(prefix[0]) : null;
@@ -285,7 +356,9 @@ export function sizeLabels(
       size: found.size,
       text: label.text.trim(),
       code,
-      alone: ALONE.test(t.trim()),
+      alone: sides
+        ? sides.end - sides.index === t.length
+        : ALONE.test(t.trim()),
       onRun,
       x0: label.x0,
       y0: label.y0,
@@ -294,6 +367,15 @@ export function sizeLabels(
       vertical: label.vertical,
       short: label.text.trim().length <= 1,
     });
+    // Beside a system's short code, a duct's size may carry nothing else: any
+    // other word is a note or a part, such as what stays, a hole or a door.
+    if (sides)
+      (out.at(-1) as SizeLabel).rectangular =
+        !sides.doubt &&
+        CODE_ONLY.test(t.slice(0, sides.index)) &&
+        CODE_ONLY.test(t.slice(sides.end))
+          ? 'size'
+          : 'doubt';
   }
   return out;
 }
@@ -367,6 +449,13 @@ export interface SizeOptions {
   /** Runs within this distance touch, in points. */
   touch?: number;
   /**
+   * Whether each group is a duct, by group number. A duct takes the sizes
+   * written on it, a width by a height among them, and never a touching
+   * run's: a main and its branch differ. No other group takes a width by a
+   * height.
+   */
+  ducts?: readonly boolean[];
+  /**
    * Each group's system code, by group number; null for a group with none. A
    * label with a code sizes only runs of the group with that code, and never
    * a run of a group with another code.
@@ -433,7 +522,8 @@ export interface Placements {
   local?: Map<SizeLabel, 'outside' | 'line'>;
 }
 
-const heightOf = (l: SizeLabel) => (l.vertical ? l.x1 - l.x0 : l.y1 - l.y0);
+export const heightOf = (l: SizeLabel) =>
+  l.vertical ? l.x1 - l.x0 : l.y1 - l.y0;
 
 /** Find a unique largest interval. The full spread has to fit half
  * the shortest text height in it. A sliding minimum keeps this linear
@@ -656,9 +746,11 @@ export function sizeRuns(
     const cx = (label.x0 + label.x1) / 2;
     const cy = (label.y0 + label.y1) / 2;
     const reach =
-      options.learned && !options.learned.has(label)
-        ? DEFAULT_REACH
-        : options.reach;
+      label.reach !== undefined && !label.leader
+        ? label.reach
+        : options.learned && !options.learned.has(label)
+          ? DEFAULT_REACH
+          : options.reach;
     const half = label.leader ? 0 : heightOf(label) / 2;
     const margin = guard?.margin ?? 0.5;
     let best = -1,
@@ -667,6 +759,7 @@ export function sizeRuns(
     const eligible = (r: SizedRun, score: number) => {
       if (
         (label.bandOnly && !r.width) ||
+        (label.rectangular && !options.ducts?.[r.group]) ||
         !fitsBand(label.size, r.width, options.odMm)
       )
         return false;
@@ -683,7 +776,10 @@ export function sizeRuns(
     };
     // Any sentence inside the learned distance can contradict a vote.
     // Only the agreeing labels can cast one beyond the ordinary reach.
-    const inspect = guard && !label.onRun ? options.reach : reach;
+    const inspect =
+      guard && !label.onRun && label.reach === undefined
+        ? options.reach
+        : reach;
     for (const index of nearby(cx, cy, inspect + half)) {
       const candidate = out[index] as SizedRun;
       const score = fit(label, cx, cy, candidate, { reach: inspect + EPS });
@@ -941,9 +1037,14 @@ export function sizeRuns(
   }
 
   // A band pipe is as wide as the pipe: its width names its size.
+  // Not a rectangular duct's: its width is one of two sides.
+  const rectangular = new Set(
+    [...placedOn].flatMap(([l, run]) => (l.rectangular ? [run.group] : [])),
+  );
   if (options.bandSize)
     for (const run of out) {
-      if (run.size || run.conflict || !run.width) continue;
+      if (run.size || run.conflict || !run.width || rectangular.has(run.group))
+        continue;
       const size = options.bandSize(run.width);
       if (size) {
         run.size = size;
@@ -1049,7 +1150,7 @@ export function sizeRuns(
   for (let round = 0; round < 40; round++) {
     const taken: Array<() => void> = [];
     for (const [run, links] of graph) {
-      if (run.size || run.conflict) continue;
+      if (run.size || run.conflict || options.ducts?.[run.group]) continue;
       const sizes = new Set<string>();
       let slope: SizedRun | undefined;
       let direct = false;
@@ -1103,7 +1204,13 @@ export function sizeRuns(
   // become evidence for another proposal in the same pass.
   if (chambers) {
     for (const [run, links] of graph) {
-      if (run.size || run.conflict || !links.some((e) => e.stop)) continue;
+      if (
+        run.size ||
+        run.conflict ||
+        options.ducts?.[run.group] ||
+        !links.some((e) => e.stop)
+      )
+        continue;
       const [left, right] = ends(run);
       const support = (
         end: typeof left | typeof right,
@@ -1170,6 +1277,14 @@ export function sizeRuns(
   if (options.carry?.why)
     for (const [run, links] of graph) {
       if (run.size || run.why) continue;
+      if (
+        options.ducts?.[run.group] &&
+        !run.conflict &&
+        links.some((e) => e.run.size)
+      ) {
+        run.why = 'a duct takes no size from a run it touches';
+        continue;
+      }
       const own = evidence.get(run);
       if (
         own?.some(
@@ -1324,6 +1439,31 @@ export function onOneRun(
     if (alongFit(label, run, reach) < Infinity && ++fits > 1) return false;
   }
   return fits === 1;
+}
+
+/**
+ * Finds the runs a label lies along within `reach` points, at most two: one
+ * run is the label's, and two are too many to choose from.
+ */
+export function runsBeside<T extends GroupedRun>(
+  runs: readonly T[],
+): (label: SizeLabel, reach: number) => T[] {
+  const nearby = runGrid(runs, matchBudget());
+  return (label, reach) => {
+    const fits: T[] = [];
+    const half = Math.max(label.x1 - label.x0, label.y1 - label.y0) / 2;
+    for (const i of nearby(
+      (label.x0 + label.x1) / 2,
+      (label.y0 + label.y1) / 2,
+      reach + half + 6,
+    )) {
+      const run = runs[i] as T;
+      if (alongFit(label, run, reach) === Infinity) continue;
+      fits.push(run);
+      if (fits.length > 1) break;
+    }
+    return fits;
+  };
 }
 
 export interface LeaderOptions {

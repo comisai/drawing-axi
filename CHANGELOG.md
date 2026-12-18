@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.0
+
+- `measure`, `summary` and `bill` give the metres of a rectangular duct by size. `500x250`, `500 x 250`, `500X250`, `500×250` and `12"x8"` size a run of a system that is a duct by its name or its layer. On any other system they stay what they were, an opening's, a tile's or a room's, and size nothing.
+- A straight duct that changes size is cut where the drawing shows the change. Where it does not, the run stays `unsized` and `size_conflicts` names both sizes.
+- A duct takes only a size written on it. With `--plain`, a branch of a duct no longer takes the size of its main.
+- `labels --sizes` adds `duct_sizes` on a sheet that names a duct. `measure` says when several such sizes lie along a system that does not.
+
 ## 0.10.0
 
 - `edit` has a new operation, `erase_ink`. It clears one colour inside a region from the pictures a sheet draws, for exports that draw a whole system as coloured pixels and not as lines. Every other pixel stays, a line of another colour that the ink crossed is closed again, and the re-read checks both.
